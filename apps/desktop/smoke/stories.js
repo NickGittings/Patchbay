@@ -48,7 +48,7 @@
   try {
     const opened = await smoke.openProject()
     state().loadProject(opened.project)
-    state().setSimpleMode(false)
+    state().setChatMode(false)
     await smoke.resizeWindow(1600, 1000)
     await until('project components', () => state().nodes.length)
     const component = state().nodes[0]
@@ -448,15 +448,15 @@
       'toggle changed the map viewport',
     )
     // Chat mode shows the board in place of its map, keeping the chat open.
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     click(await until('Chat Stories toggle', () => button('.navigation-map .view-tabs', 'Stories')))
     await until('board beside chat', () => query('.story-board'))
     for (const title of ['Epics', 'Features', 'Stories'])
       assert(statusFilter(title)?.value === 'all', `${title} filter did not reset when reopened`)
-    assert(state().simpleMode && state().view === 'navigation', 'Stories left Chat mode')
+    assert(state().chatMode && state().view === 'navigation', 'Stories left Chat mode')
     click(button('.story-board-header', 'Map'))
     await until('Chat map visible', () => !state().storyBoard && mapNodeVisible())
-    state().setSimpleMode(false)
+    state().setChatMode(false)
     click(button('.navigation-map .view-tabs', 'Stories'))
     await until('board restored', () => query('.story-board'))
     click(

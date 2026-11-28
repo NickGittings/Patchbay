@@ -225,7 +225,7 @@ export function showCommit(selection: HistorySelection | null) {
   setChosenCommit(selection)
   if (!selection) return
   const s = useStore.getState()
-  if (s.simpleMode)
+  if (s.chatMode)
     useSimpleUi
       .getState()
       .patch(simpleKey(s.project?.id, s.activeTask), { changes: true, agents: false })

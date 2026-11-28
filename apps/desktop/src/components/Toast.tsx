@@ -18,7 +18,7 @@ const LEAVE_MS = 160
  */
 export default function Toast() {
   const cards = useStore((s) => s.toastCards)
-  const placement = useStore((s) => toastPlacement(s.notifications.toastPosition, s.simpleMode))
+  const placement = useStore((s) => toastPlacement(s.notifications.toastPosition, s.chatMode))
   const region = useRef<HTMLDivElement>(null)
   const newest = cards.at(-1)?.id
   // A stack taller than the window scrolls; keep the newest card, nearest the edge, in view.

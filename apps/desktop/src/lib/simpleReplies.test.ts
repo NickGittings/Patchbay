@@ -125,7 +125,7 @@ test.each([undefined, 1, 2])(
     // A claim without a generation names no run, so it never owns the planner's later ones.
     const owned = generation === 1
     const sessions = { s: { generation: 1, running: true, replies: [reply(1)] } }
-    useStore.setState({ simpleMode: true, sessionRecords: [r], sessions })
+    useStore.setState({ chatMode: true, sessionRecords: [r], sessions })
     useStore.getState().patchTask('p', 't', { simple })
     expect(ownsPlanner(simple, 's', 1)).toBe(owned)
     const model = thread(
@@ -203,7 +203,7 @@ test('shared planner replies persist only in chats that used that generation', (
 })
 test('notification View focuses the task and shows the latest chat block without leaving Chat', () => {
   const r = record()
-  useStore.setState({ sessionRecords: [r], simpleMode: true, view: 'review' })
+  useStore.setState({ sessionRecords: [r], chatMode: true, view: 'review' })
   // Only the conversation's blocks show in Chat; it lives in the project folder.
   useStore.getState().patchTask('p', null, {
     simple: {
@@ -224,7 +224,7 @@ test('notification View focuses the task and shows the latest chat block without
   })
   revealTerminal({ sid: r.id, componentId: '@task' })
   expect(useStore.getState()).toMatchObject({
-    simpleMode: true,
+    chatMode: true,
     view: 'review',
     activeTask: 't',
     activeSession: 's',
@@ -234,7 +234,7 @@ test('notification View focuses the task and shows the latest chat block without
 
 test('notification View opens an agent outside the conversation in its drawer', () => {
   const r = record()
-  useStore.setState({ sessionRecords: [r], simpleMode: true, view: 'review' })
+  useStore.setState({ sessionRecords: [r], chatMode: true, view: 'review' })
   revealTerminal({ sid: r.id, componentId: '@task' })
   expect(useStore.getState()).toMatchObject({ activeTask: 't', revealed: null })
   expect(useSimpleUi.getState().worktrees[simpleKey('p', null)]).toMatchObject({
@@ -275,13 +275,13 @@ test.each([0, 1])('View pins an unclaimed exited planner (exit %i) in Chat', asy
   useStore.setState({
     sessionRecords: [r],
     sessions: { [sid]: { generation: 1, running: false, exitCode } },
-    simpleMode: true,
+    chatMode: true,
     view: 'navigation',
     revealed: { sid: 'old', componentId: '@task' },
   })
   revealTerminal({ sid, componentId: '@plan' })
   expect(useStore.getState()).toMatchObject({
-    simpleMode: true,
+    chatMode: true,
     view: 'navigation',
     activeSession: sid,
     revealed: null,
@@ -302,7 +302,7 @@ test('View keeps a planner run used here in its chat', async () => {
   useStore.setState({
     sessionRecords: [r],
     sessions: { [sid]: { generation: 2, running: true } },
-    simpleMode: true,
+    chatMode: true,
   })
   useStore.getState().patchTask('p', null, {
     simple: {
@@ -323,7 +323,7 @@ test('View keeps a planner run used here in its chat', async () => {
   })
   revealTerminal({ sid, componentId: '@plan' })
   expect(useStore.getState()).toMatchObject({
-    simpleMode: true,
+    chatMode: true,
     activeSession: sid,
     revealed: { sid, componentId: '@plan' },
   })
@@ -439,13 +439,13 @@ test('View finds the chat that used the current planner generation', () => {
   useStore.setState({
     sessionRecords: [r],
     sessions: { s: { generation: 2, running: true } },
-    simpleMode: true,
+    chatMode: true,
     simple: { startedMs: 1, log: [{ ...claim, generation: 1 }] },
   })
   useStore.getState().patchTask('p', 't', { simple: { startedMs: 1, log: [claim] } })
   revealTerminal({ sid: 's', componentId: '@plan' })
   expect(useStore.getState()).toMatchObject({
-    simpleMode: true,
+    chatMode: true,
     activeTask: 't',
     activeSession: 's',
   })
@@ -456,12 +456,12 @@ test('View selects a merge source even when its destination task is listed first
   const destination = { id: 'dest', worktree: '/dest' } as Task
   useStore.setState({
     sessionRecords: [r],
-    simpleMode: true,
+    chatMode: true,
     tasks: [destination, ...useStore.getState().tasks],
   })
   revealTerminal({ sid: 's', componentId: '@merge' })
   expect(useStore.getState()).toMatchObject({
-    simpleMode: true,
+    chatMode: true,
     activeTask: 't',
     activeSession: 's',
   })
@@ -518,7 +518,7 @@ test.each([null, 't'])(
         },
       },
     }
-    useStore.setState({ activeTask: task, simpleMode: true, sessionRecords: [r], sessions })
+    useStore.setState({ activeTask: task, chatMode: true, sessionRecords: [r], sessions })
     useStore.getState().patchTask('p', null, { simple })
     const scope = { projectId: 'p', task: null, path: '/p', branch: 'main' }
     const snapshot = { records: [r], sessions, simple, auto: null }
@@ -546,7 +546,7 @@ test.each([null, 't'])(
     expect(useStore.getState()).toMatchObject({
       activeTask: null,
       activeSession: 's',
-      simpleMode: true,
+      chatMode: true,
     })
   },
 )
@@ -695,7 +695,7 @@ test('detection reports to its launching chat across mode changes and generation
   expect(restoredSimple(JSON.parse(JSON.stringify(saved)))?.agentRuns).toEqual([
     { sessionId: 's', generation: 1 },
   ])
-  useStore.setState({ simpleMode: true, sessions: { s: { generation: 1, running: true } } })
+  useStore.setState({ chatMode: true, sessions: { s: { generation: 1, running: true } } })
   revealTerminal({ sid: 's', componentId: '@map' })
   expect(useStore.getState().activeTask).toBe('t')
   expect(useStore.getState().chatReveal).toEqual({ projectId: 'p', task: 't' })

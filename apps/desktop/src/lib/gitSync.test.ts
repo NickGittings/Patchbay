@@ -11,7 +11,7 @@ vi.mock('../store', () => ({
       { id: 'here', current: true, worktree: '/repo' },
     ],
     nodes: [],
-    simpleMode: false,
+    chatMode: false,
     view: 'plan' as View,
     sessionRecords: [] as unknown[],
     sessions: {} as Record<string, { running: boolean }>,
@@ -72,7 +72,7 @@ beforeEach(() => {
   useGitSync.setState({}, true)
   useCommitChoice.setState({ choice: null })
   useSyncScope.setState({ repos: null })
-  store.setState({ sessionRecords: [], sessions: {}, simpleMode: false, view: 'plan' } as never)
+  store.setState({ sessionRecords: [], sessions: {}, chatMode: false, view: 'plan' } as never)
   vi.mocked(confirmAction).mockResolvedValue(true)
 })
 
@@ -154,7 +154,7 @@ test('a chosen commit opens in Review, or in Chat when Chat mode is on', () => {
     worktree: undefined,
     selection,
   })
-  store.setState({ simpleMode: true, view: 'navigation' } as never)
+  store.setState({ chatMode: true, view: 'navigation' } as never)
   const key = simpleKey('one', null)
   useSimpleUi.getState().patch(key, { agents: true })
   showCommit(selection)

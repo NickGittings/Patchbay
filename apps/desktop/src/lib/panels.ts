@@ -31,7 +31,7 @@ export interface DockTab {
 type DockState = Pick<
   State,
   'nodes' | 'selectedId' | 'sessions' | 'runtimeTerminals' | 'activeTask' | 'dockKept' | 'project'
-> & { simpleMode?: boolean }
+> & { chatMode?: boolean }
 
 const listed = (s: DockState, sid: string) =>
   !!s.sessions[sid]?.running || (s.dockKept.includes(sid) && !!s.sessions[sid])
@@ -70,9 +70,7 @@ export function dockTabs(s: DockState): DockTab[] {
         task: t.taskId ?? null,
       })),
   )
-  const shown = all.filter(
-    (t) => listed(s, t.sid) && !(s.simpleMode && t.terminal.kind === 'agent'),
-  )
+  const shown = all.filter((t) => listed(s, t.sid) && !(s.chatMode && t.terminal.kind === 'agent'))
   const own = shown.filter((t) => t.componentId === s.selectedId)
   const tabs = own.length ? own : shown
   return tabs.map(({ component, ...t }) => ({
@@ -95,7 +93,7 @@ export function hasDockTabs(s: DockState): boolean {
       s.nodes
         .find((n) => n.id === meta?.componentId)
         ?.data.terminals.find((t) => t.id === meta?.terminalId)
-    if (s.simpleMode && terminal?.kind === 'agent') return false
+    if (s.chatMode && terminal?.kind === 'agent') return false
     if (
       meta &&
       sessionId(meta.componentId, meta.terminalId, s.activeTask) === sid &&
@@ -115,7 +113,7 @@ export function hasDockTabs(s: DockState): boolean {
 }
 
 export function useDockTabs(): DockTab[] {
-  const simpleMode = useStore((s) => s.simpleMode)
+  const chatMode = useStore((s) => s.chatMode)
   const nodes = useStore((s) => s.nodes)
   const selectedId = useStore((s) => s.selectedId)
   const sessions = useStore((s) => s.sessions)
@@ -133,8 +131,8 @@ export function useDockTabs(): DockTab[] {
         activeTask,
         dockKept,
         project,
-        simpleMode,
+        chatMode,
       }),
-    [nodes, selectedId, sessions, runtimeTerminals, activeTask, dockKept, project, simpleMode],
+    [nodes, selectedId, sessions, runtimeTerminals, activeTask, dockKept, project, chatMode],
   )
 }

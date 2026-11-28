@@ -23,11 +23,11 @@ const NO_TASKS: Task[] = []
 
 function ComponentNode({ id, data, selected }: NodeProps<FlowNode>) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
-  const simple = useStore((s) => s.simpleMode)
+  const simple = useStore((s) => s.chatMode)
   const pulsing = useMapActivity((s) => s.active.includes(id))
   const roles = useMapActivity(rolesOf(id))
   const planningTask = usePlanningTask()
-  const planning = useStore((s) => s.simpleMode || s.view === 'plan')
+  const planning = useStore((s) => s.chatMode || s.view === 'plan')
   // All work highlights what any open worktree works on, each named by a badge.
   const allWork = useAllWorkOn()
   const workTrees = useStore(useShallow((s) => (allWork ? worktreesOf(s.tasks, id) : NO_TASKS)))
@@ -35,7 +35,7 @@ function ComponentNode({ id, data, selected }: NodeProps<FlowNode>) {
     useStore((s) => planningHighlights(s, planningTask).includes(id)) || workTrees.length > 0
   const nearby = useStore(
     (s) =>
-      (s.simpleMode || s.view === 'plan') &&
+      (s.chatMode || s.view === 'plan') &&
       nearbyIds(planningHighlights(s, planningTask), s.edges).has(id),
   )
   const hasHighlights = useStore(

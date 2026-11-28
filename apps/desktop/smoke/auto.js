@@ -462,7 +462,7 @@
 
     // Chat can stop just Auto while there is no eligible coordination target.
     smoke.store.setState({ auto: { ...pausedRun, runId: 'chat-stop-auto' } })
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     const chat = await until('Chat with paused Auto', () => document.querySelector('.simple-chat'))
     chat.querySelector('[aria-label="Chat menu"]').click()
     const stopWork = await until('Chat Stop work for Auto alone', () =>

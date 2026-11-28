@@ -281,7 +281,7 @@
         query(`.terminal-dock [data-dock-session="${CSS.escape(sid)}"].active`) &&
         query('.terminal-dock .terminal-host .xterm'),
     )
-    assert(!state().simpleMode && state().view === 'navigation', 'Terminal left Navigation')
+    assert(!state().chatMode && state().view === 'navigation', 'Terminal left Navigation')
     click(query('.terminal-dock .dock-close'))
     await until('planner terminal closed', () => !query('.terminal-dock .tab.active'))
     assert(state().sessions[sid]?.running, 'closing the dock stopped the planner')

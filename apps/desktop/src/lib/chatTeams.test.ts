@@ -620,7 +620,7 @@ test.each([
   [false, 'implement', 'light', 'light'],
 ] as const)(
   'lead Auto starts use matching defaults and honor explicit settings (Simple %s, stage %s, effort %s)',
-  async (simpleMode, stage, effort, expectedEffort) => {
+  async (chatMode, stage, effort, expectedEffort) => {
     const previous: AutoRun = {
       goal: 'Old task',
       effort: 'thorough',
@@ -646,7 +646,7 @@ test.each([
       scanRound: 'old-scan',
       log: [{ atMs: 1, text: 'Old log' }],
     }
-    useStore.setState({ simpleMode })
+    useStore.setState({ chatMode })
     useStore.getState().patchTask('p', null, { auto: previous })
     startsRun()
     const saved = mockRequestDriver('startAuto', {
@@ -664,7 +664,7 @@ test.each([
       reviewers: previous.reviewers,
       scanners: previous.scanners,
       workers: previous.workers,
-      overrides: simpleMode ? { maxRounds: 4 } : previous.overrides,
+      overrides: chatMode ? { maxRounds: 4 } : previous.overrides,
       autonomous: true,
       background: true,
       resumeOnUsageReset: true,

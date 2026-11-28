@@ -15,7 +15,7 @@
   try {
     smoke.acceptOpened(await smoke.openProject())
     await smoke.syncCurrentRoots()
-    state().setSimpleMode(false)
+    state().setChatMode(false)
     state().setView('review')
     // History lives in the rail's Git panel; a chosen commit opens in the view's diff pane.
     const gitPanel = async () => {
@@ -58,7 +58,7 @@
       await until('graph reopened', () => panel.querySelector('.commit-row'))
     }
     await checkHistory('.review-view')
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     await until('chat', () => document.querySelector('.simple-chat'))
     smoke.simpleUi
       .getState()

@@ -100,7 +100,7 @@ export default function WorkspaceRail() {
   const settings = useRail((s) => s.settings)
   const project = useStore((s) => s.project)
   const entry = useStore((s) => s.projects[s.activeProjectId ?? ''])
-  const simple = useStore((s) => s.simpleMode)
+  const simple = useStore((s) => s.chatMode)
   const task = useStore((s) => s.tasks.find((t) => t.id === s.activeTask))
   const activeTask = useStore((s) => s.activeTask)
   const auto = useStore((s) => s.auto)
@@ -264,7 +264,7 @@ export default function WorkspaceRail() {
           aria-pressed={simple}
           className={simple ? 'toggle-active' : ''}
           tooltip="Chat mode"
-          onClick={() => useStore.getState().setSimpleMode(!simple)}
+          onClick={() => useStore.getState().setChatMode(!simple)}
         >
           <RailIcon name="chat" />
           <span className="rail-label">Chat mode</span>

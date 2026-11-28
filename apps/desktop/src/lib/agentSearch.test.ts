@@ -152,7 +152,7 @@ test('an agent in another project is never named, so Enter cannot switch project
 test('a Chat agent is placed in the worktree opening it reaches', () => {
   const merge = record('here', { componentId: MERGE_SCOPE, terminalId: 'merge' })
   useStore.setState((s) => ({
-    simpleMode: true,
+    chatMode: true,
     sessionRecords: s.sessionRecords.map((r) =>
       r.id === merge.id ? { ...r, spec: { ...r.spec, merge_source: '/worktrees/t1' } } : r,
     ),

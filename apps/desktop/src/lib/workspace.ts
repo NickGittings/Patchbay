@@ -70,7 +70,7 @@ export function workspaceDocument(): WorkspaceDocument {
               selectedEdgeId: state.selectedEdgeId,
               activeSession: state.activeSession,
               view: state.view,
-              simpleMode: state.simpleMode,
+              chatMode: state.chatMode,
               simple: state.simple,
               highlighted: state.highlighted,
               implementationComponents: state.implementationComponents,
@@ -137,7 +137,8 @@ export function restoredLayout(
   out.planStoryTerminal =
     typeof layout.planStoryTerminal === 'string' ? layout.planStoryTerminal : null
   if (!nested) {
-    out.simpleMode = layout.simpleMode === true
+    // Layouts saved before the rename call the flag `simpleMode`.
+    out.chatMode = (layout.chatMode ?? layout.simpleMode) === true
     out.storyBoard = layout.storyBoard === true
     out.planStory = typeof layout.planStory === 'string' ? layout.planStory : null
     out.planStoryTerminal =
@@ -239,7 +240,7 @@ export function restoredLayout(
               ![
                 'taskWorkspaces',
                 'view',
-                'simpleMode',
+                'chatMode',
                 'activeTask',
                 'selectedId',
                 'selectedEdgeId',
@@ -411,7 +412,7 @@ export function initializeWorkspace() {
           s.selectedEdgeId === prev.selectedEdgeId &&
           s.activeSession === prev.activeSession &&
           s.view === prev.view &&
-          s.simpleMode === prev.simpleMode &&
+          s.chatMode === prev.chatMode &&
           s.simple === prev.simple &&
           s.highlighted === prev.highlighted &&
           s.implementationComponents === prev.implementationComponents &&

@@ -52,7 +52,7 @@
   const agentSaid = (text) =>
     Object.values(state().sessions).some((s) => s.replies?.some((r) => r.text.includes(text)))
   const workflowText = () => document.querySelector('.chat-stepper')?.textContent ?? ''
-  const inChat = () => assert(state().simpleMode && state().view === 'navigation', 'flow left Chat')
+  const inChat = () => assert(state().chatMode && state().view === 'navigation', 'flow left Chat')
   try {
     await smoke.resizeWindow(1440, 900)
     smoke.acceptOpened(await smoke.openProject())
@@ -77,7 +77,7 @@
     })
     await smoke.agentHooksConfigure('codex', true)
     await smoke.syncCurrentRoots()
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     await until('root chat before worktree creation', () => document.querySelector('.simple-chat'))
     assert(
       !document.querySelector('.simple-chat > header [aria-label="Review options"]'),
@@ -90,7 +90,7 @@
     // worktree's stages once it exists.
     const home = () =>
       state().activeTask === null ? state().simple : state().taskWorkspaces['']?.simple
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     if (!state().panels['App-simple']) state().setPanelLayout('App-simple', initialRootLayout)
     state().revealChat({ projectId, task: state().activeTask })
     await until('chat', () => document.querySelector('.simple-chat'))
@@ -514,7 +514,7 @@
       !fullMap.inert && !document.querySelector('.agent-canvas'),
       'Agents covered the map after opening a file and switching to Full',
     )
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     await until('Chat restores the selected file', editedDiff)
     click(button('Stories', document.querySelector('.simple-diff')))
     await until('Stories leaves Changes', () => !document.querySelector('.simple-diff'))
@@ -566,7 +566,7 @@
         document.querySelector('.review-view [data-new-line="1"]'),
     )
     state().setView('navigation')
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     const reviewer = state().simple.log.findLast((e) => e.action === 'review').sessionId
     // Only the lead's blocks show in Chat; the reviewer's terminal opens from its Agents card.
     click(await until('Agents before the reviewer terminal', agentsTab))
@@ -708,8 +708,8 @@
         !saved.taskWorkspaces[task].simple.log.length,
       'merged worktree clear missing from saved workspace',
     )
-    state().setSimpleMode(false)
-    state().setSimpleMode(true)
+    state().setChatMode(false)
+    state().setChatMode(true)
     await sleep(300)
     assert(
       chatText().includes('I planned the fixture feature') && !state().simple.log.length,
@@ -720,7 +720,7 @@
     )
   } catch (e) {
     await smoke.report(
-      `FAIL simple: ${String(e)} ${e.stack ?? ''} view=${state().view} simple=${state().simpleMode} board=${state().storyBoard} workflow=${workflowText()} chat=${chatText().slice(-1800)} message=${state().message} drawer=${document.querySelector('.simple-terminal-drawer')?.getAttribute('aria-label')} xterm=${!!document.querySelector('.simple-terminal-drawer .xterm')} tabs=${[...document.querySelectorAll('.view-tabs button')].map((b) => b.textContent.trim()).join('|')} active=${state().activeTask} wlog=${JSON.stringify([...(state().simple?.retainedWorkflow ?? []), ...(state().simple?.log ?? [])].map((e) => [e.kind, e.action, e.origin]))} req=${JSON.stringify(
+      `FAIL simple: ${String(e)} ${e.stack ?? ''} view=${state().view} simple=${state().chatMode} board=${state().storyBoard} workflow=${workflowText()} chat=${chatText().slice(-1800)} message=${state().message} drawer=${document.querySelector('.simple-terminal-drawer')?.getAttribute('aria-label')} xterm=${!!document.querySelector('.simple-terminal-drawer .xterm')} tabs=${[...document.querySelectorAll('.view-tabs button')].map((b) => b.textContent.trim()).join('|')} active=${state().activeTask} wlog=${JSON.stringify([...(state().simple?.retainedWorkflow ?? []), ...(state().simple?.log ?? [])].map((e) => [e.kind, e.action, e.origin]))} req=${JSON.stringify(
         Object.values(smoke.chatTeams.getState().teams)
           .flat()
           .flatMap((t) => (t.requests ?? []).map((r) => [r.id, r.state, r.result?.slice(0, 160)])),

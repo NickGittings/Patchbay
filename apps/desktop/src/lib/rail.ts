@@ -57,12 +57,12 @@ export function selectRailShortcut(view: View) {
 export function selectRailView(view: View) {
   const s = useStore.getState()
   if (!s.project) return
-  if (s.simpleMode) s.setSimpleMode(false)
+  if (s.chatMode) s.setChatMode(false)
   s.setView(view)
 }
 export function selectedRailView(): View | null {
   const s = useStore.getState()
-  return s.simpleMode ? null : s.view
+  return s.chatMode ? null : s.view
 }
 export function panelWidth(width: number, windowWidth: number, navigationWidth = 52) {
   return Math.max(

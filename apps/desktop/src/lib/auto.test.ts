@@ -809,11 +809,11 @@ test('skipping review still requires explicit merge approval', () => {
 
 test.each([false, true])(
   'a task description launches Plan and hands off its saved plan (Simple: %s)',
-  async (simpleMode) => {
+  async (chatMode) => {
     vi.useFakeTimers()
     vi.setSystemTime(1000)
     load()
-    useStore.setState({ simpleMode })
+    useStore.setState({ chatMode })
     vi.mocked(ipc.gitReview).mockResolvedValue({ changes: {}, affected: [] })
     const { startTerminal } = await import('./sessions')
     const { implementPlannerPlan } = await import('./planHandoff')
@@ -859,7 +859,7 @@ test.each([false, true])(
         'codex',
         expect.objectContaining({ goal: 'Implement the description', commit: true }),
         'codex',
-        simpleMode ? 'stay' : 'follow',
+        chatMode ? 'stay' : 'follow',
         { projectId: 'p', task: 't' },
       )
     })
@@ -4515,10 +4515,10 @@ test.each([
   [true, true, 'stay'],
 ] as const)(
   'fix presentation for background %s and Simple %s is %s',
-  async (background, simpleMode, presentation) => {
+  async (background, chatMode, presentation) => {
     load()
     useStore.setState({
-      simpleMode,
+      chatMode,
       sessionRecords: [reviewRecord('reviewer', null, reviewSession('review'))],
     })
     const { fixReviewFindings } = await import('./reviewHandoff')

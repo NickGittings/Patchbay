@@ -217,7 +217,7 @@ export interface ProjectState {
   activeSession: string | null
   /** Navigation's Inspector: `null` follows the selection, else opened or closed (UI only). */
   inspector: boolean | null
-  simpleMode: boolean
+  chatMode: boolean
   simple: import('./lib/simple').SimpleState | null
   view: View
   highlighted: string[]
@@ -387,7 +387,7 @@ interface State {
   selectedEdgeId: string | null
   activeSession: string | null
   inspector: boolean | null
-  simpleMode: boolean
+  chatMode: boolean
   simple: import('./lib/simple').SimpleState | null
   view: View
   highlighted: string[]
@@ -433,7 +433,7 @@ interface State {
   chatReveal: ChatReveal | null
   revealChat: (target: ChatReveal) => void
   clearChatReveal: () => void
-  setSimpleMode: (enabled: boolean) => void
+  setChatMode: (enabled: boolean) => void
   setView: (view: View) => void
   setStoryBoard: (show: boolean) => void
   toggleHighlight: (id: string) => void
@@ -887,7 +887,7 @@ const createState: StateCreator<State> = (set, get) => ({
   messageId: 0,
   messageTransient: false,
   messageAction: null,
-  simpleMode: false,
+  chatMode: false,
   simple: null,
   view: 'navigation',
   highlighted: [],
@@ -1149,11 +1149,11 @@ const createState: StateCreator<State> = (set, get) => ({
   revealChat: (target) => set({ chatReveal: { ...target } }),
   clearChatReveal: () => set({ chatReveal: null }),
   // Highlights are the active task's saved scope, so switching views never changes them.
-  setSimpleMode: (simpleMode) =>
+  setChatMode: (chatMode) =>
     set((s) => ({
-      simpleMode,
-      simple: simpleMode ? (s.simple ?? { startedMs: Date.now(), log: [] }) : s.simple,
-      ...(simpleMode && !s.simpleMode && s.project
+      chatMode,
+      simple: chatMode ? (s.simple ?? { startedMs: Date.now(), log: [] }) : s.simple,
+      ...(chatMode && !s.chatMode && s.project
         ? { chatReveal: { projectId: s.project.id, task: s.activeTask } }
         : {}),
     })),
@@ -1165,12 +1165,11 @@ const createState: StateCreator<State> = (set, get) => ({
         ? {
             selectedId: null,
             selectedEdgeId: null,
-            ...(s.simpleMode ? {} : { view: 'navigation' as const }),
+            ...(s.chatMode ? {} : { view: 'navigation' as const }),
           }
         : {}),
     })),
-  setView: (view) =>
-    set((s) => ({ view, simpleMode: view === 'navigation' ? s.simpleMode : false })),
+  setView: (view) => set((s) => ({ view, chatMode: view === 'navigation' ? s.chatMode : false })),
   toggleHighlight: (id) =>
     set((s) => {
       if (!s.nodes.some((n) => n.id === id)) return {}
@@ -1401,7 +1400,7 @@ function emptyProjectState(): ProjectState {
     selectedEdgeId: null,
     activeSession: null,
     inspector: null,
-    simpleMode: false,
+    chatMode: false,
     simple: null,
     view: 'navigation',
     highlighted: [],
@@ -1440,7 +1439,7 @@ function projectState(s: State): ProjectState {
     selectedEdgeId,
     activeSession,
     inspector,
-    simpleMode,
+    chatMode,
     simple,
     view,
     highlighted,
@@ -1482,7 +1481,7 @@ function projectState(s: State): ProjectState {
     selectedEdgeId,
     activeSession,
     inspector,
-    simpleMode,
+    chatMode,
     simple,
     view,
     highlighted,

@@ -78,7 +78,7 @@
     state().setAgentRoles({ worker: ['team-agent'] })
     await smoke.agentHooksConfigure('codex', true)
     await smoke.syncCurrentRoots()
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     smoke.store.setState({
       workspaceSettings: { ...state().workspaceSettings, chatAgent: 'team-agent' },
     })
@@ -191,12 +191,12 @@
       await until('fresh confirmation again', () => confirmDialog('Clear lead context')),
     ).click()
     await until('new lead conversation', () => team()?.lead.generation > originalGeneration)
-    state().setSimpleMode(false)
+    state().setChatMode(false)
     state().setView('implementation')
     await until('worker results retained in background', () => jobs().every((j) => j.summary))
     await until('Build view mounted', () => document.querySelector('.implementation-view'))
     assert(!document.querySelector('[aria-label="Sub-builders"]'), 'Build showed chat assignments')
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     await until('chat restored', () => agentsTab())
     assert(state().simple.selectedAgent === team().lead.sessionId, 'lead selection lost')
     assert(

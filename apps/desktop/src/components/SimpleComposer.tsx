@@ -389,8 +389,7 @@ export default function SimpleComposer({
     let cancelled = false
     const unsubscribe = useStore.subscribe((next, prev) => {
       // Moving the focus to another worktree keeps the conversation, so it never cancels.
-      if (next.project?.id !== prev.project?.id || next.simpleMode !== prev.simpleMode)
-        cancelled = true
+      if (next.project?.id !== prev.project?.id || next.chatMode !== prev.chatMode) cancelled = true
     })
     const check = () => {
       if (

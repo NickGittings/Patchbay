@@ -1,6 +1,6 @@
 ### Chat mode (opt-in)
 
-The rail's **Chat mode** toggle (`simpleMode`) opens the project's one conversation beside Navigation's read-only map or story board.
+The rail's **Chat mode** toggle (`chatMode`) opens the project's one conversation beside Navigation's read-only map or story board.
 
 ### One lead per project
 

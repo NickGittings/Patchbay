@@ -143,7 +143,7 @@ async function prepare(team: ChatTeam, request: Workflow) {
     typeof request.settings.device === 'string' ? request.settings.device : team.lead.preset.id
   const settings = {
     goal: team.checkpoint.goal,
-    effort: defaultAutoEffort(state.simpleMode),
+    effort: defaultAutoEffort(state.chatMode),
     // The lead's own run says nothing about where a new story worktree merges.
     merge: fresh ? ASK_MERGE : (previous?.merge ?? ASK_MERGE),
     overrides: previous?.overrides,
@@ -163,7 +163,7 @@ async function prepare(team: ChatTeam, request: Workflow) {
     device,
   } as import('./auto').AutoSettings
   if (settings.merge.mode !== 'ask') throw new Error('Lead-started Auto requires merge approval')
-  settings.overrides = autoOverrides(state.simpleMode, settings.overrides)
+  settings.overrides = autoOverrides(state.chatMode, settings.overrides)
   return { state, fresh, story, stories, settings }
 }
 

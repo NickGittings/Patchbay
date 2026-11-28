@@ -22,7 +22,7 @@
       () => !state().restoring && state().project && state().serviceConnected,
     )
     state().setActiveTask(null)
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     const projectId = state().project.id
     const team = () => smoke.chatTeams.getState().teams[projectId]?.find((t) => t.task === null)
     await until('team restored', () => team())

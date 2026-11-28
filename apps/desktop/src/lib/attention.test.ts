@@ -5,7 +5,7 @@ import { mostUrgent } from './display'
 
 const revealState = vi.hoisted(() => ({
   project: { id: 'p-1', root: '/project' },
-  simpleMode: false,
+  chatMode: false,
   simple: null,
   activeTask: null,
   tasks: [],
@@ -289,7 +289,7 @@ test.each(['@plan', '@task'])(
       spec: { command: 'codex', cwd: '/project' },
     } as SessionRecord
     Object.assign(revealState, {
-      simpleMode: true,
+      chatMode: true,
       activeSession: record.id,
       sessionRecords: [record],
       panels: {
@@ -306,7 +306,7 @@ test.each(['@plan', '@task'])(
       expect(revealState.setPanelLayout).not.toHaveBeenCalled()
       expect(revealState.setActiveSession).toHaveBeenLastCalledWith(record.id)
     } finally {
-      revealState.simpleMode = false
+      revealState.chatMode = false
       revealState.sessionRecords = []
       revealState.panels = {}
     }

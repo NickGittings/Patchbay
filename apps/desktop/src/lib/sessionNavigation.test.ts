@@ -205,10 +205,10 @@ test.each([null, 'one', PROJECT_DRAFT])(
 test('Chat reconnect uses the existing reveal path and keeps an unlisted planner pinned', async () => {
   const r = record(PLAN_SCOPE, 'removed-preset', 'one')
   r.metadata.kind = 'agent'
-  useStore.getState().setSimpleMode(true)
+  useStore.getState().setChatMode(true)
   expect(await reconnectSession(r)).toBe('revealed')
   expect(useStore.getState()).toMatchObject({
-    simpleMode: true,
+    chatMode: true,
     activeTask: 'one',
     activeSession: r.id,
   })

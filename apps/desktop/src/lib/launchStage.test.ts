@@ -169,7 +169,7 @@ test.each([true, false])(
     vi.stubGlobal('document', { querySelector })
     vi.stubGlobal('requestAnimationFrame', (callback: () => void) => callback())
     try {
-      useStore.getState().setSimpleMode(true)
+      useStore.getState().setChatMode(true)
       const target = { projectId: 'p', task: null }
       const run = { runId: 'run', status: 'running' } as AutoRun
       useStore.getState().patchTask('p', null, { auto: run })

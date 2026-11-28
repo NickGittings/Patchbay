@@ -141,7 +141,7 @@ export function recordPlannerStart(
     projectId: project,
     task: worktree,
     // Where the user clicked, which callers capture before the launch's awaits.
-    origin: details.origin ?? (state.simpleMode ? 'chat' : 'manual'),
+    origin: details.origin ?? (state.chatMode ? 'chat' : 'manual'),
     action: 'plan',
     launched: [{ sessionId: plannerSessionId(terminalId, project, worktree), requestId }],
     from: 'by starting a planner',

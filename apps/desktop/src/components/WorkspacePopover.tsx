@@ -18,7 +18,7 @@ export default function WorkspacePopover({
   onClose: () => void
 }) {
   const projectId = useStore((s) => s.project?.id)
-  const copyPlan = useStore((s) => !s.simpleMode && s.view === 'plan')
+  const copyPlan = useStore((s) => !s.chatMode && s.view === 'plan')
   const popup = useRef<HTMLDivElement>(null)
   const label = panel === 'project' ? 'Projects' : 'Worktrees'
   useEffect(() => {

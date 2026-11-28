@@ -17,7 +17,7 @@ export default function FixFindingsButton({
   /** Fixing is the worktree's next step. */
   primary?: boolean
 }) {
-  const simpleMode = useStore((s) => s.simpleMode)
+  const chatMode = useStore((s) => s.chatMode)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<{ id: string; error: Error }>()
   const blocker = () =>
@@ -31,7 +31,7 @@ export default function FixFindingsButton({
   const reviewing = useStore((s) =>
     reviewWorktreeBusy(s.sessionRecords, s.sessions, record.spec.cwd),
   )
-  if (simpleMode) return null
+  if (chatMode) return null
   return (
     <>
       <button

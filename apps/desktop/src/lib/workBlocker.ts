@@ -99,7 +99,7 @@ export function openWorktreeAuto({ projectId, task }: WorkTarget, fromStage = fa
       origin,
       target: { projectId, task },
       view: state.view,
-      chat: state.simpleMode,
+      chat: state.chatMode,
     }
   if (state.project?.id !== projectId) state.activateProject(projectId)
   useStore.getState().setActiveTask(task, true)
@@ -129,7 +129,7 @@ export function returnAfterAutoStop(target: WorkTarget, stopped: AutoRun) {
     state.project?.id !== target.projectId ||
     state.activeTask !== target.task ||
     state.view !== back.view ||
-    state.simpleMode !== back.chat ||
+    state.chatMode !== back.chat ||
     !worktreeIdentity(back.origin)
   )
     return

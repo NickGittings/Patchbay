@@ -443,7 +443,7 @@ export async function planStory(projectId: string, story: Story): Promise<boolea
   if (s.project?.id !== projectId) throw new Error('Select the story’s project first')
   // The chat the story was planned from, whichever worktree is shown once the planner starts.
   const task = s.activeTask
-  const chat = s.simpleMode
+  const chat = s.chatMode
   const device = roleDevice(s.devices, s.agentRoles, 'plan')
   const sid = plannerSessionId(device.id, projectId, s.activeTask)
   if (autoRuns(s).some(({ run }) => unfinished(run.status) && run.sessionId === sid))
@@ -472,7 +472,7 @@ export async function planStory(projectId: string, story: Story): Promise<boolea
   const items = [story, ...descendants(s.stories, story)]
   s.clearHighlights()
   for (const id of new Set(items.flatMap((s) => s.components))) s.toggleHighlight(id)
-  if (!s.simpleMode) s.setView('plan')
+  if (!s.chatMode) s.setView('plan')
   // Chat follows the planner, so a hidden chat opens rather than starting it out of sight.
   else s.revealChat({ projectId, task })
   s.setPlanActive(device.id)

@@ -248,8 +248,8 @@ export default function Canvas({ covered = false }: { covered?: boolean }) {
   } = useStore(
     useShallow((s) => ({
       project: s.project,
-      planning: s.simpleMode || s.view === 'plan',
-      boardToggle: s.simpleMode || s.view !== 'plan',
+      planning: s.chatMode || s.view === 'plan',
+      boardToggle: s.chatMode || s.view !== 'plan',
       highlighted: planningHighlights(s, planningTask),
       nodes: s.nodes,
       edges: s.edges,

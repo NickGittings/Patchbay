@@ -629,13 +629,13 @@ test('planning a story in Chat retains the board, view and mode and logs the sto
   planner()
   // Only a planner that started is recorded.
   vi.mocked(startTerminal).mockResolvedValueOnce('request')
-  useStore.getState().setSimpleMode(true)
+  useStore.getState().setChatMode(true)
   useStore.getState().setStoryBoard(true)
   // A chat the user hid opens for the new planner.
   useStore.getState().clearChatReveal()
   await planStory('p', story('Feature name'))
   expect(useStore.getState()).toMatchObject({
-    simpleMode: true,
+    chatMode: true,
     view: 'navigation',
     storyBoard: true,
     chatReveal: { projectId: 'p', task: null },
@@ -652,7 +652,7 @@ test('planning a story in Chat retains the board, view and mode and logs the sto
 })
 test('a replacing story planner logs its new run, and a worktree switch while stopping refuses', async () => {
   planner()
-  useStore.getState().setSimpleMode(true)
+  useStore.getState().setChatMode(true)
   const sid = plannerSessionId('agent', 'p')
   useStore.getState().setSession(sid, { generation: 4, running: false })
   vi.mocked(confirmAction).mockResolvedValue(true)

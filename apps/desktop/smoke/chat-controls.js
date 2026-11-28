@@ -46,13 +46,13 @@
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }
   const chatText = () => document.querySelector('.simple-thread')?.textContent ?? ''
-  const inChat = () => assert(state().simpleMode && state().view === 'navigation', 'flow left Chat')
+  const inChat = () => assert(state().chatMode && state().view === 'navigation', 'flow left Chat')
   try {
     await smoke.resizeWindow(1440, 900)
     smoke.acceptOpened(await smoke.openProject())
     const projectId = state().project.id
     await smoke.syncCurrentRoots()
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     await until('chat', () => document.querySelector('.simple-chat'))
     // Explicit identity stays stable when another agent asks a question.
     await until('chat agent indicator', () => document.querySelector('.chat-agent-picker'))
@@ -490,11 +490,11 @@
         'chat hidden before switching views',
         () => !document.querySelector('.simple-chat'),
       )
-      state().setSimpleMode(false)
+      state().setChatMode(false)
       state().setView(view)
       await until(`Full ${view}`, () => !document.querySelector('.simple-chat'))
       await sleep(100)
-      state().setSimpleMode(true)
+      state().setChatMode(true)
       await until(`chat restored from ${view}`, () => document.querySelector('.simple-chat'))
       assert(Math.abs(chatWidth() - rootChatWidth) < 0.1, `${view} lost chat width`)
     }
@@ -503,7 +503,7 @@
     await until('confirmation before project switch', () => confirmDialog('Clear chat'))
     const second = await smoke.openSecondProject()
     smoke.acceptOpened(second)
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     await sleep(100)
     await until('second project Chat', () => document.querySelector('.simple-chat'))
     assert(!confirmDialog('Clear chat'), 'project inherited clear confirmation')
@@ -517,7 +517,7 @@
     const hiddenLayout = { ...state().panels['App-simple'] }
     for (const view of ['navigation', 'plan', 'implementation', 'review']) {
       state().activateProject(projectId)
-      state().setSimpleMode(false)
+      state().setChatMode(false)
       state().setView(view)
       await sleep(100)
       state().activateProject(second.id)
@@ -526,13 +526,13 @@
       assert(!document.querySelector('.simple-chat'), `${view} reopened another project's Chat`)
       for (const [id, size] of Object.entries(hiddenLayout))
         assert(Math.abs(state().panels['App-simple'][id] - size) < 0.1, `${view} overwrote ${id}`)
-      state().setSimpleMode(true)
+      state().setChatMode(true)
       await sleep(100)
       assert(!document.querySelector('.simple-chat'), 'idempotent Chat selection reopened Chat')
     }
     state().activateProject(projectId)
     state().setView('navigation')
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     await until('chat restored to Navigation', () => document.querySelector('.simple-chat'))
     await smoke.report(
       'PASS chat controls: queued Auto handoff and keyboard focus return, follow/unread and remount/worktree resets, exact message/code copying and clipboard errors, semantic Markdown, keyboard/IME/mouse mentions, visible clearing, narrow panels, resize/hide/show and project tabs',

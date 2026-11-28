@@ -26,7 +26,7 @@ export function useWorkspaceActions(): WorkspaceAction[] {
   const s = useStore(
     useShallow((state) => ({
       project: state.project,
-      simpleMode: state.simpleMode,
+      chatMode: state.chatMode,
       view: state.view,
       nodeCount: state.nodes.length,
       entry: state.projects[state.activeProjectId ?? ''],
@@ -75,7 +75,7 @@ export function useWorkspaceActions(): WorkspaceAction[] {
       id: 'new-component',
       title: 'New component',
       group: 'project',
-      enabled: editable && s.view === 'navigation' && !s.simpleMode,
+      enabled: editable && s.view === 'navigation' && !s.chatMode,
       run: () =>
         useStore
           .getState()
@@ -166,7 +166,7 @@ export function useWorkspaceActions(): WorkspaceAction[] {
       title: 'Toggle Chat mode',
       group: 'workspace',
       enabled: available,
-      run: () => useStore.getState().setSimpleMode(!useStore.getState().simpleMode),
+      run: () => useStore.getState().setChatMode(!useStore.getState().chatMode),
     },
     ...(
       ['project', 'worktree', 'git', 'auto', 'activity', 'stack', 'sessions', 'usage'] as const

@@ -25,13 +25,13 @@ export function usePlanningTask() {
         s.project?.id !== previous.project?.id ||
         s.activeTask !== previous.activeTask ||
         (previous.view === 'plan' && s.view !== 'plan') ||
-        (!previous.simpleMode && s.simpleMode)
+        (!previous.chatMode && s.chatMode)
       )
         usePlanningSelection.getState().selectDraft(false)
     })
   }, [])
   const task = useStore((s) => s.activeTask)
-  const fullPlan = useStore((s) => !s.simpleMode && s.view === 'plan')
+  const fullPlan = useStore((s) => !s.chatMode && s.view === 'plan')
   const key = useStore((s) => JSON.stringify([s.project?.id, s.activeTask]))
   const draftKey = usePlanningSelection((s) => s.draftKey)
   return fullPlan && draftKey === key ? PROJECT_DRAFT : task

@@ -52,7 +52,7 @@ function AgentsTab({ scopeKey, active }: { scopeKey: string; active: boolean }) 
 
 export function StoryViewTabs() {
   const shown = useStore((s) => s.storyBoard)
-  const simple = useStore((s) => s.simpleMode)
+  const simple = useStore((s) => s.chatMode)
   const key = useStore((s) => simpleKey(s.project?.id, s.activeTask))
   const ui = useSimpleUi((s) => s.worktrees[key])
   const changes = simple && !!ui?.changes

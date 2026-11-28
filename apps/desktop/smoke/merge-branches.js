@@ -56,7 +56,7 @@
       'fixture must have only a primary feature checkout',
     )
     const originalHead = original[0].head
-    state().setSimpleMode(false)
+    state().setChatMode(false)
     state().setView('review')
     if (chat) {
       const start = await until('Review branch enabled', () =>
@@ -78,7 +78,7 @@
       await smoke.terminalStop(reviewer.id)
       await smoke.reconcileSessions()
       state().setView('navigation')
-      state().setSimpleMode(true)
+      state().setChatMode(true)
       await until('Chat mounted', () => visible('.simple-chat'))
       const finding = await until('review finding file link', () => visible('.finding-ref'))
       finding.click()
@@ -173,7 +173,7 @@
     )
     if (chat) {
       assert(
-        state().simpleMode && state().view === 'navigation' && visible('.simple-chat'),
+        state().chatMode && state().view === 'navigation' && visible('.simple-chat'),
         'merge left the source Chat',
       )
       assert(

@@ -35,7 +35,7 @@ export function showNavigationCanvas(stories: boolean) {
 export function focusComponent(id: string) {
   const s = useStore.getState()
   showNavigationCanvas(false)
-  if (!s.simpleMode) {
+  if (!s.chatMode) {
     if (s.view !== 'navigation') s.setView('navigation')
     s.select(id)
   }

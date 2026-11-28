@@ -169,7 +169,7 @@
     }
     try {
       state().setView('navigation')
-      state().setSimpleMode(true)
+      state().setChatMode(true)
       await until('chat mounted', () => query('.simple-chat'))
       smoke.simpleUi
         .getState()

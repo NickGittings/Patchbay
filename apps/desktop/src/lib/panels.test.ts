@@ -118,7 +118,7 @@ test('Chat hides agent dock tabs while preserving task terminals', () => {
   const s = state(
     { [sid]: running },
     {
-      simpleMode: true,
+      chatMode: true,
       runtimeTerminals: {
         [sid]: {
           projectId: 'p-1',
@@ -134,6 +134,6 @@ test('Chat hides agent dock tabs while preserving task terminals', () => {
   s.sessions[shell] = running
   expect(dockTabs(s).map((t) => t.sid)).toEqual([shell])
   expect(hasDockTabs(s)).toBe(true)
-  s.simpleMode = false
+  s.chatMode = false
   expect(dockTabs(s)).toHaveLength(2)
 })

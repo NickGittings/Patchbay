@@ -297,7 +297,7 @@ export function componentAttention(
 
 /** The Chat destination used by reveal and by session destination validation. */
 export function terminalChatDestination(record: SessionRecord, s = useStore.getState()) {
-  if (!s.simpleMode || !s.project || sessionTask(record.id) === PROJECT_DRAFT) return null
+  if (!s.chatMode || !s.project || sessionTask(record.id) === PROJECT_DRAFT) return null
   const generation = (s.sessions[record.id] ?? record.snapshot)?.generation
   const plannerTask = ownsPlanner(s.simple, record.id, generation)
     ? s.activeTask
@@ -404,7 +404,7 @@ export function revealTerminal(
     const { terminalId } = parseSessionId(item.sid)
     if (!terminalId) return
     if (sessionTask(item.sid) === PROJECT_DRAFT) {
-      s.setSimpleMode(false)
+      s.setChatMode(false)
       usePlanningSelection.getState().selectDraft(true)
       if (s.project) s.patchTask(s.project.id, PROJECT_DRAFT, { planActive: terminalId })
     } else {

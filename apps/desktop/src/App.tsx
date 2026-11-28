@@ -183,7 +183,7 @@ function SimpleChanges({
  */
 function NavigationView() {
   const group = useGroupRef()
-  const simple = useStore((s) => s.simpleMode)
+  const simple = useStore((s) => s.chatMode)
   const scopeKey = useStore((s) => simpleKey(s.project?.id, s.activeTask))
   const diff = useSimpleUi((s) => s.worktrees[scopeKey]?.diff)
   const changes = useSimpleUi((s) => simple && !!s.worktrees[scopeKey]?.changes)
@@ -249,7 +249,7 @@ function NavigationView() {
   const dockViews = useExtensionViews('dock').views.length > 0
   const dock = useStore(hasDockTabs) || dockViews || !!agentTerminal
   const activeSession = useStore((s) =>
-    s.simpleMode &&
+    s.chatMode &&
     s.sessionRecords.some((r) => r.id === s.activeSession && r.metadata.kind === 'agent')
       ? null
       : s.activeSession,
@@ -335,8 +335,7 @@ function NavigationView() {
 function WorktreeReader({ children }: { children: ReactNode }) {
   const chat = useChatReading((s) => s.reading)
   const views = useStore(
-    (s) =>
-      (!s.simpleMode && (s.view === 'plan' || s.view === 'review')) || s.utilityPanel === 'auto',
+    (s) => (!s.chatMode && (s.view === 'plan' || s.view === 'review')) || s.utilityPanel === 'auto',
   )
   // Only Chat lists changes; the views need the stage artifacts alone.
   const reader = useSimpleData(chat || views, chat)
@@ -346,7 +345,7 @@ function WorktreeReader({ children }: { children: ReactNode }) {
 function AppWorkspace() {
   useEffect(() => watchProviderRuns(), [])
   const view = useStore((s) => s.view)
-  const simple = useStore((s) => s.simpleMode)
+  const simple = useStore((s) => s.chatMode)
   const setupScope = useStore((s) => `${s.project?.id}/${s.activeTask}`)
   const projectId = useStore((s) => s.project?.id)
   const restoring = useStore((s) => s.restoring)

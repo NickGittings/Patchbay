@@ -237,12 +237,17 @@ test('declining dependency detection persists per project without dirtying the m
   expect(restored.taskWorkspaces?.other).not.toHaveProperty('dependencyPromptDismissed')
 })
 
+test('Chat mode restores from a layout saved before the chatMode rename', () => {
+  expect(restoredLayout({ simpleMode: true }).chatMode).toBe(true)
+  expect(restoredLayout({ chatMode: false, simpleMode: true }).chatMode).toBe(false)
+})
+
 test('Simple defaults off, preserves the Full view and restores the complete worktree log', () => {
-  expect(restoredLayout({}).simpleMode).toBe(false)
+  expect(restoredLayout({}).chatMode).toBe(false)
   expect(restoredLayout({}).simple).toBeNull()
   const s = useStore.getState()
   s.setView('review')
-  s.setSimpleMode(true)
+  s.setChatMode(true)
   expect(useStore.getState().view).toBe('review')
   const simple = {
     startedMs: 1,
@@ -260,11 +265,11 @@ test('Simple defaults off, preserves the Full view and restores the complete wor
   }
   useStore.setState({ simple, dirty: false })
   const restored = restoredLayout(workspaceDocument().projects[0].layout)
-  expect(restored.simpleMode).toBe(true)
+  expect(restored.chatMode).toBe(true)
   expect(restored.simple).toEqual({ ...simple, version: SIMPLE_VERSION })
   expect(restored.taskWorkspaces?.[''].simple).toEqual({ ...simple, version: SIMPLE_VERSION })
   s.setView('implementation')
-  expect(useStore.getState().simpleMode).toBe(false)
+  expect(useStore.getState().chatMode).toBe(false)
   expect(useStore.getState().dirty).toBe(false)
 })
 
@@ -318,7 +323,7 @@ test.each(['navigation', 'plan', 'implementation', 'review'] as const)(
   'entering Chat from %s requests a reveal without rewriting saved layouts',
   (view) => {
     const s = useStore.getState()
-    s.setSimpleMode(false)
+    s.setChatMode(false)
     s.setView(view)
     useStore.setState({
       panels: {
@@ -328,10 +333,10 @@ test.each(['navigation', 'plan', 'implementation', 'review'] as const)(
       },
     })
     const panels = useStore.getState().panels
-    s.setSimpleMode(true)
+    s.setChatMode(true)
     expect(useStore.getState().panels).toBe(panels)
     expect(useStore.getState()).toMatchObject({
-      simpleMode: true,
+      chatMode: true,
       chatReveal: { projectId: 'p', task: null },
       view,
       panels: {
@@ -344,9 +349,9 @@ test.each(['navigation', 'plan', 'implementation', 'review'] as const)(
 
 test('setting Chat on again never requests another reveal', () => {
   const s = useStore.getState()
-  s.setSimpleMode(true)
+  s.setChatMode(true)
   s.clearChatReveal()
-  s.setSimpleMode(true)
+  s.setChatMode(true)
   expect(useStore.getState().chatReveal).toBeNull()
 })
 

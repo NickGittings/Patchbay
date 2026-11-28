@@ -571,7 +571,7 @@
         (button) => button.textContent.trim() === 'Stop older sessions',
       )
     for (const simple of [true, false]) {
-      state().setSimpleMode(simple)
+      state().setChatMode(simple)
       await until(`older-service banner (${simple ? 'chat' : 'full'} mode)`, () => {
         const buttons = stopOlderButtons()
         if (buttons.length === 1 && buttons[0].closest('.recovery-banner')) return true

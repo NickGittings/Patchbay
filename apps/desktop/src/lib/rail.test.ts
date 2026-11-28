@@ -6,11 +6,11 @@ vi.mock('../store', () => ({
   useStore: create(() => ({
     project: { id: 'one' },
     activeTask: null as string | null,
-    simpleMode: false,
+    chatMode: false,
     view: 'plan',
     utilityPanel: null,
     setView: (view: View) => store.setState({ view }),
-    setSimpleMode: (simpleMode: boolean) => store.setState({ simpleMode }),
+    setChatMode: (chatMode: boolean) => store.setState({ chatMode }),
   })),
 }))
 const { useStore: store } = await import('../store')
@@ -29,7 +29,7 @@ beforeEach(() => {
   store.setState({
     project: { id: 'one' } as never,
     activeTask: null,
-    simpleMode: false,
+    chatMode: false,
     view: 'plan',
     utilityPanel: null,
   })
@@ -59,16 +59,16 @@ test('panel widths leave room for the workspace at the minimum window width', ()
 test('rail buttons and numbered shortcuts leave Chat for the requested Full view', () => {
   for (const select of [selectRailView, selectRailShortcut]) {
     for (const view of ['navigation', 'plan', 'implementation', 'review'] as const) {
-      store.setState({ simpleMode: true, view: 'navigation' })
+      store.setState({ chatMode: true, view: 'navigation' })
       select(view)
-      expect(store.getState()).toMatchObject({ simpleMode: false, view })
+      expect(store.getState()).toMatchObject({ chatMode: false, view })
       expect(selectedRailView()).toBe(view)
     }
   }
-  store.setState({ simpleMode: true })
+  store.setState({ chatMode: true })
   expect(selectedRailView()).toBeNull()
   selectRailView('navigation')
-  expect(store.getState().simpleMode).toBe(false)
+  expect(store.getState().chatMode).toBe(false)
   expect(selectedRailView()).toBe('navigation')
 })
 test('global role settings stay open when switching or closing projects', () => {

@@ -3007,7 +3007,7 @@ async function drive(projectId: string, task: string | null) {
     if (!live() || !useStore.getState().serviceConnected || !driveable(projectId, task)) return
     controller.phase = 'launching'
     const presentation =
-      run.autonomous || run.background || projectStateOf(projectId)?.simpleMode ? 'stay' : 'follow'
+      run.autonomous || run.background || projectStateOf(projectId)?.chatMode ? 'stay' : 'follow'
     switch (run.stage) {
       case 'plan':
         sid = plannerSessionId(deviceId, projectId, task)

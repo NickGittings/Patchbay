@@ -89,7 +89,7 @@
     })
     phase = 'first planner and Clear'
     state().setActiveTask(first.id)
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     await until('first chat', () => document.querySelector('.simple-chat'))
     const sid = await startPlanner(null)
     input(document.querySelector('[aria-label="Message agent"]'), 'Original prompt to clear')
@@ -199,7 +199,7 @@
     stopUsageFixture()
     phase = 'draft handoff'
     // Draft plans save pending editor changes, require a stopped source and transfer history.
-    state().setSimpleMode(false)
+    state().setChatMode(false)
     state().setView('plan')
     const select = await until('scope selector', () =>
       document.querySelector('[aria-label="Planning scope"]'),
@@ -276,7 +276,7 @@
       state().taskWorkspaces[draft].simple.log.length === 0,
       'source snapshot replayed transferred history',
     )
-    state().setSimpleMode(true)
+    state().setChatMode(true)
     state().revealChat({ projectId: pid, task: destination })
     await until('transferred plan can Build', () => button('Build'))
     await smoke.startTerminal('@plan', fake.id, destination, pid)

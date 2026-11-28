@@ -45,7 +45,7 @@ export function agentSearchInputs(s: Snapshot): unknown[] {
     s.rootTerminals,
     s.taskWorkspaces,
     s.simple,
-    s.simpleMode,
+    s.chatMode,
     s.runtimeTerminals,
     s.devices,
   ]
