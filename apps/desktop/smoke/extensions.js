@@ -128,7 +128,7 @@
       !stored.forged,
       `forged IPC from the sandbox reached a command (${result.forgedTransports} transports)`,
     )
-    // Repeated runs reuse one session and never take the dock away from the user.
+    // Repeated runs reuse one session and never take focus away from the user.
     state().setActiveSession(sid)
     await smoke.executeExtensionCommand('acme.docker.refresh').catch(() => {})
     await smoke.executeExtensionCommand('acme.docker.refresh').catch(() => {})

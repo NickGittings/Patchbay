@@ -53,6 +53,7 @@ vi.mock('./mapSave', async (importOriginal) => ({
   },
 }))
 vi.mock('./attention', () => ({ revealTerminal: vi.fn() }))
+vi.mock('./launchNotice', () => ({ announceLaunch: vi.fn() }))
 vi.mock('./sessions', () => agents)
 const arranged = vi.hoisted(() => ({
   arrangeMap: vi.fn<(id: string) => unknown>(() => ({ app: { x: 0, y: 0 } })),

@@ -27,7 +27,7 @@
   call only fails; a host is stopped after `MAX_TIMEOUTS` consecutive timeouts or a protocol
   violation. Calls made during an extension's own activation never wait on it. `terminals.run`
   names its session after the command, so repeats reuse it (at most `MAX_RUN_TERMINALS` per
-  extension), and never takes the dock's focus. Hosts hear map edits debounced and without
+  extension), and never takes focus (it tiles in Build). Hosts hear map edits debounced and without
   position-only changes. `bootstrap.js` is compiled into the backend's `patchbay-ext` protocol HTML; don't inject
   Tauri into it. The protocol only serves enabled extensions to the main webview and resolves
   assets canonically inside their folders. The IPC boundary is Tauri's invoke key, injected into

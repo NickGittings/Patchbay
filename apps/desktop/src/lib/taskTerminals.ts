@@ -3,7 +3,7 @@ import { sessionRole } from './sessionList'
 import {
   MAP_SCOPE,
   TASK_ROOT_SCOPE,
-  showsInDock,
+  showsInBuild,
   sessionId,
   type RuntimeTerminal,
   type SessionRecord,
@@ -21,8 +21,10 @@ export interface TaskTerminal {
 }
 /**
  * A task's terminals: its own root terminals, the saved component terminals added to it, then
- * any other session running in its worktree (started by an environment, validation or an agent,
- * or no longer on the map) so nothing it runs is out of sight.
+ * any other session running in its worktree (started by an environment, validation, a stack, an
+ * extension or an agent, or no longer on the map) so nothing it runs is out of sight. Detection
+ * agents (`MAP_SCOPE`) belong to the project and show in every worktree. Exited sessions stay
+ * while `kept` lists them, so a failure's output doesn't vanish.
  */
 export function taskTerminals(
   workspace: Pick<TaskWorkspace, 'rootTerminals' | 'componentTerminals'>,
@@ -31,7 +33,10 @@ export function taskTerminals(
   projectId: string,
   task: string | null,
   sessions: Record<string, SessionState> = {},
+  kept: readonly string[] = [],
 ): TaskTerminal[] {
+  const listed = (sid: string) =>
+    !!sessions[sid]?.running || (kept.includes(sid) && !!sessions[sid])
   const component = (node: FlowNode, terminal: TerminalSpec): TaskTerminal => ({
     componentId: node.id,
     label: node.data.name,
@@ -53,17 +58,15 @@ export function taskTerminals(
   for (const node of nodes)
     for (const terminal of node.data.terminals) {
       const entry = component(node, terminal)
-      if (sessions[entry.sid]?.running && !entries.some((e) => e.sid === entry.sid))
-        entries.push(entry)
+      if (listed(entry.sid) && !entries.some((e) => e.sid === entry.sid)) entries.push(entry)
     }
   for (const [sid, runtime] of Object.entries(runtimes)) {
     if (
-      // Dependency detection belongs to the project, not a worktree's work.
-      !showsInDock(runtime.componentId) ||
-      runtime.componentId === MAP_SCOPE ||
-      !sessions[sid]?.running ||
+      !showsInBuild(runtime.componentId) ||
+      !listed(sid) ||
       runtime.projectId !== projectId ||
-      (runtime.taskId ?? null) !== task ||
+      // Dependency and run & test detection belong to the project, whatever the worktree.
+      ((runtime.taskId ?? null) !== task && runtime.componentId !== MAP_SCOPE) ||
       entries.some((e) => e.sid === sid)
     )
       continue

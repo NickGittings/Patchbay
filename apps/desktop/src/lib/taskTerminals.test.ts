@@ -1,7 +1,9 @@
 import { expect, test } from 'vitest'
 import type { FlowNode } from '../store'
 import {
+  MAP_SCOPE,
   MERGE_SCOPE,
+  PLAN_SCOPE,
   REVIEW_SCOPE,
   TASK_ROOT_SCOPE,
   WORKER_SCOPE,
@@ -70,4 +72,39 @@ test('an adopted Sub-builder shows both its role and component name', () => {
 test('terminals that are not agents get no role label', () => {
   expect(tileLabel(root(shell))).toBeUndefined()
   expect(tileLabel(retained(REVIEW_SCOPE, shell))).toBeUndefined()
+})
+
+const runtime = (componentId: string, taskId: string | null = null) => ({
+  projectId: 'p',
+  taskId,
+  componentId,
+  terminal: shell,
+})
+const empty = { rootTerminals: [], componentTerminals: [] }
+const running = { running: true }
+const exited = { running: false, exitCode: 1 }
+
+test('detection agents tile in Build whichever worktree is active', () => {
+  const runtimes = { detect: runtime(MAP_SCOPE) }
+  const sids = (task: string | null) =>
+    taskTerminals(empty, nodes, runtimes, 'p', task, { detect: running }).map((e) => e.sid)
+  expect(sids(null)).toEqual(['detect'])
+  expect(sids('other-task')).toEqual(['detect'])
+})
+
+test('an exited run stays in Build only while kept', () => {
+  const runtimes = { stack: runtime('api') }
+  const sids = (kept: string[]) =>
+    taskTerminals(empty, nodes, runtimes, 'p', null, { stack: exited }, kept).map((e) => e.sid)
+  expect(sids([])).toEqual([])
+  expect(sids(['stack'])).toEqual(['stack'])
+})
+
+test('planner, review and merge sessions never tile in Build, even when running or kept', () => {
+  for (const scope of [PLAN_SCOPE, REVIEW_SCOPE, MERGE_SCOPE]) {
+    const entries = taskTerminals(empty, nodes, { s: runtime(scope) }, 'p', null, { s: running }, [
+      's',
+    ])
+    expect(entries).toEqual([])
+  }
 })

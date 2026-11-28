@@ -102,37 +102,43 @@
       'retired Subagents field is still visible',
     )
     click(rolesPanel.querySelector('[aria-label="Close Agent roles"]'))
-    // Canvas first: the Inspector opens with a selection, the dock only while terminals run.
+    // Canvas first: the Inspector opens with a selection; Navigation never shows terminals.
     // Hidden panels collapse but stay mounted, so check their panel's size (padding overflows it).
     const visible = (selector) => {
       const rect = query(selector)?.parentElement?.getBoundingClientRect()
       return !!rect && rect.width > 0 && rect.height > 0
     }
     assert(
-      !visible('.inspector') && !visible('.terminal-dock'),
+      !visible('.inspector') && !visible('.extension-dock'),
       'navigation opened with the inspector or dock',
     )
     click(nodeElement('unrelated'))
     await until('inspector on selection', () => visible('.inspector'))
-    assert(!visible('.terminal-dock'), 'dock shown with nothing running')
     const unrelatedTask = smoke.sessionId('unrelated', 'task')
     await smoke.startTerminal('unrelated', 'task')
-    await until('dock for a running terminal', () => query('.terminal-dock .tabs .tab.active'))
+    await until('terminal running', () => state().sessions[unrelatedTask]?.running)
     // Revealed, as a result or attention item does, so it stays listed once it exits.
     state().setActiveSession(unrelatedTask)
+    await sleep(100)
+    assert(
+      state().view === 'navigation' && !query('.xterm') && !visible('.extension-dock'),
+      'a running terminal showed in Navigation',
+    )
     smoke.stopTerminal(unrelatedTask)
     await until('stopped', () => state().sessions[unrelatedTask]?.running === false)
-    assert(
-      visible('.terminal-dock') && query('.terminal-dock .tabs .tab.active'),
-      'dock dropped the exited terminal it showed',
-    )
     click(query('.inspector-close'))
     await until('inspector closed', () => !visible('.inspector') && query('.inspector-toggle'))
     assert(state().selectedId === 'unrelated', 'closing the inspector cleared the selection')
     click(nodeElement('unrelated'))
     assert(state().inspector === false, 'reselecting the same component reopened the inspector')
-    click(query('.terminal-dock .dock-close'))
-    await until('dock hidden once nothing runs', () => !visible('.terminal-dock'))
+    // The exited terminal stays as a Build tile until closed there.
+    state().setView('implementation')
+    const keptTile = () => query(`.terminal-tile[data-session="${CSS.escape(unrelatedTask)}"]`)
+    await until('exited terminal kept in Build', keptTile)
+    click(keptTile().querySelector('[aria-label^="Remove "]'))
+    await until('exited tile closed', () => !keptTile())
+    state().setView('navigation')
+    await until('Navigation back', () => query('.inspector-toggle'))
     click(query('.inspector-toggle'))
     await until('inspector toggled open', () => visible('.inspector'))
     state().select(null)
@@ -223,7 +229,7 @@
       'planning deletes components or links',
     )
     assert(state().highlighted.length === 2, 'pane click clears highlights')
-    // Chips must not switch the Navigation dock while planning.
+    // Chips must not reveal terminals while planning.
     click(nodeElement('alpha').querySelector('.terminal-chips .chip'))
     assert(state().activeSession === null, 'planner chip changes navigation session')
     assert(state().highlighted.length === 2, 'planner chip changes highlights')
@@ -275,16 +281,19 @@
     assert(agentsTab().getAttribute('aria-pressed') === 'true', 'Agents tab is not active')
     assert(query('.navigation-map').inert, 'map is interactive behind the Agents canvas')
     click(plannerCard.querySelector('[aria-label^="View "]'))
+    // Navigation shows no terminals: a planner opens in Plan.
     await until(
-      'planner terminal active in the Navigation dock',
+      'planner terminal shown in Plan',
       () =>
-        query(`.terminal-dock [data-dock-session="${CSS.escape(sid)}"].active`) &&
-        query('.terminal-dock .terminal-host .xterm'),
+        !state().chatMode &&
+        state().view === 'plan' &&
+        state().activeSession === sid &&
+        query('.planner-terminal .xterm'),
     )
-    assert(!state().chatMode && state().view === 'navigation', 'Terminal left Navigation')
-    click(query('.terminal-dock .dock-close'))
-    await until('planner terminal closed', () => !query('.terminal-dock .tab.active'))
-    assert(state().sessions[sid]?.running, 'closing the dock stopped the planner')
+    assert(state().sessions[sid]?.running, 'viewing the planner stopped it')
+    click(viewButton('Navigation'))
+    if (!query('.agent-canvas')) click(await until('Navigation Agents tab', agentsTab))
+    await until('Agents canvas back', () => query('.agent-canvas .view-tabs'))
     click([...query('.agent-canvas .view-tabs').children].find((b) => b.textContent === 'Map'))
     await until(
       'original map restored',
@@ -697,28 +706,30 @@
     state().select('unrelated')
     const componentAgent = smoke.sessionId('unrelated', 'agent')
     const escapedAgent = CSS.escape(componentAgent)
-    const componentTab = `.terminal-dock [data-dock-session="${escapedAgent}"]`
-    const dockedTab = await until('component agent dock tab', () => query(componentTab))
+    assert(!query('.xterm'), 'Navigation showed the component agent')
     click(await until('Navigation Agents tab', agentsTab))
     click(
       await until('component agent Terminal button', () =>
         query(`.agent-canvas [data-session="${escapedAgent}"] [aria-label^="View "]`),
       ),
     )
-    await until('existing component tab active', () => query(`${componentTab}.active`))
-    assert(query(componentTab) === dockedTab, 'Agents replaced the existing dock tab')
+    // An Agents card opens a builder's terminal as its Build tile, with its controls.
+    const agentTile = () => query(`.terminal-tile[data-session="${escapedAgent}"]`)
+    await until(
+      'component agent tile in Build',
+      () =>
+        state().view === 'implementation' &&
+        state().activeSession === componentAgent &&
+        agentTile()?.querySelector('.xterm'),
+    )
     assert(
-      [...query('.terminal-dock .dock-actions').querySelectorAll('button')].some(
-        (b) => b.textContent === 'New conversation',
-      ),
+      [...agentTile().querySelectorAll('button')].some((b) => b.textContent === 'New conversation'),
       'Agents removed the component terminal controls',
     )
     smoke.stopTerminal(componentAgent)
-    await until('agent exited while still pinned', () => !state().sessions[componentAgent]?.running)
-    click(await until('close agent terminal', () => query('[title="Close this agent terminal"]')))
-    await until('agent terminal closed', () => query('[title="Close this exited terminal"]'))
-    assert(state().dockKept.includes(componentAgent), 'Closing the agent removed its pinned tab')
-    assert(query(componentTab) === dockedTab, 'Closing the agent removed its dock tab')
+    await until('agent exited', () => !state().sessions[componentAgent]?.running)
+    assert(state().keptTerminals.includes(componentAgent), 'the exited agent lost its Build tile')
+    assert(agentTile(), 'the exited agent left Build before it was closed')
     click(viewButton('Build'))
 
     const scopeBefore = [...state().highlighted]
@@ -877,7 +888,7 @@
     state().setActiveSession(null)
     smoke.store.setState({ inspector: null })
     await smoke.report(
-      'PASS views: navigation actions, Agents canvas and dock, inspector files, component search, changes handoff, scope, context, restart, scrollback, shortcuts, implementation, changes, review, merge selection, status, workspace continuity, multi-component implementation, peers',
+      'PASS views: navigation actions, Agents canvas routing to Plan/Build, no Navigation terminals, inspector files, component search, changes handoff, scope, context, restart, scrollback, shortcuts, implementation, changes, review, merge selection, status, workspace continuity, multi-component implementation, peers',
     )
   } catch (e) {
     await smoke.report(`FAIL views: ${e?.message ?? e} ${e?.stack ?? ''}`)

@@ -1161,8 +1161,9 @@ input[type='radio'] {
   border-radius: 50%;
 }
 
-/* Terminal dock */
-.terminal-dock {
+/* Terminal docks (Plan's planner) and Navigation's extension dock */
+.terminal-dock,
+.extension-dock {
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -4582,7 +4583,7 @@ kbd {
   min-width: 0;
   border-bottom: 1px solid var(--border);
 }
-.terminal-dock {
+.extension-dock {
   container-type: inline-size;
 }
 .dock-tabs {
@@ -4621,48 +4622,7 @@ kbd {
 .file-editor-tab button:focus-visible {
   outline-offset: -3px;
 }
-.dock-actions {
-  max-width: 60%;
-  display: flex;
-  align-items: center;
-  flex: none;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 4px 8px;
-  font-size: var(--text-sm);
-  border-left: 1px solid var(--border);
-  white-space: normal;
-}
-.dock-actions > * {
-  max-width: 100%;
-}
-.dock-actions .agent-context {
-  overflow-wrap: anywhere;
-}
-.dock-actions .status-label {
-  min-width: 0;
-  flex-wrap: wrap;
-  white-space: normal;
-}
-.dock-actions .status-url {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-@container (max-width: 680px) {
-  .dock-header {
-    flex-direction: column;
-  }
-  .dock-tabs {
-    flex: auto;
-  }
-  .dock-actions {
-    max-width: 100%;
-    border-left: 0;
-    border-top: 1px solid var(--border);
-  }
-}
+
 .file-editor-tab button {
   min-height: 34px;
   font-size: var(--text-sm);

@@ -916,15 +916,13 @@ function StackActionResult() {
               className="action-result"
               key={result.sessionId}
               data-session={result.sessionId}
-              onClick={() => {
-                // Navigation, where these results and the dock live.
-                const { componentId, task } = parseSessionId(result.sessionId)
-                const s = useStore.getState()
-                s.setActiveTask(task)
-                s.select(componentId)
-                s.setActiveSession(result.sessionId)
-                s.setView('navigation')
-              }}
+              onClick={() =>
+                // Its tile in Build, in the worktree it ran in.
+                revealTerminal({
+                  sid: result.sessionId,
+                  componentId: parseSessionId(result.sessionId).componentId,
+                })
+              }
             >
               <span>{resultLabel(result.sessionId)}</span>
               <strong

@@ -73,7 +73,7 @@
       await sleep(400)
     }
 
-    // Navigation: the map, the Web app's inspector and its running dev server.
+    // Navigation: the map and the Web app's inspector; its dev server runs in Build.
     await until('map', () => query('.react-flow__node[data-id="web"]'))
     state().select('web')
     await smoke.startTerminal('web', 'dev')
@@ -181,7 +181,7 @@
     state().setActiveTask(null)
     state().select(null)
     state().setActiveSession(null)
-    state().dropFromDock(web)
+    state().dropKeptTerminal(web)
     await until('planner ready', () => state().sessions[planner]?.status?.agent?.state === 'review')
     const generation = state().sessions[planner].generation
     if (generation === undefined) throw new Error('planner generation missing')

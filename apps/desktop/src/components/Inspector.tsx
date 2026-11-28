@@ -16,6 +16,7 @@ import AddTerminalSelect from './AddTerminalSelect'
 import FileTree from './FileTree'
 import { componentContext, pickComponentFolder } from '../lib/ipc'
 import { repairComponentPath, provenanceLabel, useMaintenance } from '../lib/maintenance'
+import { announceLaunch, launchName } from '../lib/launchNotice'
 import { startTerminal, stopTerminal } from '../lib/sessions'
 import { runGraphAction, stopValidation } from '../lib/actions'
 import { useStore, type FlowNode } from '../store'
@@ -183,7 +184,7 @@ function InspectorTerminal({
   const sid = sessionId(componentId, t.id, task)
   const session = useStore((s) => s.sessions[sid])
   const status = terminalStatus(t.kind, session)
-  const { updateTerminal, removeTerminal, setActiveSession } = useStore.getState()
+  const { updateTerminal, removeTerminal } = useStore.getState()
   const update = (patch: Partial<TerminalSpec>) => updateTerminal(componentId, t.id, patch)
   return (
     <div className={`inspector-terminal health-${status.health}`}>
@@ -219,8 +220,8 @@ function InspectorTerminal({
           onClick={() => {
             if (session?.running) stopTerminal(sid)
             else {
-              setActiveSession(sid)
               void startTerminal(componentId, t.id, task)
+              announceLaunch({ sid, componentId }, launchName(componentId, t.name))
             }
           }}
         >

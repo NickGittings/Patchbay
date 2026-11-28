@@ -336,7 +336,7 @@
       'review recovered from record',
       () => visible('.review-merge-terminal')?.dataset.session === reviewSid,
     )
-    assert(!state().dockKept.includes(reviewSid), 'review entered the dock')
+    assert(!state().keptTerminals.includes(reviewSid), 'review was kept as a Build tile')
     assert(
       state().sessionRecords.filter((r) => r.metadata.componentId === '@review').length === 1,
       'duplicate review launched twice',
@@ -502,7 +502,7 @@
       }),
     )
     await until('attention reveals the already active merge', () => mergeHeight() > 100)
-    assert(!state().dockKept.includes(sid), 'merge was retained in the Navigation dock')
+    assert(!state().keptTerminals.includes(sid), 'merge was kept as a Build tile')
     state().setSession(sid, priorSession)
     state().setActiveTask(task.id)
     await until('clean merge verified', () =>
@@ -556,14 +556,9 @@
     )
     state().setView('navigation')
     await until('Navigation mounted after stopping merge', () => visible('.canvas'))
-    assert(
-      ![...document.querySelectorAll('.terminal-dock .tab')].some((tab) =>
-        tab.textContent.includes('Merge'),
-      ),
-      'stopped merge entered Navigation restart flow',
-    )
+    assert(!document.querySelector('.terminal-dock .xterm'), 'Navigation showed a terminal')
     assert(!state().runtimeTerminals[sid], 'merge registered a generic runtime terminal')
-    assert(!state().dockKept.includes(sid), 'stopped merge was retained in the dock')
+    assert(!state().keptTerminals.includes(sid), 'stopped merge was kept as a Build tile')
     state().setView('review')
     await until('Review restored after Navigation', () =>
       visible('.review-context strong')?.textContent.includes('Feature fixes'),
@@ -726,7 +721,7 @@
       'Sessions reveals finished merge despite unchanged active session',
       () => visible('.review-merge-terminal')?.dataset.session === sid && mergeHeight() > 100,
     )
-    assert(!state().dockKept.includes(sid), 'finished merge was retained in the dock')
+    assert(!state().keptTerminals.includes(sid), 'finished merge was kept as a Build tile')
     await smoke.terminalStop(shell)
     await smoke.report(
       'PASS merge: review findings/read-only fixture/staleness/recovery and Fix in Build handoff, dirty destination errors, defaults, clean/conflict merges, duplicate prevention, panel sizing/Hide persistence, Sessions/Attention reveal, branch polling/focus refresh, Navigation exclusion, Review terminal recovery and Stop',

@@ -14,6 +14,7 @@ import {
 import { serveContextRequests, setContextCollector } from './context'
 import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
 import { promptSecret } from './secretPrompt'
+import { announceLaunch } from '../lib/launchNotice'
 
 const TIMEOUT = 10000
 /** Commands may legitimately wait on slow tools (docker, builds). */
@@ -386,6 +387,7 @@ export async function executeExtensionCommand(
       },
       true,
     )
+    announceLaunch({ sid, componentId }, command.title)
     return sid
   }
   const runtime = await activateExtension(extension, project, taskId)

@@ -59,7 +59,7 @@ limited to 32 KiB, and checked against the same allowed roots as the file tree.
 
 **Cmd/Ctrl+Shift+P** focuses the top-bar search with Commands first. Commands with a `run` block create a temporary
 terminal at the selected component, using the existing session, policy, and PTY launch path.
-These terminals appear in the dock without changing the saved project. Place commands in
+These terminals tile in Build without changing the saved project. Place commands in
 `contributes.menus["component/actions"]`, `contributes.menus.toolbar` (listed under **Project**),
 `contributes.menus["stories/toolbar"]` (buttons in the story board header, in both the regular
 views and Chat), or `contributes.menus["stories/item"]` (buttons in a board item's editor; the
@@ -94,7 +94,7 @@ board; `network` for brokered HTTP; and `secrets` for keychain credentials. `wor
 host’s stable project/task identity. Commands and file reads use that task’s worktree. Storage is
 per extension under `~/.patchbay/extension-data/` (alongside an overridden registry). No raw
 filesystem or network API is exposed. `terminals.run` returns captured output and exit status,
-or `running: true` after eight seconds for a longer task; its session remains in the dock
+or `running: true` after eight seconds for a longer task; its session remains in Build
 (without taking focus), and running the same command again in that component reuses it. An
 extension keeps at most eight such sessions. Extension context in a briefing is capped at 128 KiB.
 Context and badge providers have a two-second response deadline. Views use

@@ -16,6 +16,7 @@ export default function ImplementationView() {
   const runtimes = useStore((s) => s.runtimeTerminals)
   const task = useStore((s) => s.activeTask)
   const maximized = useStore((s) => s.maximizedTerminal)
+  const kept = useStore((s) => s.keptTerminals)
   const revealed = useStore((s) => s.revealed)
   const entries = taskTerminals(
     { rootTerminals, componentTerminals },
@@ -24,6 +25,7 @@ export default function ImplementationView() {
     projectId,
     task,
     sessions,
+    kept,
   )
   if (revealed && !entries.some((e) => e.sid === revealed.sid)) {
     const node = nodes.find((n) => n.id === revealed.componentId)

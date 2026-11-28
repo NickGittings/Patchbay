@@ -69,7 +69,7 @@ export const isReservedScope = (scope: string) =>
   isReviewAgentScope(scope)
 
 /** Scopes rendered in their own panels instead of Navigation's dock. */
-export const showsInDock = (scope: string) => scope !== PLAN_SCOPE && !isReviewAgentScope(scope)
+export const showsInBuild = (scope: string) => scope !== PLAN_SCOPE && !isReviewAgentScope(scope)
 
 export const sessionView = (scope: string): View | null =>
   isReviewAgentScope(scope) ? 'review' : scope === PLAN_SCOPE ? 'plan' : null

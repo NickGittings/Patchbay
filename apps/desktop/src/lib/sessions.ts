@@ -20,7 +20,7 @@ import {
   MAP_SCOPE,
   STACK_AGENT_TERMINAL,
   PLAN_SCOPE,
-  showsInDock,
+  showsInBuild,
   isReservedScope,
   TASK_ROOT_SCOPE,
   type Project,
@@ -892,6 +892,8 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
     (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminalId),
   )
   s.removeTaskTerminal(componentId, terminalId)
+  // An exited run Build kept for its output leaves with its tile.
+  s.dropKeptTerminal(sid)
   useStore.setState((state) => {
     if (!state.runtimeTerminals[sid]) return {}
     const runtimeTerminals = { ...state.runtimeTerminals }
@@ -1082,12 +1084,12 @@ export function handleTerminalEvent(e: TerminalEvent, { output = true } = {}) {
         restoreModes(e.sessionId)
         writeNote(e.sessionId, `── exited ${e.exitCode} ──`)
       }
-      // A failure, or the run being watched, stays in Navigation's dock so its output can be read.
+      // A failure, or the run being watched, keeps its Build tile so its output can be read.
       if (
         e.sessionId === s.activeSession ||
         (e.exitCode !== 0 && !s.sessions[e.sessionId]?.status?.stopped)
       )
-        s.keepInDock(e.sessionId)
+        s.keepTerminal(e.sessionId)
       break
     case 'reply': {
       const prev = s.sessions[e.sessionId]
@@ -1439,7 +1441,7 @@ export function reconcileSessions(force = true): Promise<void> {
           )?.some((t) => t.id === r.metadata.terminalId)
         const mapped = onMap(r) || root
         if (
-          (mapped || !showsInDock(r.metadata.componentId)) &&
+          (mapped || !showsInBuild(r.metadata.componentId)) &&
           useStore.getState().runtimeTerminals[r.id]
         )
           useStore.setState((s) => {
@@ -1448,7 +1450,7 @@ export function reconcileSessions(force = true): Promise<void> {
             return { runtimeTerminals }
           })
         if (
-          showsInDock(r.metadata.componentId) &&
+          showsInBuild(r.metadata.componentId) &&
           !mapped &&
           !useStore.getState().runtimeTerminals[r.id]
         )

@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import ExtensionMenu from '../extensions/ExtensionMenu'
 import { resolvePath, revealPath } from '../lib/ipc'
 import { navigationError, openInEditor, revealLabel } from '../lib/navigation'
+import { revealTerminal } from '../lib/attention'
+import { announceLaunch, launchName } from '../lib/launchNotice'
 import { startTerminal } from '../lib/sessions'
 import { activeWorktree } from '../lib/tasks'
 import { absolutePath, openComponentWindow } from '../lib/windows'
@@ -185,9 +187,12 @@ export function ComponentMenuItems({
                 act(() => {
                   const s = useStore.getState()
                   const sid = sessionId(id, t.id, s.activeTask)
-                  s.select(id)
-                  s.setActiveSession(sid)
-                  if (!s.sessions[sid]?.running) void startTerminal(id, t.id)
+                  // Terminals tile in Build: Show goes there, Start runs it where you are.
+                  if (s.sessions[sid]?.running) revealTerminal({ sid, componentId: id })
+                  else {
+                    void startTerminal(id, t.id)
+                    announceLaunch({ sid, componentId: id }, launchName(id, t.name))
+                  }
                 })
               }
             >

@@ -13,7 +13,8 @@ import {
 } from '../types'
 import { detectLinks, mapLinksClear, mapLinksRead, onMapLinks } from './ipc'
 import { mapEditsBlocked, onMapCreated } from './mapSave'
-import { revealTerminal } from './attention'
+
+import { announceLaunch } from './launchNotice'
 import { arrangeMap, undoArrange } from './arrange'
 import { planTerminals } from './plan'
 import { launching, mapPresetId, startMapAgent, type StackDetection } from './sessions'
@@ -291,7 +292,7 @@ export async function startDetectionAgent(
         `${label} is already running with ${name}. Stop it to detect with ${preset.name}.`,
       )
     }
-    if (s.project?.id === projectId) revealTerminal({ sid, componentId: MAP_SCOPE })
+    if (s.project?.id === projectId) announceLaunch({ sid, componentId: MAP_SCOPE }, tab)
     return false
   }
   if (!canDetect(projectId)) return false
@@ -324,8 +325,9 @@ export async function startDetectionAgent(
         return { runtimeTerminals }
       })
   }
+  // It tiles in Build; starting it never changes the view.
   if (started && useStore.getState().project?.id === projectId)
-    revealTerminal({ sid, componentId: MAP_SCOPE })
+    announceLaunch({ sid, componentId: MAP_SCOPE }, tab)
   return started
 }
 

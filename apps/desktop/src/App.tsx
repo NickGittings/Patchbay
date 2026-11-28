@@ -36,7 +36,7 @@ import { startMaintenanceChecks } from './lib/maintenance'
 import ExtensionsPanel from './components/ExtensionsPanel'
 import { startExtensionHost, refreshExtensions } from './extensions/host'
 import { ReactFlowProvider } from '@xyflow/react'
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { useCollapsed } from './lib/useCollapsed'
 import {
   CHAT_LAYOUT,
@@ -55,8 +55,9 @@ import ImplementationView from './components/ImplementationView'
 import PlanView from './components/PlanView'
 import ReviewView from './components/ReviewView'
 import NewTaskDialog from './components/tasks/NewTaskDialog'
-import TerminalDock from './components/TerminalDock'
-import { closeInspector, hasDockTabs, showsInspector } from './lib/panels'
+import ExtensionDock from './components/ExtensionDock'
+import { closeInspector, showsInspector } from './lib/panels'
+import { revealTerminal } from './lib/attention'
 import { useExtensionViews } from './extensions/useExtensionViews'
 import Toolbar from './components/Toolbar'
 import WorkspaceContext from './components/WorkspaceContext'
@@ -224,12 +225,6 @@ function NavigationView() {
   const reader = useContext(WorktreeReaderContext)!
   const storyBoard = useStore((s) => s.storyBoard)
   const covered = storyBoard || changes || agents
-  const [openedAgent, setOpenedAgent] = useState<{ scopeKey: string; sid: string }>()
-  const agentTerminal = useStore((s) =>
-    !simple && openedAgent?.scopeKey === scopeKey
-      ? s.sessionRecords.find((r) => r.id === openedAgent.sid)
-      : undefined,
-  )
   const openAgentTerminal = (record: SessionRecord) => {
     const s = useStore.getState()
     if (simple) {
@@ -242,26 +237,13 @@ function NavigationView() {
       if (chatPanel.collapsed) chatPanel.expand()
       return
     }
-    setOpenedAgent({ scopeKey, sid: record.id })
-    s.setActiveSession(record.id)
-    s.revealDock(record.id)
+    // Navigation shows no terminals: the agent opens in its role's view.
+    revealTerminal({ sid: record.id, componentId: record.metadata.componentId })
   }
+  // Navigation's dock holds extension views only; Chat never shows it.
   const dockViews = useExtensionViews('dock').views.length > 0
-  const dock = useStore(hasDockTabs) || dockViews || !!agentTerminal
-  const activeSession = useStore((s) =>
-    s.chatMode &&
-    s.sessionRecords.some((r) => r.id === s.activeSession && r.metadata.kind === 'agent')
-      ? null
-      : s.activeSession,
-  )
-  const revealed = useStore((s) => s.dockReveal)
-  const terminalReveal = revealed?.sid === activeSession ? revealed : null
-  const dockReveal = useMemo(
-    () => ({ activeSession, revealed: terminalReveal }),
-    [activeSession, terminalReveal],
-  )
-  // Dragged shut, the dock stays so until it is dragged open or a terminal is revealed in it.
-  const dockPanel = useCollapsed('App-pane-4', dock, dockReveal, undefined, undefined, undefined, {
+  const dock = !simple && dockViews
+  const dockPanel = useCollapsed('App-pane-4', dock, undefined, undefined, undefined, undefined, {
     glide: true,
   })
   return (
@@ -303,11 +285,7 @@ function NavigationView() {
                 disabled={!dock}
               />
               <Panel id="App-pane-4" defaultSize="42" minSize="10" {...dockPanel.props}>
-                <TerminalDock
-                  collapsed={dockPanel.collapsed}
-                  agentTerminal={agentTerminal}
-                  onCloseAgent={() => setOpenedAgent(undefined)}
-                />
+                {dock && <ExtensionDock />}
               </Panel>
             </PersistedGroup>
           </Panel>

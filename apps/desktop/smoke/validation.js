@@ -92,7 +92,7 @@
     )
     smoke.stopTerminal(sid)
     await until('detection exited', () => state().sessions[sid]?.running === false)
-    // A reload loses the frontend's selection cache. Exercise the ordinary dock/
+    // A reload loses the frontend's selection cache. Exercise the ordinary Build/
     // Sessions restart path with the same empty request, without resuming an agent.
     const originalFetch = window.fetch
     const startUrl = window.__TAURI_INTERNALS__.convertFileSrc('stack_agent_start', 'ipc')

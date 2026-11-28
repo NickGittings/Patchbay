@@ -150,16 +150,12 @@
       await until('restored pop-out', async () =>
         (await smoke.windowLabels()).some((label) => label.startsWith('component-')),
       )
-      state().setView('navigation')
-      state().select('shared')
+      state().setView('implementation')
       const terminal = state().nodes[0].data.terminals[0]
       state().addRuntimeTerminal(sid, { projectId: id, componentId: 'shared', terminal })
       await until(
-        'single mapped terminal tab',
-        () =>
-          [...document.querySelectorAll('.terminal-dock .tabs .tab')].filter((b) =>
-            b.textContent.includes('Counter'),
-          ).length === 1,
+        'single mapped terminal tile',
+        () => document.querySelectorAll(`.terminal-tile[data-session="${sid}"]`).length === 1,
       )
       await smoke.reconcileSessions()
       if (state().runtimeTerminals[sid])

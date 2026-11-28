@@ -16,7 +16,8 @@ const revealState = vi.hoisted(() => ({
   setPanelLayout: vi.fn(),
   revealChat: vi.fn(),
   setRevealed: vi.fn(),
-  revealDock: vi.fn(),
+  setMaximizedTerminal: vi.fn(),
+  runtimeTerminals: {} as Record<string, unknown>,
   setActiveSession: vi.fn(),
   setView: vi.fn(),
   setActiveTask: vi.fn(),
@@ -145,13 +146,29 @@ test('revealing a merge opens Review without switching the source task', async (
   expect(revealState.setActiveTask).not.toHaveBeenCalled()
 })
 
-test('revealing the dependency agent opens Navigation without switching task', async () => {
+test('revealing the dependency agent opens its Build tile without switching task', async () => {
   const { revealTerminal } = await import('./attention')
   revealState.setActiveTask.mockClear()
+  revealState.setView.mockClear()
   revealTerminal({ componentId: '@map', sid: 'map-session' })
-  expect(revealState.setView).toHaveBeenCalledWith('navigation')
+  expect(revealState.setView).toHaveBeenCalledWith('implementation')
+  expect(revealState.setView).not.toHaveBeenCalledWith('navigation')
+  expect(revealState.setRevealed).toHaveBeenCalledWith({ componentId: '@map', sid: 'map-session' })
   expect(revealState.setActiveSession).toHaveBeenCalledWith('map-session')
   expect(revealState.setActiveTask).not.toHaveBeenCalled()
+})
+
+test('revealing an extension terminal opens its Build tile without switching task', async () => {
+  const { revealTerminal } = await import('./attention')
+  revealState.setActiveTask.mockClear()
+  revealState.setView.mockClear()
+  revealState.runtimeTerminals = { 'ext-session': { componentId: 'web', extensionId: 'docker' } }
+  revealTerminal({ componentId: 'web', sid: 'ext-session' })
+  expect(revealState.setView).toHaveBeenCalledWith('implementation')
+  expect(revealState.setView).not.toHaveBeenCalledWith('navigation')
+  expect(revealState.setRevealed).toHaveBeenCalledWith({ componentId: 'web', sid: 'ext-session' })
+  expect(revealState.setActiveTask).not.toHaveBeenCalled()
+  revealState.runtimeTerminals = {}
 })
 
 test('recorded merges ask for attention without becoming generic runtime terminals', () => {

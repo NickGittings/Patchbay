@@ -382,7 +382,7 @@ test('a post-launch reconcile waits for an older list before selecting and revea
   expect(ipc.sessionsList).toHaveBeenCalledTimes(2)
   useStore.getState().setActiveSession(record.id)
   expect(useStore.getState().reviewAgents.p).toEqual({ sid: record.id, hidden: false })
-  expect(useStore.getState().dockKept).not.toContain(record.id)
+  expect(useStore.getState().keptTerminals).not.toContain(record.id)
 })
 test('Start new launches fresh even when a recorded conversation exists', async () => {
   useStore.getState().updateTerminal('web', 'dev', { kind: 'agent', command: 'claude' })

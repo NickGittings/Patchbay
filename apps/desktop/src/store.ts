@@ -63,7 +63,7 @@ import {
   STORY_ITEM_MENU,
   STORIES_READ_PERMISSION,
   isReviewAgentScope,
-  showsInDock,
+  showsInBuild,
   sessionId,
   sessionTask,
   sessionMetadata,
@@ -316,10 +316,10 @@ interface State {
   /** Remount an already open Auto draft when a story supplies a new goal. */
   autoDraftVersion: number
   /**
-   * Sessions Navigation's dock keeps listing after they exit, until closed there: ones revealed,
+   * Sessions Build keeps tiling after they exit, until their tile is closed: ones revealed,
    * failed, or exited while active (UI only).
    */
-  dockKept: string[]
+  keptTerminals: string[]
   /** Explicit merge selection and Hide state survive Review remounts, per project. */
   reviewAgents: Record<string, { sid: string; hidden: boolean }>
   /** One-shot component filter for Review (UI only, never saved). */
@@ -327,8 +327,8 @@ interface State {
   /** One-shot request for Review to open on the findings pane (UI only, never saved). */
   reviewFindingsFocus: boolean
   hideReviewAgent: (sid: string) => void
-  keepInDock: (id: string) => void
-  dropFromDock: (id: string) => void
+  keepTerminal: (id: string) => void
+  dropKeptTerminal: (id: string) => void
   restoring: boolean
   viewport?: { x: number; y: number; zoom: number }
   panels: Record<string, Record<string, number>>
@@ -423,9 +423,6 @@ interface State {
    */
   revealed: { componentId: string; sid: string } | null
   setRevealed: (revealed: { componentId: string; sid: string } | null) => void
-  /** A fresh request to show a terminal in Navigation, including its already-active tab. */
-  dockReveal: { sid: string } | null
-  revealDock: (sid: string) => void
   /**
    * One-shot request to show a hidden Chat, for the worktree it names only, consumed (cleared) by
    * Navigation once the chat opens. UI only.
@@ -693,7 +690,7 @@ const createState: StateCreator<State> = (set, get) => ({
   serviceRetirement: 'idle',
   utilityPanel: null,
   autoDraftVersion: 0,
-  dockKept: [],
+  keptTerminals: [],
   reviewAgents: {},
   reviewFocus: null,
   reviewFindingsFocus: false,
@@ -705,13 +702,14 @@ const createState: StateCreator<State> = (set, get) => ({
           }
         : {},
     ),
-  keepInDock: (id) =>
+  keepTerminal: (id) =>
     set((s) =>
-      !showsInDock(sessionScope(s, id)) || s.dockKept.includes(id)
+      !showsInBuild(sessionScope(s, id)) || s.keptTerminals.includes(id)
         ? {}
-        : { dockKept: [...s.dockKept, id] },
+        : { keptTerminals: [...s.keptTerminals, id] },
     ),
-  dropFromDock: (id) => set((s) => ({ dockKept: s.dockKept.filter((k) => k !== id) })),
+  dropKeptTerminal: (id) =>
+    set((s) => ({ keptTerminals: s.keptTerminals.filter((k) => k !== id) })),
   restoring: true,
   panels: {},
   setViewport: (viewport) => set({ viewport }),
@@ -922,8 +920,6 @@ const createState: StateCreator<State> = (set, get) => ({
   setPlanActive: (planActive) => set({ planActive }),
   revealed: null,
   setRevealed: (revealed) => set({ revealed }),
-  dockReveal: null,
-  revealDock: (sid) => set({ dockReveal: { sid } }),
   stories: [],
   tasks: [],
   activeTask: null,
@@ -1215,7 +1211,7 @@ const createState: StateCreator<State> = (set, get) => ({
         ? { selectedEdgeId, selectedId: null, inspector: null }
         : { selectedEdgeId, selectedId: null },
     ),
-  // Revealing a session keeps it in the dock, even once it has exited.
+  // Revealing a session keeps its Build tile, even once it has exited.
   setActiveSession: (activeSession) =>
     set((s) => ({
       activeSession,
@@ -1223,12 +1219,12 @@ const createState: StateCreator<State> = (set, get) => ({
         activeSession && s.project && isReviewAgentScope(sessionScope(s, activeSession))
           ? { ...s.reviewAgents, [s.project.id]: { sid: activeSession, hidden: false } }
           : s.reviewAgents,
-      dockKept:
+      keptTerminals:
         activeSession &&
-        showsInDock(sessionScope(s, activeSession)) &&
-        !s.dockKept.includes(activeSession)
-          ? [...s.dockKept, activeSession]
-          : s.dockKept,
+        showsInBuild(sessionScope(s, activeSession)) &&
+        !s.keptTerminals.includes(activeSession)
+          ? [...s.keptTerminals, activeSession]
+          : s.keptTerminals,
     })),
   setSession: (id, st) => set((s) => ({ sessions: { ...s.sessions, [id]: st } })),
   setGitChanges: (gitChanges) => set({ gitChanges }),

@@ -1,7 +1,9 @@
 import type { NoticeKind } from './notificationHistory'
 import { taskActionState } from './taskActions'
-import { useStore } from '../store'
-import type { ActionReport, ActionRequest, Project } from '../types'
+import { useStore, type MessageAction } from '../store'
+import { parseSessionId, type ActionReport, type ActionRequest, type Project } from '../types'
+import { revealTerminal } from './attention'
+import { inBuild } from './launchNotice'
 import { graphActionRun, graphGroupStop, graphValidationCancel } from './ipc'
 import { refreshSession, listenForTerminals } from './sessions'
 
@@ -40,12 +42,12 @@ export async function runGraphAction(request: ActionRequest) {
   const projectId = s.project.id
   const project = s.toProject()
   const task = s.activeTask ?? undefined
-  const say = (message: string, kind: NoticeKind = 'info') => {
+  const say = (message: string, kind: NoticeKind = 'info', action?: MessageAction) => {
     if (
       useStore.getState().project?.id === projectId &&
       useStore.getState().activeTask === (task ?? null)
     )
-      useStore.getState().setMessage(message, false, undefined, kind)
+      useStore.getState().setMessage(message, false, action, kind)
   }
   say(request.kind === 'startGroup' ? 'Starting stack…' : 'Validating affected components…')
   try {
@@ -53,9 +55,24 @@ export async function runGraphAction(request: ActionRequest) {
     const count = (outcome: string) => report.results.filter((r) => r.outcome === outcome).length
     const failed = count('failed')
     const stopped = count('stopped') + count('cancelled')
+    // Its terminals tile in Build; from anywhere else, offer the first failure, else the first run.
+    const shown = report.results.find((r) => r.outcome === 'failed') ?? report.results[0]
+    const view: MessageAction | undefined =
+      shown && !inBuild(useStore.getState())
+        ? {
+            label: 'View in Build',
+            projectId,
+            run: () =>
+              revealTerminal({
+                sid: shown.sessionId,
+                componentId: parseSessionId(shown.sessionId).componentId,
+              }),
+          }
+        : undefined
     say(
       `${report.results.length} task(s), ${failed} failed${stopped ? `, ${stopped} stopped or not run` : ''}, ${report.plan.skipped.length} component(s) without configured tasks`,
       failed ? 'error' : 'success',
+      view,
     )
   } catch (e) {
     say(String(e), 'error')

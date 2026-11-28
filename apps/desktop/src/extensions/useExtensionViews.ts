@@ -7,7 +7,7 @@ export function useExtensionViews(location: ViewLocation, reset?: unknown) {
     .filter((e) => e.enabled && !e.errors.length)
     .flatMap((e) => e.manifest.contributes.views)
     .filter((v) => v.location === location)
-  // A terminal reveal overrides a selected dock view, even when its session was already active.
+  // A change of `reset` drops the selection, so callers can return to their default view.
   const [selection, setSelection] = useState<{ id: string | null; reset: unknown }>({
     id: null,
     reset,

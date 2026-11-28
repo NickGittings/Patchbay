@@ -12,7 +12,6 @@ import {
   type SessionRecord,
   type Task,
 } from '../types'
-import { dockTabs } from './panels'
 import { usePlanningSelection } from './planningScope'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { refreshSession } from './sessions'
@@ -219,7 +218,7 @@ test('Chat reconnect uses the existing reveal path and keeps an unlisted planner
   })
 })
 
-test.each([MAP_SCOPE, 'web'])('%s runtime reconnect selects its Navigation tab', async (scope) => {
+test.each([MAP_SCOPE, 'web'])('%s runtime reconnect shows its Build tile', async (scope) => {
   const r = record(scope, 'runtime')
   useStore.getState().addRuntimeTerminal(r.id, {
     projectId: 'p',
@@ -229,12 +228,14 @@ test.each([MAP_SCOPE, 'web'])('%s runtime reconnect selects its Navigation tab',
   })
   expect(await reconnectSession(r)).toBe('revealed')
   const s = useStore.getState()
-  expect(s).toMatchObject({ activeSession: r.id, view: 'navigation' })
-  expect(dockTabs(s).map((t) => t.sid)).toContain(r.id)
+  expect(s).toMatchObject({ activeSession: r.id, view: 'implementation' })
+  expect(
+    taskTerminals(s, s.nodes, s.runtimeTerminals, 'p', s.activeTask, s.sessions).map((t) => t.sid),
+  ).toContain(r.id)
 })
 
 test.each([MAP_SCOPE, 'extension', 'command'])(
-  '%s reconnect emits a fresh reveal when the Navigation terminal is already active',
+  '%s reconnect emits a fresh Build reveal when the terminal is already active',
   async (source) => {
     const componentId = source === MAP_SCOPE ? MAP_SCOPE : 'web'
     const r = record(componentId, 'runtime')
@@ -246,19 +247,15 @@ test.each([MAP_SCOPE, 'extension', 'command'])(
       ...(source === 'command' ? { commandId: 'test' } : {}),
     })
     useStore.getState().setActiveSession(r.id)
-    const before = useStore.getState().dockReveal
-    const implementationReveal = useStore.getState().revealed
     expect(await reconnectSession(r)).toBe('revealed')
-    const first = useStore.getState().dockReveal
-    expect(first).toEqual({ sid: r.id })
-    expect(first).not.toBe(before)
+    const first = useStore.getState().revealed
+    expect(first).toEqual({ componentId, sid: r.id })
     expect(await reconnectSession(r)).toBe('revealed')
     const s = useStore.getState()
-    expect(s.dockReveal).toEqual(first)
-    expect(s.dockReveal).not.toBe(first)
-    expect(s.revealed).toBe(implementationReveal)
+    expect(s.revealed).toEqual(first)
+    expect(s.revealed).not.toBe(first)
     expect(s.activeSession).toBe(r.id)
-    expect(s.view).toBe('navigation')
+    expect(s.view).toBe('implementation')
     expect(s.sessions[r.id]).toEqual({ running: true, generation: 7 })
   },
 )

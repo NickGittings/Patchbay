@@ -112,9 +112,9 @@
       'header lost full path',
     )
 
-    // Finish terminal teardown before testing focus: a late dock mount can focus xterm.
+    // Finish terminal teardown before testing focus: a late terminal mount can focus xterm.
     smoke.resetSessions(await smoke.terminalReset())
-    await until('terminal dock cleared', () => !document.querySelector('.terminal-dock .xterm'))
+    await until('terminals cleared', () => !document.querySelector('.xterm'))
     const trigger = inspector.querySelector('[aria-label="Component actions"]')
     const menu = () => document.querySelector('[role="menu"][aria-label="Component actions"]')
     const menuKey = (target, key) =>
@@ -287,7 +287,7 @@
       assert(String(e).includes('outside the project'), String(e))
     }
 
-    // Overflow must affect only the tab strip, never the active terminal's controls.
+    // Navigation shows no terminals: everything started from it tiles in Build.
     const crowdedIds = []
     const longServiceUrl = `http://localhost:3000/${'long-service-path/'.repeat(50)}`
     for (let i = 0; i < 9; i++) {
@@ -305,62 +305,18 @@
       crowdedIds.push(id)
       await smoke.startTerminal('navigation', id)
     }
-    const dock = () => document.querySelector('.terminal-dock')
-    const strip = () => dock()?.querySelector('.dock-tabs')
-    const actions = () => dock()?.querySelector('.dock-actions')
-    const activeVisible = () => {
-      const tab = strip()?.querySelector('.active')
-      if (tab?.dataset.dockSession && tab.dataset.dockSession !== state().activeSession)
-        return false
-      const selected = tab?.getBoundingClientRect()
-      const viewport = strip()?.getBoundingClientRect()
-      return (
-        selected &&
-        viewport &&
-        selected.left >= viewport.left - 1 &&
-        selected.right <= viewport.right + 1
-      )
-    }
-    const controlsVisible = () => {
-      const box = actions()?.getBoundingClientRect()
-      const header = dock()?.querySelector('.dock-header')?.getBoundingClientRect()
-      return (
-        box &&
-        header &&
-        box.left >= header.left - 1 &&
-        box.right <= header.right + 1 &&
-        [...actions().querySelectorAll('button')].every((button) => {
-          const b = button.getBoundingClientRect()
-          return b.left >= box.left && b.right <= box.right + 1
-        })
-      )
-    }
-    await smoke.resizeWindow(1440, 900)
-    await until('overflowing tab strip', () => strip()?.scrollWidth > strip()?.clientWidth)
     const firstSid = smoke.sessionId('navigation', crowdedIds[0])
     const lastSid = smoke.sessionId('navigation', crowdedIds.at(-1))
-    state().setActiveSession(firstSid)
-    await until('first programmatic tab visible', activeVisible)
+    await until('crowded terminals running', () =>
+      crowdedIds.every((id) => state().sessions[smoke.sessionId('navigation', id)]?.running),
+    )
     state().setActiveSession(lastSid)
-    await until('last programmatic tab visible', activeVisible)
-    assert(controlsVisible(), 'dock actions clipped by overflowing tabs')
-    await until('long service URL in dock', () => actions()?.querySelector('.status-url'))
-    assert(controlsVisible(), 'long service URL clipped dock controls')
-    assert(
-      strip().querySelector('.active').title.includes('deliberately long label'),
-      'full tab label lost',
-    )
-    const beforeScroll = actions().getBoundingClientRect().left
-    strip().scrollLeft = 0
-    await sleep(50)
-    assert(actions().getBoundingClientRect().left === beforeScroll, 'actions scrolled with tabs')
-    strip().querySelector('.tab').click()
-    await until(
-      'terminal tab click selected',
-      () => state().activeSession === sid && activeVisible(),
-    )
+    await sleep(100)
+    assert(state().view === 'navigation', 'starting terminals left Navigation')
+    assert(!document.querySelector('.xterm'), 'Navigation showed a terminal')
+    assert(!document.querySelector('.extension-dock'), 'Navigation opened a dock without views')
 
-    // A contributed dock view can be selected, then overridden by a terminal reveal.
+    // A contributed dock view still shows in Navigation's dock, which holds no terminals.
     const registry = state().extensions
     const extensionViews = state().extensionViews
     const viewId = 'navigation.smoke.dock'
@@ -401,49 +357,53 @@
       },
       extensionViews: { ...extensionViews, [viewId]: '<p>Dock extension smoke</p>' },
     })
+    const dock = () => document.querySelector('.extension-dock')
     const extensionTab = await until('extension dock tab', () =>
       dock()?.querySelector(`[data-extension-view-tab="${viewId}"]`),
     )
     extensionTab.click()
-    await until(
-      'extension selected and visible',
-      () => extensionTab.classList.contains('active') && activeVisible(),
-    )
-    assert(!actions(), 'terminal controls shown for extension view')
-    state().setActiveSession(lastSid)
-    state().revealDock(lastSid)
-    await until('terminal reveal overrides extension', () => actions() && activeVisible())
-    assert(state().activeSession === lastSid, 'reveal selected wrong terminal')
+    await until('extension selected', () => extensionTab.classList.contains('active'))
+    assert(!dock().querySelector('.xterm'), 'extension dock showed a terminal')
+    assert(!dock().querySelector('[data-dock-session]'), 'extension dock listed a terminal tab')
     smoke.store.setState({ extensions: registry, extensionViews })
+    await until('extension dock hidden without views', () => !dock())
 
-    await smoke.resizeWindow(1024, 768)
-    smoke.selectPanel('activity')
-    await until('narrow dock action row', () => {
-      const a = actions()?.getBoundingClientRect()
-      const t = strip()?.getBoundingClientRect()
-      return a && t && a.top >= t.bottom && controlsVisible() && activeVisible()
-    })
-    const dockButton = (text) =>
-      [...actions().querySelectorAll('button')].find((b) => b.textContent.includes(text))
-    dockButton('Stop').click()
-    await until(
-      'dock Stop exits terminal',
-      () => !state().sessions[lastSid]?.running && dockButton('Restart'),
+    // Build tiles every one of them, with its controls and long service URL in view.
+    state().setView('implementation')
+    const tile = (sid) => document.querySelector(`.terminal-tile[data-session="${sid}"]`)
+    await until('Build tiles started terminals', () =>
+      crowdedIds.every((id) => tile(smoke.sessionId('navigation', id))),
     )
-    dockButton('Restart').click()
+    await until('long service URL in Build tile', () => tile(lastSid)?.querySelector('.status-url'))
+    const tileButton = (sid, text) =>
+      [...(tile(sid)?.querySelectorAll('.terminal-tile-header button') ?? [])].find((b) =>
+        b.textContent.includes(text),
+      )
+    tileButton(lastSid, 'Stop').click()
     await until(
-      'dock Restart starts terminal',
-      () => state().sessions[lastSid]?.running && dockButton('Stop'),
+      'tile Stop exits terminal',
+      () => !state().sessions[lastSid]?.running && tileButton(lastSid, 'Restart'),
     )
-    dockButton('Stop').click()
-    await until('exited terminal closable', () => dock()?.querySelector('.dock-close'))
-    dock().querySelector('.dock-close').click()
-    await until('closed exited tab removed', () => !state().dockKept.includes(lastSid))
+    tileButton(lastSid, 'Restart').click()
+    await until(
+      'tile Restart starts terminal',
+      () => state().sessions[lastSid]?.running && tileButton(lastSid, 'Stop'),
+    )
+    tileButton(lastSid, 'Stop').click()
+    await until('exited terminal kept in Build', () => !state().sessions[lastSid]?.running)
+    assert(tile(lastSid), 'exited terminal left Build before it was closed')
+    tile(lastSid).querySelector('[aria-label^="Remove "]').click()
+    await until(
+      'closed exited tile removed',
+      () => !state().keptTerminals.includes(lastSid) && !tile(lastSid),
+    )
+    assert(tile(firstSid), 'closing one tile removed another')
+    state().setView('navigation')
     for (const id of crowdedIds) {
       const session = smoke.sessionId('navigation', id)
       smoke.stopTerminal(session)
       await until('overflow session stopped', () => !state().sessions[session]?.running)
-      state().dropFromDock(session)
+      state().dropKeptTerminal(session)
       state().removeTerminal('navigation', id)
     }
     smoke.selectPanel(null)
@@ -536,6 +496,11 @@
     )
     smoke.selectPanel(null)
 
+    // Terminal links and keys run in the shell's Build tile, where Navigation's terminals show.
+    state().setView('implementation')
+    await until('shell tile in Build', () =>
+      document.querySelector(`.terminal-tile[data-session="${sid}"] .xterm-screen`),
+    )
     const generation = smoke.sessionGeneration(sid)
     try {
       await smoke.terminalOpenReference(sid, generation - 1, 'tracked.log:1')
@@ -602,7 +567,9 @@
     const wrapped = `e\u0301${'x'.repeat(150)}.rs:8:9`
     await smoke.terminalWrite(sid, `printf 'prefix 🧭 ${wrapped}\\n'\r`)
     await until('Unicode soft-wrapped location', () => smoke.terminalNavigationState(sid, wrapped))
-    const terminalInput = document.querySelector('.xterm textarea')
+    const terminalInput = document.querySelector(
+      `.terminal-tile[data-session="${sid}"] .xterm textarea`,
+    )
     assert(terminalInput, 'terminal input missing')
     for (const key of ['s', '1', '2', '3', '4']) {
       const event = new KeyboardEvent('keydown', {
@@ -612,9 +579,10 @@
         cancelable: true,
       })
       terminalInput.dispatchEvent(event)
-      assert(state().view === 'navigation', `Ctrl+${key} switched views from a terminal`)
+      assert(state().view === 'implementation', `Ctrl+${key} switched views from a terminal`)
     }
     await smoke.terminalWrite(sid, '\u0011\u0003')
+    state().setView('navigation')
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true }))
     const input = await until('file search shortcut', () =>
       document.querySelector('input[aria-label="Search files, agents and commands"]'),
@@ -825,7 +793,7 @@
     await smoke.editorSavePreferences(previous)
     smoke.resetSessions(await smoke.terminalReset())
     await smoke.report(
-      'PASS navigation: overflowing dock tabs, fixed action rows, active tab reveal, terminal and extension selection, dock Stop/Restart/Close, persisted minimap, inspector disclosures, terminal controls, header menus and focus, single-click docked file tabs, save and close guards, safe argv, ignored/tracked files, denied symlink, generation/cwd checks, selection and modifier links, file search, keyboard tree navigation, windowed large diffs and editor setup',
+      'PASS navigation: no terminals in Navigation, extension-only dock, Build tiles with Stop/Restart/Close and kept exits, persisted minimap, inspector disclosures, terminal controls, header menus and focus, single-click docked file tabs, save and close guards, safe argv, ignored/tracked files, denied symlink, generation/cwd checks, selection and modifier links, file search, keyboard tree navigation, windowed large diffs and editor setup',
     )
   } catch (e) {
     if (previous) await smoke.editorSavePreferences(previous).catch(() => {})

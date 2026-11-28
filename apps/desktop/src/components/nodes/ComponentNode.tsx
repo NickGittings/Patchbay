@@ -100,10 +100,13 @@ function ComponentNode({ id, data, selected }: NodeProps<FlowNode>) {
     return () => observer.disconnect()
   }, [id, updateNodeInternals])
 
+  // Terminals tile in Build, never on the map. One that never ran only selects its component, so a
+  // chip click can't start a shell.
   const openTerminal = (terminalId: string) => {
     const s = useStore.getState()
-    s.select(id)
-    s.setActiveSession(sessionId(id, terminalId, s.activeTask))
+    const sid = sessionId(id, terminalId, s.activeTask)
+    if (s.sessions[sid]) revealTerminal({ sid, componentId: id })
+    else s.select(id)
   }
 
   return (
@@ -203,7 +206,7 @@ function ComponentNode({ id, data, selected }: NodeProps<FlowNode>) {
                 activeSession === sid ? 'active' : ''
               } nodrag`}
               onClick={(e) => {
-                // Never toggle the node's highlight or switch the Navigation dock while planning.
+                // Never toggle the node's highlight or leave the map while planning.
                 e.stopPropagation()
                 if (!planning) openTerminal(t.id)
               }}

@@ -196,8 +196,8 @@ test('a task lists its own and added terminals, plus sessions running in its wor
     },
   )
   // A session the map no longer names shows only while it runs, or it would never go away; the
-  // dependency agent belongs to the project, never a worktree's tiles.
-  expect(entries.map((e) => e.sid)).toEqual([rootSid, sid, 'extra'])
+  // dependency agent belongs to the project, so it tiles in every worktree.
+  expect(entries.map((e) => e.sid)).toEqual([rootSid, sid, 'extra', 'detect'])
   expect(shownTaskTerminals(entries, rootSid).map((e) => e.sid)).toEqual([rootSid])
   expect(shownTaskTerminals(entries, 'gone')).toEqual(entries)
 })
@@ -261,14 +261,14 @@ test('hidden merges survive Review remounts, reveal again with the same active s
   expect(useStore.getState().activeSession).toBe(sid)
   revealTerminal({ sid, componentId: MERGE_SCOPE })
   expect(useStore.getState().reviewAgents.p).toEqual({ sid, hidden: false })
-  s.keepInDock(sid)
-  expect(useStore.getState().dockKept).not.toContain(sid)
+  s.keepTerminal(sid)
+  expect(useStore.getState().keptTerminals).not.toContain(sid)
   const planner = sessionId(PLAN_SCOPE, 'planner', null, 'p')
   s.setActiveSession(planner)
-  s.keepInDock(planner)
-  expect(useStore.getState().dockKept).not.toContain(planner)
+  s.keepTerminal(planner)
+  expect(useStore.getState().keptTerminals).not.toContain(planner)
   s.setActiveSession(sessionId('web', 'dev', null, 'p'))
-  expect(useStore.getState().dockKept).toContain(sessionId('web', 'dev', null, 'p'))
+  expect(useStore.getState().keptTerminals).toContain(sessionId('web', 'dev', null, 'p'))
 })
 
 test('hidden reviews reveal again and never enter the dock', async () => {
@@ -284,8 +284,8 @@ test('hidden reviews reveal again and never enter the dock', async () => {
   expect(useStore.getState().reviewAgents.p).toEqual({ sid, hidden: true })
   revealTerminal({ sid, componentId: REVIEW_SCOPE })
   expect(useStore.getState().reviewAgents.p).toEqual({ sid, hidden: false })
-  s.keepInDock(sid)
-  expect(useStore.getState().dockKept).not.toContain(sid)
+  s.keepTerminal(sid)
+  expect(useStore.getState().keptTerminals).not.toContain(sid)
 })
 
 test('targeted terminal removal clears its saved maximize without changing the selected worktree', () => {

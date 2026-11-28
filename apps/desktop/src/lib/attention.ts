@@ -343,9 +343,10 @@ export function terminalChatDestination(record: SessionRecord, s = useStore.getS
 }
 
 /**
- * Show a terminal: its tab in the planner, its tile in Implementation, or (for terminals an
- * extension started, which aren't tiled) its tab in the Navigation dock. Switches to the
- * session's task first, except for extension and planner terminals.
+ * Show a terminal where it lives: an agent Chat owns in Chat's drawer, a planner in Plan, a review
+ * or merge agent in Review, and anything else (component, stack, test, extension and detection
+ * terminals) as a tile in Build. Navigation shows no terminals. Switches to the session's task
+ * first, except for extension, detection and planner terminals.
  */
 export function revealTerminal(
   item: Pick<AttentionItem, 'sid' | 'componentId'> & Partial<Pick<AttentionItem, 'auto' | 'task'>>,
@@ -385,12 +386,12 @@ export function revealTerminal(
     s.setView(sessionView(item.componentId)!)
     return
   }
-  // Dependency detection shows in Navigation's dock in every worktree, so it switches none.
+  // Detection belongs to the project and tiles in Build in every worktree, so it switches none.
   if (item.componentId === MAP_SCOPE) {
-    s.select(null)
     s.setActiveSession(item.sid)
-    s.revealDock(item.sid)
-    s.setView('navigation')
+    s.setRevealed({ componentId: item.componentId, sid: item.sid })
+    s.setMaximizedTerminal(null)
+    s.setView('implementation')
     return
   }
   const runtime = s.runtimeTerminals[item.sid]
@@ -424,11 +425,6 @@ export function revealTerminal(
   s.setMaximizedTerminal(null)
   s.select(item.componentId)
   s.setActiveSession(item.sid)
-  if (extension) {
-    s.revealDock(item.sid)
-    s.setView('navigation')
-    return
-  }
   // Highlights are the planner's scope and agents' peers, so revealing never changes them.
   s.setRevealed({ componentId: item.componentId, sid: item.sid })
   s.setView('implementation')

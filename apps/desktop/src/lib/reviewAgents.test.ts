@@ -462,11 +462,12 @@ test('only a review that reported or confirmed settling stops blocking the fix h
 })
 
 test('review scope belongs in Review and never in the implementation grid or dock', async () => {
-  const { isReservedScope, isReviewAgentScope, showsInDock, sessionView } = await import('../types')
+  const { isReservedScope, isReviewAgentScope, showsInBuild, sessionView } =
+    await import('../types')
   expect(isReservedScope(REVIEW_SCOPE)).toBe(true)
   expect(isReviewAgentScope(REVIEW_SCOPE)).toBe(true)
   expect(isReviewAgentScope(MERGE_SCOPE)).toBe(true)
-  expect(showsInDock(REVIEW_SCOPE)).toBe(false)
+  expect(showsInBuild(REVIEW_SCOPE)).toBe(false)
   expect(sessionView(REVIEW_SCOPE)).toBe('review')
   const { taskTerminals } = await import('./taskTerminals')
   expect(

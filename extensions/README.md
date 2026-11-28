@@ -18,7 +18,7 @@ Recognizes `compose.yaml`, `compose.yml`, `docker-compose.yaml`, and `docker-com
 
 Commands use the component’s folder in the originating task worktree. An explicit `patchbay-…` Compose project name is derived from project ID, task ID and component ID. Separate tasks therefore have separate containers, even when their folders have the same basename. Containers created outside Patchbay under another Compose project name are not managed. Port conflicts remain ordinary Compose errors; choose different published ports for simultaneous tasks.
 
-Docker with its Compose plugin and an accessible daemon must be installed. A failed, unavailable, malformed, or still-running query displays an explanation and retains timestamped last-successful results as stale. An unqueried component is **Not refreshed**. Up/Down mark prior results stale; Refresh updates them. Activation never queries or starts Docker automatically. Sessions run through the normal terminal policy; commands can be inspected and stopped in the terminal dock. The fixture in `docker/fixture` uses nginx and port 8080; running Up downloads that image if needed.
+Docker with its Compose plugin and an accessible daemon must be installed. A failed, unavailable, malformed, or still-running query displays an explanation and retains timestamped last-successful results as stale. An unqueried component is **Not refreshed**. Up/Down mark prior results stale; Refresh updates them. Activation never queries or starts Docker automatically. Sessions run through the normal terminal policy; commands can be inspected and stopped in Build. The fixture in `docker/fixture` uses nginx and port 8080; running Up downloads that image if needed.
 
 ## Browser previews
 
