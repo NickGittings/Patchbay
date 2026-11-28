@@ -181,7 +181,7 @@
     state().setActiveTask(null)
     state().select(null)
     state().setActiveSession(null)
-    state().dropKeptTerminal(web)
+    state().closeTerminalTile(web)
     await until('planner ready', () => state().sessions[planner]?.status?.agent?.state === 'review')
     const generation = state().sessions[planner].generation
     if (generation === undefined) throw new Error('planner generation missing')

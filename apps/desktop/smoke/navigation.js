@@ -403,7 +403,7 @@
       const session = smoke.sessionId('navigation', id)
       smoke.stopTerminal(session)
       await until('overflow session stopped', () => !state().sessions[session]?.running)
-      state().dropKeptTerminal(session)
+      state().closeTerminalTile(session)
       state().removeTerminal('navigation', id)
     }
     smoke.selectPanel(null)

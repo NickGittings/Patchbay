@@ -706,7 +706,8 @@
     state().select('unrelated')
     const componentAgent = smoke.sessionId('unrelated', 'agent')
     const escapedAgent = CSS.escape(componentAgent)
-    assert(!query('.xterm'), 'Navigation showed the component agent')
+    // Build's tiles leave once the view switch renders; Navigation never shows one.
+    await until('Navigation without the component agent', () => !query('.xterm'))
     click(await until('Navigation Agents tab', agentsTab))
     click(
       await until('component agent Terminal button', () =>

@@ -163,7 +163,8 @@
     assert(s().sessions[sid]?.running, 'the detection agent should still run')
 
     // Review a manifest link again with every proposal unchecked. Starting (or revealing) the
-    // agent must leave the map and feedback alone instead of saying "Nothing new to add".
+    // agent must leave the map alone, and only point at the run already going instead of saying
+    // "Nothing new to add".
     const savedEdges = s().edges
     smoke.store.setState({
       edges: savedEdges.filter((e) => !(e.source === jobs && e.target === api)),
@@ -182,7 +183,10 @@
     const messageId = s().messageId
     await click('Detect with an agent')
     await until('detection review closed', () => !dialog())
-    assert(s().messageId === messageId, 'launching without selected links changed the feedback')
+    assert(
+      s().messageId !== messageId && /already running in Build/.test(s().message),
+      `launching without selected links should point at the running agent: ${s().message}`,
+    )
     assert(s().edges.length === savedEdges.length - 1, 'launching added unchecked links')
     assert(!s().dirty, 'launching without selected links dirtied the map')
     smoke.store.setState({ edges: savedEdges })
