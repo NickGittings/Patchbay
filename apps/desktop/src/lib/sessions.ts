@@ -876,6 +876,29 @@ export function newConversation(
   return launchTerminal(launch)
 }
 
+/**
+ * Runs whose tile the user closed while they ran, by session id: the process generation closed,
+ * or `undefined` when it wasn't known. Their exit must not keep the tile again, even when it
+ * arrives before the service marks the session stopped. Any exit after the close consumes it.
+ */
+const closedRuns = new Map<string, number | undefined>()
+
+/** Close session `sid`'s Build tile, so the exit of the run it showed doesn't bring it back. */
+function closeTile(sid: string) {
+  const s = useStore.getState()
+  s.closeTerminalTile(sid)
+  const session = s.sessions[sid]
+  if (session?.running) closedRuns.set(sid, session.generation)
+}
+
+/** Whether exit `generation` of session `sid` ends a run whose tile was closed; consumes it. */
+function exitOfClosedRun(sid: string, generation: number) {
+  if (!closedRuns.has(sid)) return false
+  const closed = closedRuns.get(sid)
+  closedRuns.delete(sid)
+  return closed === undefined || closed === generation
+}
+
 export const stopTerminal = (sessionId: string) =>
   void terminalStop(sessionId).catch((e) =>
     useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
@@ -888,12 +911,23 @@ export const stopTerminal = (sessionId: string) =>
  */
 export async function removeTaskTerminal(componentId: string, terminalId: string, sid: string) {
   const s = useStore.getState()
+  // Detection belongs to the project and tiles in every worktree: closing its tile stops it but
+  // keeps its record (and the preset it ran), which detection reads back.
+  if (componentId === MAP_SCOPE) {
+    closeTile(sid)
+    try {
+      if (s.sessions[sid]?.running) await terminalStop(sid)
+    } catch (e) {
+      useStore.getState().setMessage(String(e), undefined, undefined, 'error')
+    }
+    return
+  }
   const saved = s.nodes.some(
     (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminalId),
   )
   s.removeTaskTerminal(componentId, terminalId)
   // An exited run Build kept for its output leaves with its tile.
-  s.dropKeptTerminal(sid)
+  closeTile(sid)
   useStore.setState((state) => {
     if (!state.runtimeTerminals[sid]) return {}
     const runtimeTerminals = { ...state.runtimeTerminals }
@@ -1084,10 +1118,12 @@ export function handleTerminalEvent(e: TerminalEvent, { output = true } = {}) {
         restoreModes(e.sessionId)
         writeNote(e.sessionId, `── exited ${e.exitCode} ──`)
       }
-      // A failure, or the run being watched, keeps its Build tile so its output can be read.
+      // A failure, or the run being watched, keeps its Build tile so its output can be read; a
+      // run whose tile the user closed stays closed.
       if (
-        e.sessionId === s.activeSession ||
-        (e.exitCode !== 0 && !s.sessions[e.sessionId]?.status?.stopped)
+        !exitOfClosedRun(e.sessionId, e.generation) &&
+        (e.sessionId === s.activeSession ||
+          (e.exitCode !== 0 && !s.sessions[e.sessionId]?.status?.stopped))
       )
         s.keepTerminal(e.sessionId)
       break

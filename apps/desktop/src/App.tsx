@@ -240,9 +240,8 @@ function NavigationView() {
     // Navigation shows no terminals: the agent opens in its role's view.
     revealTerminal({ sid: record.id, componentId: record.metadata.componentId })
   }
-  // Navigation's dock holds extension views only; Chat never shows it.
-  const dockViews = useExtensionViews('dock').views.length > 0
-  const dock = !simple && dockViews
+  // The dock holds extension views only, in Navigation and Chat alike.
+  const dock = useExtensionViews('dock').views.length > 0
   const dockPanel = useCollapsed('App-pane-4', dock, undefined, undefined, undefined, undefined, {
     glide: true,
   })
@@ -285,6 +284,8 @@ function NavigationView() {
                 disabled={!dock}
               />
               <Panel id="App-pane-4" defaultSize="42" minSize="10" {...dockPanel.props}>
+                {/* Mounted while collapsed too: it glides shut with its contents, and reopening
+                    keeps its tab and views. */}
                 {dock && <ExtensionDock />}
               </Panel>
             </PersistedGroup>

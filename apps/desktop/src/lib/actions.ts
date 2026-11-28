@@ -1,7 +1,13 @@
 import type { NoticeKind } from './notificationHistory'
 import { taskActionState } from './taskActions'
 import { useStore, type MessageAction } from '../store'
-import { parseSessionId, type ActionReport, type ActionRequest, type Project } from '../types'
+import {
+  parseSessionId,
+  sessionId,
+  type ActionReport,
+  type ActionRequest,
+  type Project,
+} from '../types'
 import { revealTerminal } from './attention'
 import { inBuild } from './launchNotice'
 import { graphActionRun, graphGroupStop, graphValidationCancel } from './ipc'
@@ -55,18 +61,31 @@ export async function runGraphAction(request: ActionRequest) {
     const count = (outcome: string) => report.results.filter((r) => r.outcome === outcome).length
     const failed = count('failed')
     const stopped = count('stopped') + count('cancelled')
-    // Its terminals tile in Build; from anywhere else, offer the first failure, else the first run.
-    const shown = report.results.find((r) => r.outcome === 'failed') ?? report.results[0]
+    // Its terminals tile in Build; from anywhere else, offer the first failure, else the first
+    // result that ran.
+    const shown =
+      report.results.find((r) => r.outcome === 'failed') ??
+      report.results.find((r) => r.outcome !== 'stopped' && r.outcome !== 'cancelled')
     const view: MessageAction | undefined =
       shown && !inBuild(useStore.getState())
         ? {
             label: 'View in Build',
             projectId,
-            run: () =>
-              revealTerminal({
-                sid: shown.sessionId,
-                componentId: parseSessionId(shown.sessionId).componentId,
-              }),
+            run: () => {
+              useStore.getState().setMessage('')
+              // Resolved on click: its record may have arrived since. Until it has, the session id
+              // is matched against the map's terminals in the worktree the action ran in.
+              const sid = shown.sessionId
+              const componentId =
+                parseSessionId(sid).componentId ||
+                project.components.find((c) =>
+                  c.terminals.some(
+                    (t) => sessionId(c.id, t.id, report.plan.task, projectId) === sid,
+                  ),
+                )?.id
+              if (componentId) revealTerminal({ sid, componentId })
+              else useStore.getState().setView('implementation')
+            },
           }
         : undefined
     say(

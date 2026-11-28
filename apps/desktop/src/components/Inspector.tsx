@@ -16,7 +16,7 @@ import AddTerminalSelect from './AddTerminalSelect'
 import FileTree from './FileTree'
 import { componentContext, pickComponentFolder } from '../lib/ipc'
 import { repairComponentPath, provenanceLabel, useMaintenance } from '../lib/maintenance'
-import { announceLaunch, launchName } from '../lib/launchNotice'
+import { announceStart, launchName } from '../lib/launchNotice'
 import { startTerminal, stopTerminal } from '../lib/sessions'
 import { runGraphAction, stopValidation } from '../lib/actions'
 import { useStore, type FlowNode } from '../store'
@@ -220,8 +220,12 @@ function InspectorTerminal({
           onClick={() => {
             if (session?.running) stopTerminal(sid)
             else {
-              void startTerminal(componentId, t.id, task)
-              announceLaunch({ sid, componentId }, launchName(componentId, t.name))
+              void announceStart(
+                startTerminal(componentId, t.id, task),
+                { sid, componentId },
+                launchName(componentId, t.name),
+                t.kind,
+              )
             }
           }}
         >

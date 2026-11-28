@@ -5,7 +5,7 @@ import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
 import { openComponentWindow } from '../lib/windows'
 import { removeTaskTerminal } from '../lib/sessions'
 import { tileLabel, type TaskTerminal } from '../lib/taskTerminals'
-import { parseSessionId, TASK_ROOT_SCOPE } from '../types'
+import { MAP_SCOPE, parseSessionId, TASK_ROOT_SCOPE } from '../types'
 import { useStore } from '../store'
 import StatusLabel from './status/StatusLabel'
 import TerminalPane from './TerminalPane'
@@ -34,6 +34,8 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
         ? identity.role
         : undefined
     const prefix = tileLabel(entry, record, role)
+    // Detection runs for the project, so closing its tile reaches every worktree.
+    const project = componentId === MAP_SCOPE
     return (
       <section
         className={`terminal-tile health-${status.health} ${focused === sid ? 'focused' : ''} ${maximized === sid ? 'maximized' : ''}`}
@@ -87,15 +89,25 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
           )}
           <button
             aria-label={`Remove ${terminal.name}`}
-            title="Remove from this task"
+            title={
+              project ? 'Close (detection runs for the whole project)' : 'Remove from this task'
+            }
             onClick={async () => {
               if (
                 session?.running &&
-                !(await confirmAction({
-                  title: `Remove ${terminal.name}`,
-                  message: `Stop ${terminal.name} and remove it from this task?`,
-                  confirmLabel: 'Stop and remove',
-                }))
+                !(await confirmAction(
+                  project
+                    ? {
+                        title: `Stop ${terminal.name}`,
+                        message: `${terminal.name} runs for the whole project. Stop it in every worktree?`,
+                        confirmLabel: 'Stop detection',
+                      }
+                    : {
+                        title: `Remove ${terminal.name}`,
+                        message: `Stop ${terminal.name} and remove it from this task?`,
+                        confirmLabel: 'Stop and remove',
+                      },
+                ))
               )
                 return
               void removeTaskTerminal(componentId, terminal.id, sid)

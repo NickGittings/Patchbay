@@ -27,9 +27,9 @@ export function useExtensionCommands(
       !useStore.getState().menus[slot]?.some((entry) => entry.command === id)
     )
       return
-    void executeExtensionCommand(id, args, context.component?.id).catch((e) =>
-      useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
-    )
+    void executeExtensionCommand(id, args, context.component?.id, undefined, undefined, {
+      announce: true,
+    }).catch((e) => useStore.getState().setMessage(String(e), undefined, undefined, 'error'))
   }
   return { entries, run }
 }

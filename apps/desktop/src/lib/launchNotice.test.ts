@@ -4,8 +4,10 @@ const state = {
   chatMode: false,
   view: 'navigation',
   project: { id: 'p' },
+  activeTask: null as string | null,
   sessionRecords: [] as { id: string }[],
   setMessage: vi.fn(),
+  keepTerminal: vi.fn(),
 }
 vi.mock('../store', () => ({ useStore: { getState: () => state } }))
 const reveal = vi.fn()
@@ -14,10 +16,11 @@ vi.mock('./attention', () => ({
   revealTerminal: (item: unknown) => reveal(item),
   terminalChatDestination: (record: unknown) => chatDestination(record),
 }))
-const { announceLaunch } = await import('./launchNotice')
+const { announceLaunch, announceStart } = await import('./launchNotice')
 
 beforeEach(() => {
   state.setMessage.mockClear()
+  state.keepTerminal.mockClear()
   reveal.mockClear()
 })
 
@@ -52,4 +55,49 @@ test('an agent Chat owns is offered as its terminal, not Build', () => {
   expect(message).toBe('Detect is running.')
   expect(action.label).toBe('View terminal')
   state.sessionRecords = []
+})
+
+test('a request for a run already going says so instead of Started', () => {
+  Object.assign(state, { chatMode: false, view: 'navigation' })
+  announceLaunch({ sid: 'detect', componentId: '@map' }, 'Detect', { already: true })
+  const [message, , , kind, heading] = state.setMessage.mock.calls[0]
+  expect(message).toBe('Detect is already running in Build.')
+  expect(kind).toBe('info')
+  expect(heading).toBe('Already running')
+})
+
+test('an agent started in Chat before its record arrives names no place', () => {
+  Object.assign(state, { chatMode: true, view: 'navigation', sessionRecords: [] })
+  announceLaunch({ sid: 'web-claude', componentId: 'web' }, 'Web · Claude', { kind: 'agent' })
+  const [message, , action] = state.setMessage.mock.calls[0]
+  expect(message).toBe('Web · Claude is running.')
+  expect(action.label).toBe('View terminal')
+})
+
+test('a launch that finishes after a switch to another worktree keeps its tile but is not toasted', async () => {
+  Object.assign(state, {
+    chatMode: false,
+    view: 'navigation',
+    project: { id: 'p' },
+    activeTask: null,
+  })
+  let finish!: (started: boolean) => void
+  const done = announceStart(
+    new Promise<boolean>((resolve) => (finish = resolve)),
+    { sid: 'web-dev', componentId: 'web' },
+    'Web · Dev',
+  )
+  state.activeTask = 'other'
+  finish(true)
+  await done
+  expect(state.keepTerminal).toHaveBeenCalledWith('web-dev')
+  expect(state.setMessage).not.toHaveBeenCalled()
+  state.activeTask = null
+})
+
+test('a launch that failed is neither kept nor toasted', async () => {
+  Object.assign(state, { chatMode: false, view: 'navigation', project: { id: 'p' } })
+  await announceStart(Promise.resolve(false), { sid: 'web-dev', componentId: 'web' }, 'Web · Dev')
+  expect(state.keepTerminal).not.toHaveBeenCalled()
+  expect(state.setMessage).not.toHaveBeenCalled()
 })

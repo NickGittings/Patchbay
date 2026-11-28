@@ -346,7 +346,7 @@ export function terminalChatDestination(record: SessionRecord, s = useStore.getS
  * Show a terminal where it lives: an agent Chat owns in Chat's drawer, a planner in Plan, a review
  * or merge agent in Review, and anything else (component, stack, test, extension and detection
  * terminals) as a tile in Build. Navigation shows no terminals. Switches to the session's task
- * first, except for extension, detection and planner terminals.
+ * first, except for detection and planner terminals.
  */
 export function revealTerminal(
   item: Pick<AttentionItem, 'sid' | 'componentId'> & Partial<Pick<AttentionItem, 'auto' | 'task'>>,
@@ -387,19 +387,23 @@ export function revealTerminal(
     return
   }
   // Detection belongs to the project and tiles in Build in every worktree, so it switches none.
+  // Build-bound reveals leave Chat before choosing the session: Build keeps the tile of a session
+  // chosen outside Chat, so one revealed from Chat must not count as a Chat agent.
   if (item.componentId === MAP_SCOPE) {
+    s.setView('implementation')
     s.setActiveSession(item.sid)
     s.setRevealed({ componentId: item.componentId, sid: item.sid })
     s.setMaximizedTerminal(null)
-    s.setView('implementation')
     return
   }
   const runtime = s.runtimeTerminals[item.sid]
   const extension = !!(runtime?.extensionId || runtime?.commandId)
-  // Extension terminals run in the open worktree and show in any task, and the planner in every
-  // task, so neither switches it.
-  if (!extension && sessionTask(item.sid) !== PROJECT_DRAFT)
-    s.setActiveTask(sessionTask(item.sid), true)
+  // Build lists an extension terminal in the worktree it ran in, so revealing one goes there. The
+  // planner shows in every task, so it switches none.
+  if (runtime && extension) {
+    const task = runtime.taskId ?? null
+    if (runtime.projectId === s.project?.id && task !== s.activeTask) s.setActiveTask(task, true)
+  } else if (sessionTask(item.sid) !== PROJECT_DRAFT) s.setActiveTask(sessionTask(item.sid), true)
   s.setActiveSession(item.sid)
   if (item.componentId === PLAN_SCOPE) {
     const { terminalId } = parseSessionId(item.sid)
@@ -422,10 +426,10 @@ export function revealTerminal(
     s.setMaximizedTerminal(null)
     return
   }
+  s.setView('implementation')
   s.setMaximizedTerminal(null)
   s.select(item.componentId)
   s.setActiveSession(item.sid)
   // Highlights are the planner's scope and agents' peers, so revealing never changes them.
   s.setRevealed({ componentId: item.componentId, sid: item.sid })
-  s.setView('implementation')
 }

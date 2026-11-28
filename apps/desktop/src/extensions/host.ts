@@ -368,6 +368,8 @@ export async function executeExtensionCommand(
   project = useStore.getState().project ? useStore.getState().toProject() : null,
   taskId = useStore.getState().captureProjects()[project?.projectId ?? '']?.state?.activeTask ??
     null,
+  /** Toast a terminal it starts: only a command the user ran, never an extension's own call. */
+  { announce = false }: { announce?: boolean } = {},
 ): Promise<unknown> {
   const extension = ownerOfCommand(id)
   const command = extension?.manifest.contributes.commands.find((c) => c.id === id)
@@ -387,7 +389,9 @@ export async function executeExtensionCommand(
       },
       true,
     )
-    announceLaunch({ sid, componentId }, command.title)
+    // The toast reveals it in the open project's Build, so only a launch there announces itself.
+    if (announce && useStore.getState().project?.id === project.projectId)
+      announceLaunch({ sid, componentId }, command.title, { kind: command.run.kind })
     return sid
   }
   const runtime = await activateExtension(extension, project, taskId)

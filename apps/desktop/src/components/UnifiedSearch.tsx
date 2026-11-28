@@ -191,7 +191,10 @@ export default function UnifiedSearch({
           .map((c) => ({
             id: c.id,
             title: c.title,
-            run: () => executeExtensionCommand(c.id, [], context.component?.id),
+            run: () =>
+              executeExtensionCommand(c.id, [], context.component?.id, undefined, undefined, {
+                announce: true,
+              }),
           })),
       ]
         .filter((c) => `${c.title} ${c.id}`.toLowerCase().includes(query.toLowerCase()))

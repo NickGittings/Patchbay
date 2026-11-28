@@ -13,8 +13,8 @@ import {
 } from '../types'
 import { detectLinks, mapLinksClear, mapLinksRead, onMapLinks } from './ipc'
 import { mapEditsBlocked, onMapCreated } from './mapSave'
-
 import { announceLaunch } from './launchNotice'
+import { revealTerminal } from './attention'
 import { arrangeMap, undoArrange } from './arrange'
 import { planTerminals } from './plan'
 import { launching, mapPresetId, startMapAgent, type StackDetection } from './sessions'
@@ -290,9 +290,19 @@ export async function startDetectionAgent(
       message(
         projectId,
         `${label} is already running with ${name}. Stop it to detect with ${preset.name}.`,
+        false,
+        {
+          label: 'View detection',
+          projectId,
+          run: () => {
+            useStore.getState().setMessage('')
+            revealTerminal({ sid, componentId: MAP_SCOPE })
+          },
+        },
       )
-    }
-    if (s.project?.id === projectId) announceLaunch({ sid, componentId: MAP_SCOPE }, tab)
+    } else if (s.project?.id === projectId)
+      // Nothing started: point at the run already going.
+      announceLaunch({ sid, componentId: MAP_SCOPE }, tab, { already: true, kind: 'agent' })
     return false
   }
   if (!canDetect(projectId)) return false
@@ -327,7 +337,7 @@ export async function startDetectionAgent(
   }
   // It tiles in Build; starting it never changes the view.
   if (started && useStore.getState().project?.id === projectId)
-    announceLaunch({ sid, componentId: MAP_SCOPE }, tab)
+    announceLaunch({ sid, componentId: MAP_SCOPE }, tab, { kind: 'agent' })
   return started
 }
 

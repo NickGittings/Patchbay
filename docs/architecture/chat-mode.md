@@ -272,7 +272,7 @@ its toggle are `CanvasMinimap`, sharing the Map's saved preference. Cards and mi
 role colors of Chat's agent headers. The tab's label
 counts unfinished agents and flagged items, with the breakdown in its accessible name. Terminal
 opens the session in Chat's drawer, expanding a hidden chat. Outside Chat, it opens in its role's
-view (Build, Review or Plan). Chat shows no other terminals: it has no dock, and launches started
+view (Build, Review or Plan). Chat shows no other terminals: its dock holds only extension views, as in Navigation, and launches started
 from Chat tile in Build with a **View in Build** toast (`announceLaunch`). Selecting a card opens details: steps or
 the last reply, and for assignments the instructions, summary, report, retry and settings actions.
 Under the tabs, the team's status line offers Open Sessions. Dismissing a failed or completed

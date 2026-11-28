@@ -80,6 +80,27 @@ function sessionScope(s: Pick<State, 'runtimeTerminals' | 'sessionRecords'>, id:
   )
 }
 
+/**
+ * Whether session `id` keeps a Build tile once it has exited. In Chat an agent opens in Chat's
+ * drawer instead, so Build doesn't keep it.
+ */
+function keepsBuildTile(
+  s: Pick<State, 'chatMode' | 'nodes' | 'runtimeTerminals' | 'sessionRecords'>,
+  id: string,
+) {
+  if (!showsInBuild(sessionScope(s, id))) return false
+  if (!s.chatMode) return true
+  const identity = sessionMetadata.get(id)
+  const kind =
+    s.sessionRecords.find((r) => r.id === id)?.metadata.kind ??
+    s.runtimeTerminals[id]?.terminal.kind ??
+    (identity &&
+      s.nodes
+        .find((n) => n.id === identity.componentId)
+        ?.data.terminals.find((t) => t.id === identity.terminalId)?.kind)
+  return kind !== 'agent'
+}
+
 /** The rail's utility panels, one open at a time. `ext:<viewId>` is an extension's rail view. */
 export type UtilityPanel =
   | 'project'
@@ -328,7 +349,11 @@ interface State {
   reviewFindingsFocus: boolean
   hideReviewAgent: (sid: string) => void
   keepTerminal: (id: string) => void
-  dropKeptTerminal: (id: string) => void
+  /**
+   * Close session `id`'s Build tile: it is no longer kept, revealed, maximized or the watched
+   * run, so neither its exit nor the reveal fallback brings the tile back.
+   */
+  closeTerminalTile: (id: string) => void
   restoring: boolean
   viewport?: { x: number; y: number; zoom: number }
   panels: Record<string, Record<string, number>>
@@ -704,12 +729,17 @@ const createState: StateCreator<State> = (set, get) => ({
     ),
   keepTerminal: (id) =>
     set((s) =>
-      !showsInBuild(sessionScope(s, id)) || s.keptTerminals.includes(id)
+      !keepsBuildTile(s, id) || s.keptTerminals.includes(id)
         ? {}
         : { keptTerminals: [...s.keptTerminals, id] },
     ),
-  dropKeptTerminal: (id) =>
-    set((s) => ({ keptTerminals: s.keptTerminals.filter((k) => k !== id) })),
+  closeTerminalTile: (id) =>
+    set((s) => ({
+      keptTerminals: s.keptTerminals.filter((k) => k !== id),
+      revealed: s.revealed?.sid === id ? null : s.revealed,
+      maximizedTerminal: s.maximizedTerminal === id ? null : s.maximizedTerminal,
+      activeSession: s.activeSession === id ? null : s.activeSession,
+    })),
   restoring: true,
   panels: {},
   setViewport: (viewport) => set({ viewport }),
@@ -1221,7 +1251,7 @@ const createState: StateCreator<State> = (set, get) => ({
           : s.reviewAgents,
       keptTerminals:
         activeSession &&
-        showsInBuild(sessionScope(s, activeSession)) &&
+        keepsBuildTile(s, activeSession) &&
         !s.keptTerminals.includes(activeSession)
           ? [...s.keptTerminals, activeSession]
           : s.keptTerminals,
