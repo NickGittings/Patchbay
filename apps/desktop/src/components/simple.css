@@ -844,7 +844,7 @@
   border-color: var(--accent);
 }
 /* Recedes through color rather than opacity, so its text and buttons stay legible. */
-.agent-card[data-row='finished'] {
+.agent-card:is([data-row='finished'], [data-ended]) {
   color: var(--muted);
   background: var(--bg);
 }
@@ -856,7 +856,7 @@
 .agent-role {
   color: color-mix(in srgb, var(--role) 70%, var(--text));
 }
-.agent-card[data-row='finished'] .agent-card-name {
+.agent-card:is([data-row='finished'], [data-ended]) .agent-card-name {
   color: color-mix(in srgb, var(--role) 45%, var(--muted));
 }
 .agent-card header {
@@ -925,6 +925,29 @@
 }
 .agent-card-handle.react-flow__handle {
   visibility: hidden;
+}
+/* The lead's line to each agent, in that agent's role color; finished work's line fades. */
+.react-flow__edge.agent-edge {
+  --role: var(--role-agent);
+}
+.react-flow__edge.agent-edge:is(.agent-edge-builder, .agent-edge-subBuilder) {
+  --role: var(--role-builder);
+}
+.react-flow__edge.agent-edge-planner {
+  --role: var(--role-planner);
+}
+.react-flow__edge.agent-edge-reviewer {
+  --role: var(--role-reviewer);
+}
+.react-flow__edge.agent-edge-merge {
+  --role: var(--role-merge);
+}
+.react-flow__edge.agent-edge .react-flow__edge-path {
+  stroke: color-mix(in srgb, var(--role) 60%, transparent);
+}
+.react-flow__edge.agent-edge-finished .react-flow__edge-path {
+  stroke: color-mix(in srgb, var(--role) 25%, transparent);
+  stroke-dasharray: 4 4;
 }
 .simple-turn-time {
   color: var(--muted);

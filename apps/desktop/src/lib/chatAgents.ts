@@ -3,6 +3,7 @@ import { activityLabel, turnSteps } from './activity'
 import { failedJob, workerSession, workerStatus } from './chatProgress'
 import { chatIdentity, ROLE_LABELS, type ChatRoleKey } from './chatIdentity'
 import type { ChatTeam } from './chatTeams'
+import { leadLaunches } from './leadStageRun'
 import type { ProviderJob, ProviderRun } from './orchestration'
 import { foreignPlanner, relatedSession, type SimpleState, type SimpleWorktree } from './simple'
 
@@ -24,11 +25,19 @@ export interface AgentCard {
   place: string
   /** It works in the worktree in focus. */
   focused?: boolean
+  /** Its session is mid-turn. */
+  working?: boolean
+  /** The team's lead whose session has ended: its card stays so the team keeps its shape. */
+  ended?: boolean
+  /** The team's lead started or took on its work, so its line comes from the lead. */
+  led?: boolean
 }
 
 /**
- * Who the Agents tab shows: the team's undismissed assignments, whatever their state, and every
- * other running agent in scope. A job's session appears only through its job.
+ * Who the Agents tab shows: the team's lead, even once its session ends while the team goes on,
+ * its undismissed assignments, whatever their state, and every other running agent in scope. A
+ * job's session appears only through its job. Only the team's own lead takes the lead row; another
+ * team's lead sits with the other agents.
  */
 export function chatAgentCards({
   records,
@@ -60,21 +69,28 @@ export function chatAgentCards({
   placeOf?: (task: string | null) => string
 }): AgentCard[] {
   const identity = (record: SessionRecord | undefined) => chatIdentity(record, teams, runs)
+  const launches = leadLaunches(team)
+  const isLead = (record: SessionRecord) => record.id === team?.lead.sessionId
+  // Before the live session map fills, the record's last snapshot says whether it runs.
+  const leadRunning = (record: SessionRecord) => !!(sessions[record.id] ?? record.snapshot)?.running
   const sessionCard = (record: SessionRecord): AgentCard => {
     const { role, roleKey, detail } = identity(record)
     const task = record.metadata.task ?? null
+    const session = sessions[record.id]
+    const lead = isLead(record)
     return {
       worktree: task,
       place: placeOf(task),
+      working: !!session?.running && session.status?.agent?.state === 'working',
+      ended: lead && !leadRunning(record) ? true : undefined,
+      // An Auto run the lead started owns its worktree's workflow agents, not its plain terminals.
+      led:
+        !lead &&
+        (launches.sessions.has(record.id) || (launches.tasks.has(task) && roleKey !== 'agent')),
       id: `session:${record.id}`,
       sessionId: record.id,
       record,
-      row:
-        roleKey === 'lead'
-          ? 'lead'
-          : roleKey === 'builder' || roleKey === 'subBuilder'
-            ? 'worker'
-            : 'other',
+      row: lead ? 'lead' : roleKey === 'builder' || roleKey === 'subBuilder' ? 'worker' : 'other',
       role,
       roleKey,
       detail,
@@ -83,12 +99,15 @@ export function chatAgentCards({
   const started = (record: SessionRecord) =>
     (sessions[record.id] ?? record.snapshot)?.startedMs ?? 0
   const jobSessions = new Set(allJobs.flatMap((job) => job.sessionId ?? []))
-  const running = records
+  const sessionCards = records
     .filter(
       (record) =>
-        sessions[record.id]?.running &&
-        !jobSessions.has(record.id) &&
-        (record.id === team?.lead.sessionId ||
+        // The team's lead stays after its session ends while the team goes on, so its agents keep
+        // their link; a finished or stopped team's ended lead leaves.
+        (isLead(record) &&
+          (leadRunning(record) || team?.state === 'running' || team?.state === 'paused')) ||
+        (sessions[record.id]?.running &&
+          !jobSessions.has(record.id) &&
           (project
             ? record.metadata.projectId === worktree.projectId && record.metadata.kind === 'agent'
             : relatedSession(record, worktree, sessions[record.id]?.generation, simple) &&
@@ -100,9 +119,12 @@ export function chatAgentCards({
     const record = workerSession(job, records as SessionRecord[], worktree.projectId)
     const known = record && identity(record)
     const task = record?.metadata.task ?? job.task ?? null
+    const session = record && sessions[record.id]
     return {
       worktree: task,
       place: placeOf(task),
+      working: !!session?.running && session.status?.agent?.state === 'working',
+      led: true,
       id: `job:${job.id}`,
       sessionId: record?.id,
       record,
@@ -114,9 +136,9 @@ export function chatAgentCards({
     }
   })
   return [
-    ...running.filter((c) => c.row === 'lead'),
+    ...sessionCards.filter((c) => c.row === 'lead'),
     ...jobCards,
-    ...running.filter((c) => c.row !== 'lead'),
+    ...sessionCards.filter((c) => c.row !== 'lead'),
   ]
 }
 
@@ -193,8 +215,8 @@ function agentRows(cards: readonly AgentCard[]) {
 }
 
 /**
- * Cards in centered rows, top to bottom, each wrapping at `columns`, with the lead joined to its
- * active workers. Each worktree's agents stay together.
+ * Cards in centered rows, top to bottom, each wrapping at `columns`, with the lead joined to every
+ * agent whose work it started. Each worktree's agents stay together.
  */
 export function agentLayout(cards: readonly AgentCard[], columns = Infinity) {
   const positions: { card: AgentCard; x: number; y: number }[] = []
@@ -219,8 +241,16 @@ export function agentLayout(cards: readonly AgentCard[], columns = Infinity) {
   const lead = cards.find((card) => card.row === 'lead')
   const edges = lead
     ? cards
-        .filter((card) => card.row === 'worker')
-        .map((card) => ({ id: `${lead.id}>${card.id}`, source: lead.id, target: card.id }))
+        .filter((card) => card.led && card !== lead)
+        .map((card) => ({
+          id: `${lead.id}>${card.id}`,
+          source: lead.id,
+          target: card.id,
+          animated: !!card.working,
+          // Each line takes its agent's role color; finished work fades like its card.
+          // An ended lead's lines fade with its card.
+          className: `agent-edge agent-edge-${card.roleKey}${card.row === 'finished' || lead.ended ? ' agent-edge-finished' : ''}`,
+        }))
     : []
   return { positions, edges, width, height: positions.length ? y - GAP_Y : 0 }
 }

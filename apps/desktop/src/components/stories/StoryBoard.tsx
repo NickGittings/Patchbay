@@ -35,7 +35,7 @@ import './stories.css'
 /** The Agents tab counts the project's agents, in every worktree. */
 function AgentsTab({ scopeKey, active }: { scopeKey: string; active: boolean }) {
   const { cards, team, work } = useChatAgents(useContext(SimpleWorktreeContext))
-  const count = cards.filter((card) => card.row !== 'finished').length
+  const count = cards.filter((card) => card.row !== 'finished' && !card.ended).length
   const { flagged, details } = teamFlags(work, team)
   return (
     <button

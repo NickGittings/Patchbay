@@ -91,9 +91,9 @@ const JOB_HEALTH: Record<string, Health> = {
 }
 
 function minimapColor(node: Node) {
-  const { roleKey, row } = (node as AgentFlowNode).data.card
+  const { roleKey, row, ended } = (node as AgentFlowNode).data.card
   const color = `var(--role-${roleKey})`
-  return row === 'finished' ? `color-mix(in srgb, ${color} 45%, transparent)` : color
+  return row === 'finished' || ended ? `color-mix(in srgb, ${color} 45%, transparent)` : color
 }
 
 function AgentStatus({ card, session }: { card: AgentCard; session: SessionState | undefined }) {
@@ -116,6 +116,7 @@ const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProp
       className="agent-card"
       data-card={card.id}
       data-focus={card.focused || undefined}
+      data-ended={card.ended || undefined}
       data-row={card.row}
       data-role={card.roleKey}
       data-session={card.sessionId}
@@ -354,23 +355,31 @@ function AgentDetails({
   )
 }
 
-/** What the graph draws from; session activity reaches the cards through their own subscriptions. */
+/**
+ * What the graph draws from; session activity reaches the cards through their own subscriptions,
+ * except whether each agent is working, which its line shows.
+ */
 const graphKey = (cards: AgentCard[]) =>
   JSON.stringify(
-    cards.map(({ id, row, role, roleKey, detail, place, focused, sessionId, job }) => [
-      id,
-      row,
-      role,
-      roleKey,
-      detail,
-      place,
-      focused,
-      sessionId,
-      job?.requestId,
-      job?.state,
-      job?.error,
-      job?.summary,
-    ]),
+    cards.map(
+      ({ id, row, role, roleKey, detail, place, focused, working, ended, led, sessionId, job }) => [
+        id,
+        row,
+        role,
+        roleKey,
+        detail,
+        place,
+        focused,
+        working,
+        ended,
+        led,
+        sessionId,
+        job?.requestId,
+        job?.state,
+        job?.error,
+        job?.summary,
+      ],
+    ),
   )
 
 function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord) => void }) {
@@ -398,10 +407,14 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
     return () => observer.disconnect()
   }, [])
   const columns = agentColumns(shown.cards, size)
-  const { positions, edges } = useMemo(
-    () => agentLayout(shown.cards, columns),
-    [shown.cards, columns],
-  )
+  const reducedMotion = useReducedMotion()
+  const { positions, edges } = useMemo(() => {
+    const layout = agentLayout(shown.cards, columns)
+    // Working agents' lines flow, unless motion is reduced.
+    return reducedMotion
+      ? { ...layout, edges: layout.edges.map((edge) => ({ ...edge, animated: false })) }
+      : layout
+  }, [shown.cards, columns, reducedMotion])
   const nodes = useMemo(
     () =>
       positions.map(({ card, x, y }): AgentFlowNode => ({
@@ -416,7 +429,6 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
     [positions, selected],
   )
   const { fitView, getViewport, setViewport } = useReactFlow()
-  const reducedMotion = useReducedMotion()
   const topology = positions.map(({ card, x, y }) => `${card.id}:${x}:${y}`).join('|')
   // Once the person pans or zooms, agents starting and finishing no longer move their view; the
   // fit control hands framing back to the canvas.

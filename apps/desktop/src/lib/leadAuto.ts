@@ -2,33 +2,12 @@ import { projectStateOf, workspaceOf } from '../store'
 import type { AutoRun, Story } from '../types'
 import { autoOverrides, defaultAutoEffort } from './autoSettings'
 import { controlTeam, requestTeam, type ChatTeam } from './chatTeams'
+import { savedAutoRun, type LeadAutoRun } from './leadStageRun'
 import { gitBranches, gitWorktrees } from './ipc'
 
 type Workflow = NonNullable<ChatTeam['requests']>[number]
 
-/** A running lead Auto request's saved result: the run whose outcome settles it. */
-export interface LeadAutoRun {
-  /** For a request that creates a worktree, null until the worktree exists. */
-  task: string | null
-  /** Missing while Auto starts in a worktree the request created, or until it is read back. */
-  runId?: string
-  story?: string
-  /** The branch of a worktree the request created, which the lead names to the user. */
-  branch?: string
-}
-
-export function savedAutoRun(result: string | null | undefined): LeadAutoRun | null {
-  try {
-    const run = JSON.parse(result ?? '') as Partial<LeadAutoRun> | null
-    return run &&
-      (run.runId === undefined || typeof run.runId === 'string') &&
-      (typeof run.task === 'string' || run.task === null)
-      ? (run as LeadAutoRun)
-      : null
-  } catch {
-    return null
-  }
-}
+export { savedAutoRun, type LeadAutoRun }
 
 /** `newWorktree: true` or `{ branch?, base? }`; anything else asks for no new worktree. */
 export function newWorktreeSettings(value: unknown): { branch?: string; base?: string } | null {

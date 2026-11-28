@@ -263,7 +263,12 @@ confirmed, raises a fixed notice with Open Sessions.
 assignments and every other running agent of this chat, `agentSnippet` picks each card's line (input
 wait, failure, recent steps, summary, instructions, last reply) and `agentLayout` places the lead,
 sub-builders, other agents and finished work in rows, wrapped at the column count `agentColumns` finds
-shows cards largest in the canvas. Cards subscribe to their own sessions; the graph rebuilds only
+shows cards largest in the canvas. The lead is joined to each agent whose work it started (`leadStageRun.ts` `leadLaunches`: its
+assignments, adopted sessions, stage and review agents, and the workflow agents of worktrees its Auto
+runs work in) by a line in that agent's role color, faded and dashed for finished work or an ended
+lead, and flowing while that agent works (unless motion is reduced). Agents started outside the team
+have no line. Only the team's own lead takes the lead row. Its card stays, receded, after its session
+ends while the team is running or paused, so the team keeps its shape; the tab's count leaves it out. Cards subscribe to their own sessions; the graph rebuilds only
 when membership or job state changes and refits, gliding after the first fit, when the layout or
 canvas size does, until the person pans or zooms (canvas, zoom buttons or minimap); the fit
 control resumes refitting. Both canvases pan on two-finger scroll and zoom on pinch

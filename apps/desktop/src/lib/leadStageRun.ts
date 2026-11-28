@@ -37,3 +37,46 @@ export const leadStageSessions = (team: ChatTeam | undefined) =>
         : null
     return run ? [run.sessionId] : []
   })
+
+/** A running lead Auto request's saved result: the run whose outcome settles it. */
+export interface LeadAutoRun {
+  /** For a request that creates a worktree, null until the worktree exists. */
+  task: string | null
+  /** Missing while Auto starts in a worktree the request created, or until it is read back. */
+  runId?: string
+  story?: string
+  /** The branch of a worktree the request created, which the lead names to the user. */
+  branch?: string
+}
+
+export function savedAutoRun(result: string | null | undefined): LeadAutoRun | null {
+  try {
+    const run = JSON.parse(result ?? '') as Partial<LeadAutoRun> | null
+    return run &&
+      (run.runId === undefined || typeof run.runId === 'string') &&
+      (typeof run.task === 'string' || run.task === null)
+      ? (run as LeadAutoRun)
+      : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The agents the lead started or took on, beyond its assignments: its stages' and reviews' agents,
+ * the sessions it adopted, and the worktrees its running Auto runs work in. A settled request's
+ * result is its outcome text, so only stages and Auto runs still under way count.
+ */
+export function leadLaunches(team: ChatTeam | undefined) {
+  const sessions = new Set(Object.keys(team?.scopes ?? {}))
+  const tasks = new Set<string | null>()
+  for (const request of team?.requests ?? []) {
+    const stage = LEAD_STAGE_ACTIONS.includes(request.action) ? savedStage(request.result) : null
+    if (stage) sessions.add(stage.sessionId)
+    for (const member of request.councilRun?.members ?? [])
+      if (member.sessionId) sessions.add(member.sessionId)
+    const auto = request.action === 'startAuto' ? savedAutoRun(request.result) : null
+    if (auto) tasks.add(auto.task)
+  }
+  return { sessions, tasks }
+}
