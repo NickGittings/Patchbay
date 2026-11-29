@@ -1,14 +1,16 @@
-import { beforeEach, expect, test, vi } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('../store', async (original) => ({
   ...(await original<typeof import('../store')>()),
   projectStateOf: vi.fn(),
 }))
+vi.mock('./auto', () => ({ autoStopping: vi.fn(() => false), startAuto: vi.fn() }))
 vi.mock('./chatTeams', async (original) => ({
   ...(await original<typeof import('./chatTeams')>()),
   controlTeam: vi.fn(),
 }))
 import { projectStateOf } from '../store'
+import { autoStopping } from './auto'
 import type { AutoRun, Story } from '../types'
 import { controlTeam, type ChatTeam } from './chatTeams'
 import {
@@ -19,6 +21,9 @@ import {
   leadAutoTask,
   newWorktreeSettings,
   savedAutoRun,
+  savedFollow,
+  settleLeadAuto,
+  startLeadAuto,
 } from './leadAuto'
 
 const saved = { task: 'wt', runId: 'run', story: 's1', branch: 'import' }
@@ -132,13 +137,13 @@ test('a paused story tells the lead which request resumes it, and is followed', 
   expect(text).toContain('Use resumeAuto with {"request": "req"}')
   expect(text?.endsWith(FOLLOWED)).toBe(true)
   expect(autoOutcome(run({ status: 'done' }), saved, 'req')?.text.endsWith(FOLLOWED)).toBe(false)
-  // Only a story's run is followed, so a run without one promises no note.
+  // A run without a story is followed too.
   const own = autoOutcome(
     run({ status: 'paused', pauseKind: 'user' }),
     { task: null, runId: 'run' },
     'req',
   )
-  expect(own?.text).not.toContain(FOLLOWED)
+  expect(own?.text.endsWith(FOLLOWED)).toBe(true)
   expect(
     autoOutcome(
       run({ status: 'paused', pauseKind: 'interrupted', reason: 'Resume retries' }),
@@ -161,11 +166,11 @@ const request = (patch: Partial<NonNullable<ChatTeam['requests']>[number]>) => (
   result: null,
   ...patch,
 })
-const project = (stories: Story[], auto?: AutoRun) =>
+const project = (stories: Story[], auto?: AutoRun, task = 'wt') =>
   vi.mocked(projectStateOf).mockReturnValue({
     stories,
     tasks: [{ id: 'wt', branch: 'import' }],
-    taskWorkspaces: auto ? { wt: { auto } } : {},
+    taskWorkspaces: auto ? { [task]: { auto } } : {},
   } as unknown as ReturnType<typeof projectStateOf>)
 
 beforeEach(() => vi.mocked(controlTeam).mockReset())
@@ -192,20 +197,282 @@ test('a story that needed the user notes the lead once its run ends', async () =
   expect(controlTeam).not.toHaveBeenCalled()
   project([story({ autoRunId: 'run' })], run({ status: 'waitingOnYou', stage: 'mergeGate' }))
   await followLeadAuto(team([settled]), settled)
-  expect(vi.mocked(controlTeam).mock.calls[0]?.[1]).toMatchObject({
+  const note = vi.mocked(controlTeam).mock.calls[0]?.[1]
+  expect(note).toMatchObject({
     kind: 'note',
-    id: 'auto-req',
+    id: expect.stringMatching(/^auto-[0-9a-f]{16}-[0-9a-f]{16}$/),
     text: expect.stringContaining(
       "Update on workflow req: Story s1 (worktree branch import) is reviewed and waiting for the user's merge approval.",
     ),
   })
-  // Once only, and never for a request that settled for good.
+  // Once only, also after a note an older build sent, and never for a request settled for good.
   vi.mocked(controlTeam).mockReset()
-  await followLeadAuto(
-    team([settled], [{ id: 'note-auto-req' } as ChatTeam['messages'][number]]),
-    settled,
-  )
+  const text = note && 'text' in note ? note.text : ''
+  for (const id of ['note-auto-req', `note-${note && 'id' in note ? note.id : ''}`])
+    await followLeadAuto(
+      team([settled], [{ id, sender: 'patchbay', text } as ChatTeam['messages'][number]]),
+      settled,
+    )
   const failed = request({ state: 'failed', result: 'Story s1 failed: x.' })
   await followLeadAuto(team([failed]), failed)
   expect(controlTeam).not.toHaveBeenCalled()
+})
+
+test('a follow record needs the run it follows', () => {
+  expect(savedFollow({ task: null, ownershipId: 'own', runId: 'run', story: 5 })).toEqual({
+    task: null,
+    ownershipId: 'own',
+    runId: 'run',
+  })
+  for (const value of [
+    undefined,
+    'x',
+    { task: 'wt', runId: 'run' },
+    { task: 1, ownershipId: 'o', runId: 'r' },
+  ])
+    expect(savedFollow(value)).toBeNull()
+})
+
+test('a paused run with no story settles with what follows it', async () => {
+  const own = request({ settings: {}, result: JSON.stringify({ task: 'lead', runId: 'run' }) })
+  project([], run({ ownershipId: 'own', status: 'paused', pauseKind: 'interrupted' }), 'lead')
+  await settleLeadAuto(team([own]), own)
+  const settle = vi.mocked(controlTeam).mock.calls[0]?.[1]
+  expect(settle).toMatchObject({
+    kind: 'requestState',
+    id: 'req',
+    state: 'failed',
+    result: expect.stringMatching(new RegExp(`${FOLLOWED.replace('.', '\\.')}$`)),
+    follow: { task: 'lead', ownershipId: 'own', runId: 'run' },
+  })
+  // A run that ended is not followed.
+  vi.mocked(controlTeam).mockReset()
+  project([], run({ ownershipId: 'own', status: 'done', stage: 'done' }), 'lead')
+  await settleLeadAuto(team([own]), own)
+  expect(vi.mocked(controlTeam).mock.calls[0]?.[1]).not.toHaveProperty('follow')
+})
+
+test('a running request keeps its run through a resume, and adopts a run by its first runId', async () => {
+  const own = request({ settings: {}, result: JSON.stringify({ task: 'lead', runId: 'run' }) })
+  // A usage reset resumed it under a new runId: still running, so nothing settles.
+  project([], run({ runId: 'run2', ownershipId: 'run' }), 'lead')
+  await settleLeadAuto(team([own]), own)
+  expect(controlTeam).not.toHaveBeenCalled()
+  project(
+    [],
+    run({ runId: 'run2', ownershipId: 'run', status: 'stopped', reason: 'Stopped' }),
+    'lead',
+  )
+  await settleLeadAuto(team([own]), own)
+  expect(vi.mocked(controlTeam).mock.calls[0]?.[1]).toMatchObject({
+    result: 'The Auto run was stopped: Stopped.',
+  })
+  // A new run's ownership is its own.
+  vi.mocked(controlTeam).mockReset()
+  project([], run({ runId: 'new', ownershipId: 'new', status: 'done', stage: 'done' }), 'lead')
+  await settleLeadAuto(team([own]), own)
+  expect(vi.mocked(controlTeam).mock.calls[0]?.[1]).toMatchObject({
+    result: expect.stringContaining('replaced or removed'),
+  })
+})
+
+test('a started run is saved by its first runId, whatever runId it reached meanwhile', async () => {
+  // A skip while the start settled already moved the run on to run2.
+  project([], run({ runId: 'run2', ownershipId: 'run' }), 'lead')
+  const own = request({ settings: {} })
+  await startLeadAuto(
+    {
+      ...team([own]),
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    own,
+  )
+  expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+    kind: 'requestState',
+    result: JSON.stringify({ task: 'lead', runId: 'run' }),
+  })
+})
+
+describe('a followed run', () => {
+  const settled = request({
+    settings: {},
+    state: 'failed',
+    result: `The Auto run is paused: x. Tell the user why and ask whether to resume it. Only after they agree, use resumeAuto with {"request": "req"}; never resume it without asking. ${FOLLOWED}`,
+    follow: { task: 'lead', ownershipId: 'own', runId: 'run' },
+  })
+  const reported: Partial<AutoRun> = {
+    ownershipId: 'own',
+    status: 'paused',
+    pauseKind: 'interrupted',
+    reason: 'x',
+  }
+  let messages: ChatTeam['messages'] = []
+  beforeEach(() => {
+    messages = []
+  })
+  /** Follow `auto` once, keeping any note it sends as the lead's messages do. */
+  const follow = async (auto: Partial<AutoRun>, id = settled.id) => {
+    vi.mocked(controlTeam).mockReset()
+    project([], run(auto), 'lead')
+    const request = { ...settled, id }
+    await followLeadAuto(team([request], messages), request)
+    for (const [, c] of vi.mocked(controlTeam).mock.calls)
+      if (c.kind === 'note')
+        messages = [
+          ...messages,
+          { id: `note-${c.id}`, sender: 'patchbay', text: c.text } as ChatTeam['messages'][number],
+        ]
+    return vi.mocked(controlTeam).mock.calls.map(([, c]) => c)
+  }
+
+  test('stays silent while its reported pause lasts', async () => {
+    expect(await follow(reported)).toEqual([])
+  })
+
+  test('notes how a resume ends, once', async () => {
+    const end = {
+      runId: 'run2',
+      ownershipId: 'own',
+      status: 'waitingOnYou',
+      stage: 'mergeGate',
+    } as const
+    expect(await follow(end)).toEqual([
+      expect.objectContaining({
+        kind: 'note',
+        text: expect.stringContaining(
+          "Update on workflow req: The Auto run is reviewed and waiting for the user's merge approval.",
+        ),
+      }),
+    ])
+    expect(await follow(end)).toEqual([])
+    // The merge that follows on the same runId is noted too.
+    expect(await follow({ ...end, status: 'done', stage: 'done' })).toEqual([
+      expect.objectContaining({ text: 'Update on workflow req: The Auto run is done.' }),
+    ])
+  })
+
+  test('notes each new pause, also under the runId it reported', async () => {
+    // An answered question runs on under the same runId, then a spent fix budget pauses it.
+    const again: Partial<AutoRun> = {
+      ...reported,
+      pauseKind: 'needsUser',
+      reason: 'Fix budget spent',
+    }
+    expect(await follow({ ...reported, status: 'running' })).toEqual([])
+    expect(await follow(again)).toEqual([
+      expect.objectContaining({ text: expect.stringContaining('is paused: Fix budget spent.') }),
+    ])
+    expect(await follow(again)).toEqual([])
+    // An outcome reported before under the same runId is not noted again.
+    expect(await follow(reported)).toEqual([])
+    expect(
+      await follow({ runId: 'run3', ownershipId: 'own', status: 'done', stage: 'done' }),
+    ).toEqual([expect.objectContaining({ text: 'Update on workflow req: The Auto run is done.' })])
+    const ids = messages.map((m) => m.id)
+    expect(new Set(ids).size).toBe(2)
+  })
+
+  test("keeps note ids within core's limit for long request ids", async () => {
+    const long = 'r'.repeat(80)
+    const [note] = await follow(
+      { runId: 'run2', ownershipId: 'own', status: 'done', stage: 'done' },
+      long,
+    )
+    expect(note).toMatchObject({ kind: 'note' })
+    expect(`note-${note && 'id' in note ? note.id : ''}`.length).toBeLessThanOrEqual(80)
+  })
+
+  test('waits out a stop under way, but not one that failed', async () => {
+    const stopping: Partial<AutoRun> = {
+      runId: 'run2',
+      ownershipId: 'own',
+      status: 'paused',
+      stopPending: true,
+      reason: 'Stopping Auto…',
+    }
+    vi.mocked(autoStopping).mockReturnValue(true)
+    expect(await follow(stopping)).toEqual([])
+    vi.mocked(autoStopping).mockReturnValue(false)
+    expect(await follow({ ...stopping, reason: 'Could not finish stopping Auto. x' })).toEqual([
+      // A failed stop is the user's to retry, never a pause to resume.
+      expect.objectContaining({
+        text: expect.stringContaining(
+          "did not finish stopping: Could not finish stopping Auto. x. Tell the user to try Stop again in Auto; don't resume it.",
+        ),
+      }),
+    ])
+    expect(
+      await follow({ ...stopping, status: 'stopped', stopPending: undefined, reason: 'Stopped' }),
+    ).toEqual([expect.objectContaining({ text: expect.stringContaining('was stopped: Stopped.') })])
+  })
+
+  test('notes a pause after a resume even when its text repeats', async () => {
+    expect(await follow({ ...reported, runId: 'run2', status: 'running' })).toEqual([])
+    expect(await follow({ ...reported, runId: 'run2' })).toEqual([
+      expect.objectContaining({
+        text: settled.result && `Update on workflow req: ${settled.result}`,
+      }),
+    ])
+    expect(await follow({ ...reported, runId: 'run2' })).toEqual([])
+    expect(await follow({ ...reported, runId: 'run3' })).toHaveLength(1)
+  })
+
+  test('notes the end of the run it reported, once the user acts', async () => {
+    expect(await follow({ ownershipId: 'own', status: 'failed', reason: 'Broke' })).toEqual([
+      expect.objectContaining({ text: expect.stringContaining('failed: Broke.') }),
+    ])
+  })
+
+  test('notes a replacement once, and nothing after an end', async () => {
+    const replaced = { runId: 'next', ownershipId: 'other', status: 'done', stage: 'done' } as const
+    expect(await follow(replaced)).toEqual([
+      expect.objectContaining({ text: expect.stringContaining('was replaced or removed') }),
+    ])
+    expect(await follow(replaced)).toEqual([])
+    expect(await follow({ runId: 'next2', status: 'running' })).toEqual([])
+    // A run that ended may have its worktree cleaned up: that is no replacement.
+    messages = []
+    expect(
+      await follow({ runId: 'run2', ownershipId: 'own', status: 'done', stage: 'done' }),
+    ).toHaveLength(1)
+    project([], undefined, 'lead')
+    vi.mocked(controlTeam).mockReset()
+    await followLeadAuto(team([settled], messages), settled)
+    expect(controlTeam).not.toHaveBeenCalled()
+    // Nor does a closed project count as one.
+    vi.mocked(projectStateOf).mockReturnValue(undefined)
+    await followLeadAuto(team([settled]), settled)
+    expect(controlTeam).not.toHaveBeenCalled()
+  })
+
+  test('keeps a restored merge gate as the merge approval it was', async () => {
+    const gate = {
+      runId: 'run2',
+      ownershipId: 'own',
+      stage: 'mergeGate',
+      reason: 'Ready to merge — approval required',
+    } as const
+    expect(await follow({ ...gate, status: 'waitingOnYou' })).toHaveLength(1)
+    expect(await follow({ ...gate, status: 'paused', pauseKind: 'needsUser' })).toEqual([])
+    // A pause at the gate for another reason is still the user's to resume.
+    expect(
+      await follow({
+        ...gate,
+        status: 'paused',
+        pauseKind: 'needsUser',
+        reason: 'The branch changed since review',
+      }),
+    ).toEqual([
+      expect.objectContaining({ text: expect.stringContaining('is paused: The branch changed') }),
+    ])
+  })
+
+  test('gives refreshes that overlap the same note id', async () => {
+    const end = { runId: 'run2', ownershipId: 'own', status: 'done', stage: 'done' } as const
+    const [first] = await follow(end)
+    messages = []
+    const [again] = await follow(end)
+    expect(again).toEqual(first)
+  })
 })

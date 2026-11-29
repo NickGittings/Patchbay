@@ -207,6 +207,9 @@ pub struct WorkflowRequest {
     pub council: Option<(CouncilSettings, Vec<TerminalSpec>)>,
     #[serde(default)]
     pub council_run: Option<serde_json::Value>,
+    /// What a settled `startAuto` still follows: its run, which goes on after the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<serde_json::Value>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -459,6 +462,9 @@ pub enum Control {
         /// Tell the lead with its next delivery rather than starting a turn.
         #[serde(default)]
         passive: bool,
+        /// A settled `startAuto`'s run to keep following; opaque to core.
+        #[serde(default)]
+        follow: Option<serde_json::Value>,
     },
     HistoryBoundary,
     Pause,
@@ -1269,6 +1275,7 @@ pub fn command(
                     t.requests.push(WorkflowRequest {
                         id,
                         council_run: None,
+                        follow: None,
                         council: (action == WorkflowAction::StartCouncilReview).then(|| {
                             (
                                 t.council.clone(),
@@ -1917,6 +1924,7 @@ pub fn control(
                     state: WorkflowState::Queued,
                     result: None,
                     council_run: None,
+                    follow: None,
                     council: Some((
                         t.council.clone(),
                         t.presets
@@ -1932,6 +1940,7 @@ pub fn control(
                 state,
                 mut result,
                 passive,
+                follow,
             } => {
                 ensure!(
                     !matches!(
@@ -1965,6 +1974,17 @@ pub fn control(
                         .is_none_or(|text| text.len() <= MESSAGE_LIMIT),
                     "Result too large"
                 );
+                if let Some(follow) = &follow {
+                    ensure!(
+                        request.action == WorkflowAction::StartAuto
+                            && state.settled_label().is_some(),
+                        "Only a settled startAuto follows its run"
+                    );
+                    ensure!(
+                        serde_json::to_vec(follow)?.len() <= MESSAGE_LIMIT,
+                        "Follow record too large"
+                    );
+                }
                 if state == WorkflowState::Running
                     && request.action == WorkflowAction::StartCouncilReview
                 {
@@ -1994,6 +2014,9 @@ pub fn control(
                 }
                 request.state = state;
                 request.result = result.clone();
+                if follow.is_some() {
+                    request.follow = follow;
+                }
                 if let Some(outcome) = state.settled_label() {
                     let message = format!("workflow-{id}");
                     let text = format!("Workflow {id}: {outcome}. {}", result.unwrap_or_default());
@@ -2345,7 +2368,7 @@ Run each command below as {cli}.
   - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. With uncommitted changes it fails and lists them: ask the user, and only if they agree retry under a new id with exactly those entries as `commitSource`. A confirmed merge needs no report from you, because Chat shows it.
   - `startPlan`, `startBuild`, `startReview`, `startFix`, `startMerge`, `startCouncilReview` and `startAuto` also take `worktree` (a worktree id from `agent team`) to run in that worktree. Without it they run in the project folder.
   - Only one `startPlan`, `startBuild`, `startFix`, `startReview`, `startCouncilReview` or `startMerge` can be active at a time in each worktree.
-  - `startAuto` accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `workers`, `merge` (`{mode: ask, destinationBranch}`), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background); omit fields to use app defaults. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or needing the user. Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run that is paused or waiting on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. A story's run that needed the user or was paused by them goes on after its result, and a later note says how it ended.
+  - `startAuto` accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `workers`, `merge` (`{mode: ask, destinationBranch}`), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background); omit fields to use app defaults. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or needing the user. Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run that is paused or waiting on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
   - `pauseAuto`, `resumeAuto` and `stopAuto` settings: `{request: optional-startAuto-request-id}` or `{worktree: worktree-id}`. Without either they control the project folder's Auto; with `request`, the run that `startAuto` request started, such as a backlog story's worktree; with `worktree`, that worktree's run.
   - Backlog runs: when the user asks you to work through the board (for example "up to 6 stories, 3 at a time"; at most 3 at a time unless they say otherwise), read `agent stories` and start `next` with `startAuto` and `newWorktree: true`, under a new request id each time, until that many runs are active. Each settled result frees its slot: record it and start the next `next`, so a story that needs the user never holds up the rest. A story whose Auto did not start returns to the backlog: skip it for the following story rather than retrying it, unless the user asks. Stop starting stories at the user's total or when `next` is empty. Never merge, approve merges or answer agents' questions for the user. Resume a paused story only after the user agrees. When the last run settles, summarize every story's worktree branch and state, those needing the user first.
   - `startCouncilReview` settings: `{base: branch-name, focus: optional-review-focus}`, only when `team.council.enabled`. Use only this workflow for a council and wait for its durable result. It uses additional model usage. Summarize its findings with reviewer attribution, consolidate duplicates, explain disagreements and incomplete coverage, and never discard findings by majority vote or treat failed/stale reviews as clean. Council review does not authorize fixes or merges.
@@ -4221,6 +4244,7 @@ mod tests {
             state,
             result: Some(result.into()),
             passive: false,
+            follow: None,
         };
         let apply = |change| {
             control(
@@ -4268,6 +4292,7 @@ mod tests {
                 state: WorkflowState::Completed,
                 result: Some("Finished".into()),
                 passive: false,
+                follow: None,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -4399,6 +4424,7 @@ mod tests {
             state: WorkflowState::Running,
             result: Some("{}".into()),
             passive: false,
+            follow: None,
         });
         let complete = || {
             control(
@@ -4425,6 +4451,7 @@ mod tests {
             state: WorkflowState::Completed,
             result: Some("merged".into()),
             passive: false,
+            follow: None,
         });
         complete().unwrap();
         assert!(f.state().finished.tasks.contains("done"));
@@ -4632,6 +4659,7 @@ mod tests {
             state: WorkflowState::Completed,
             result: Some("Done".into()),
             passive,
+            follow: None,
         };
         let apply = |change| {
             control(
@@ -4656,6 +4684,73 @@ mod tests {
     }
 
     #[test]
+    fn a_settled_start_auto_keeps_what_it_follows() {
+        let f = Fixture::new();
+        for (id, action) in [("auto", "startAuto"), ("plan", "startPlan")] {
+            let settings = if action == "startPlan" {
+                serde_json::json!({"goal": "Plan it"})
+            } else {
+                serde_json::json!({})
+            };
+            f.cmd(Command::Request {
+                id: id.into(),
+                action: action.into(),
+                settings,
+            })
+            .unwrap();
+        }
+        let follow = serde_json::json!({"task": null, "ownershipId": "own", "runId": "run"});
+        let settle = |id: &str, state, follow| Control::RequestState {
+            id: id.into(),
+            state,
+            result: Some("Paused".into()),
+            passive: false,
+            follow,
+        };
+        let apply = |change| {
+            control(
+                &f.dir,
+                "p",
+                &f.team.id,
+                change,
+                std::slice::from_ref(&f.lead),
+            )
+        };
+        // Only a settled startAuto follows its run.
+        assert!(apply(settle("auto", WorkflowState::Running, Some(follow.clone()))).is_err());
+        assert!(apply(settle("plan", WorkflowState::Failed, Some(follow.clone()))).is_err());
+        let huge = serde_json::json!({"runId": "x".repeat(MESSAGE_LIMIT)});
+        assert!(apply(settle("auto", WorkflowState::Failed, Some(huge))).is_err());
+        apply(settle("auto", WorkflowState::Failed, Some(follow.clone()))).unwrap();
+        let t = f.state();
+        let auto = t.requests.iter().find(|r| r.id == "auto").unwrap();
+        assert_eq!(auto.follow.as_ref(), Some(&follow));
+        assert!(
+            t.requests
+                .iter()
+                .find(|r| r.id == "plan")
+                .unwrap()
+                .follow
+                .is_none()
+        );
+        // Requests saved before follow records still load, and controls may leave it out.
+        let old: WorkflowRequest = serde_json::from_value(serde_json::json!({
+            "id": "old", "action": "startAuto", "settings": {}, "state": "failed", "result": "x"
+        }))
+        .unwrap();
+        assert!(old.follow.is_none());
+        assert!(!serde_json::to_string(&old).unwrap().contains("follow"));
+        let control: Control = serde_json::from_value(serde_json::json!({
+            "kind": "requestState", "id": "old", "state": "failed", "result": null
+        }))
+        .unwrap();
+        assert!(matches!(
+            control,
+            Control::RequestState { follow: None, .. }
+        ));
+    }
+
+    #[test]
     fn a_merge_the_lead_started_does_not_hold_back_its_task_completion() {
         let f = Fixture::new();
         f.cmd(Command::Request {
@@ -4673,6 +4768,7 @@ mod tests {
                 state: WorkflowState::Running,
                 result: None,
                 passive: false,
+                follow: None,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -4800,6 +4896,7 @@ mod tests {
             state: WorkflowState::Starting,
             result: None,
             passive: false,
+            follow: None,
         };
         control(
             &f.dir,

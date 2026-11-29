@@ -42,7 +42,10 @@ export const leadStageSessions = (team: ChatTeam | undefined) =>
 export interface LeadAutoRun {
   /** For a request that creates a worktree, null until the worktree exists. */
   task: string | null
-  /** Missing while Auto starts in a worktree the request created, or until it is read back. */
+  /**
+   * The run's first runId, which its `ownershipId` keeps through every resume. Missing while Auto
+   * starts in a worktree the request created, or until it is read back.
+   */
   runId?: string
   story?: string
   /** The branch of a worktree the request created, which the lead names to the user. */

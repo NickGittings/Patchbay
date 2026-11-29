@@ -89,6 +89,7 @@ import {
   taskPassed,
   unfinished,
   validOverrides,
+  MERGE_APPROVAL_REASON,
 } from './autoSettings'
 import { fnv1a } from './hash'
 import { checkHooks, hooksUsable, type HookProvider } from './agentHooks'
@@ -299,7 +300,7 @@ export function nextStep(
         ? {
             stage: 'mergeGate',
             status: 'waitingOnYou',
-            reason: 'Ready to merge — approval required',
+            reason: MERGE_APPROVAL_REASON,
           }
         : step('merge', 'Merging automatically')
     case 'merge':
@@ -837,6 +838,9 @@ const controllers = new Map<string, AutoController>()
 /** The worktree's controller, if it has one; checks never create one. */
 const peekController = (projectId: string, task: string | null) =>
   controllers.get(JSON.stringify([projectId, task]))
+/** A confirmed Stop is under way; a failed or restored one leaves only `stopPending`. */
+export const autoStopping = (projectId: string, task: string | null) =>
+  !!peekController(projectId, task)?.stopping
 function controllerFor(projectId: string, task: string | null) {
   const key = JSON.stringify([projectId, task])
   let controller = controllers.get(key)
@@ -1530,6 +1534,8 @@ export function stopAuto(
     task,
     {
       runId: crypto.randomUUID(),
+      // Kept, as every new runId keeps it, so followers still find this run.
+      ...(run ? { ownershipId: run.ownershipId ?? run.runId } : {}),
       status: 'stopped',
       reason: 'Stopped by you',
       recovery: run?.recovery ? { ...run.recovery, pending: false } : undefined,
@@ -1780,6 +1786,7 @@ async function skip(projectId: string, task: string | null) {
     task,
     {
       runId: crypto.randomUUID(),
+      ownershipId: run.ownershipId ?? run.runId,
       ...track([]),
       reviewRound: undefined,
       inputSessionId: undefined,

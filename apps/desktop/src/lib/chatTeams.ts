@@ -76,6 +76,8 @@ export interface ChatTeam {
     result: string | null
     councilRun?: import('./council').CouncilRun
     council?: [CouncilSettings, TerminalSpec[]]
+    /** A settled `startAuto`'s run that `followLeadAuto` still follows. */
+    follow?: unknown
   }[]
   checkpoint: {
     goal: string
@@ -132,6 +134,8 @@ export type TeamControl =
       state: Exclude<WorkflowState, 'queued' | 'uncertain'>
       result: string | null
       passive?: boolean
+      /** Only with a settled `startAuto`: the run to keep following. */
+      follow?: unknown
     }
   | { kind: 'pause' | 'resume' | 'stop' | 'historyBoundary' }
   | { kind: 'block'; reason: string }
@@ -996,6 +1000,11 @@ async function driveLeadRequests(team: ChatTeam) {
     }
   }
 }
+
+/** The sender core gives the messages Patchbay itself sends (`append_passive` in orchestration/chat.rs). */
+export const PATCHBAY_SENDER = 'patchbay'
+/** The message id core gives a `note` control's `id` (`Control::Note` in orchestration/chat.rs). */
+export const noteMessageId = (id: string) => `note-${id}`
 
 /**
  * Tell the lead about work the user started independently, so it can account for the result.

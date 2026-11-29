@@ -1,6 +1,9 @@
 import type { ActionReport, AutoRun, AutoStage, EffortSettings, MergeOutcome } from '../types'
 import { SEVERITIES } from '../types'
 
+/** Auto's reason at the merge gate; a restart keeps it on the pause it restores the run to. */
+export const MERGE_APPROVAL_REASON = 'Ready to merge — approval required'
+
 /** A run that still tracks its work: it can be resumed, and it briefs its agent. */
 export const unfinished = (status: AutoRun['status'] | undefined) =>
   status === 'running' || status === 'waitingOnYou' || status === 'paused'

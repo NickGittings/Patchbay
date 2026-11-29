@@ -1207,6 +1207,17 @@ test('skipping an adopted agent and stopping a manually relaunched generation le
   expect(ipc.terminalStop).not.toHaveBeenCalled()
 })
 
+test('a skip and a plain stop keep the run ownership a saved run had none of', async () => {
+  load()
+  setRun({ status: 'paused', runId: 'old', ownershipId: undefined })
+  await skipStage('p', 't')
+  expect(autoRun('p', 't')).toMatchObject({ ownershipId: 'old' })
+  expect(autoRun('p', 't')?.runId).not.toBe('old')
+  setRun({ status: 'paused', runId: 'old2', ownershipId: undefined })
+  stopAuto('p', 't')
+  expect(autoRun('p', 't')).toMatchObject({ status: 'stopped', ownershipId: 'old2' })
+})
+
 test('resuming preserves ownership only for the same Auto-launched generation', async () => {
   load()
   manualAgent()

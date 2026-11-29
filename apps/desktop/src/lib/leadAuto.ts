@@ -1,7 +1,14 @@
 import { projectStateOf, workspaceOf } from '../store'
 import type { AutoRun, Story } from '../types'
-import { autoOverrides, defaultAutoEffort } from './autoSettings'
-import { controlTeam, requestTeam, type ChatTeam } from './chatTeams'
+import { MERGE_APPROVAL_REASON, autoOverrides, defaultAutoEffort } from './autoSettings'
+import {
+  PATCHBAY_SENDER,
+  controlTeam,
+  noteMessageId,
+  requestTeam,
+  type ChatTeam,
+} from './chatTeams'
+import { fnv1a } from './hash'
 import { savedAutoRun, type LeadAutoRun } from './leadStageRun'
 import { gitBranches, gitWorktrees } from './ipc'
 
@@ -27,8 +34,37 @@ export function freeBranch(wanted: string, branches: readonly string[]) {
   for (let i = 2; ; i++) if (!taken.has(`${wanted}-${i}`)) return `${wanted}-${i}`
 }
 
-/** Ends a story result whose run goes on after it settles; `followLeadAuto` reports how it ends. */
+/**
+ * Ends a result whose run goes on after it settles: `followLeadAuto` reports how it ends, or that
+ * it paused again after a resume.
+ */
 export const FOLLOWED = 'Patchbay will note how its run ends.'
+
+/** The run a settled `startAuto` still follows, saved on the request as `follow`. */
+export interface LeadAutoFollow {
+  task: string | null
+  /** Kept through every resume, so it names the run whatever runId it has now. */
+  ownershipId: string
+  /** The run the settled result reported. */
+  runId: string
+  story?: string
+  branch?: string
+}
+
+export function savedFollow(value: unknown): LeadAutoFollow | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { task, ownershipId, runId, story, branch } = value as Record<string, unknown>
+  if (typeof task !== 'string' && task !== null) return null
+  if (typeof ownershipId !== 'string' || !ownershipId) return null
+  if (typeof runId !== 'string' || !runId) return null
+  return {
+    task,
+    ownershipId,
+    runId,
+    ...(typeof story === 'string' ? { story } : {}),
+    ...(typeof branch === 'string' ? { branch } : {}),
+  }
+}
 
 /** A pause Auto resumes without the user: a usage reset, a schedule or an autonomous restart. */
 const resumesByItself = (run: AutoRun) =>
@@ -45,10 +81,11 @@ export function autoOutcome(
 ): { state: 'completed' | 'failed'; text: string } | null {
   const label = saved.story ? `Story ${saved.story}` : 'The Auto run'
   const where = saved.branch ? ` (worktree branch ${saved.branch})` : ''
-  // Only a story's run is followed after it settles (`followLeadAuto`).
-  const followed = saved.story ? ` ${FOLLOWED}` : ''
+  // A run that waits on the user is followed after it settles (`followLeadAuto`).
+  const followed = ` ${FOLLOWED}`
   const reason = (fallback: string) => run?.reason?.trim() || fallback
-  if (!run || run.runId !== saved.runId)
+  // Every new runId of the run keeps its first as `ownershipId`: a resume is not a replacement.
+  if (!run || (run.runId !== saved.runId && run.ownershipId !== saved.runId))
     return {
       state: 'failed',
       text: `${label}${where}: its Auto run was replaced or removed. Inspect the worktree.`,
@@ -61,10 +98,25 @@ export function autoOutcome(
     }
   if (run.status === 'failed')
     return { state: 'failed', text: `${label}${where} failed: ${reason('no reason recorded')}.` }
-  if (run.status === 'waitingOnYou' && run.stage === 'mergeGate')
+  // A restart restores the merge gate as a pause that keeps its reason: still the user's merge.
+  if (
+    run.stage === 'mergeGate' &&
+    (run.status === 'waitingOnYou' ||
+      (run.status === 'paused' &&
+        run.pauseKind === 'needsUser' &&
+        !run.stopPending &&
+        run.reason === MERGE_APPROVAL_REASON))
+  )
     return {
       state: 'completed',
       text: `${label}${where} is reviewed and waiting for the user's merge approval. Don't merge it: the user approves merges.`,
+    }
+  // A Stop that could not finish (one still under way is no outcome: `stopping`) is the user's
+  // to retry, never a pause to resume.
+  if (run.stopPending)
+    return {
+      state: 'failed',
+      text: `${label}${where} did not finish stopping: ${reason('no reason recorded')}. Tell the user to try Stop again in Auto; don't resume it.${followed}`,
     }
   if (run.status === 'paused' && (run.pauseKind === 'user' || !run.pauseKind))
     return {
@@ -182,11 +234,13 @@ const save = (team: ChatTeam, request: Workflow, run: LeadAutoRun) =>
 export async function startLeadAuto(team: ChatTeam, request: Workflow) {
   const { state, fresh, story, stories, settings } = await prepare(team, request)
   if (!fresh || !story || !stories) {
-    const auto = await import('./auto')
-    await auto.startAuto(team.projectId, team.task, settings)
+    const { startAuto } = await import('./auto')
+    await startAuto(team.projectId, team.task, settings)
     // Linked once the run started, as the Auto panel does.
     if (story) await stories!.linkAutoStory(team.projectId, team.task, story.id)
-    const runId = workspaceOf(projectStateOf(team.projectId) ?? state, team.task).auto?.runId
+    const auto = workspaceOf(projectStateOf(team.projectId) ?? state, team.task).auto
+    // Its first runId, which every later one keeps: a skip during the link may have moved on.
+    const runId = auto?.ownershipId ?? auto?.runId
     // A run in another worktree is named by its branch, so the lead can tell the user where.
     const branch = team.task ? state.tasks.find((t) => t.id === team.task)?.branch : undefined
     // Without a runId, `settleLeadAuto` adopts the worktree's run on its next look.
@@ -299,14 +353,16 @@ function launch(team: ChatTeam, request: Workflow, saved: LeadAutoRun) {
       }
       try {
         const { settings } = await prepare(team, request)
-        const auto = await import('./auto')
-        await auto.startAuto(team.projectId, run.task, settings)
+        const { startAuto } = await import('./auto')
+        await startAuto(team.projectId, run.task, settings)
       } catch (error) {
         return await fail('Auto did not start', error)
       }
       if (run.story) await stories.linkAutoStory(team.projectId, run.task, run.story)
       const state = projectStateOf(team.projectId)
-      const runId = state ? workspaceOf(state, run.task).auto?.runId : undefined
+      const auto = state ? workspaceOf(state, run.task).auto : undefined
+      // Its first runId, which every later one keeps.
+      const runId = auto?.ownershipId ?? auto?.runId
       // A missed save leaves the runId out, and `settleLeadAuto` adopts the run later.
       if (runId) await save(team, request, { ...run, runId }).catch(() => {})
     } finally {
@@ -331,29 +387,62 @@ export async function settleLeadAuto(team: ChatTeam, request: Workflow) {
     // A restart interrupted creating the worktree: find or create it, then start Auto.
     if (fresh && !saved.task) return launch(team, request, saved)
     const current = workspaceOf(state, saved.task).auto
-    // Auto started but its run was not saved: the worktree's run is this request's.
-    if (current?.runId) return save(team, request, { ...saved, runId: current.runId })
+    // Auto started but its run was not saved: the worktree's run is this request's. Its first
+    // runId names it through every resume (`autoOutcome`).
+    if (current?.runId)
+      return save(team, request, { ...saved, runId: current.ownershipId ?? current.runId })
     // A restart interrupted the start in the worktree the request created: start it again.
     if (fresh) return launch(team, request, saved)
     return finish('failed', 'The Auto run can no longer be tracked. Inspect the worktree.')
   }
-  const outcome = autoOutcome(workspaceOf(state, saved.task).auto, saved, request.id)
-  if (outcome) await finish(outcome.state, outcome.text)
+  const run = workspaceOf(state, saved.task).auto
+  if (await stopping(team, saved.task, run)) return
+  const outcome = autoOutcome(run, saved, request.id)
+  if (!outcome) return
+  if (!run || !outcome.text.endsWith(FOLLOWED)) return finish(outcome.state, outcome.text)
+  const follow: LeadAutoFollow = {
+    task: saved.task,
+    ownershipId: run.ownershipId ?? run.runId,
+    runId: run.runId,
+    ...(saved.story ? { story: saved.story } : {}),
+    ...(saved.branch ? { branch: saved.branch } : {}),
+  }
+  await controlTeam(team, {
+    kind: 'requestState',
+    id: request.id,
+    state: outcome.state,
+    result: outcome.text,
+    follow,
+  })
+}
+
+/** A confirmed Stop first parks its run as paused: only how the stop ends is an outcome. */
+async function stopping(team: ChatTeam, task: string | null, run: AutoRun | null | undefined) {
+  return !!run?.stopPending && (await import('./auto')).autoStopping(team.projectId, task)
 }
 
 /**
- * A story request settled because its run needed or was paused by the user, and that run went
- * on: once it ends, tell the lead with its next delivery, so its summary stays current.
+ * A request settled because its run needed or was paused by the user, and that run went on: tell
+ * the lead with its next delivery whenever the run reaches an outcome other than the ones it heard
+ * (it ends, is replaced, or a resume of it pauses for the user again), so its summary stays
+ * current. The notes are passive: the lead asks the user about a new pause once something next
+ * wakes it.
  */
 export async function followLeadAuto(team: ChatTeam, request: Workflow) {
-  if (!request.result?.endsWith(FOLLOWED) || typeof request.settings.story !== 'string') return
-  const id = `auto-${request.id}`
-  if (team.messages.some((m) => m.id === `note-${id}`)) return
+  if (!request.result?.endsWith(FOLLOWED)) return
+  const follow = savedFollow(request.follow)
+  if (follow) return followRun(team, request, follow)
+  // Requests settled before follow records were saved are followed through their story, to its
+  // end, with the one note those builds sent.
+  if (typeof request.settings.story !== 'string') return
+  if (team.messages.some((m) => m.id === noteMessageId(`${FOLLOW_NOTE_PREFIX}${request.id}`)))
+    return
   const state = projectStateOf(team.projectId)
   const story = state?.stories.find((s) => s.id === request.settings.story)
   if (!state || !story?.autoRunId) return
   const run = workspaceOf(state, story.task).auto
-  if (run?.runId !== story.autoRunId) return
+  if (!run || (run.ownershipId ?? run.runId) !== story.autoRunId) return
+  if (await stopping(team, story.task, run)) return
   // A worktree the request created is named by its branch, as in the request's result.
   const branch = newWorktreeSettings(request.settings.newWorktree)
     ? state.tasks.find((t) => t.id === story.task)?.branch
@@ -364,10 +453,60 @@ export async function followLeadAuto(team: ChatTeam, request: Workflow) {
     request.id,
   )
   if (!outcome || outcome.text.endsWith(FOLLOWED)) return
-  await controlTeam(team, {
-    kind: 'note',
-    id,
-    text: `Update on workflow ${request.id}: ${outcome.text}`,
-    sessions: [],
-  })
+  await noteOutcome(team, request, story.autoRunId, outcome.text)
+}
+
+/**
+ * Follow the run by its ownership, which every new runId keeps. A replaced or removed run is
+ * noted once, as the request's last outcome: the lead's controls now reach whatever runs there.
+ */
+async function followRun(team: ChatTeam, request: Workflow, follow: LeadAutoFollow) {
+  const state = projectStateOf(team.projectId)
+  if (!state) return
+  const run = workspaceOf(state, follow.task).auto
+  const { ownershipId: _ownership, ...saved } = follow
+  if (!run || (run.ownershipId ?? run.runId) !== follow.ownershipId) {
+    // Only while the lead thinks it waits on the user: a run that ended may be cleaned up.
+    if (!lastHeard(team, request)?.endsWith(FOLLOWED)) return
+    const gone = autoOutcome(undefined, saved, request.id)
+    if (gone) await noteOutcome(team, request, follow.ownershipId, gone.text)
+    return
+  }
+  if (await stopping(team, follow.task, run)) return
+  const outcome = autoOutcome(run, { ...saved, runId: run.runId }, request.id)
+  if (!outcome) return
+  // The settle already reported this outcome under this runId.
+  if (run.runId === follow.runId && outcome.text === request.result) return
+  await noteOutcome(team, request, run.runId, outcome.text)
+}
+
+/** Starts the id of every follow note (`noteOutcome`). */
+export const FOLLOW_NOTE_PREFIX = 'auto-'
+const hex = (text: string) => fnv1a(text).toString(16).padStart(8, '0')
+const followIntro = (request: string) => `Update on workflow ${request}: `
+/** Starts the ids of a request's follow notes. */
+const followIds = (request: string) =>
+  `${FOLLOW_NOTE_PREFIX}${hex(`a\n${request}`)}${hex(`b\n${request}`)}-`
+
+/** The outcome the lead last heard about a followed request: its latest note, else its result. */
+function lastHeard(team: ChatTeam, request: Workflow) {
+  const prefix = noteMessageId(followIds(request.id))
+  const note = team.messages.findLast(
+    (m) => m.id.startsWith(prefix) && m.sender === PATCHBAY_SENDER,
+  )
+  return note ? note.text.slice(followIntro(request.id).length) : request.result
+}
+
+/**
+ * Note `outcome`, reached under `runId`, once per request: its id names the request and what it
+ * reports (`auto-<request>-<report>`), short whatever the request id's length (core allows 80),
+ * and core keeps one message per id, so refreshes that overlap never note the same outcome twice.
+ * An outcome noted before under the same runId (one pause, another, then the first again) is not
+ * noted again.
+ */
+async function noteOutcome(team: ChatTeam, request: Workflow, runId: string, outcome: string) {
+  const text = followIntro(request.id) + outcome
+  const id = `${followIds(request.id)}${hex(`a\n${runId}\n${text}`)}${hex(`b\n${runId}\n${text}`)}`
+  if (team.messages.some((m) => m.id === noteMessageId(id) && m.sender === PATCHBAY_SENDER)) return
+  await controlTeam(team, { kind: 'note', id, text, sessions: [] })
 }
