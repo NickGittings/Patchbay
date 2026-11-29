@@ -54,6 +54,8 @@ vi.mock('./ipc', () => ({
   taskList: vi.fn(),
   terminalStop: vi.fn(),
   terminalSnapshot: vi.fn(),
+  storyUpdate: vi.fn(async (_p: string, id: string, patch: object) => ({ id, ...patch })),
+  storyCompleteAuto: vi.fn(async () => []),
   terminalPrompt: vi.fn(),
   terminalAttach: vi.fn(),
   terminalDetach: vi.fn(),
@@ -983,6 +985,102 @@ test('skipping a paused active step stops its tracked agent before the next hand
     status: 'running',
     sessionId: undefined,
   })
+})
+
+test('skipping a stage moves its linked story onto the run’s new id', async () => {
+  load()
+  setRun({ status: 'paused', stage: 'validate' })
+  const before = autoRun('p', 't')!.runId
+  const linked = { id: 'st', kind: 'story', task: 't', autoRunId: before, status: 'building' }
+  useStore.getState().patchProject('p', { stories: [linked] } as never)
+  await skipStage('p', 't')
+  await flush()
+  const after = autoRun('p', 't')!.runId
+  expect(after).not.toBe(before)
+  expect(ipc.storyUpdate).toHaveBeenCalledWith('p', 'st', { autoRunId: after })
+})
+
+test('skipping straight to Done completes the linked story once, under the run’s new id', async () => {
+  load()
+  setRun({ stage: 'fix', status: 'waitingOnYou', waitingFor: 'fixBudget', baseCommit: 'start' })
+  const before = autoRun('p', 't')!.runId
+  const linked = { id: 'st', kind: 'story', task: 't', autoRunId: before, status: 'building' }
+  useStore.getState().patchProject('p', { stories: [linked] } as never)
+  vi.mocked(ipc.storyUpdate).mockImplementation(
+    async (_p, id, patch) => ({ ...linked, id, ...patch }) as never,
+  )
+  vi.mocked(ipc.storyCompleteAuto).mockImplementation(
+    async (_p, _t, runId) => [{ ...linked, autoRunId: runId, status: 'done' }] as never,
+  )
+  await skipStage('p', 't')
+  await flush()
+  const after = autoRun('p', 't')!.runId
+  expect(autoRun('p', 't')).toMatchObject({ stage: 'done', status: 'done' })
+  expect(ipc.storyCompleteAuto).toHaveBeenCalledTimes(1)
+  expect(ipc.storyCompleteAuto).toHaveBeenCalledWith('p', 't', after)
+})
+
+test('a pause on an agent’s question keeps that wait through later changes until it ends', () => {
+  load()
+  setRun({ status: 'paused', pauseKind: 'needsUser', waitingFor: 'agentInput' })
+  setAutoUsageResume('p', 't', true)
+  expect(autoRun('p', 't')?.waitingFor).toBe('agentInput')
+  // A new pause states its own wait.
+  pauseAuto('p', 't')
+  expect(autoRun('p', 't')?.waitingFor).toBeUndefined()
+})
+
+test('a forced Stop moves the run’s story onto the stopped run’s id', async () => {
+  load()
+  setRun({ status: 'paused', stage: 'validate' })
+  const before = autoRun('p', 't')!.runId
+  const linked = { id: 'st', kind: 'story', task: 't', autoRunId: before, status: 'building' }
+  useStore.getState().patchProject('p', { stories: [linked] } as never)
+  stopAuto('p', 't')
+  await flush()
+  const after = autoRun('p', 't')!
+  expect(after).toMatchObject({ status: 'stopped', ownershipId: before })
+  expect(ipc.storyUpdate).toHaveBeenCalledWith('p', 'st', { autoRunId: after.runId })
+})
+
+test('a relink that failed is retried from the story’s old id, so Done still completes it', async () => {
+  load()
+  setRun({ status: 'paused', stage: 'validate' })
+  const first = autoRun('p', 't')!.runId
+  const linked = { id: 'st', kind: 'story', task: 't', autoRunId: first, status: 'building' }
+  useStore.getState().patchProject('p', { stories: [linked] } as never)
+  vi.mocked(ipc.storyUpdate)
+    .mockRejectedValueOnce(new Error('disk busy'))
+    .mockImplementation(async (_p, id, patch) => ({ ...linked, id, ...patch }) as never)
+  vi.mocked(ipc.storyCompleteAuto).mockImplementation(
+    async (_p, _t, runId) => [{ ...linked, autoRunId: runId, status: 'done' }] as never,
+  )
+  // validate → review fails to relink; review → Done must still find the story.
+  await skipStage('p', 't')
+  await flush()
+  useStore.getState().patchTask('p', 't', {
+    auto: {
+      ...autoRun('p', 't')!,
+      status: 'waitingOnYou',
+      stage: 'fix',
+      waitingFor: 'fixBudget',
+      baseCommit: 'start',
+    },
+  })
+  await skipStage('p', 't')
+  await flush()
+  const last = autoRun('p', 't')!
+  expect(last).toMatchObject({ stage: 'done', status: 'done' })
+  expect(ipc.storyUpdate).toHaveBeenLastCalledWith('p', 'st', { autoRunId: last.runId })
+  expect(ipc.storyCompleteAuto).toHaveBeenCalledWith('p', 't', last.runId)
+})
+
+test('Stop on a run paused for an agent’s question drops that wait', () => {
+  load()
+  setRun({ status: 'paused', pauseKind: 'needsUser', waitingFor: 'agentInput' })
+  // The confirmed Stop pauses as it stops, which is not the agent's wait.
+  void stopAuto('p', 't', autoRun('p', 't')!)?.catch(() => {})
+  expect(autoRun('p', 't')).toMatchObject({ stopPending: true, waitingFor: undefined })
 })
 
 test('provider startup idle waits for working, and unconfirmed interruption then pauses', async () => {

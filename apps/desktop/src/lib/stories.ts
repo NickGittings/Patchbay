@@ -632,7 +632,12 @@ export async function relinkAutoStories(
   const linked = (projectStateOf(projectId)?.stories ?? []).filter(
     (s) => s.task === task && s.autoRunId === from,
   )
-  for (const story of linked) await updateStory(projectId, story.id, { autoRunId: to })
+  // Every story is tried, so one failed save doesn't leave the rest on the old id.
+  const results = await Promise.allSettled(
+    linked.map((story) => updateStory(projectId, story.id, { autoRunId: to })),
+  )
+  const failed = results.flatMap((r) => (r.status === 'rejected' ? [String(r.reason)] : []))
+  if (failed.length) throw new Error(failed.join('\n'))
 }
 
 /** Only the run linked to this story can complete it; save before normal worktree cleanup. */

@@ -6,7 +6,7 @@ import {
   sessionRun,
   terminalStatus,
 } from '../lib/display'
-import { terminalSeen, terminalAttach, terminalDetach } from '../lib/ipc'
+import { terminalSeen, terminalAttach } from '../lib/ipc'
 import {
   RECONNECTED_EVENT,
   finishForgettingSession,
@@ -23,6 +23,7 @@ import {
   scheduleFit,
   setOnScreen,
 } from '../lib/terminals'
+import { detachViewer } from '../lib/terminalAuthority'
 import { ACTIVE_CHANGED_EVENT } from '../lib/windows'
 import { useStore } from '../store'
 import { sessionId, type TerminalSpec } from '../types'
@@ -81,7 +82,7 @@ export default function TerminalPane({
         void terminalAttach(sid, document.hasFocus())
           .then(() => fit(sid, { force: true }))
           .catch(() => {})
-      else if (document.visibilityState !== 'visible') void terminalDetach(sid).catch(() => {})
+      else if (document.visibilityState !== 'visible') void detachViewer(sid).catch(() => {})
       else if (!hostVisible(host)) detachHost(sid, host, { hidden: true })
       loadWhenVisible()
     }
@@ -170,7 +171,7 @@ export default function TerminalPane({
       observer.disconnect()
       cancelAnimationFrame(resizeFrame)
       intersection.disconnect()
-      if (!detachHost(sid, host)) void terminalDetach(sid).catch(() => {})
+      if (!detachHost(sid, host)) void detachViewer(sid).catch(() => {})
       window.removeEventListener(RECONNECTED_EVENT, reconnected)
       document.removeEventListener('visibilitychange', refit)
       window.removeEventListener(ACTIVE_CHANGED_EVENT, refit)

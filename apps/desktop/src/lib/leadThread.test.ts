@@ -53,18 +53,18 @@ describe('leadThread', () => {
   })
 })
 
-test('keeps an earlier worktree lead’s conversation readable while its worktree is in focus', () => {
+test('an earlier worktree lead’s conversation stays out: Chat reads the same in every focus', () => {
+  const result = { kind: 'result', id: 'review', atMs: 4, result: 'review' } as TimelineItem
   const { items, chips } = leadThread({
     conversation: [agent('lead', 'L', 1)],
-    focus: [agent('old', 'W', 2), agent('builder', 'B', 3)],
+    focus: [agent('old', 'W', 2), agent('builder', 'B', 3), result],
     leads: new Set(['L']),
-    earlierLeads: new Set(['W']),
     focused: true,
     conversationLabel: 'Project folder · main',
     focusLabel: 'Login · feat/login',
   })
-  expect(items.map((i) => i.id)).toEqual(['lead', 'focus:old'])
-  expect(chips.get('focus:old')).toBe('Login · feat/login')
+  expect(items.map((i) => i.id)).toEqual(['lead', 'focus:review'])
+  expect(chips.get('focus:review')).toBe('Login · feat/login')
 })
 
 test('the user’s messages stay even when an earlier lead received them', () => {

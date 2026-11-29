@@ -1,5 +1,14 @@
 import { expect, test } from 'vitest'
-import { focusWork, leadStories, setAllWork, useAllWork, worktreesOf } from './workFocus'
+import {
+  allWorkOn,
+  focusWork,
+  focusWorkChanges,
+  leadStories,
+  setAllWork,
+  useAllWork,
+  worktreesOf,
+} from './workFocus'
+import { simpleKey, useSimpleUi } from './simpleUi'
 import { useStore } from '../store'
 import type { ChatTeam } from './chatTeams'
 import type { Task } from '../types'
@@ -106,6 +115,37 @@ test('focusing a missing worktree leaves All work on', () => {
   expect(useAllWork.getState().projects.p).toBe(true)
   expect(useStore.getState().activeTask).toBeNull()
   useStore.setState(useStore.getInitialState())
+})
+
+test('All work is Chat’s: Navigation keeps to the focused worktree', () => {
+  useStore.setState({ project: { id: 'p' }, chatMode: false } as never)
+  setAllWork('p', true)
+  expect(allWorkOn(useStore.getState())).toBe(false)
+  useStore.setState({ chatMode: true })
+  expect(allWorkOn(useStore.getState())).toBe(true)
+  setAllWork('p', false)
+  useStore.setState(useStore.getInitialState())
+})
+
+test('picking a worktree from All work keeps Chat’s Changes open on it', () => {
+  for (const chatMode of [true, false]) {
+    useSimpleUi.setState({ worktrees: {} })
+    useStore.setState({
+      project: { id: 'p' },
+      tasks: [{ id: 'b', missing: false }],
+      activeTask: null,
+      chatMode,
+    } as never)
+    setAllWork('p', true)
+    focusWorkChanges('b')
+    expect(useStore.getState().activeTask).toBe('b')
+    expect(useAllWork.getState().projects.p).toBe(true)
+    expect(useSimpleUi.getState().worktrees[simpleKey('p', 'b')]?.changes).toBe(
+      chatMode || undefined,
+    )
+    setAllWork('p', false)
+    useStore.setState(useStore.getInitialState())
+  }
 })
 
 test('the lead-busy completion error matches core', async () => {

@@ -197,7 +197,14 @@ export function restoredAuto(value: unknown): AutoRun | null {
     sessionBrief: restoredBrief(r.sessionBrief),
     planMark: typeof r.planMark === 'string' ? r.planMark : undefined,
     plannerTurn: typeof r.plannerTurn === 'boolean' ? r.plannerTurn : undefined,
-    waitingFor: r.waitingFor === 'fixBudget' ? 'fixBudget' : undefined,
+    waitingFor:
+      r.waitingFor === 'fixBudget'
+        ? 'fixBudget'
+        : // A pause made on an agent's question stays one. A live input wait is not kept: the
+          // question may have been answered while the app was closed.
+          r.waitingFor === 'agentInput' && r.status === 'paused' && restoredPause === 'needsUser'
+          ? 'agentInput'
+          : undefined,
     validationMark: typeof r.validationMark === 'string' ? r.validationMark : undefined,
     validationHead: typeof r.validationHead === 'string' ? r.validationHead : undefined,
     reviewedHead: typeof r.reviewedHead === 'string' ? r.reviewedHead : undefined,

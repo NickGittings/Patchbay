@@ -175,8 +175,8 @@ export default function ChatMode({
     const record = s.sessionRecords.find((r) => r.id === id)
     return record && !conversation.includes(record) && !workers.includes(record) ? [record] : []
   })
-  // A worktree's lead from before one lead per project, finishing its work: the conversation it
-  // had stays readable in that worktree, and its questions are answered here.
+  // A worktree's lead from before one lead per project, finishing its work: Chat stays the
+  // project's conversation, but that lead's questions are answered here.
   const earlierTeam = focused ? allTeams?.find((t) => t.task === task) : undefined
   const earlierLeads = new Set(
     [earlierTeam?.lead.sessionId, focused ? s.simple?.selectedAgent : undefined].filter(
@@ -264,7 +264,6 @@ export default function ChatMode({
     conversation: chatModel.items,
     focus: focusItems,
     leads,
-    earlierLeads,
     focused,
     conversationLabel,
     focusLabel,

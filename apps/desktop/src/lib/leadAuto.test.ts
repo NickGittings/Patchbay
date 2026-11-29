@@ -70,6 +70,29 @@ test('settled outcomes name the story, its branch and what the lead may do', () 
   ).toContain(
     'is paused: Approve npm test. Tell the user why and ask whether to resume it. Only after they agree, use resumeAuto with {"request": "req"}',
   )
+  // A resume, skip or stop gives the run a new id; its first stays its ownershipId.
+  expect(
+    autoOutcome(
+      run({ runId: 'later', ownershipId: 'run', status: 'stopped', reason: 'R' }),
+      saved,
+      'req',
+    )?.text,
+  ).toBe('Story s1 (worktree branch import) was stopped: R.')
+  // A Stop that didn't finish is never offered as a resume.
+  expect(
+    autoOutcome(
+      run({
+        status: 'paused',
+        pauseKind: 'needsUser',
+        stopPending: true,
+        reason: 'Still stopping',
+      }),
+      saved,
+      'req',
+    )?.text,
+  ).toBe(
+    `Story s1 (worktree branch import) did not finish stopping: Still stopping. Tell the user; don't resume it. ${FOLLOWED}`,
+  )
   // An approval that blocked recovery is the agent's question too.
   expect(
     autoOutcome(
@@ -77,7 +100,9 @@ test('settled outcomes name the story, its branch and what the lead may do', () 
       saved,
       'req',
     )?.text,
-  ).toContain("don't retry it or answer for them")
+  ).toBe(
+    `Story s1 (worktree branch import) is paused until the user answers its agent: Q. Don't answer for them. Once they have, ask whether to resume it; only after they agree, use resumeAuto with {"request": "req"}. ${FOLLOWED}`,
+  )
   // An agent's own question stays the user's to answer.
   expect(
     autoOutcome(
@@ -398,7 +423,7 @@ describe('a followed run', () => {
       // A failed stop is the user's to retry, never a pause to resume.
       expect.objectContaining({
         text: expect.stringContaining(
-          "did not finish stopping: Could not finish stopping Auto. x. Tell the user to try Stop again in Auto; don't resume it.",
+          "did not finish stopping: Could not finish stopping Auto. x. Tell the user; don't resume it.",
         ),
       }),
     ])

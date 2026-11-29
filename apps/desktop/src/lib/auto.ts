@@ -396,6 +396,16 @@ function patch(
   // A run in place has no merge to finish its task, so finishing the run does.
   if (update.status === 'done' && inPlace(run)) update.taskDoneAtMs = Date.now()
   const next = { ...run, ...update }
+  // An agent's question outlasts changes that leave its pause alone. A status change (a resume, a
+  // new pause, a stop, a failed resume) states its own wait.
+  const heldWait =
+    run.waitingFor === 'agentInput' &&
+    run.status === 'paused' &&
+    !update.status &&
+    next.pauseKind === 'needsUser' &&
+    !('waitingFor' in update)
+      ? run.waitingFor
+      : undefined
   if (
     next.stage !== 'scan' &&
     next.stage !== 'plan' &&
@@ -405,7 +415,7 @@ function patch(
   useStore.getState().patchTask(projectId, task, {
     auto: {
       ...run,
-      waitingFor: undefined,
+      waitingFor: heldWait,
       inputSessionId: undefined,
       // Only the approval wait reports these, again on its next poll.
       gateError: undefined,
@@ -421,8 +431,9 @@ function patch(
         if (!String(e).includes(LEAD_BUSY_ELSEWHERE))
           useStore.getState().setMessage(String(e), undefined, undefined, 'error')
       })
+  // After any relink still saving, so the stories are found under the id the run now has.
   if (update.status === 'done')
-    void completeAutoStories(projectId, task, run.runId).catch((e) =>
+    void completeRunStories(projectId, task, next.runId).catch((e) =>
       useStore
         .getState()
         .setMessage(
@@ -982,7 +993,14 @@ export function pauseAuto(
   task: string | null,
   reason = 'Paused by you',
   pauseKind: NonNullable<AutoRun['pauseKind']> = 'user',
-  reportFailure = false,
+  {
+    reportFailure = false,
+    waitingFor,
+  }: {
+    reportFailure?: boolean
+    /** What the pause waits on, set with it so no subscriber sees the pause without it. */
+    waitingFor?: AutoRun['waitingFor']
+  } = {},
 ) {
   if (peekController(projectId, task)?.stopping)
     return reportFailure
@@ -998,6 +1016,8 @@ export function pauseAuto(
       stopPending: run?.stopPending,
       reason,
       pauseKind,
+      // A new pause states its own wait, replacing any earlier one.
+      waitingFor,
       recovery: run?.recovery ? { ...run.recovery, pending: false } : undefined,
     },
     reason,
@@ -1259,24 +1279,69 @@ async function resume(
           : ''
     }${decision.reason}`,
   )
-  const resumed = autoRun(projectId, task)?.runId
-  if (resumed)
-    void (async () => {
-      await relinkAutoStories(projectId, task, run.runId, resumed)
-      // A resume that found the work finished was done before its stories followed it.
+  storiesFollowRun(projectId, task, run.runId, 'Auto resumed')
+}
+
+/** Each worktree's story relinks, in order: a later one must find the id an earlier one wrote. */
+const relinks = new Map<string, Promise<void>>()
+const relinkKey = (projectId: string, task: string | null) => JSON.stringify([projectId, task])
+/** Earlier ids whose stories a failed relink left behind, moved again by the next relink. */
+const stranded = new Map<string, Set<string>>()
+async function moveStories(projectId: string, task: string, from: string[], to: string) {
+  const key = relinkKey(projectId, task)
+  const sources = [...new Set([...from, ...(stranded.get(key) ?? [])])].filter((id) => id !== to)
+  try {
+    for (const id of sources) await relinkAutoStories(projectId, task, id, to)
+    stranded.delete(key)
+  } catch (e) {
+    stranded.set(key, new Set(sources))
+    throw e
+  }
+}
+/** Run `then` once the worktree's queued relinks have settled. */
+const afterRelinks = <T>(projectId: string, task: string | null, then: () => Promise<T>) =>
+  (relinks.get(relinkKey(projectId, task)) ?? Promise.resolve()).then(then)
+/** Complete a finished run's stories, first gathering any a failed relink left on an older id. */
+const completeRunStories = (projectId: string, task: string | null, runId: string) =>
+  afterRelinks(projectId, task, async () => {
+    if (task && stranded.has(relinkKey(projectId, task)))
+      await moveStories(projectId, task, [], runId)
+    await completeAutoStories(projectId, task, runId)
+  })
+/**
+ * Move the stories linked to run `from` onto the worktree's run that replaced it under a new id
+ * (a resume, a skipped stage), so finishing it still completes them and the lead's note follows.
+ */
+function storiesFollowRun(
+  projectId: string,
+  task: string | null,
+  from: string,
+  what: string,
+  to = autoRun(projectId, task)?.runId,
+) {
+  if (!task || !to || to === from) return
+  const key = relinkKey(projectId, task)
+  const next = (relinks.get(key) ?? Promise.resolve())
+    .then(async () => {
+      await moveStories(projectId, task, [from], to)
+      // A run that was already done before its stories followed it completes them now.
       const now = autoRun(projectId, task)
-      if (now?.runId === resumed && now.status === 'done')
-        await completeAutoStories(projectId, task, resumed)
-    })().catch((e) =>
+      if (now?.runId === to && now.status === 'done') await completeAutoStories(projectId, task, to)
+    })
+    .catch((e) =>
       useStore
         .getState()
         .setMessage(
-          `Auto resumed, but its story could not be relinked: ${String(e)}`,
+          `${what}, but its story could not be relinked: ${String(e)}`,
           undefined,
           undefined,
           'error',
         ),
     )
+  relinks.set(key, next)
+  void next.finally(() => {
+    if (relinks.get(key) === next) relinks.delete(key)
+  })
 }
 /** The launch request that started a session's current generation: the last its record lists. */
 const latestRequest = (sid: string) =>
@@ -1534,7 +1599,6 @@ export function stopAuto(
     task,
     {
       runId: crypto.randomUUID(),
-      // Kept, as every new runId keeps it, so followers still find this run.
       ...(run ? { ownershipId: run.ownershipId ?? run.runId } : {}),
       status: 'stopped',
       reason: 'Stopped by you',
@@ -1543,6 +1607,8 @@ export function stopAuto(
     'Auto stopped',
   )
   if (run) {
+    // The stopped run keeps its stories, so the lead's note about how it ended still finds them.
+    storiesFollowRun(projectId, task, run.runId, 'Auto stopped')
     void stopTracked(run)
     for (const id of [run.scanRound, run.implementationRun ?? run.implementationLaunch].filter(
       (id): id is string => !!id,
@@ -1633,6 +1699,8 @@ async function stopConfirmedAuto(projectId: string, task: string | null, expecte
     reason: 'Stopping Auto…',
     recovery: run.recovery ? { ...run.recovery, pending: false } : undefined,
   })
+  // A stop that fails leaves the run resumable under its new id, so its stories move with it.
+  storiesFollowRun(projectId, task, run.runId, 'Stopping Auto')
   try {
     const current = () => {
       if (autoRun(projectId, task)?.runId !== runId)
@@ -1780,12 +1848,15 @@ async function skip(projectId: string, task: string | null) {
           (run.stage === 'fix' && run.waitingFor !== 'fixBudget')
         ? 'review'
         : finish
+  const runId = crypto.randomUUID()
+  // Queued before the patch, so a skip straight to Done completes the stories under the new id.
+  storiesFollowRun(projectId, task, run.runId, 'Stage skipped', runId)
   // Skipping review cannot grant automatic merge permission.
   patch(
     projectId,
     task,
     {
-      runId: crypto.randomUUID(),
+      runId,
       ownershipId: run.ownershipId ?? run.runId,
       ...track([]),
       reviewRound: undefined,
@@ -1898,10 +1969,9 @@ async function recoverAuto(
         task,
         `Recovery blocked: permission or user input required${session.agent.message ? ': ' + session.agent.message : ''}`,
         'needsUser',
+        // The agent's own question: the lead must leave it to the user before offering a resume.
+        { waitingFor: 'agentInput' },
       )
-      // The agent's own question: the lead must leave it to the user, not offer to resume.
-      if (autoRun(projectId, task)?.status === 'paused')
-        patch(projectId, task, { waitingFor: 'agentInput' })
       return true
     }
   }
@@ -2013,6 +2083,7 @@ async function recoverAuto(
       projectId,
       task,
       'Recovery could not stop its owned session; inspect it before resuming',
+      'needsUser',
     )
     return true
   }
@@ -2052,6 +2123,7 @@ async function recoverProviderRun(projectId: string, task: string | null, provid
         task,
         `Provider job ${job.id} requires permission or user input`,
         'needsUser',
+        { waitingFor: 'agentInput' },
       )
       return true
     }
@@ -2094,6 +2166,7 @@ async function recoverProviderRun(projectId: string, task: string | null, provid
         task,
         `Provider job ${job.id} requires permission or user input`,
         'needsUser',
+        { waitingFor: 'agentInput' },
       )
       return true
     }
@@ -2316,8 +2389,11 @@ async function drive(projectId: string, task: string | null) {
     const r = autoRun(projectId, task)
     return r?.runId === runId && (r.status === 'running' || r.status === 'waitingOnYou') ? r : null
   }
-  const pause = (reason: string, kind: NonNullable<AutoRun['pauseKind']> = 'needsUser') =>
-    pauseAuto(projectId, task, reason, kind)
+  const pause = (
+    reason: string,
+    kind: NonNullable<AutoRun['pauseKind']> = 'needsUser',
+    waitingFor?: AutoRun['waitingFor'],
+  ) => pauseAuto(projectId, task, reason, kind, { waitingFor })
   let reservedSession: string | undefined
   let launching = false
   try {
@@ -2516,6 +2592,8 @@ async function drive(projectId: string, task: string | null) {
       if (input && run.autonomous) {
         pause(
           `Permission or user input required${input.agent?.message ? ': ' + input.agent.message : ''}`,
+          'needsUser',
+          'agentInput',
         )
         return
       }

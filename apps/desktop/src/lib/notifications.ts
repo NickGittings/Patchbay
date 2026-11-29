@@ -511,6 +511,14 @@ export function followNotifications() {
       }
     }
   }
+  /** One of the run's own sessions still asks, and its question has already alerted. */
+  const askedAlready = (s: Snapshot, run: AutoRun) =>
+    [run.inputSessionId, run.sessionId, ...(run.laneSessions ?? []).map((l) => l.sessionId)].some(
+      (sid) =>
+        !!sid &&
+        delivered.get(sid)?.needsInput !== undefined &&
+        s.sessions[sid]?.status?.agent?.state === 'needsInput',
+    )
   const queue = (entry: NotificationEvent) => {
     pending.set(entry.sid, entry)
     timer ??= setTimeout(() => void flush(), 750)
@@ -566,8 +574,15 @@ export function followNotifications() {
         if (autoStates.get(sid) === signature) continue
         autoStates.set(sid, signature)
         const pause = pauses.get(sid)
-        // An input wait alerts through the session that asks.
-        if (!known || !pause || run.waitingFor === 'agentInput') continue
+        // An input wait alerts through the session that asks. A pause on one alerts too, since
+        // the run no longer goes on by itself, unless its own session already alerted for it.
+        if (
+          !known ||
+          !pause ||
+          (run.waitingFor === 'agentInput' &&
+            (run.status === 'waitingOnYou' || askedAlready(s, run)))
+        )
+          continue
         const { item, target, projectName } = pause
         const worktree = item.taskTitle ? shortTitle(item.taskTitle) : (task ?? 'Project folder')
         const reason =

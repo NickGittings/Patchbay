@@ -51,6 +51,19 @@ test('a restored budget wait remains explicit while failed fixes cannot accept f
   expect(restoredAuto({ ...saved, status: 'failed' })?.waitingFor).toBeUndefined()
 })
 
+test('a restored wait on an agent’s question stays marked, but not on a pause the user made', () => {
+  const asked = { ...saved, waitingFor: 'agentInput' }
+  // A live wait may have been answered while the app was closed.
+  expect(restoredAuto({ ...asked, status: 'waitingOnYou' })?.waitingFor).toBeUndefined()
+  expect(restoredAuto({ ...asked, status: 'paused', pauseKind: 'needsUser' })?.waitingFor).toBe(
+    'agentInput',
+  )
+  expect(
+    restoredAuto({ ...asked, status: 'paused', pauseKind: 'user' })?.waitingFor,
+  ).toBeUndefined()
+  expect(restoredAuto({ ...asked, status: 'stopped' })?.waitingFor).toBeUndefined()
+})
+
 test('per-stage agents survive a restore, and older runs keep their single preset', () => {
   expect(restoredAuto(saved)?.agents).toBeUndefined()
   expect(

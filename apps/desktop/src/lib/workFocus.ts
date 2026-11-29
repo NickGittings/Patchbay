@@ -2,12 +2,13 @@ import { create } from 'zustand'
 import { useStore } from '../store'
 import type { Task } from '../types'
 import { UNSETTLED_REQUESTS, type ChatTeam } from './chatTeams'
+import { simpleKey, useSimpleUi } from './simpleUi'
 
 /**
  * Which work the side views show: one worktree (the focus, the store's `activeTask`) or All work,
  * every open worktree at once. The project's one lead works in all of them, so the Map, Stories,
- * Changes and Agents can show the whole picture. Per project and in memory, like other view
- * state; Chat and Navigation share it.
+ * and Changes can show the whole picture. Per project and in memory, like other view state. Only
+ * Chat shows it: Navigation's views keep to the focused worktree, whatever the flag says.
  */
 export const useAllWork = create<{ projects: Record<string, boolean> }>(() => ({ projects: {} }))
 
@@ -15,10 +16,17 @@ export function setAllWork(projectId: string, on: boolean) {
   useAllWork.setState((s) => ({ projects: { ...s.projects, [projectId]: on } }))
 }
 
-/** Whether the current project shows All work. */
+/** `useAllWorkOn` outside React. */
+export function allWorkOn(s: ReturnType<typeof useStore.getState>) {
+  return s.chatMode && !!s.project && !!useAllWork.getState().projects[s.project.id]
+}
+
+/** Whether the current project shows All work: only ever in Chat. */
 export function useAllWorkOn() {
   const projectId = useStore((s) => s.project?.id ?? '')
-  return useAllWork((s) => !!s.projects[projectId])
+  const chat = useStore((s) => s.chatMode)
+  const on = useAllWork((s) => !!s.projects[projectId])
+  return chat && on
 }
 
 /**
@@ -32,6 +40,17 @@ export function focusWork(task: string | null, { keepAllWork = false } = {}) {
   if (!keepAllWork) setAllWork(s.project.id, false)
   // Exactly this worktree: the project folder never resolves to the checkout's current task.
   if (s.activeTask !== task) s.setActiveTask(task, true)
+}
+
+/**
+ * Focus a worktree from Changes' All work list. In Chat, Changes then stays open on it: leaving a
+ * worktree closes its Changes, and the click picks the next one to look at, not another view.
+ */
+export function focusWorkChanges(task: string | null) {
+  focusWork(task, { keepAllWork: true })
+  const s = useStore.getState()
+  if (s.chatMode && s.project && s.activeTask === task)
+    useSimpleUi.getState().patch(simpleKey(s.project.id, task), { changes: true, agents: false })
 }
 
 /** The open worktrees whose scope includes `component`, for the map's All work badges. */

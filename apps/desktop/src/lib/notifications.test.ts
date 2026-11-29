@@ -1185,6 +1185,35 @@ test('an Auto run alerts once per pause, links to its panel and drops out when r
   expect(mock.state.notificationToast?.message).toContain('Auto mode failed')
 })
 
+test('a run paused on an agent’s question alerts, since it no longer goes on by itself', async () => {
+  setAuto(autoRun())
+  stop = followNotifications()
+  setAuto(
+    autoRun({ status: 'paused', pauseKind: 'needsUser', waitingFor: 'agentInput', reason: 'Q' }),
+  )
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.toast).toHaveBeenCalledOnce()
+})
+
+test('a pause on a question its own session already alerted for stays silent', async () => {
+  setAuto(autoRun({ sessionId: 'one' }))
+  stop = followNotifications()
+  transition('one', report('needsInput'))
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.state.notificationToast?.sessions.map((s) => s.sid)).toEqual(['one'])
+  setAuto(
+    autoRun({
+      sessionId: 'one',
+      status: 'paused',
+      pauseKind: 'needsUser',
+      waitingFor: 'agentInput',
+      reason: 'Q',
+    }),
+  )
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.state.notificationToast?.sessions.map((s) => s.sid)).toEqual(['one'])
+})
+
 test('Auto pauses respect preferences, skip input waits and restored states', async () => {
   setAuto(autoRun({ status: 'failed' }))
   stop = followNotifications()

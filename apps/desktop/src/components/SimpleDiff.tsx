@@ -1,7 +1,8 @@
 import CommitDetails from './changes/CommitDetails'
 import { setChosenCommit as setHistory, useChosenCommit } from '../lib/gitSync'
 import ReviewContext from './changes/ReviewContext'
-import { useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { SimpleChangesContext } from './stories/simpleChanges'
 import { StoryViewTabs } from './stories/StoryBoard'
 import { useStepKeys } from './changes/useStepKeys'
 import { useStore } from '../store'
@@ -48,6 +49,14 @@ function ChangesContent({ scopeKey, selection, reader }: Props) {
       null)
     : null
   const patch = useSimpleUi.getState().patch
+  // Opened with nothing chosen (another worktree picked from All work), Changes shows what its
+  // tab would: the newest listed write, else the first file.
+  const { newest } = useContext(SimpleChangesContext)
+  const fallback = !selection && !history ? (newest ?? files[0]) : undefined
+  useEffect(() => {
+    if (fallback)
+      patch(scopeKey, { diff: { componentId: fallback.componentId, path: fallback.path } })
+  }, [fallback, patch, scopeKey])
   const step = (delta: -1 | 1) => {
     if (history) return
     const next = stepChange(order, selected, delta)
