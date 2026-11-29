@@ -65,6 +65,29 @@ test('settled outcomes name the story, its branch and what the lead may do', () 
   ).toContain(
     'is paused: Approve npm test. Tell the user why and ask whether to resume it. Only after they agree, use resumeAuto with {"request": "req"}',
   )
+  // A resume, skip or stop gives the run a new id; its first stays its ownershipId.
+  expect(
+    autoOutcome(
+      run({ runId: 'later', ownershipId: 'run', status: 'stopped', reason: 'R' }),
+      saved,
+      'req',
+    )?.text,
+  ).toBe('Story s1 (worktree branch import) was stopped: R.')
+  // A Stop that didn't finish is never offered as a resume.
+  expect(
+    autoOutcome(
+      run({
+        status: 'paused',
+        pauseKind: 'needsUser',
+        stopPending: true,
+        reason: 'Still stopping',
+      }),
+      saved,
+      'req',
+    )?.text,
+  ).toBe(
+    `Story s1 (worktree branch import) did not finish stopping: Still stopping. Tell the user; don't resume it. ${FOLLOWED}`,
+  )
   // An approval that blocked recovery is the agent's question too.
   expect(
     autoOutcome(

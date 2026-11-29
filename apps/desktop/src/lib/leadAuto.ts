@@ -30,6 +30,9 @@ export function freeBranch(wanted: string, branches: readonly string[]) {
 /** Ends a story result whose run goes on after it settles; `followLeadAuto` reports how it ends. */
 export const FOLLOWED = 'Patchbay will note how its run ends.'
 
+/** The id a run keeps through resumes, skips and stops, which a request saves to follow it. */
+const lineage = (run: AutoRun | null | undefined) => run?.ownershipId ?? run?.runId
+
 /** A pause Auto resumes without the user: a usage reset, a schedule or an autonomous restart. */
 const resumesByItself = (run: AutoRun) =>
   !!run.resumeTrigger || (run.pauseKind === 'restored' && !!run.autonomous && !!run.restartPending)
@@ -48,7 +51,8 @@ export function autoOutcome(
   // Only a story's run is followed after it settles (`followLeadAuto`).
   const followed = saved.story ? ` ${FOLLOWED}` : ''
   const reason = (fallback: string) => run?.reason?.trim() || fallback
-  if (!run || run.runId !== saved.runId)
+  // Resume, skip and stop give the run new ids; its first one stays its `ownershipId`.
+  if (!run || (run.runId !== saved.runId && run.ownershipId !== saved.runId))
     return {
       state: 'failed',
       text: `${label}${where}: its Auto run was replaced or removed. Inspect the worktree.`,
@@ -65,6 +69,12 @@ export function autoOutcome(
     return {
       state: 'completed',
       text: `${label}${where} is reviewed and waiting for the user's merge approval. Don't merge it: the user approves merges.`,
+    }
+  // The user asked it to stop; a resume would restart what they meant to end.
+  if (run.status === 'paused' && run.stopPending)
+    return {
+      state: 'failed',
+      text: `${label}${where} did not finish stopping: ${reason('its agents are still stopping')}. Tell the user; don't resume it.${followed}`,
     }
   if (run.status === 'paused' && (run.pauseKind === 'user' || !run.pauseKind))
     return {
@@ -192,7 +202,7 @@ export async function startLeadAuto(team: ChatTeam, request: Workflow) {
     await auto.startAuto(team.projectId, team.task, settings)
     // Linked once the run started, as the Auto panel does.
     if (story) await stories!.linkAutoStory(team.projectId, team.task, story.id)
-    const runId = workspaceOf(projectStateOf(team.projectId) ?? state, team.task).auto?.runId
+    const runId = lineage(workspaceOf(projectStateOf(team.projectId) ?? state, team.task).auto)
     // A run in another worktree is named by its branch, so the lead can tell the user where.
     const branch = team.task ? state.tasks.find((t) => t.id === team.task)?.branch : undefined
     // Without a runId, `settleLeadAuto` adopts the worktree's run on its next look.
@@ -312,7 +322,7 @@ function launch(team: ChatTeam, request: Workflow, saved: LeadAutoRun) {
       }
       if (run.story) await stories.linkAutoStory(team.projectId, run.task, run.story)
       const state = projectStateOf(team.projectId)
-      const runId = state ? workspaceOf(state, run.task).auto?.runId : undefined
+      const runId = state ? lineage(workspaceOf(state, run.task).auto) : undefined
       // A missed save leaves the runId out, and `settleLeadAuto` adopts the run later.
       if (runId) await save(team, request, { ...run, runId }).catch(() => {})
     } finally {
@@ -338,7 +348,7 @@ export async function settleLeadAuto(team: ChatTeam, request: Workflow) {
     if (fresh && !saved.task) return launch(team, request, saved)
     const current = workspaceOf(state, saved.task).auto
     // Auto started but its run was not saved: the worktree's run is this request's.
-    if (current?.runId) return save(team, request, { ...saved, runId: current.runId })
+    if (current?.runId) return save(team, request, { ...saved, runId: lineage(current) })
     // A restart interrupted the start in the worktree the request created: start it again.
     if (fresh) return launch(team, request, saved)
     return finish('failed', 'The Auto run can no longer be tracked. Inspect the worktree.')

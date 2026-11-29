@@ -1,4 +1,5 @@
 import { hasVisibleTerminal } from './terminals'
+import { authorityHolds } from './terminalAuthority'
 import type { SessionState, Story } from '../types'
 import { useStore } from '../store'
 import {
@@ -240,9 +241,6 @@ export async function withTerminalAuthority<T>(
     await releaseAuthority(sid).catch(() => {})
   }
 }
-// This window has one viewer per session, so the first of two overlapping holds to end would
-// otherwise hand authority back while the other still writes.
-const authorityHolds = new Map<string, number>()
 /** `take: false` gains authority only while no viewer holds it, never from another window. */
 async function claimAuthority(sid: string, take = true) {
   authorityHolds.set(sid, (authorityHolds.get(sid) ?? 0) + 1)

@@ -775,9 +775,10 @@ const retireChecked = new Map<string, number>()
 
 /**
  * Before one lead per project, each worktree could have its own. Such a team is stopped once its
- * work settles, which releases its worktree to the project's lead; its chat stays readable when
- * that worktree is in focus. A team still at work finishes first, so nothing it started is cut
- * short. Rounds and sessions are read from the service, since the caches may not be loaded yet.
+ * work settles, which releases its worktree to the project's lead. Chat shows only its questions,
+ * never its replies: those stay in its terminal and the Agents view. A team still at work
+ * finishes first, so nothing it started is cut short. Rounds and sessions are read from the
+ * service, since the caches may not be loaded yet.
  */
 async function retireWorktreeLeads(projectId: string, teams: ChatTeam[]) {
   const legacy = teams.filter((t) => t.task !== LEAD_HOME_TASK && t.state !== 'stopped')
