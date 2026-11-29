@@ -222,16 +222,49 @@ export function interruptible(session: SessionState | undefined, ready: boolean)
     (sessionReportedHooks(session) || !!session.status?.agent?.authoritative)
   )
 }
-/** Interrupt one process generation's turn under this window's terminal authority. */
-export async function interruptSession(sid: string, generation: number, checkTurn?: () => void) {
-  await terminalAttach(sid, true)
+/**
+ * Run `act` under this window's terminal authority for `sid`, which the service requires of every
+ * write, prompt and interrupt. Authority is handed back unless a terminal here still shows it.
+ * Work nobody asked for in this window passes `take: false`, so it never takes over a terminal
+ * someone is using elsewhere.
+ */
+export async function withTerminalAuthority<T>(
+  sid: string,
+  act: () => Promise<T>,
+  { take = true }: { take?: boolean } = {},
+) {
+  await claimAuthority(sid, take)
   try {
-    checkTurn?.()
-    await terminalInterrupt(sid, generation)
+    return await act()
   } finally {
-    if (!hasVisibleTerminal(sid)) await terminalDetach(sid).catch(() => {})
+    await releaseAuthority(sid).catch(() => {})
   }
 }
+// This window has one viewer per session, so the first of two overlapping holds to end would
+// otherwise hand authority back while the other still writes.
+const authorityHolds = new Map<string, number>()
+/** `take: false` gains authority only while no viewer holds it, never from another window. */
+async function claimAuthority(sid: string, take = true) {
+  authorityHolds.set(sid, (authorityHolds.get(sid) ?? 0) + 1)
+  try {
+    await terminalAttach(sid, take)
+  } catch (error) {
+    await releaseAuthority(sid).catch(() => {})
+    throw error
+  }
+}
+async function releaseAuthority(sid: string) {
+  const left = (authorityHolds.get(sid) ?? 1) - 1
+  if (left > 0) return void authorityHolds.set(sid, left)
+  authorityHolds.delete(sid)
+  if (!hasVisibleTerminal(sid)) await terminalDetach(sid)
+}
+/** Interrupt one process generation's turn under this window's terminal authority. */
+export const interruptSession = (sid: string, generation: number, checkTurn?: () => void) =>
+  withTerminalAuthority(sid, async () => {
+    checkTurn?.()
+    await terminalInterrupt(sid, generation)
+  })
 /**
  * Whether the agent's hooks confirm a message whose delivery reply was lost: its process reports
  * a prompt beginning as that message does, in a turn begun after the message was written. An
@@ -521,7 +554,7 @@ export async function sendToSession({
         current ??
         (() => ({ ...captured, generation: useStore.getState().sessions[sid]?.generation ?? -1 })),
       session: () => useStore.getState().sessions[sid],
-      claim: () => terminalAttach(sid, true),
+      claim: () => claimAuthority(sid),
       write: async (message) => {
         // Work started from the regular views reaches the lead here, after the user's own words.
         const notes = leadNotes(projectId, task, sid)
@@ -569,9 +602,7 @@ export async function sendToSession({
           })
         }
       },
-      release: async () => {
-        if (!hasVisibleTerminal(sid)) await terminalDetach(sid)
-      },
+      release: () => releaseAuthority(sid),
     },
     lastSubmission(sid, generation),
     { force },

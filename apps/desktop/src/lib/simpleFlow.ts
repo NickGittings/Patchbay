@@ -5,6 +5,7 @@ import {
   type SessionRecord,
   type SessionState,
 } from '../types'
+import { continuable } from './autoSettings'
 import type { ChatTeam } from './chatTeams'
 import { savedStage } from './leadStageRun'
 import { reviewerBusy } from './review'
@@ -160,10 +161,7 @@ export function flow(
           actions: [button('mergeApproval', 'Merge')],
         },
       }
-    if (
-      auto.status === 'paused' ||
-      (auto.status === 'waitingOnYou' && auto.waitingFor !== 'agentInput')
-    )
+    if (continuable(auto))
       return {
         step,
         agent,

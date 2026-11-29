@@ -19,6 +19,14 @@ Before recovery it reconciles service records and checks process ownership, the 
 competing agents. Confirmed conversational prompts receive a task-specific continuation through
 `terminal_prompt`, which checks generation, authority and hook-confirmed readiness again in the
 service; `needsInput` and pending approvals remain blocked pauses, with no terminal approval text.
+Both continuations first take this window's terminal authority (`simpleComposer.ts`
+`withTerminalAuthority`, as Chat's composer and Interrupt do), since a background run's agent is
+usually on no screen. They pass `take: false`, so they gain it only while no viewer holds it: a
+window someone uses for that terminal keeps it, and the refused prompt pauses the run for them.
+Holds are counted per session, so authority is handed back, unless a terminal here shows that
+session, only when the last overlapping hold ends. A resume gives the run a new id, and the stories
+linked to the old one follow it (`stories.ts` `relinkAutoStories`), so the run can still complete
+them and the lead's note about a followed story run still arrives.
 Otherwise recovery stops only owned processes and relaunches. Optional scanner, Builder and
 Sub-builder jobs receive the same autonomous briefing in their persisted provider run. Recovery uses
 the provider's stable request identities, continues owned conversational prompts through a guarded

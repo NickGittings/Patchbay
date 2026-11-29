@@ -37,6 +37,7 @@ const {
   autoStory,
   linkAutoStory,
   refreshStories,
+  relinkAutoStories,
   updateStory,
   completeAutoStories,
   boardOrder,
@@ -327,6 +328,20 @@ test('Reopen requests an atomic backend reset and refresh skips the released Aut
   expect(statusOf(useStore.getState().stories[0], [], { task: run({ status: 'done' }) }, 'p')).toBe(
     'planned',
   )
+})
+test('a resumed run keeps the stories linked to it, and only those', async () => {
+  useStore.setState({
+    stories: [
+      { ...story('a'), task: 'task', autoRunId: 'old' },
+      { ...story('b'), task: 'task', autoRunId: 'earlier' },
+      { ...story('c'), task: 'other', autoRunId: 'old' },
+    ],
+  })
+  await relinkAutoStories('p', 'task', 'old', 'new')
+  expect(ipc.storyUpdate).toHaveBeenCalledOnce()
+  expect(ipc.storyUpdate).toHaveBeenCalledWith('p', 'a', { autoRunId: 'new' })
+  await relinkAutoStories('p', 'task', 'new', 'new')
+  expect(ipc.storyUpdate).toHaveBeenCalledOnce()
 })
 test('Reopen preserves the matching unfinished Auto run, including in a background worktree', async () => {
   const completed = { ...story('s'), task: 'task', autoRunId: 'run', status: 'done' as const }

@@ -13,11 +13,13 @@ import {
   sentFromDraft,
   storyToken,
   waitForPrompt,
+  withTerminalAuthority,
   type SendContext,
   type SendPort,
 } from './simpleComposer'
 import type { SessionState, Story } from '../types'
-import { sessionResume } from './ipc'
+import { sessionResume, terminalAttach, terminalDetach } from './ipc'
+vi.mock('./terminals', () => ({ hasVisibleTerminal: () => false }))
 vi.mock('./ipc', () => ({
   sessionResume: vi.fn(),
   terminalAttach: vi.fn(),
@@ -688,4 +690,17 @@ test('only image files are attached', async () => {
     file('image/jpeg'),
   ])
   expect(imageFiles(null)).toEqual([])
+})
+
+test('overlapping authority holds hand authority back only when the last one ends', async () => {
+  let finishFirst!: () => void
+  const first = withTerminalAuthority('held', () => new Promise<void>((r) => (finishFirst = r)))
+  await withTerminalAuthority('held', async () => {})
+  // The second hold ended while the first still writes, so authority stays.
+  expect(terminalDetach).not.toHaveBeenCalledWith('held')
+  finishFirst()
+  await first
+  expect(terminalAttach).toHaveBeenCalledWith('held', true)
+  expect(terminalDetach).toHaveBeenCalledOnce()
+  expect(terminalDetach).toHaveBeenCalledWith('held')
 })
