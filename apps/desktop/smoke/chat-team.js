@@ -290,7 +290,11 @@
     const commands = await until('command list', () =>
       document.querySelector('[role="listbox"][aria-label="Command"]'),
     )
-    assert(commands.querySelector('[aria-label^="/compact"]'), 'the command list omitted /compact')
+    // This lead runs on Codex, which reports no compaction, so `/compact` isn't offered.
+    assert(
+      !commands.querySelector('[aria-label^="/compact"]'),
+      'the command list offered /compact for a Codex lead',
+    )
     commands.querySelector('[aria-label^="/clear"]').click()
     const cleared = await until('clear command confirmation', () =>
       confirmDialog('Clear lead context'),
