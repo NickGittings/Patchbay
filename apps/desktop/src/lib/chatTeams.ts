@@ -137,7 +137,7 @@ export type TeamControl =
       /** Only with a settled `startAuto`: the run to keep following. */
       follow?: unknown
     }
-  | { kind: 'pause' | 'resume' | 'stop' | 'historyBoundary' }
+  | { kind: 'pause' | 'resume' | 'stop' }
   | { kind: 'block'; reason: string }
   | { kind: 'retry'; assignment: string; terminal?: TerminalSpec }
   | { kind: 'settings'; workers: TerminalSpec[]; limit: number }

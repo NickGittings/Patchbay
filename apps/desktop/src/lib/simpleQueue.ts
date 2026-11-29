@@ -5,6 +5,7 @@ import { chatAutoActive, limitStopped } from './chat'
 import {
   componentMentions,
   forceable,
+  compactSettleAt,
   forcedSettleAt,
   followDeliveries,
   isSending,
@@ -108,7 +109,7 @@ export async function flushQueued(key: string, force = false) {
   if (!force && limitStopped(session)) return
   const submission = lastSubmission(queued.sessionId, queued.generation)
   if (!promptReady(session, submission) && !(force && forceable(session))) {
-    const settleAt = forcedSettleAt(session, submission)
+    const settleAt = forcedSettleAt(session, submission) ?? compactSettleAt(session, submission)
     if (settleAt !== undefined)
       settling.set(
         key,

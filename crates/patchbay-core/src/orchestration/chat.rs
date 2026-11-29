@@ -466,7 +466,6 @@ pub enum Control {
         #[serde(default)]
         follow: Option<serde_json::Value>,
     },
-    HistoryBoundary,
     Pause,
     Block {
         reason: String,
@@ -2027,7 +2026,6 @@ pub fn control(
                     }
                 }
             }
-            Control::HistoryBoundary => t.saved_context.clear(),
             Control::Note { id, text, sessions } => {
                 append_passive(&mut t, format!("note-{id}"), text)?;
                 let now = crate::pty::now_ms();
@@ -7429,30 +7427,6 @@ mod tests {
         assert!(text.contains("abbreviated"));
     }
 
-    #[test]
-    fn visible_history_boundary_discards_saved_conversation_without_discarding_plan_or_checkpoint()
-    {
-        let f = Fixture::new();
-        modify(&f.dir, |s| {
-            let t = team(s, "p", &f.team.id)?;
-            t.saved_context = "CLEARED-CONVERSATION".into();
-            t.current_plan = "KEEP-PLAN".into();
-            Ok(())
-        })
-        .unwrap();
-        let t = control(
-            &f.dir,
-            "p",
-            &f.team.id,
-            Control::HistoryBoundary,
-            std::slice::from_ref(&f.lead),
-        )
-        .unwrap();
-        let text = recovery_text(&load(&f.dir).unwrap(), &t).unwrap();
-        assert!(!text.contains("CLEARED-CONVERSATION"));
-        assert!(text.contains("KEEP-PLAN"));
-        assert_eq!(t.checkpoint, f.team.checkpoint);
-    }
     #[test]
     fn confirmed_prompt_refusal_waits_for_a_new_ready_turn_without_becoming_uncertain() {
         let mut f = Fixture::new();

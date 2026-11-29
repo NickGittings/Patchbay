@@ -317,6 +317,15 @@
   border-radius: 2px;
   box-shadow: inset 0 0 0 1.5px var(--muted);
 }
+.mention-command {
+  flex-shrink: 0;
+  font-family: var(--mono);
+}
+.command-option .mention-detail {
+  flex: 1;
+  max-width: none;
+  text-align: right;
+}
 .mention-label {
   flex: 1;
   min-width: 0;

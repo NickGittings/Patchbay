@@ -284,12 +284,21 @@
       document.querySelector('.chat-recipient').textContent.includes('Lead · Codex · Team agent'),
       'Composer omitted the selected preset',
     )
-    ;(await chatMenu('Clear chat')).click()
-    button('Clear', await until('clear confirmation', () => confirmDialog('Clear chat'))).click()
-    assert(
-      jobs().every((j) => j.summary),
-      'visible clear erased worker results',
+    // `/clear` is Clear lead context: it confirms, and nothing reaches the lead's terminal.
+    const composer = document.querySelector('[aria-label="Message agent"]')
+    input(composer, '/c')
+    const commands = await until('command list', () =>
+      document.querySelector('[role="listbox"][aria-label="Command"]'),
     )
+    assert(commands.querySelector('[aria-label^="/compact"]'), 'the command list omitted /compact')
+    commands.querySelector('[aria-label^="/clear"]').click()
+    const cleared = await until('clear command confirmation', () =>
+      confirmDialog('Clear lead context'),
+    )
+    assert(!composer.value, '/clear stayed in the draft')
+    button('Cancel', cleared).click()
+    await until('clear command cancelled', () => !confirmDialog('Clear lead context'))
+    assert(!team().reset && jobs().every((j) => j.summary), 'cancelled /clear reset the lead')
     await smoke.createTask({ title: 'Other chat', branch: 'other-chat', components: ['app'] })
     await until('other worktree', () => state().activeTask !== null)
     // One lead per project: another worktree's focus keeps the project's conversation and lead,

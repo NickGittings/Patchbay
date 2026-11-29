@@ -1,5 +1,10 @@
 import { expect, test, vi } from 'vitest'
 import {
+  commandCandidates,
+  compactSettleAt,
+  composerCommand,
+  COMPACT_MAX_MS,
+  COMPACT_SETTLE_MS,
   composerStatus,
   resumeRecipient,
   deliverPrompt,
@@ -210,6 +215,83 @@ test('readiness needs a running prompt with a hook-confirmed end of turn', () =>
   expect(promptReady(state({ authoritative: false }))).toBe(false)
   expect(promptReady({ ...ready(), status: { ...ready().status!, agent: null } })).toBe(false)
   expect(promptReady(ready(), 11)).toBe(false)
+})
+test('a /compact counts as answered once compaction finishes after it was typed', () => {
+  const compacted = (
+    context: Partial<NonNullable<NonNullable<SessionState['status']>['context']>>,
+  ) => ({
+    ...ready(),
+    status: {
+      ...ready().status!,
+      context: {
+        usedTokens: null,
+        windowTokens: null,
+        usedPercent: null,
+        observedMs: null,
+        compaction: 'idle' as const,
+        lastCompactionMs: null,
+        ...context,
+      },
+    },
+  })
+  const typed = { atMs: 20, compact: true }
+  expect(promptReady(compacted({}), typed, 21)).toBe(false)
+  expect(promptReady(compacted({ lastCompactionMs: 15 }), typed, 21)).toBe(false)
+  expect(
+    promptReady(compacted({ lastCompactionMs: 25, compaction: 'compacting' }), typed, 30),
+  ).toBe(false)
+  expect(promptReady(compacted({ lastCompactionMs: 25 }), typed, 30)).toBe(true)
+  // Only a /compact submission is answered by compaction.
+  expect(promptReady(compacted({ lastCompactionMs: 25 }), { atMs: 20 })).toBe(false)
+  const working = compacted({ lastCompactionMs: 25 })
+  working.status.agent = { ...working.status.agent!, state: 'working' }
+  expect(promptReady(working, typed)).toBe(false)
+})
+test('a /compact that reports no compaction returns the prompt once it settles', () => {
+  const idle = ready()
+  const typed = { atMs: 20, compact: true }
+  const settle = 20 + COMPACT_SETTLE_MS
+  expect(compactSettleAt(idle, typed, 21)).toBe(settle)
+  expect(promptReady(idle, typed, settle - 1)).toBe(false)
+  expect(promptReady(idle, typed, settle)).toBe(true)
+  // Nothing left to wait for once it has settled, and nothing for other submissions.
+  expect(compactSettleAt(idle, typed, settle)).toBeUndefined()
+  expect(compactSettleAt(idle, { atMs: 20 }, 21)).toBeUndefined()
+  expect(promptReady(idle, { atMs: 20 }, settle)).toBe(false)
+  // A compaction under way holds the prompt past the settle time.
+  const compacting = {
+    ...idle,
+    status: {
+      ...idle.status!,
+      context: {
+        usedTokens: null,
+        windowTokens: null,
+        usedPercent: null,
+        observedMs: null,
+        compaction: 'compacting' as const,
+        lastCompactionMs: null,
+      },
+    },
+  }
+  expect(compactSettleAt(compacting, typed, 21)).toBe(20 + COMPACT_MAX_MS)
+  expect(promptReady(compacting, typed, settle + 1)).toBe(false)
+  // An interrupted compaction reports no end, so it holds the prompt only so long.
+  expect(promptReady(compacting, typed, 20 + COMPACT_MAX_MS)).toBe(true)
+  expect(compactSettleAt(compacting, typed, 20 + COMPACT_MAX_MS)).toBeUndefined()
+})
+test('composer commands match only the exact command and complete from a leading slash', () => {
+  expect(composerCommand(' /clear ')).toBe('/clear')
+  expect(composerCommand('/compact')).toBe('/compact')
+  expect(composerCommand('/clear now')).toBeUndefined()
+  expect(composerCommand('/compact keep the API notes')).toBe('/compact')
+  expect(composerCommand('/compacted')).toBeUndefined()
+  expect(composerCommand('please /clear')).toBeUndefined()
+  expect(commandCandidates('/', 1).map((c) => c.command)).toEqual(['/clear', '/compact'])
+  expect(commandCandidates('/co', 3).map((c) => c.command)).toEqual(['/compact'])
+  expect(commandCandidates('/clear', 6).map((c) => c.command)).toEqual(['/clear'])
+  expect(commandCandidates('/x', 2)).toEqual([])
+  expect(commandCandidates('a /c', 4)).toEqual([])
+  expect(commandCandidates('/c more', 2)).toEqual([])
 })
 test.each(['projectId', 'task', 'recipient', 'generation'] as const)(
   'a changed %s after authority claim cancels before writing',

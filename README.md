@@ -160,14 +160,15 @@ validation and merge approval gates.
 Use **Terminal** beside the composer to open the current agent's live terminal. Questions and
 supported tool approvals can be answered in Chat; **Answer in terminal** opens the provider's
 own interface. Enter sends a message, Shift+Enter adds a line, and messages sent while the agent
-is busy queue for its next ready prompt. **Interrupt** ends the current turn while keeping the
+is busy queue for its next ready prompt. Type `/` for commands: `/clear` clears the lead's context
+and `/compact` compacts a Claude agent's once its turn ends. **Interrupt** ends the current turn while keeping the
 agent's process available.
 
 Chat requires Claude or Codex status hooks installed through **Settings → Agent providers**.
 For Codex, review and trust the hook definitions through `/hooks`. Configure worker presets and
 concurrency through **Settings → Agent roles**. The Chat menu offers **Pause work**,
-**Continue work** and **Stop work**, along with **Clear chat** for visible history and
-**Clear lead context** for a fresh provider conversation with a concise work handoff.
+**Continue work** and **Stop work**, along with **Clear lead context** (also `/clear`) for a
+fresh provider conversation with a concise work handoff.
 
 ## Concepts
 
@@ -433,6 +434,7 @@ key entered again in **Agent profiles**. Import also names profiles whose execut
 role presets this machine doesn't have.
 
 Some things aren't included:
+
 - the component map, since `patchbay.json` belongs in the repository
 - per-project layouts, recovery drafts and pending merge cleanups
 - tasks and stories, kept in each repository's `.git/patchbay/`

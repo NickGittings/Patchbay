@@ -15,9 +15,8 @@ import { openWorktreeAuto, workError, worktreeIdentity } from './workBlocker'
 import type { useSimpleData } from './useSimpleData'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { simpleOf } from './chatHome'
-import { clearSimpleChat } from './simpleActions'
 import { autoRun } from './auto'
-import { controlTeam, resetLead, type ChatTeam } from './chatTeams'
+import { resetLead, type ChatTeam } from './chatTeams'
 import { chatRecipient, chatHandoff } from './chat'
 import { unfinished } from './autoSettings'
 import { autoDrafts, autoDraftKey, emptyAutoDraft } from './autoDrafts'
@@ -36,7 +35,7 @@ interface WorkflowContext {
   team: ChatTeam | undefined
   /**
    * The conversation: Chat's lead lives in the project folder whichever worktree is in focus.
-   * Clear chat, Clear lead context and the Auto handoff's composer checks act on it.
+   * Clear lead context and the Auto handoff's composer checks act on it.
    */
   chat: {
     key: string
@@ -126,19 +125,6 @@ export function useChatModeWorkflow({
       !pendingActions.has(chat.key) &&
       !useSimpleUi.getState().worktrees[chat.key]?.pendingAction
     )
-  }
-  const clearHistory = async (confirmationKey: string | undefined) => {
-    if (!canConfirm(confirmationKey)) return false
-    try {
-      if (chat.team) await controlTeam(chat.team, { kind: 'historyBoundary' })
-      if (!clearSimpleChat(projectId, chat.task)) return false
-      // The focused worktree's results show in the timeline too, so they clear with it.
-      if (task !== chat.task) clearSimpleChat(projectId, task)
-      return true
-    } catch (error) {
-      setFailure(error)
-      return false
-    }
   }
   const startFresh = async (confirmationKey: string | undefined, completed: () => void) => {
     const lead = chat.team
@@ -246,7 +232,6 @@ export function useChatModeWorkflow({
     handoffAgent: handoffAgent(),
     cancelAutoQueue,
     interruptAutoHandoff,
-    clearHistory,
     startFresh,
     openAuto,
   }

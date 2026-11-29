@@ -16,20 +16,6 @@
   }
   const button = (text, root = document) =>
     [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === text)
-  // React commits a click's update in a microtask; checking right after it skips a polling round.
-  const soon = async (label, check) => {
-    await Promise.resolve()
-    return check() || until(label, check)
-  }
-  // Chat's ••• menu renders its items only while open.
-  const chatMenu = async (text) => {
-    const trigger = document.querySelector('[aria-label="Chat menu"]')
-    if (trigger?.getAttribute('aria-expanded') !== 'true') trigger?.click()
-    return soon(`chat menu: ${text}`, () =>
-      button(text, document.querySelector('[role="menu"]') ?? document),
-    )
-  }
-  const confirmDialog = (title) => document.querySelector(`[role="dialog"][aria-label="${title}"]`)
   const input = (el, value) => {
     assert(el, 'missing input')
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
@@ -87,12 +73,12 @@
       branch: 'sibling-scope',
       components: [],
     })
-    phase = 'first planner and Clear'
+    phase = 'first planner and queue'
     state().setActiveTask(first.id)
     state().setChatMode(true)
     await until('first chat', () => document.querySelector('.simple-chat'))
     const sid = await startPlanner(null)
-    input(document.querySelector('[aria-label="Message agent"]'), 'Original prompt to clear')
+    input(document.querySelector('[aria-label="Message agent"]'), 'Original prompt')
     ;(
       await until('Send ready', () => {
         const b = button('Send')
@@ -103,17 +89,7 @@
       'first planner working',
       () => state().sessions[sid]?.status?.agent?.state === 'working',
     )
-    ;(await chatMenu('Clear chat')).click()
-    const confirm = await soon('clear confirmation', () => confirmDialog('Clear chat'))
-    button('Cancel', confirm).click()
-    assert(
-      home().log.some((e) => e.text === 'Original prompt to clear'),
-      'Cancel cleared history',
-    )
-    input(
-      document.querySelector('[aria-label="Message agent"]'),
-      'Queued message survives clearing',
-    )
+    input(document.querySelector('[aria-label="Message agent"]'), 'Queued while working')
     ;(
       await until('Queue ready', () => {
         const b = button('Queue')
@@ -123,35 +99,14 @@
     const chatKey = smoke.simpleKey(pid, null)
     const queued = smoke.simpleUi.getState().worktrees[chatKey].queued
     assert(queued, 'message was not queued')
-    ;(await chatMenu('Clear chat')).click()
-    const confirm2 = await soon('second clear confirmation', () => confirmDialog('Clear chat'))
-    smoke.simpleUi.getState().patch(chatKey, { pendingAction: true })
-    await until('confirmation guard', () => button('Clear', confirm2).disabled)
-    button('Clear', confirm2).click()
-    assert(home().log.length > 0, 'pending action bypassed guard')
-    smoke.simpleUi.getState().patch(chatKey, { pendingAction: false })
-    await until('confirmation enabled', () => !button('Clear', confirm2).disabled)
-    button('Clear', confirm2).click()
-    await until('history cleared', () => home().log.length === 0 && home().clearBoundary)
-    assert(
-      smoke.simpleUi.getState().worktrees[chatKey].queued === queued,
-      'clear changed the queued message',
-    )
-    assert(state().sessions[sid].running, 'clear stopped the planner')
-    assert(!text().includes('Original prompt to clear'), 'cleared prompt is visible')
     await until(
       'new reply and queue delivery',
       () =>
         text().includes('I planned the') && !smoke.simpleUi.getState().worktrees[chatKey].queued,
     )
-    await smoke.reconcileSessions(false)
-    assert(
-      !home().log.some((e) => e.text === 'Original prompt to clear'),
-      'reconcile replayed the cleared prompt',
-    )
     assert(
       (await smoke.planRead(pid, null)).text.includes('Simple fixture plan'),
-      'clear removed the plan',
+      'the planner wrote no plan',
     )
     phase = 'sibling planner'
     state().setActiveTask(sibling.id)

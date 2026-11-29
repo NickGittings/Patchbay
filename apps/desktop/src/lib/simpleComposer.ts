@@ -17,6 +17,36 @@ import type { SimpleStage } from './simple'
 import { simpleKey, useSimpleUi, type Mention, type SimpleUi } from './simpleUi'
 import { sessionReportedHooks, type HooksCheck } from './agentHooks'
 
+/** Opens the lead's context reset confirmation; it never reaches a terminal. */
+export const CLEAR_COMMAND = '/clear'
+/** The provider's own compaction, typed into the selected agent's terminal. */
+export const COMPACT_COMMAND = '/compact'
+/** Commands the composer runs itself, offered when the draft starts with `/`. */
+export const COMPOSER_COMMANDS = [
+  { command: CLEAR_COMMAND, label: 'Clear lead context' },
+  { command: COMPACT_COMMAND, label: 'Compact the agent’s context' },
+] as const
+export type ComposerCommand = (typeof COMPOSER_COMMANDS)[number]['command']
+
+/**
+ * The command a draft consists of, else `undefined`: the exact command, or `/compact` followed by
+ * the provider's summary instructions.
+ */
+export function composerCommand(draft: string): ComposerCommand | undefined {
+  const text = draft.trim()
+  if (text === CLEAR_COMMAND) return CLEAR_COMMAND
+  if (text.startsWith(COMPACT_COMMAND) && /^(\s|$)/.test(text.slice(COMPACT_COMMAND.length)))
+    return COMPACT_COMMAND
+  return undefined
+}
+
+/** The commands matching a draft that is still being typed as one, else none. */
+export function commandCandidates(draft: string, caret: number) {
+  const typed = draft.slice(0, caret)
+  if (!/^\/[a-z]*$/.test(typed) || draft.slice(caret).trim()) return []
+  return COMPOSER_COMMANDS.filter((c) => c.command.startsWith(typed))
+}
+
 const KIND_NAMES: Record<Story['kind'], string> = {
   epic: 'Epic',
   feature: 'Feature',
@@ -141,6 +171,13 @@ export interface Submission {
    * then stops under the same identity, or starts a new turn with it once that one stops.
    */
   previousTurnId?: string
+  /**
+   * A `/compact`, which may end without a turn's Stop: the compaction finishing after it was
+   * typed also returns the prompt, and so does `COMPACT_SETTLE_MS` passing with none under way
+   * (Claude reports none for a failed or empty one), or `COMPACT_MAX_MS` passing with one still
+   * reported as under way (an interrupted one reports no end).
+   */
+  compact?: boolean
 }
 /**
  * How long a stopped turn that took a forced message must stay stopped before it counts as
@@ -161,6 +198,25 @@ export function forcedSettleAt(session: SessionState | undefined, submitted?: nu
     return undefined
   return agent.sinceMs + FORCED_SETTLE_MS
 }
+/**
+ * How long an idle agent given a `/compact` that reports no compaction is waited on: a reported
+ * compaction starts well inside this.
+ */
+export const COMPACT_SETTLE_MS = 5000
+/** The longest a compaction reported as under way holds the prompt: an interrupted one never ends. */
+export const COMPACT_MAX_MS = 5 * 60_000
+/** When an unanswered `/compact` stops holding the prompt, else `undefined` (nothing to wait for). */
+export function compactSettleAt(
+  session: SessionState | undefined,
+  submitted?: number | Submission,
+  now = Date.now(),
+) {
+  if (typeof submitted !== 'object' || !submitted.compact) return undefined
+  const at =
+    submitted.atMs +
+    (session?.status?.context?.compaction === 'compacting' ? COMPACT_MAX_MS : COMPACT_SETTLE_MS)
+  return now < at ? at : undefined
+}
 export function promptReady(
   session: SessionState | undefined,
   submitted?: number | Submission,
@@ -174,10 +230,17 @@ export function promptReady(
   )
     return false
   const agent = session.status?.agent
+  const context = session.status?.context
   return (
     !!agent?.authoritative &&
     ['idle', 'review'].includes(agent.state) &&
     (submitted === undefined ||
+      (typeof submitted === 'object' &&
+        !!submitted.compact &&
+        (context?.compaction === 'compacting'
+          ? now >= submitted.atMs + COMPACT_MAX_MS
+          : (context?.lastCompactionMs ?? 0) > submitted.atMs ||
+            now >= submitted.atMs + COMPACT_SETTLE_MS)) ||
       (agent.sinceMs > (typeof submitted === 'number' ? submitted : submitted.atMs) &&
         (typeof submitted === 'number' ||
           !submitted.previousTurnId ||
@@ -555,7 +618,10 @@ export async function sendToSession({
       claim: () => claimAuthority(sid),
       write: async (message) => {
         // Work started from the regular views reaches the lead here, after the user's own words.
-        const notes = leadNotes(projectId, task, sid)
+        // A command takes none: the provider would read them as its arguments.
+        const notes = composerCommand(message)
+          ? { text: '', ids: [] }
+          : leadNotes(projectId, task, sid)
         useSimpleUi.getState().patch(key, {
           unconfirmed: {
             sessionId: sid,
@@ -593,6 +659,7 @@ export async function sendToSession({
           submitted.set(sid, {
             generation,
             atMs,
+            ...(composerCommand(text) === COMPACT_COMMAND ? { compact: true } : {}),
             previousTurnId:
               force && !promptReady(session, lastSubmission(sid, generation))
                 ? (session?.status?.agent?.turnId ?? undefined)

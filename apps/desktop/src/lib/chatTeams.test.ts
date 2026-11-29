@@ -41,7 +41,6 @@ import { invoke } from '@tauri-apps/api/core'
 import { taskList } from './ipc'
 import { useStore, workspaceOf } from '../store'
 import { useSimpleUi, simpleKey } from './simpleUi'
-import { clearSimpleChat } from './simpleActions'
 import { restoredSimple } from './simple'
 import {
   applyTeamHandoff,
@@ -298,13 +297,6 @@ test('handoffs apply to their own background worktree without clearing another w
   expect(workspaceOf(useStore.getState(), 'worker-task').simple?.log[0].text).toContain(
     'Background handoff',
   )
-})
-test('clear chat leaves coordination, provider and worker state untouched', () => {
-  const current = cacheTeam(team())
-  expect(clearSimpleChat('p', null)).toBe(true)
-  expect(useChatTeams.getState().teams.p).toEqual([current])
-  expect(useStore.getState().simple?.selectedAgent).toBe('lead')
-  expect(invoke).not.toHaveBeenCalled()
 })
 test('failed handoff acknowledgement does not clear newly arrived visible history on retry', async () => {
   const confirmed = team({

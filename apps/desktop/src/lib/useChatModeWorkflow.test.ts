@@ -26,14 +26,12 @@ vi.mock('./auto', () => ({
   stopAuto: vi.fn(),
 }))
 vi.mock('./simpleComposer', () => ({ interruptSession: vi.fn() }))
-vi.mock('./simpleActions', () => ({ clearSimpleChat: vi.fn() }))
 import { useStore } from '../store'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { useChatModeWorkflow } from './useChatModeWorkflow'
 import { controlTeam, readChatTeams, resetLead } from './chatTeams'
 import { stopAuto } from './auto'
 import type { AutoRun, Task } from '../types'
-import { clearSimpleChat } from './simpleActions'
 import { thread } from './simple'
 type Context = Parameters<typeof useChatModeWorkflow>[0]
 let context: Context
@@ -103,7 +101,6 @@ test('a pending reset blocks another reset in the same worktree and releases the
   const first = render({ team }).startFresh(context.key, completed)
   await render({ team }).startFresh(context.key, completed)
   expect(resetLead).toHaveBeenCalledOnce()
-  expect(await render({ team }).clearHistory(context.key)).toBe(false)
   reject(new Error('reset failed'))
   await first
   await idle()
@@ -112,17 +109,6 @@ test('a pending reset blocks another reset in the same worktree and releases the
   await render({ team }).startFresh(context.key, completed)
   expect(resetLead).toHaveBeenCalledTimes(2)
   expect(completed).toHaveBeenCalledOnce()
-})
-
-test('history confirmation rejects stale scopes and pending input', async () => {
-  const workflow = render()
-  expect(await workflow.clearHistory('wrong')).toBe(false)
-  useSimpleUi.getState().patch(context.key, { pendingAction: true })
-  expect(await workflow.clearHistory(context.key)).toBe(false)
-  expect(clearSimpleChat).not.toHaveBeenCalled()
-  useSimpleUi.getState().patch(context.key, { pendingAction: false })
-  vi.mocked(clearSimpleChat).mockReturnValue(true)
-  expect(await workflow.clearHistory(context.key)).toBe(true)
 })
 
 test('a stale Stop confirmation leaves both worktrees untouched after switching', async () => {

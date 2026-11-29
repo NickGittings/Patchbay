@@ -39,8 +39,14 @@ import type { SessionRecord } from '../types'
 import { recordStage, type SimpleStage } from '../lib/simple'
 import { useSimpleUi, EMPTY_SIMPLE_UI } from '../lib/simpleUi'
 import {
+  CLEAR_COMMAND,
+  COMPACT_COMMAND,
+  commandCandidates,
+  compactSettleAt,
+  composerCommand,
   composerStatus,
   resumeRecipient,
+  type ComposerCommand,
   sendToSession,
   lastSubmission,
   clearUnconfirmedSubmission,
@@ -69,11 +75,15 @@ import { boardOrder } from '../lib/stories'
 import { warnAfterResume } from '../lib/reservedWorktree'
 import type { StoryKind } from '../types'
 
-/** An autocomplete option: a map component, or a story board item when `story` names its kind. */
+/**
+ * An autocomplete option: a map component, a story board item when `story` names its kind, or a
+ * composer command when `command` names it.
+ */
 interface MentionCandidate {
   id: string
   label: string
   story?: StoryKind
+  command?: ComposerCommand
 }
 
 export default function SimpleComposer({
@@ -84,6 +94,7 @@ export default function SimpleComposer({
   terminalRecord,
   openTerminal,
   hidden,
+  clearLead,
 }: {
   scopeKey: string
   /** The worktree whose conversation this is: Chat's lead lives in the project folder. */
@@ -94,6 +105,11 @@ export default function SimpleComposer({
   openTerminal: (r: SessionRecord) => void
   /** The terminal panel covers it; it stays mounted so its draft and errors survive. */
   hidden?: boolean
+  /**
+   * Ask to clear the lead's context (`/clear`): a reason it can't now, else nothing. Absent
+   * without a coordinated lead.
+   */
+  clearLead?: () => string | undefined
 }) {
   const s = useStore(
     useShallow((s) => ({
@@ -193,7 +209,18 @@ export default function SimpleComposer({
     recipientRef.current = recipient?.id
   }, [recipient?.id, stage])
   const lastSubmit = recipient ? lastSubmission(recipient.id, state?.generation) : undefined
-  // Readiness changes only through status events, so no clock subscription is needed.
+  // Readiness changes through status events, except an unanswered `/compact`, which settles on
+  // a clock.
+  const compactSettle = compactSettleAt(state, lastSubmit)
+  const [, tickCompactSettle] = useState(0)
+  useEffect(() => {
+    if (compactSettle === undefined) return
+    const timer = setTimeout(
+      () => tickCompactSettle((n) => n + 1),
+      Math.max(0, compactSettle - Date.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [compactSettle])
   const ready = promptReady(state, lastSubmit)
   const running = !!state?.running
   // The recipient's provider, else that of the planner Send would start; `null` for neither
@@ -201,6 +228,8 @@ export default function SimpleComposer({
   const provider = recipient
     ? (profileHookProvider(recipient.spec.command) ?? recipient.metadata.adapter ?? null)
     : null
+  // Only Claude reports compaction, which `/compact`'s readiness waits on.
+  const compactable = running && (provider === 'claude' || !!provider?.startsWith('claude:'))
   const usage = useUsage((s) => s.usage)
   const usageNow = useClockNow(exhaustedWindows(usage, provider, 0).map((w) => w.window.resetsAtMs))
   // A limit-stopped recipient has its own notice with the reset time and recovery actions.
@@ -243,34 +272,53 @@ export default function SimpleComposer({
   const query = ui.mentions.some((m) => caret > m.start && caret <= m.end)
     ? null
     : ui.draft.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/)
+  // `/clear` resets the lead, so it is offered only while the lead (or nobody yet) is selected;
+  // `/compact` needs a running Claude agent with a conversation to compact.
+  const leadSelected = !!team && (!recipient || recipient.id === team.lead.sessionId)
+  const typedCommands = query
+    ? []
+    : commandCandidates(ui.draft, caret).filter((c) =>
+        c.command === CLEAR_COMMAND ? !!clearLead && leadSelected : compactable,
+      )
   const mentionListId = useId()
-  const queryKey = JSON.stringify([scopeKey, query?.[1] ?? null])
+  const queryKey = JSON.stringify([
+    scopeKey,
+    query?.[1] ?? null,
+    typedCommands.length ? ui.draft.slice(0, caret) : null,
+  ])
   const [selection, setSelection] = useState({ key: queryKey, index: 0, dismissed: false })
   if (selection.key !== queryKey) setSelection({ key: queryKey, index: 0, dismissed: false })
   // Components first, as they scope the work; then epics, features and stories in board order.
-  const candidates: MentionCandidate[] =
-    query && !selection.dismissed
-      ? [
-          ...s.nodes
-            .filter((n) => `${n.id} ${n.data.name}`.toLowerCase().includes(query[1].toLowerCase()))
-            .slice(0, 8)
-            .map((n) => ({ id: n.id, label: n.data.name })),
-          ...boardOrder(s.stories)
-            .filter((item) =>
-              `${item.id} ${item.title}`.toLowerCase().includes(query[1].toLowerCase()),
-            )
-            .slice(0, 6)
-            .map((item) => ({ id: item.id, label: item.title, story: item.kind })),
-        ]
-      : []
+  const candidates: MentionCandidate[] = selection.dismissed
+    ? []
+    : typedCommands.length
+      ? typedCommands.map((c) => ({ id: c.command, label: c.label, command: c.command }))
+      : query
+        ? [
+            ...s.nodes
+              .filter((n) =>
+                `${n.id} ${n.data.name}`.toLowerCase().includes(query[1].toLowerCase()),
+              )
+              .slice(0, 8)
+              .map((n) => ({ id: n.id, label: n.data.name })),
+            ...boardOrder(s.stories)
+              .filter((item) =>
+                `${item.id} ${item.title}`.toLowerCase().includes(query[1].toLowerCase()),
+              )
+              .slice(0, 6)
+              .map((item) => ({ id: item.id, label: item.title, story: item.kind })),
+          ]
+        : []
   const selectedIndex = Math.min(selection.index, Math.max(0, candidates.length - 1))
   const mentionList = useRef<HTMLDivElement>(null)
+  const optionId = (n: MentionCandidate) =>
+    `${mentionListId}-${n.command ? `command-${n.command.slice(1)}` : `${n.story ? 'story-' : ''}${n.id}`}`
   // Hover selects only when the pointer itself moves, not when the list opens or scrolls under it.
   const pointer = useRef({ x: NaN, y: NaN })
   const [placement, setPlacement] = useState<MentionPlacement>()
   const listOpen = candidates.length > 0
   // The popover hugs the `@`, not the moving caret, so it holds still while the query is typed.
-  const anchor = query ? caret - query[1].length - 1 : -1
+  const anchor = query ? caret - query[1].length - 1 : typedCommands.length ? 0 : -1
   const placeMentions = useRef(() => {})
   const placeList = () => {
     const area = input.current,
@@ -332,16 +380,50 @@ export default function SimpleComposer({
       list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight + 4
   }, [selectedIndex, queryKey, listOpen])
   // The service applies the same provider, turn and approval checks.
-  const canForce = !autoActive && running && !ready && s.serviceConnected && forceable(state)
+  // A command waits for a ready prompt: a working turn would read it as plain input.
+  const canForce =
+    !autoActive &&
+    running &&
+    !ready &&
+    s.serviceConnected &&
+    forceable(state) &&
+    !composerCommand(ui.draft)
   const asking = running && state?.status?.agent?.state === 'needsInput'
-  const send = async (force = false) => {
+  /** `/clear` is the lead's context reset, which confirms first; nothing reaches the terminal. */
+  const clearLeadContext = () => {
+    const blocked = clearLead
+      ? clearLead()
+      : 'Clear lead context needs a coordinated lead. Your draft was kept.'
+    if (blocked) return setError(blocked)
+    setError('')
+    patch({ draft: '', mentions: [] })
+  }
+  /** Send the draft, or `typed` in its place: a command just picked, already in the draft. */
+  const send = async (force = false, typed?: string) => {
+    const command = composerCommand(typed ?? ui.draft)
+    if (command === CLEAR_COMMAND) {
+      if (clearLead && !leadSelected)
+        return setError('/clear clears the lead’s context. Select the lead to use it.')
+      return clearLeadContext()
+    }
     // An image still saving would land in the next draft instead of this message.
     if (attaching > 0) return
+    if (command === COMPACT_COMMAND) {
+      if (!compactable)
+        return setError(
+          '/compact needs a running Claude agent; open the terminal to compact this one.',
+        )
+      // Queued, it would merge with other messages into one prompt.
+      if (force || !ready || useSimpleUi.getState().worktrees[scopeKey]?.queued)
+        return setError('Wait for the agent’s turn and any queued message before /compact.')
+    }
     if (ui.unconfirmed || submitting.current || !(force ? canForce : status.sendable) || !s.project)
       return
+    const original = typed ?? ui.draft
     const projectId = s.project.id,
-      draft = ui.draft,
-      mentions = [...ui.mentions]
+      // A matched command is sent trimmed, so the provider reads it as one.
+      draft = command ? original.trim() : original,
+      mentions = command || typed !== undefined ? [] : [...ui.mentions]
     const mountedEpoch = lifecycle.current
     const initialGeneration = state?.generation
     const text = transmittedText(draft, mentions, useStore.getState().stories)
@@ -501,7 +583,10 @@ export default function SimpleComposer({
         current: stillCurrent,
       })
       const latest = useSimpleUi.getState().worktrees[scopeKey]
-      if (latest?.draft === draft && JSON.stringify(latest.mentions) === JSON.stringify(mentions))
+      if (
+        latest?.draft === original &&
+        JSON.stringify(latest.mentions) === JSON.stringify(mentions)
+      )
         patch({ draft: '', mentions: [] })
     } catch (e) {
       const failure = e as { kind?: ChatFailureKind; message?: string }
@@ -512,7 +597,14 @@ export default function SimpleComposer({
       patch({ pendingAction: false })
     }
   }
-  const mention = ({ id, label, story }: MentionCandidate) => {
+  const mention = ({ id, label, story, command }: MentionCandidate) => {
+    if (command) {
+      // Picking a command runs it, as the providers' own menus do.
+      patch({ draft: command, mentions: [] })
+      setCaret(command.length)
+      if (command === CLEAR_COMMAND || status.sendable) void send(false, command)
+      return
+    }
     const end = caret,
       start = end - query![1].length - 1,
       token = story ? storyToken({ id, title: label }) : `@${id}`
@@ -660,12 +752,10 @@ export default function SimpleComposer({
           aria-expanded={candidates.length > 0}
           aria-controls={candidates.length > 0 ? mentionListId : undefined}
           aria-activedescendant={
-            candidates.length > 0
-              ? `${mentionListId}-${candidates[selectedIndex].story ? 'story-' : ''}${candidates[selectedIndex].id}`
-              : undefined
+            candidates.length > 0 ? optionId(candidates[selectedIndex]) : undefined
           }
           value={ui.draft}
-          placeholder="Message the agent… @component to scope, @story to reference · paste images · Shift+Enter for a newline"
+          placeholder="Message the agent… @component to scope, @story to reference · / for commands · paste images · Shift+Enter for a newline"
           onSelect={(e) => {
             setCaret(e.currentTarget.selectionStart)
           }}
@@ -716,7 +806,7 @@ export default function SimpleComposer({
             ref={mentionList}
             id={mentionListId}
             role="listbox"
-            aria-label="Mention component or story"
+            aria-label={typedCommands.length ? 'Command' : 'Mention component or story'}
             className="simple-mention-list"
             data-placement={placement?.placement ?? 'above'}
             style={{
@@ -730,10 +820,17 @@ export default function SimpleComposer({
               <button
                 role="option"
                 tabIndex={-1}
-                id={`${mentionListId}-${n.story ? 'story-' : ''}${n.id}`}
+                id={optionId(n)}
                 aria-selected={index === selectedIndex}
-                aria-label={n.story ? `${n.story} ${n.label}` : undefined}
-                key={`${n.story ?? 'component'}:${n.id}`}
+                aria-label={
+                  n.command
+                    ? `${n.command}: ${n.label}`
+                    : n.story
+                      ? `${n.story} ${n.label}`
+                      : undefined
+                }
+                className={n.command ? 'command-option' : undefined}
+                key={`${n.command ? 'command' : (n.story ?? 'component')}:${n.id}`}
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseMove={(event) => {
                   const last = pointer.current
@@ -745,14 +842,23 @@ export default function SimpleComposer({
                 }}
                 onClick={() => mention(n)}
               >
-                {n.story ? (
-                  <i className={`story-dot ${n.story}`} />
+                {n.command ? (
+                  <>
+                    <span className="mention-command">{n.command}</span>
+                    <span className="mention-detail">{n.label}</span>
+                  </>
                 ) : (
-                  <i className="mention-glyph" />
-                )}
-                <span className="mention-label">{n.label}</span>
-                {(n.story || n.id !== n.label) && (
-                  <span className="mention-detail">{n.story ?? n.id}</span>
+                  <>
+                    {n.story ? (
+                      <i className={`story-dot ${n.story}`} />
+                    ) : (
+                      <i className="mention-glyph" />
+                    )}
+                    <span className="mention-label">{n.label}</span>
+                    {(n.story || n.id !== n.label) && (
+                      <span className="mention-detail">{n.story ?? n.id}</span>
+                    )}
+                  </>
                 )}
               </button>
             ))}

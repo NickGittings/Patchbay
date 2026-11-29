@@ -83,7 +83,7 @@ export default function ChatMode({
   const stage = useStageModel(reader)!
   const { key, team, ui, model, launch, now } = stage
   const [confirm, setConfirm] = useState<
-    | { kind: 'clear' | 'fresh'; key: string }
+    | { kind: 'fresh'; key: string }
     | {
         kind: 'stop'
         key: string
@@ -368,14 +368,6 @@ export default function ChatMode({
           <MenuItem onClick={() => useRail.setState({ settings: 'roles' })}>
             Agent settings
           </MenuItem>
-          <MenuSeparator />
-          <MenuItem
-            disabled={!!chatUi.pendingWorkflow || !!chatUi.pendingAction}
-            onClick={() => setConfirm({ kind: 'clear', key: chatKey })}
-            title="Clear Patchbay’s saved history. Provider transcripts and terminal history remain available."
-          >
-            Clear chat
-          </MenuItem>
         </Menu>
         <button
           className="inspector-close simple-hide-chat"
@@ -386,32 +378,6 @@ export default function ChatMode({
           ×
         </button>
       </header>
-      {confirm?.kind === 'clear' && (
-        <Dialog
-          title="Clear chat"
-          className="centered confirm-dialog"
-          onClose={closeConfirm}
-          footer={
-            <>
-              <button autoFocus onClick={closeConfirm}>
-                Cancel
-              </button>
-              <button
-                className="danger"
-                disabled={!!chatUi.pendingWorkflow || !!chatUi.pendingAction}
-                onClick={async () => {
-                  if (await workflow.clearHistory(confirm.key)) closeConfirm()
-                }}
-              >
-                Clear
-              </button>
-            </>
-          }
-        >
-          <p>Clear the project’s chat history? Agents keep their context.</p>
-          <p>Provider transcripts and terminal history remain available.</p>
-        </Dialog>
-      )}
       {chatTeam && confirm?.kind === 'fresh' && (
         <Dialog
           title="Clear lead context"
@@ -636,6 +602,15 @@ export default function ChatMode({
         records={chatModel.records}
         terminalRecord={drawerRecord}
         hidden={drawerShown}
+        clearLead={
+          chatTeam
+            ? () => {
+                if (chatTeam.reset || chatUi.pendingAction || chatUi.pendingWorkflow)
+                  return 'Wait for the current action to finish before clearing the lead’s context.'
+                setConfirm({ kind: 'fresh', key: chatKey })
+              }
+            : undefined
+        }
         openTerminal={(record: SessionRecord) => {
           // A drawer whose session is gone shows nothing, so the toggle opens it in one click.
           const closing = drawerShown && drawerRecord?.id === record.id

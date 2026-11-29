@@ -154,11 +154,13 @@
       'Cancelling a queue started an Auto handoff',
     )
     smoke.simpleUi.getState().patch(scope, { draft: '' })
-    click(await chatMenu('Clear chat'))
-    const clear = await until('visible history confirmation', () => confirmDialog('Clear chat'))
-    click(button('Cancel', clear))
-    await until('clear cancelled', () => !confirmDialog('Clear chat'))
-    assert(state().simple.selectedAgent === first.id, 'visible clear changed lead')
+    await chatMenu('Agent settings')
+    assert(
+      !button('Clear chat', document.querySelector('[role="menu"]')),
+      'Chat still offers Clear chat',
+    )
+    click(document.querySelector('[aria-label="Chat menu"]'))
+    await until('chat menu closed', () => !document.querySelector('[role="menu"]'))
     // Follow the latest on mount, but preserve a reader's position when replies arrive.
     const now = Date.now()
     const source =
@@ -402,15 +404,8 @@
         el.scrollHeight - el.scrollTop - el.clientHeight < 5
       )
     })
-    click(await chatMenu('Clear chat'))
-    click(button('Clear', await until('clear chat', () => confirmDialog('Clear chat'))))
-    await until('visible history cleared', () => !chatText().includes('Saved Markdown'))
-    assert(!document.querySelector('.simple-jump'), 'history clear created unread replies')
     smoke.store.setState({ sessionRecords: originalRecords, sessions: originalSessions })
     state().patchTask(projectId, null, { simple: originalSimple })
-    // A confirmation belongs to one visit to a worktree, even after switching away and back.
-    click(await chatMenu('Clear chat'))
-    await until('confirmation before task switch', () => confirmDialog('Clear chat'))
     await smoke.createTask({
       title: 'Clear confirmation',
       branch: 'clear-confirmation',
@@ -420,13 +415,11 @@
       'other task chat',
       () => state().activeTask && document.querySelector('.simple-chat'),
     )
-    assert(!confirmDialog('Clear chat'), 'task inherited clear confirmation')
     state().setActiveTask(null)
     await until(
       'original task chat',
       () => !state().activeTask && document.querySelector('.simple-chat'),
     )
-    assert(!confirmDialog('Clear chat'), 'returning task reopened confirmation')
     // Chat's resize handle must receive pointer hits even while Inspector is hidden.
     const { width: chatWidth, drag: dragChat } = smoke.chatPanel
     await dragChat(-160)
@@ -499,17 +492,13 @@
       assert(Math.abs(chatWidth() - rootChatWidth) < 0.1, `${view} lost chat width`)
     }
     // Project tabs restore hidden Chat from every Full view without replaying entry requests.
-    click(await chatMenu('Clear chat'))
-    await until('confirmation before project switch', () => confirmDialog('Clear chat'))
     const second = await smoke.openSecondProject()
     smoke.acceptOpened(second)
     state().setChatMode(true)
     await sleep(100)
     await until('second project Chat', () => document.querySelector('.simple-chat'))
-    assert(!confirmDialog('Clear chat'), 'project inherited clear confirmation')
     state().activateProject(projectId)
     await until('original project Chat', () => document.querySelector('.simple-chat'))
-    assert(!confirmDialog('Clear chat'), 'returning project reopened confirmation')
     state().activateProject(second.id)
     await until('second project Chat again', () => document.querySelector('.simple-chat'))
     click(document.querySelector('[aria-label="Hide chat"]'))
