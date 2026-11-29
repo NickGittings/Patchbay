@@ -243,6 +243,20 @@ test('a story that needed the user notes the lead once its run ends', async () =
   expect(controlTeam).not.toHaveBeenCalled()
 })
 
+test('a story that needed the user is still followed once a resume relinks it', async () => {
+  const settled = request({
+    state: 'failed',
+    result: `Story s1 (worktree branch import) needs the user: x. ${FOLLOWED}`,
+  })
+  // The resumed run has a new run id, which the story follows, under the earlier lineage.
+  project(
+    [story({ autoRunId: 'run2' })],
+    run({ runId: 'run2', ownershipId: 'own', status: 'waitingOnYou', stage: 'mergeGate' }),
+  )
+  await followLeadAuto(team([settled]), settled)
+  expect(controlTeam).toHaveBeenCalledOnce()
+})
+
 test('a follow record needs the run it follows', () => {
   expect(savedFollow({ task: null, ownershipId: 'own', runId: 'run', story: 5 })).toEqual({
     task: null,

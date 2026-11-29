@@ -443,7 +443,8 @@ export async function followLeadAuto(team: ChatTeam, request: Workflow) {
   const story = state?.stories.find((s) => s.id === request.settings.story)
   if (!state || !story?.autoRunId) return
   const run = workspaceOf(state, story.task).auto
-  if (!run || lineage(run) !== story.autoRunId) return
+  // Resumes and replacements relink the story to each new run id; older builds saved the lineage.
+  if (!run || (run.runId !== story.autoRunId && lineage(run) !== story.autoRunId)) return
   if (await stopping(team, story.task, run)) return
   // A worktree the request created is named by its branch, as in the request's result.
   const branch = newWorktreeSettings(request.settings.newWorktree)

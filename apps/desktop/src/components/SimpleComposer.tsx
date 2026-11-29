@@ -228,8 +228,13 @@ export default function SimpleComposer({
   const provider = recipient
     ? (profileHookProvider(recipient.spec.command) ?? recipient.metadata.adapter ?? null)
     : null
+  // A team send always goes to the lead, so the lead must be the recipient checked here.
+  const leadSelected = !!team && (!recipient || recipient.id === team.lead.sessionId)
   // Only Claude reports compaction, which `/compact`'s readiness waits on.
-  const compactable = running && (provider === 'claude' || !!provider?.startsWith('claude:'))
+  const compactable =
+    running &&
+    (!team || leadSelected) &&
+    (provider === 'claude' || !!provider?.startsWith('claude:'))
   const usage = useUsage((s) => s.usage)
   const usageNow = useClockNow(exhaustedWindows(usage, provider, 0).map((w) => w.window.resetsAtMs))
   // A limit-stopped recipient has its own notice with the reset time and recovery actions.
@@ -274,7 +279,6 @@ export default function SimpleComposer({
     : ui.draft.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/)
   // `/clear` resets the lead, so it is offered only while the lead (or nobody yet) is selected;
   // `/compact` needs a running Claude agent with a conversation to compact.
-  const leadSelected = !!team && (!recipient || recipient.id === team.lead.sessionId)
   const typedCommands = query
     ? []
     : commandCandidates(ui.draft, caret).filter((c) =>
@@ -409,6 +413,8 @@ export default function SimpleComposer({
     // An image still saving would land in the next draft instead of this message.
     if (attaching > 0) return
     if (command === COMPACT_COMMAND) {
+      if (team && !leadSelected)
+        return setError('/compact compacts the lead’s context. Select the lead to use it.')
       if (!compactable)
         return setError(
           '/compact needs a running Claude agent; open the terminal to compact this one.',
@@ -423,7 +429,9 @@ export default function SimpleComposer({
     const projectId = s.project.id,
       // A matched command is sent trimmed, so the provider reads it as one.
       draft = command ? original.trim() : original,
-      mentions = command || typed !== undefined ? [] : [...ui.mentions]
+      mentions = command || typed !== undefined ? [] : [...ui.mentions],
+      // What the draft held at send time, which is cleared only if still unchanged.
+      originalMentions = typed !== undefined ? [] : [...ui.mentions]
     const mountedEpoch = lifecycle.current
     const initialGeneration = state?.generation
     const text = transmittedText(draft, mentions, useStore.getState().stories)
@@ -560,6 +568,11 @@ export default function SimpleComposer({
         leadDeliveryPending(projectId, task, sid, generation)
       ) {
         check()
+        // Queued, a command would merge with the next message into one prompt.
+        if (command)
+          throw new Error(
+            `Wait for the agent’s turn and any pending delivery before ${command}. Your draft was kept.`,
+          )
         enqueuePrompt(scopeKey, {
           sessionId: sid,
           generation,
@@ -585,7 +598,7 @@ export default function SimpleComposer({
       const latest = useSimpleUi.getState().worktrees[scopeKey]
       if (
         latest?.draft === original &&
-        JSON.stringify(latest.mentions) === JSON.stringify(mentions)
+        JSON.stringify(latest.mentions) === JSON.stringify(originalMentions)
       )
         patch({ draft: '', mentions: [] })
     } catch (e) {

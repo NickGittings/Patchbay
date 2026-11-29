@@ -254,6 +254,23 @@ test('Send anyway appends the new draft after the message already queued', async
   expect(terminalPrompt).toHaveBeenCalledExactlyOnceWith(sid, 1, 'follow  up\n\nstep 2', true)
 })
 
+test('a command is never queued or merged with a queued message', () => {
+  const prompt = (draft: string) => ({
+    sessionId: sid,
+    generation: 1,
+    text: draft,
+    draft,
+    mentions: [],
+    stage: 'build' as const,
+    atMs: 2,
+  })
+  expect(() => enqueuePrompt(key, prompt('/compact'))).toThrow('Commands are not queued')
+  expect(useSimpleUi.getState().worktrees[key]?.queued).toBeUndefined()
+  enqueuePrompt(key, prompt('note: keep auth'))
+  expect(() => enqueuePrompt(key, prompt('/compact'))).toThrow('Commands are not queued')
+  expect(useSimpleUi.getState().worktrees[key].queued?.text).toBe('note: keep auth')
+})
+
 test('a flush during composer delivery leaves its draft alone and follows delivery completion', async () => {
   update(session('idle'))
   let finish!: () => void
