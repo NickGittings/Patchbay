@@ -114,7 +114,8 @@ Utility-panel width bounds account for the actual rail width, and pointer resizi
 from the rail's rendered right edge. Rail tooltips wait 350ms on pointer entry and appear
 immediately on keyboard focus; exit, blur, click, Escape and unmount cancel pending tooltips.
 
-Navigation offers **Map**, **Stories**, **Agents** and the **All work** toggle. Agents uses the same canvas as Chat:
+Navigation offers **Map**, **Stories** and **Agents**; the **All work** toggle is Chat's only, and Navigation's Map and
+Review keep to the focused worktree. Agents uses the same canvas as Chat:
 every running agent of the project and the lead's assignments, each card naming its worktree and branch.
 The map stays mounted with its viewport and selection and is inert while Agents is open.
 An agent card's Terminal button opens the exact recorded session in its role's view through

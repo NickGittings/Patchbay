@@ -54,6 +54,7 @@ vi.mock('./ipc', () => ({
   taskList: vi.fn(),
   terminalStop: vi.fn(),
   terminalSnapshot: vi.fn(),
+  storyUpdate: vi.fn(async (_p: string, id: string, patch: object) => ({ id, ...patch })),
   terminalPrompt: vi.fn(),
   terminalAttach: vi.fn(),
   terminalDetach: vi.fn(),
@@ -983,6 +984,19 @@ test('skipping a paused active step stops its tracked agent before the next hand
     status: 'running',
     sessionId: undefined,
   })
+})
+
+test('skipping a stage moves its linked story onto the run’s new id', async () => {
+  load()
+  setRun({ status: 'paused', stage: 'validate' })
+  const before = autoRun('p', 't')!.runId
+  const linked = { id: 'st', kind: 'story', task: 't', autoRunId: before, status: 'building' }
+  useStore.getState().patchProject('p', { stories: [linked] } as never)
+  await skipStage('p', 't')
+  await flush()
+  const after = autoRun('p', 't')!.runId
+  expect(after).not.toBe(before)
+  expect(ipc.storyUpdate).toHaveBeenCalledWith('p', 'st', { autoRunId: after })
 })
 
 test('provider startup idle waits for working, and unconfirmed interruption then pauses', async () => {

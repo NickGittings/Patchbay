@@ -978,7 +978,14 @@ export function pauseAuto(
   task: string | null,
   reason = 'Paused by you',
   pauseKind: NonNullable<AutoRun['pauseKind']> = 'user',
-  reportFailure = false,
+  {
+    reportFailure = false,
+    waitingFor,
+  }: {
+    reportFailure?: boolean
+    /** What the pause waits on, set with it so no subscriber sees the pause without it. */
+    waitingFor?: AutoRun['waitingFor']
+  } = {},
 ) {
   if (peekController(projectId, task)?.stopping)
     return reportFailure
@@ -994,6 +1001,7 @@ export function pauseAuto(
       stopPending: run?.stopPending,
       reason,
       pauseKind,
+      ...(waitingFor ? { waitingFor } : {}),
       recovery: run?.recovery ? { ...run.recovery, pending: false } : undefined,
     },
     reason,
@@ -1255,24 +1263,40 @@ async function resume(
           : ''
     }${decision.reason}`,
   )
-  const resumed = autoRun(projectId, task)?.runId
-  if (resumed)
-    void (async () => {
-      await relinkAutoStories(projectId, task, run.runId, resumed)
-      // A resume that found the work finished was done before its stories followed it.
+  storiesFollowRun(projectId, task, run.runId, 'Auto resumed')
+}
+
+/** Each worktree's story relinks, in order: a later one must find the id an earlier one wrote. */
+const relinks = new Map<string, Promise<void>>()
+/**
+ * Move the stories linked to run `from` onto the worktree's run that replaced it under a new id
+ * (a resume, a skipped stage), so finishing it still completes them and the lead's note follows.
+ */
+function storiesFollowRun(projectId: string, task: string | null, from: string, what: string) {
+  const to = autoRun(projectId, task)?.runId
+  if (!task || !to || to === from) return
+  const key = JSON.stringify([projectId, task])
+  const next = (relinks.get(key) ?? Promise.resolve())
+    .then(async () => {
+      await relinkAutoStories(projectId, task, from, to)
+      // A run that was already done before its stories followed it completes them now.
       const now = autoRun(projectId, task)
-      if (now?.runId === resumed && now.status === 'done')
-        await completeAutoStories(projectId, task, resumed)
-    })().catch((e) =>
+      if (now?.runId === to && now.status === 'done') await completeAutoStories(projectId, task, to)
+    })
+    .catch((e) =>
       useStore
         .getState()
         .setMessage(
-          `Auto resumed, but its story could not be relinked: ${String(e)}`,
+          `${what}, but its story could not be relinked: ${String(e)}`,
           undefined,
           undefined,
           'error',
         ),
     )
+  relinks.set(key, next)
+  void next.finally(() => {
+    if (relinks.get(key) === next) relinks.delete(key)
+  })
 }
 /** The launch request that started a session's current generation: the last its record lists. */
 const latestRequest = (sid: string) =>
@@ -1792,6 +1816,7 @@ async function skip(projectId: string, task: string | null) {
     },
     'Stage skipped by you',
   )
+  storiesFollowRun(projectId, task, run.runId, 'Stage skipped')
 }
 /** End a run whose branch is integrated, stopping a still running agent it launched and owns. */
 function settleIntegrated(projectId: string, task: string | null, run: AutoRun) {
@@ -1891,10 +1916,9 @@ async function recoverAuto(
         task,
         `Recovery blocked: permission or user input required${session.agent.message ? ': ' + session.agent.message : ''}`,
         'needsUser',
+        // The agent's own question: the lead must leave it to the user before offering a resume.
+        { waitingFor: 'agentInput' },
       )
-      // The agent's own question: the lead must leave it to the user, not offer to resume.
-      if (autoRun(projectId, task)?.status === 'paused')
-        patch(projectId, task, { waitingFor: 'agentInput' })
       return true
     }
   }

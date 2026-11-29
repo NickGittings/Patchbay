@@ -166,7 +166,8 @@ export async function controlWork(
         throw new WorkBlocker('The Auto run changed. Review its current state.', open)
       try {
         if (command === 'stop') await stopAuto(projectId, task, expected)
-        else if (command === 'pause') await pauseAuto(projectId, task, undefined, undefined, true)
+        else if (command === 'pause')
+          await pauseAuto(projectId, task, undefined, undefined, { reportFailure: true })
         else {
           await resumeAuto(projectId, task)
           const next = autoRun(projectId, task)

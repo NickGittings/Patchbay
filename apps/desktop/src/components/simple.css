@@ -997,6 +997,6 @@ p.simple-turn-time,
 .all-work-changes button.active {
   border-color: var(--accent);
 }
-.all-work-story {
+.all-work-branch {
   color: var(--muted);
 }

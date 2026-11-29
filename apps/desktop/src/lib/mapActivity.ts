@@ -9,7 +9,7 @@ import {
   type ActivityRoots,
   type RoleActivity,
 } from './activity'
-import { useAllWork } from './workFocus'
+import { allWorkOn, useAllWork } from './workFocus'
 
 /**
  * Role agents' file activity on the visible map (Navigation and Chat): `active` pulses for ten
@@ -91,7 +91,7 @@ export function useMapActivityFeedback() {
         now,
       )
       // All work pulses for every open worktree, as the project's lead works in all of them.
-      if (useAllWork.getState().projects[s.project.id]) {
+      if (allWorkOn(s)) {
         const others = [
           { id: null, worktree: s.project.root },
           ...s.tasks.filter((t) => !t.missing).map((t) => ({ id: t.id, worktree: t.worktree })),
@@ -133,6 +133,7 @@ export function useMapActivityFeedback() {
         s.sessions !== prev.sessions ||
         s.sessionRecords !== prev.sessionRecords ||
         s.activeTask !== prev.activeTask ||
+        s.chatMode !== prev.chatMode ||
         s.project !== prev.project ||
         s.tasks !== prev.tasks ||
         (s.nodes !== prev.nodes &&

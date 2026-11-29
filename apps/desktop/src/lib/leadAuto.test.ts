@@ -72,7 +72,9 @@ test('settled outcomes name the story, its branch and what the lead may do', () 
       saved,
       'req',
     )?.text,
-  ).toContain("don't retry it or answer for them")
+  ).toBe(
+    `Story s1 (worktree branch import) is paused until the user answers its agent: Q. Don't answer for them. Once they have, ask whether to resume it; only after they agree, use resumeAuto with {"request": "req"}. ${FOLLOWED}`,
+  )
   // An agent's own question stays the user's to answer.
   expect(
     autoOutcome(

@@ -94,12 +94,13 @@ export function StoryViewTabs() {
         </button>
       )}
       <AgentsTab scopeKey={key} active={agents} />
-      <AllWorkToggle />
+      {/* All work is Chat's, and only the Map and Changes show every worktree. */}
+      {simple && !agents && (changes || !shown) && <AllWorkToggle />}
     </div>
   )
 }
 
-/** One worktree (the focus) or every open worktree, for the Map, Stories and Changes. */
+/** One worktree (the focus) or every open worktree, for Chat's Map and Changes. */
 function AllWorkToggle() {
   const projectId = useStore((s) => s.project?.id ?? '')
   const on = useAllWorkOn()
@@ -107,7 +108,7 @@ function AllWorkToggle() {
     <button
       className={on ? 'active' : ''}
       aria-pressed={on}
-      title="Show every open worktree’s work, not only the focused one"
+      title="Show every open worktree on the Map and in Changes, not only the focused one"
       onClick={() => setAllWork(projectId, !on)}
     >
       All work
