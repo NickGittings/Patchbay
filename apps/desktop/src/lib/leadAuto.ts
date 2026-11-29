@@ -92,12 +92,19 @@ export function autoOutcome(
       state: 'failed',
       text: `${label}${where} was paused by the user. Use resumeAuto with {"request": "${request}"} only if they ask.${followed}`,
     }
-  // Every other pause that won't resume by itself (interrupted, inactive, a blocked restart, a
-  // usage wait without resume) waits on the user like a question does.
-  if (run.status === 'waitingOnYou' || (run.status === 'paused' && !resumesByItself(run)))
+  // An agent's own question is the user's to answer.
+  if (run.waitingFor === 'agentInput' && (run.status === 'waitingOnYou' || run.status === 'paused'))
     return {
       state: 'failed',
       text: `${label}${where} needs the user: ${reason('it is waiting for input')}. Its run continues once they act; don't retry it or answer for them.${followed}`,
+    }
+  // Every other pause that won't resume by itself (interrupted, inactive, a blocked restart, a
+  // usage wait without resume, a spent fix budget) is what Continue Auto moves on: the lead may
+  // do that for the user, once they agree.
+  if (run.status === 'waitingOnYou' || (run.status === 'paused' && !resumesByItself(run)))
+    return {
+      state: 'failed',
+      text: `${label}${where} is paused: ${reason('it is waiting for the user')}. Tell the user why and ask whether to resume it. Only after they agree, use resumeAuto with {"request": "${request}"}; never resume it without asking.${followed}`,
     }
   return null
 }

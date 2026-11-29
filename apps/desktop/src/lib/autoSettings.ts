@@ -7,6 +7,12 @@ export const unfinished = (status: AutoRun['status'] | undefined) =>
 /** A run that ended and stays so, restored or not. */
 export const finished = (status: AutoRun['status'] | undefined) =>
   status === 'done' || status === 'stopped' || status === 'failed'
+/**
+ * A run that Continue Auto moves on: paused, or waiting on the user for something other than an
+ * agent's own question. The merge gate is checked before this wherever it applies.
+ */
+export const continuable = (run: Pick<AutoRun, 'status' | 'waitingFor'>) =>
+  run.status === 'paused' || (run.status === 'waitingOnYou' && run.waitingFor !== 'agentInput')
 /** The source branch's work is in its destination. */
 export const integrated = (outcome: MergeOutcome | undefined) =>
   outcome === 'merged' || outcome === 'alreadyIntegrated'

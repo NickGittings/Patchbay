@@ -55,6 +55,8 @@ vi.mock('./ipc', () => ({
   terminalStop: vi.fn(),
   terminalSnapshot: vi.fn(),
   terminalPrompt: vi.fn(),
+  terminalAttach: vi.fn(),
+  terminalDetach: vi.fn(),
   graphValidationCancel: vi.fn(),
 }))
 vi.mock('./sessions', () => ({
@@ -63,6 +65,8 @@ vi.mock('./sessions', () => ({
   listenForTerminals: vi.fn(),
   refreshSession: vi.fn(),
 }))
+// Recovery prompts hand terminal authority back unless a terminal here shows the session.
+vi.mock('./terminals', () => ({ hasVisibleTerminal: () => false }))
 vi.mock('./planHandoff', () => ({ implementPlannerPlan: vi.fn() }))
 vi.mock('./reviewHandoff', () => ({ fixReviewFindings: vi.fn() }))
 vi.mock('./stageRecord', () => ({
@@ -197,6 +201,9 @@ const snapshot = (
 })
 beforeEach(() => {
   vi.resetAllMocks()
+  // Recovery prompts claim terminal authority around the write.
+  vi.mocked(ipc.terminalAttach).mockResolvedValue(undefined)
+  vi.mocked(ipc.terminalDetach).mockResolvedValue(undefined)
   useStore.setState(useStore.getInitialState())
 })
 afterEach(() => vi.useRealTimers())
@@ -5104,6 +5111,13 @@ test.each([false, true])(
         expect.stringContaining('Resolve your question'),
       )
       expect(autoRun('p', 't')?.recovery?.attempts).toBe(1)
+      // The prompt goes out under this window's authority, which is handed back afterwards.
+      // Without taking it from a window someone uses for that terminal.
+      expect(ipc.terminalAttach).toHaveBeenCalledWith('s', false)
+      expect(vi.mocked(ipc.terminalAttach).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(ipc.terminalPrompt).mock.invocationCallOrder[0],
+      )
+      expect(ipc.terminalDetach).toHaveBeenCalledWith('s')
       vi.mocked(ipc.planRead).mockResolvedValue({ text: '# Saved plan', cut: false })
       agent('working', 2100)
       await flush()

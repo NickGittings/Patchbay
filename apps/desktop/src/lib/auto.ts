@@ -95,7 +95,8 @@ import { checkHooks, hooksUsable, type HookProvider } from './agentHooks'
 import { autoRuns, autoWorkspace, sameAutoRun } from './autoState'
 import { recordStageLaunch, refuseWhileAutoRuns, type StageAction } from './stageRecord'
 import { taskOfWorktree } from './launchStage'
-import { completeAutoStories } from './stories'
+import { completeAutoStories, relinkAutoStories } from './stories'
+import { withTerminalAuthority } from './simpleComposer'
 export { EFFORT, STAGES, STAGE_LABELS } from './autoSettings'
 
 export function effortSettings(run: Pick<AutoRun, 'effort' | 'overrides'>): EffortSettings {
@@ -1254,6 +1255,24 @@ async function resume(
           : ''
     }${decision.reason}`,
   )
+  const resumed = autoRun(projectId, task)?.runId
+  if (resumed)
+    void (async () => {
+      await relinkAutoStories(projectId, task, run.runId, resumed)
+      // A resume that found the work finished was done before its stories followed it.
+      const now = autoRun(projectId, task)
+      if (now?.runId === resumed && now.status === 'done')
+        await completeAutoStories(projectId, task, resumed)
+    })().catch((e) =>
+      useStore
+        .getState()
+        .setMessage(
+          `Auto resumed, but its story could not be relinked: ${String(e)}`,
+          undefined,
+          undefined,
+          'error',
+        ),
+    )
 }
 /** The launch request that started a session's current generation: the last its record lists. */
 const latestRequest = (sid: string) =>
@@ -1873,6 +1892,9 @@ async function recoverAuto(
         `Recovery blocked: permission or user input required${session.agent.message ? ': ' + session.agent.message : ''}`,
         'needsUser',
       )
+      // The agent's own question: the lead must leave it to the user, not offer to resume.
+      if (autoRun(projectId, task)?.status === 'paused')
+        patch(projectId, task, { waitingFor: 'agentInput' })
       return true
     }
   }
@@ -1951,13 +1973,20 @@ async function recoverAuto(
     // terminal_prompt checks process generation, window authority and a hook-confirmed
     // conversational prompt again in the service. It refuses permission dialogs.
     try {
-      await terminalPrompt(
+      // A background run's agent is usually on no screen, so nothing here holds its authority.
+      // A window someone uses for it keeps it: the refusal pauses the run for them instead.
+      await withTerminalAuthority(
         prompt.sessionId,
-        prompt.snapshot!.generation!,
-        `Continue autonomous execution of this goal: ${run.goal}\n` +
-          `Resolve your question using the goal and available context, make a reasonable decision, and continue. ` +
-          `Complete the ${run.stage} stage and save its required artifacts. ${reason}. ` +
-          `Preserve command permissions and report authentication or permission blockers explicitly.`,
+        () =>
+          terminalPrompt(
+            prompt.sessionId,
+            prompt.snapshot!.generation!,
+            `Continue autonomous execution of this goal: ${run.goal}\n` +
+              `Resolve your question using the goal and available context, make a reasonable decision, and continue. ` +
+              `Complete the ${run.stage} stage and save its required artifacts. ${reason}. ` +
+              `Preserve command permissions and report authentication or permission blockers explicitly.`,
+          ),
+        { take: false },
       )
     } catch (e) {
       if (active())
@@ -2139,12 +2168,17 @@ async function recoverProviderRun(projectId: string, task: string | null, provid
           : { kind: 'retry', job: job.id },
       )
       if (prompt && autoRun(projectId, task) === reserved)
-        await terminalPrompt(
+        await withTerminalAuthority(
           prompt.id,
-          prompt.generation,
-          `Continue autonomous execution of ${run.goal}. Resolve your question from the goal and available context. ` +
-            `Finish provider job ${job.id} and submit its required artifacts using the Patchbay agent commands. ` +
-            `Preserve command permissions and report permission or authentication blockers explicitly.`,
+          () =>
+            terminalPrompt(
+              prompt.id,
+              prompt.generation,
+              `Continue autonomous execution of ${run.goal}. Resolve your question from the goal and available context. ` +
+                `Finish provider job ${job.id} and submit its required artifacts using the Patchbay agent commands. ` +
+                `Preserve command permissions and report permission or authentication blockers explicitly.`,
+            ),
+          { take: false },
         )
     } catch (e) {
       if (autoRun(projectId, task) === reserved)

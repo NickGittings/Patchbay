@@ -618,6 +618,23 @@ export async function linkAutoStory(projectId: string, task: string | null, stor
   }
 }
 
+/**
+ * Resume gives a run a new id. Move the stories linked to the old one onto it, so the run can
+ * still complete them and the lead's note about how it ends still finds them.
+ */
+export async function relinkAutoStories(
+  projectId: string,
+  task: string | null,
+  from: string,
+  to: string,
+) {
+  if (!task || from === to) return
+  const linked = (projectStateOf(projectId)?.stories ?? []).filter(
+    (s) => s.task === task && s.autoRunId === from,
+  )
+  for (const story of linked) await updateStory(projectId, story.id, { autoRunId: to })
+}
+
 /** Only the run linked to this story can complete it; save before normal worktree cleanup. */
 export async function completeAutoStories(projectId: string, task: string | null, runId: string) {
   if (!task) return

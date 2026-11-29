@@ -62,7 +62,35 @@ test('settled outcomes name the story, its branch and what the lead may do', () 
       saved,
       'req',
     )?.text,
-  ).toContain('needs the user: Approve npm test')
+  ).toContain(
+    'is paused: Approve npm test. Tell the user why and ask whether to resume it. Only after they agree, use resumeAuto with {"request": "req"}',
+  )
+  // An approval that blocked recovery is the agent's question too.
+  expect(
+    autoOutcome(
+      run({ status: 'paused', pauseKind: 'needsUser', waitingFor: 'agentInput', reason: 'Q' }),
+      saved,
+      'req',
+    )?.text,
+  ).toContain("don't retry it or answer for them")
+  // An agent's own question stays the user's to answer.
+  expect(
+    autoOutcome(
+      run({ status: 'waitingOnYou', stage: 'implement', waitingFor: 'agentInput', reason: 'Q?' }),
+      saved,
+      'req',
+    )?.text,
+  ).toBe(
+    `Story s1 (worktree branch import) needs the user: Q?. Its run continues once they act; don't retry it or answer for them. ${FOLLOWED}`,
+  )
+  // A spent fix budget is what Continue Auto moves on, so the lead may offer it.
+  expect(
+    autoOutcome(
+      run({ status: 'waitingOnYou', stage: 'fix', waitingFor: 'fixBudget', reason: 'Budget' }),
+      saved,
+      'req',
+    )?.text,
+  ).toContain('ask whether to resume it')
   expect(
     autoOutcome(run({ status: 'failed', reason: 'Fix budget ran out' }), saved, 'req')?.text,
   ).toBe('Story s1 (worktree branch import) failed: Fix budget ran out.')
@@ -118,7 +146,7 @@ test('a paused story tells the lead which request resumes it, and is followed', 
       'req',
     )?.text,
   ).toBe(
-    `Story s1 (worktree branch import) needs the user: Resume retries. Its run continues once they act; don't retry it or answer for them. ${FOLLOWED}`,
+    `Story s1 (worktree branch import) is paused: Resume retries. Tell the user why and ask whether to resume it. Only after they agree, use resumeAuto with {"request": "req"}; never resume it without asking. ${FOLLOWED}`,
   )
 })
 
