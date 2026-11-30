@@ -91,6 +91,7 @@ import {
   EFFORT,
   integrated,
   STAGE_LABELS,
+  STATUS_LABELS,
   taskPassed,
   unfinished,
   validOverrides,
@@ -499,6 +500,13 @@ async function resolveAutoMergeRequest(
   // between approval and launch must not merge unreviewed.
   return run.reviewedHead ? { ...request, expectedSourceHead: run.reviewedHead } : request
 }
+/** The backend's refusals while another action runs or an environment stops (core `actions.rs`). */
+const ACTION_BUSY = [
+  'Another environment start or validation is',
+  'An environment is still stopping',
+]
+const actionBusyElsewhere = (error: unknown) =>
+  ACTION_BUSY.some((text) => String(error).includes(text))
 /** A setup problem that only an explicit user change can resolve. */
 class AutoConfigurationError extends Error {}
 const validDestination = (destination: string, source: Worktree, branches: string[]) =>
@@ -990,6 +998,10 @@ export async function startAuto(projectId: string, task: string | null, settings
     if (controller.phase === 'idle') release(controller)
   }
 }
+/** Who controls a run: the user from the Auto panel or Chat's work controls, or the lead. */
+export type AutoActor = 'user' | 'lead'
+export const PAUSED_BY_LEAD = 'Paused by the lead'
+export const STOPPED_BY_LEAD = 'Stopped by the lead'
 export function pauseAuto(
   projectId: string,
   task: string | null,
@@ -1009,6 +1021,15 @@ export function pauseAuto(
       ? Promise.reject(new Error('Auto is already stopping.'))
       : Promise.resolve()
   const run = autoRun(projectId, task)
+  // A run that ended stays ended: pausing must not reopen it.
+  if (!unfinished(run?.status))
+    return reportFailure
+      ? Promise.reject(
+          new Error(
+            `Auto is ${run ? STATUS_LABELS[run.status].toLowerCase() : 'not running'} here; nothing to pause.`,
+          ),
+        )
+      : Promise.resolve()
   patch(
     projectId,
     task,
@@ -1584,15 +1605,16 @@ export function stopAuto(
   projectId: string,
   task: string | null,
   expected: AutoRun,
-  options?: { replace?: boolean },
+  options?: { replace?: boolean; by?: AutoActor },
 ): Promise<void>
 export function stopAuto(
   projectId: string,
   task: string | null,
   expected?: AutoRun,
-  options?: { replace?: boolean },
+  options?: { replace?: boolean; by?: AutoActor },
 ) {
-  if (expected) return stopSelectedAuto(projectId, task, expected, !!options?.replace)
+  if (expected)
+    return stopSelectedAuto(projectId, task, expected, !!options?.replace, options?.by ?? 'user')
   checkAutoStop(projectId, task)
   snapshotReadEpoch++
   const run = autoRun(projectId, task)
@@ -1638,9 +1660,10 @@ async function stopSelectedAuto(
   task: string | null,
   expected: AutoRun,
   replace: boolean,
+  by: AutoActor,
 ) {
   try {
-    await stopConfirmedAuto(projectId, task, expected)
+    await stopConfirmedAuto(projectId, task, expected, by)
   } catch (error) {
     const now = autoRun(projectId, task)
     if (
@@ -1671,7 +1694,12 @@ function checkAutoStop(projectId: string, task: string | null) {
 }
 
 /** Stop the selected run and wait before offering a replacement. A failed stop remains retryable. */
-async function stopConfirmedAuto(projectId: string, task: string | null, expected: AutoRun) {
+async function stopConfirmedAuto(
+  projectId: string,
+  task: string | null,
+  expected: AutoRun,
+  by: AutoActor = 'user',
+) {
   const run = autoRun(projectId, task)
   if (!run || !sameAutoRun(expected, run) || run.status === 'done' || run.status === 'stopped')
     throw new AutoRunChanged('The Auto run changed. Open Auto and review its current state.')
@@ -1785,7 +1813,13 @@ async function stopConfirmedAuto(projectId: string, task: string | null, expecte
     await autoOwnership(projectId, task, false, run.ownershipId ?? run.runId)
     if (autoRun(projectId, task)?.runId !== runId)
       throw new AutoRunChanged('The Auto run changed. Open Auto to check its current state.')
-    patch(projectId, task, { status: 'stopped', reason: 'Stopped by you' }, 'Auto stopped', false)
+    patch(
+      projectId,
+      task,
+      { status: 'stopped', reason: by === 'lead' ? STOPPED_BY_LEAD : 'Stopped by you' },
+      'Auto stopped',
+      false,
+    )
   } catch (error) {
     if (autoRun(projectId, task)?.runId === runId)
       patch(projectId, task, {
@@ -2964,8 +2998,10 @@ async function drive(projectId: string, task: string | null) {
       return
     }
     if (run.stage === 'validate') {
+      // Another action clears up by itself: wait for it rather than pausing for a Resume.
       if (workspace(projectId, task)?.graphActionBusy) {
-        pause('Another graph action is running', 'interrupted')
+        const reason = 'Waiting for another graph action to finish'
+        if (run.reason !== reason) patch(projectId, task, { reason }, reason)
         return
       }
       const reports: ActionReport[] = []
@@ -2979,8 +3015,15 @@ async function drive(projectId: string, task: string | null) {
           reports.push(await graphActionIn(projectId, task, project, request))
         }
       } catch (e) {
-        // Another worktree's action or an already running check clears up by itself; Resume retries.
-        if (live()) pause(`Validation couldn't run: ${e}`, 'interrupted')
+        // Another worktree's action or a stopping environment clears up by itself: the next poll
+        // retries. Anything else pauses for a Resume.
+        if (live()) {
+          if (actionBusyElsewhere(e)) {
+            const reason = 'Waiting for another worktree’s validation or environment to finish'
+            if (autoRun(projectId, task)?.reason !== reason)
+              patch(projectId, task, { reason }, reason)
+          } else pause(`Validation couldn't run: ${e}`, 'interrupted')
+        }
         return
       } finally {
         controller.validating = false
@@ -3468,6 +3511,24 @@ async function driveScheduledResume(projectId: string, task: string | null) {
       )
   }
 }
+/** Paused only because its worktree wasn't shown: it goes on once the user switches back. */
+const resumesWhenShown = (run: AutoRun | null | undefined) =>
+  run?.status === 'paused' && run.pauseKind === 'inactive' && !run.stopPending
+async function resumeWhenShown(projectId: string, task: string | null) {
+  const run = autoRun(projectId, task)
+  if (
+    !resumesWhenShown(run) ||
+    !useStore.getState().serviceConnected ||
+    !driveable(projectId, task, run)
+  )
+    return
+  try {
+    await resumeAuto(projectId, task, true)
+  } catch (e) {
+    if (autoRun(projectId, task)?.runId === run!.runId)
+      pauseAuto(projectId, task, `Couldn't continue: ${String(e)}`, 'needsUser')
+  }
+}
 async function resumeAfterRestart(projectId: string, task: string | null) {
   const run = autoRun(projectId, task)
   if (
@@ -3539,12 +3600,15 @@ export function followAuto() {
     }
     controller.pending = false
     controller.phase = 'driving'
+    const current = autoRun(projectId, task)
     void (
-      autoRun(projectId, task)?.resumeTrigger
+      current?.resumeTrigger
         ? driveScheduledResume(projectId, task)
-        : autoRun(projectId, task)?.restartPending
+        : current?.restartPending
           ? resumeAfterRestart(projectId, task)
-          : drive(projectId, task)
+          : resumesWhenShown(current)
+            ? resumeWhenShown(projectId, task)
+            : drive(projectId, task)
     ).finally(() => release(controller))
   }
   const tick = (keys?: string[]) => {
@@ -3570,6 +3634,7 @@ export function followAuto() {
             run &&
             (run.resumeTrigger ||
               run.restartPending ||
+              (resumesWhenShown(run) && driveable(id, task, run)) ||
               run.status === 'running' ||
               (run.status === 'waitingOnYou' &&
                 (run.waitingFor === 'agentInput' || run.stage === 'mergeGate')))

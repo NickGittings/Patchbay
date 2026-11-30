@@ -32,7 +32,12 @@ import {
 } from '../../lib/workBlocker'
 import Dialog from '../Dialog'
 import { autoDraftKey, autoDrafts, replacementAutoDraft } from '../../lib/autoDrafts'
-import { finished as ended, STATUS_LABELS, taskPassed } from '../../lib/autoSettings'
+import {
+  canContinueAuto,
+  finished as ended,
+  STATUS_LABELS,
+  taskPassed,
+} from '../../lib/autoSettings'
 import PanelContent from '../PanelContent'
 import { PanelDetails } from '../PanelSection'
 import { SeverityCounts, VerdictBadge } from '../findings/FindingsPanel'
@@ -351,7 +356,8 @@ export default function AutoPanel({
               Pause
             </button>
           ) : (
-            stoppable && (
+            // The one rule for Continue, as in Chat's Continue work and the stage strip.
+            canContinueAuto(run) && (
               <button
                 className={
                   run.stage === 'mergeGate' && run.status === 'waitingOnYou' ? undefined : 'primary'

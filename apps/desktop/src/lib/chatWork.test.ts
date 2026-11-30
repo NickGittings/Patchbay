@@ -1,9 +1,15 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
 import type { AutoRun, Task } from '../types'
-import { autoRun, stopAuto } from './auto'
+import { autoRun, pauseAuto, resumeAuto, stopAuto } from './auto'
 import { controlTeam, readChatTeams, teamFor, type ChatTeam } from './chatTeams'
-import { applyWorkSelection, controlWork, teamResumeBlocker, workSelection } from './chatWork'
+import {
+  applyWorkSelection,
+  controlWork,
+  leadAutoControl,
+  teamResumeBlocker,
+  workSelection,
+} from './chatWork'
 import type { ProviderRun } from './orchestration'
 import { worktreeIdentity } from './workBlocker'
 
@@ -16,6 +22,9 @@ vi.mock('./chatTeams', () => ({
 vi.mock('./auto', () => ({
   autoRun: () => useStore.getState().auto,
   stopAuto: vi.fn(),
+  pauseAuto: vi.fn(async () => {}),
+  resumeAuto: vi.fn(async () => {}),
+  PAUSED_BY_LEAD: 'Paused by the lead',
 }))
 
 const target = { projectId: 'p', task: 'feature' }
@@ -135,4 +144,33 @@ test('Stop refuses a changed checkout or replacement run', async () => {
   ])
   expect(stopAuto).not.toHaveBeenCalled()
   expect(autoRun('p', 'feature')).toBe(run)
+})
+
+test('the lead controls Auto through the same guards as the user, credited to the lead', async () => {
+  useStore.setState({ auto: auto('done') })
+  await expect(leadAutoControl('p', 'feature', 'pause')).rejects.toThrow("can't be paused")
+  expect(pauseAuto).not.toHaveBeenCalled()
+  useStore.setState({ auto: auto('running') })
+  await expect(leadAutoControl('p', 'feature', 'pause')).resolves.toContain('paused')
+  expect(pauseAuto).toHaveBeenCalledWith('p', 'feature', 'Paused by the lead', 'lead', {
+    reportFailure: true,
+  })
+  // A Stop still pending is the user's to resume, never the lead's.
+  useStore.setState({ auto: { ...auto('paused'), stopPending: true } })
+  await expect(leadAutoControl('p', 'feature', 'continue')).rejects.toThrow('still stopping')
+  expect(resumeAuto).not.toHaveBeenCalled()
+  useStore.setState({ auto: auto('running') })
+  await leadAutoControl('p', 'feature', 'stop')
+  expect(stopAuto).toHaveBeenCalledWith('p', 'feature', auto('running'), { by: 'lead' })
+})
+
+test('Continue moves on any run continuable names, never one waiting on an agent', () => {
+  expect(workSelection('continue', undefined, auto('paused')).auto).toBeDefined()
+  expect(
+    workSelection('continue', undefined, { ...auto('waitingOnYou'), waitingFor: 'fixBudget' }).auto,
+  ).toBeDefined()
+  expect(
+    workSelection('continue', undefined, { ...auto('waitingOnYou'), waitingFor: 'agentInput' })
+      .auto,
+  ).toBeUndefined()
 })

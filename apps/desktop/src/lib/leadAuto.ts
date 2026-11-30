@@ -9,7 +9,7 @@ import {
   type ChatTeam,
 } from './chatTeams'
 import { fnv1a } from './hash'
-import { savedAutoRun, type LeadAutoRun } from './leadStageRun'
+import { FOLLOWED, savedAutoRun, type LeadAutoRun } from './leadStageRun'
 import { gitBranches, gitWorktrees } from './ipc'
 
 type Workflow = NonNullable<ChatTeam['requests']>[number]
@@ -38,7 +38,7 @@ export function freeBranch(wanted: string, branches: readonly string[]) {
  * Ends a result whose run goes on after it settles: `followLeadAuto` reports how it ends, or that
  * it paused again after a resume.
  */
-export const FOLLOWED = 'Patchbay will note how its run ends.'
+export { FOLLOWED }
 
 /** The run a settled `startAuto` still follows, saved on the request as `follow`. */
 export interface LeadAutoFollow {
@@ -119,6 +119,11 @@ export function autoOutcome(
     return {
       state: 'failed',
       text: `${label}${where} did not finish stopping: ${reason('its agents are still stopping')}. Tell the user; don't resume it.${followed}`,
+    }
+  if (run.status === 'paused' && run.pauseKind === 'lead')
+    return {
+      state: 'failed',
+      text: `${label}${where} is paused, as you paused it. Use resumeAuto with {"request": "${request}"} once the user wants it to go on.${followed}`,
     }
   if (run.status === 'paused' && (run.pauseKind === 'user' || !run.pauseKind))
     return {

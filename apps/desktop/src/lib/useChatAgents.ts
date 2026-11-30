@@ -17,6 +17,12 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
   const sessions = useWorkSessions()
   const simple = useStore((s) => s.simple)
   const tasks = useStore((s) => s.tasks)
+  const activeTask = useStore((s) => s.activeTask)
+  const auto = useStore((s) => s.auto)
+  const workspaces = useStore((s) => s.taskWorkspaces)
+  // The Auto run each worktree has, so runs the lead follows after a pause for the user stay its.
+  const autoOf = (task: string | null) =>
+    task === activeTask ? auto : workspaces[task ?? '']?.auto
   const teams = useChatTeams((s) => (worktree ? s.teams[worktree.projectId] : undefined))
   const runs = useChatTeams((s) => (worktree ? s.runs[worktree.projectId] : undefined))
   const team = teams?.find((t) => t.task === LEAD_HOME_TASK)
@@ -36,6 +42,7 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
         jobs: work.jobs,
         allJobs: work.allJobs,
         project: true,
+        autoOf,
         placeOf: (task) => worktreeChip(tasks, task, projectBranch).label,
       }).map((card) => ({ ...card, focused: card.worktree === focus }))
     : []

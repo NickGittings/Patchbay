@@ -122,6 +122,7 @@ const {
   startAuto,
   followAuto,
   pauseAuto,
+  PAUSED_BY_LEAD,
   resumeAuto,
   resumeAutoWithAgent,
   mergeNow,
@@ -1034,6 +1035,25 @@ test('a pause on an agent’s question keeps that wait through later changes unt
   // A new pause states its own wait.
   pauseAuto('p', 't')
   expect(autoRun('p', 't')?.waitingFor).toBeUndefined()
+})
+
+test('Pause never reopens a run that ended, and a lead pause is credited to the lead', async () => {
+  load()
+  for (const status of ['done', 'stopped', 'failed'] as const) {
+    setRun({ status })
+    pauseAuto('p', 't')
+    expect(autoRun('p', 't')?.status).toBe(status)
+    await expect(
+      pauseAuto('p', 't', undefined, undefined, { reportFailure: true }),
+    ).rejects.toThrow('nothing to pause')
+  }
+  setRun({ status: 'running' })
+  await pauseAuto('p', 't', PAUSED_BY_LEAD, 'lead')
+  expect(autoRun('p', 't')).toMatchObject({
+    status: 'paused',
+    pauseKind: 'lead',
+    reason: 'Paused by the lead',
+  })
 })
 
 test('a forced Stop moves the run’s story onto the stopped run’s id', async () => {
@@ -4081,6 +4101,44 @@ test('a background run starts a review in an inactive project tab without changi
     expect(autoRun('p', 't')).toMatchObject({ status: 'running', sessionId: 'bg-review' })
     expect(useStore.getState().project?.id).toBe('q')
     expect(useStore.getState().activeTask).toBeNull()
+  })
+})
+
+test('a run paused only because its worktree was hidden goes on when the user switches back', async () => {
+  load()
+  setRun()
+  useStore.getState().setActiveTask(null, true)
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ status: 'paused', pauseKind: 'inactive' })
+    useStore.getState().setActiveTask('t')
+    await flush()
+    expect(autoRun('p', 't')?.status).not.toBe('paused')
+    expect(autoRun('p', 't')?.pauseKind).toBeUndefined()
+  })
+})
+
+test('validation waits for another worktree’s action instead of pausing for a Resume', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  load()
+  useStore.getState().addComponent({ x: 0, y: 0 })
+  const id = useStore.getState().selectedId!
+  vi.mocked(ipc.gitReview).mockResolvedValue({
+    ahead: true,
+    changes: { [id]: [{ path: 'file.txt', kind: 'modified' }] },
+    affected: [],
+  })
+  vi.mocked(ipc.graphActionRun).mockRejectedValue(
+    new Error(
+      'Another environment start or validation is still running in task x; retry when it finishes',
+    ),
+  )
+  setRun({ stage: 'validate' })
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'running' })
+    expect(autoRun('p', 't')?.reason).toContain('another worktree')
   })
 })
 

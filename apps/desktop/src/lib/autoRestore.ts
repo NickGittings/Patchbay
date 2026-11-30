@@ -58,7 +58,7 @@ export function restoredAuto(value: unknown): AutoRun | null {
     r.status === 'waitingOnYou'
       ? 'needsUser'
       : r.status === 'paused'
-        ? r.pauseKind === 'user' || r.pauseKind === 'needsUser'
+        ? r.pauseKind === 'user' || r.pauseKind === 'lead' || r.pauseKind === 'needsUser'
           ? r.pauseKind
           : ['restored', 'inactive', 'interrupted'].includes(r.pauseKind ?? '')
             ? 'restored'
@@ -229,6 +229,7 @@ export function restoredAuto(value: unknown): AutoRun | null {
       : restoredPause === 'usage' ||
           restoredPause === 'scheduled' ||
           pauseKind === 'user' ||
+          pauseKind === 'lead' ||
           pauseKind === 'needsUser'
         ? typeof r.reason === 'string'
           ? r.reason

@@ -185,7 +185,9 @@ export interface AutoRun {
   }
   /** Providers whose agents stopped at a limit mid-turn, known even without a reset time. */
   limitedProviders?: ('claude' | 'codex')[]
-  pauseKind?: 'user' | 'restored' | 'inactive' | 'interrupted' | 'needsUser' | 'usage' | 'scheduled'
+  /** `lead`: the Chat lead paused it, like `user` a deliberate pause nothing resumes by itself. */
+  pauseKind?:
+    'user' | 'lead' | 'restored' | 'inactive' | 'interrupted' | 'needsUser' | 'usage' | 'scheduled'
   pausedMs?: number
   stage: AutoStage
   goal: string

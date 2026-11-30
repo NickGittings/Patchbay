@@ -5,7 +5,7 @@ import {
   type SessionRecord,
   type SessionState,
 } from '../types'
-import { continuable } from './autoSettings'
+import { canContinueAuto } from './autoSettings'
 import type { ChatTeam } from './chatTeams'
 import { savedStage } from './leadStageRun'
 import { reviewerBusy } from './review'
@@ -161,7 +161,7 @@ export function flow(
           actions: [button('mergeApproval', 'Merge')],
         },
       }
-    if (continuable(auto))
+    if (canContinueAuto(auto))
       return {
         step,
         agent,

@@ -927,7 +927,7 @@ async function driveLeadRequests(team: ChatTeam) {
         await startLeadAuto(scoped, request)
         continue
       }
-      const auto = await import('./auto')
+      let controlled = 'Workflow control applied'
       if (request.action === 'startAgent') {
         const project = projectOf(team.projectId)
         if (!project) throw new Error('Project is unavailable')
@@ -958,9 +958,15 @@ async function driveLeadRequests(team: ChatTeam) {
           typeof target === 'string'
             ? (await import('./leadAuto')).leadAutoTask(team, target)
             : scoped.task
-        if (request.action === 'pauseAuto') auto.pauseAuto(team.projectId, task)
-        else if (request.action === 'resumeAuto') await auto.resumeAuto(team.projectId, task)
-        else auto.stopAuto(team.projectId, task)
+        // The user's guarded controls, credited to the lead; a refusal reports back as failed.
+        const { leadAutoControl } = await import('./chatWork')
+        const command =
+          request.action === 'pauseAuto'
+            ? 'pause'
+            : request.action === 'resumeAuto'
+              ? 'continue'
+              : 'stop'
+        controlled = await leadAutoControl(team.projectId, task, command)
       } else throw new Error('Unknown workflow action')
       await controlTeam(team, {
         kind: 'requestState',
@@ -969,7 +975,7 @@ async function driveLeadRequests(team: ChatTeam) {
         result:
           request.action === 'startAgent'
             ? 'Assignment accepted; inspect team rounds for launch, coordination and completion'
-            : 'Workflow control applied',
+            : controlled,
       })
     } catch (error) {
       const newWorktree =
