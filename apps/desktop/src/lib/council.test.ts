@@ -13,7 +13,10 @@ vi.mock('./simpleReview', () => ({
   adoptLaunchedGenerations: vi.fn(async () => {}),
 }))
 vi.mock('./reviewAgents', () => ({ reviewWorktreeBusy: vi.fn(() => false) }))
-vi.mock('./reviewGate', () => ({ reviewBase: vi.fn(() => 'main') }))
+vi.mock('./reviewGate', () => ({
+  reviewBase: vi.fn(() => 'main'),
+  defaultMergeDestination: vi.fn(() => 'main'),
+}))
 vi.mock('./agentRoles', () => ({ roleDevices: vi.fn(() => []) }))
 vi.mock('./stageRecord', () => ({
   recordStageLaunch: vi.fn(async () => {}),

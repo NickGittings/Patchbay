@@ -201,6 +201,8 @@ export type MergeOptions = MergeLaunch &
          * return them as `uncommitted` instead of launching. Omitted, the backend refuses them.
          */
         commitSource?: string[] | 'report'
+        /** The HEAD a passed review check covered; the backend refuses a source that moved. */
+        expectedSourceHead?: string
       }
     | {
         /** A request already pinned by its caller, such as Auto's reviewed head. */
@@ -264,6 +266,8 @@ export async function startMerge(options: MergeOptions): Promise<MergeStart> {
   } finally {
     await refreshTasks(project.projectId).catch(() => {})
   }
+  if (options.expectedSourceHead)
+    request = { ...request, expectedSourceHead: options.expectedSourceHead }
   options.beforeLaunch?.(request)
   const sessionId = await launchMerge(project, request, device, requestId, undefined, 'ask')
   return { kind: 'started', request, sessionId, requestId }

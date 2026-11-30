@@ -2512,7 +2512,8 @@ async fn merge_cleanup_preview(
 
 /// Cleanup is restricted to the main window and registered repository. Like
 /// [`task_remove`], returns whether the finished chat's sessions were cleared: a
-/// failure there never fails a cleanup that already removed the worktree.
+/// failure to clear them or retire its chat never fails a cleanup that already
+/// removed the worktree, though failing to remove the task's own record does.
 #[tauri::command]
 async fn merge_cleanup(
     window: WebviewWindow,

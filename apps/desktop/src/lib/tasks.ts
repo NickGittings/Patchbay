@@ -220,6 +220,8 @@ export function followActiveTask() {
         // The backend never heard of this choice, so a later store change sends it again.
         if (failed) {
           if (sent.get(projectId) === task) sent.set(projectId, UNSENT)
+          // A worktree chosen meanwhile is sent now; only a retry of this one waits.
+          if ((current() ?? null) !== task) continue
           retryAt.set(projectId, Date.now() + ACTIVATION_RETRY_MS)
           break
         }

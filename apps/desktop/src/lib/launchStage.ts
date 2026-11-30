@@ -129,17 +129,20 @@ export async function sourceMergeReadiness(
 
 /**
  * Refuse a merge the review holds back (`MergeNotReady`), unless `force`: the user confirmed
- * Merge anyway, or asked the lead to merge regardless.
+ * Merge anyway, or asked the lead to merge regardless. Returns the reviewed HEAD a passed check
+ * pins the merge to (`expectedSourceHead`), so a commit landing before it starts isn't merged
+ * unreviewed.
  */
 export async function requireMergeReadiness(
   projectId: string,
   source: Worktree,
   destinationBranch: string,
   force = false,
-) {
-  if (force) return
+): Promise<string | undefined> {
+  if (force) return undefined
   const readiness = await sourceMergeReadiness(projectId, source, destinationBranch)
   if (!readiness.ready) throw new MergeNotReady(readiness)
+  return source.head
 }
 
 /**
@@ -155,7 +158,12 @@ export async function launchMerge(
 ) {
   const projectId = options.project.projectId!
   refuseWhileAutoRuns(projectId, task)
-  await requireMergeReadiness(projectId, options.source, options.destinationBranch, force)
+  const expectedSourceHead = await requireMergeReadiness(
+    projectId,
+    options.source,
+    options.destinationBranch,
+    force,
+  )
   // The merge agent works in the destination, which Auto may own too.
   const destination = (await gitWorktrees(projectId)).find(
     (w) => w.branch === options.destinationBranch,
@@ -167,6 +175,7 @@ export async function launchMerge(
   check(destination)
   const started = await startMerge({
     ...options,
+    expectedSourceHead,
     beforeResolve: () => check(destination),
     beforeLaunch: (request) =>
       check(

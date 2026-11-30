@@ -149,9 +149,11 @@ reason, and **Retry with…** reruns its assignment on another agent while keepi
 
 ### Persistent lead and coordinated sub-builders
 
-`reviewAgents::chatReviewBase` supplies Chat's review launches and changes reader with the same
-base. A valid saved review choice takes precedence; otherwise the default merge destination
-branch is used even without a checkout, followed by the available task/review defaults. Destination
+`reviewGate.ts` `reviewBase` supplies Chat's changes reader with the same base as Review: a valid
+saved review choice takes precedence; otherwise the default merge destination branch is used even
+without a checkout, followed by the available task/review defaults. Reviews Chat's next-step
+prompt and the lead start put the default merge destination first, ahead of the saved choice, so
+the review they start can clear the merge they lead to. Destination
 checkout metadata is needed separately for conflict checks and direct merges, never for choosing
 the review base. Finding selections made during a comparison reload resolve through
 `changeNav::resolveChangeSelection` when files arrive, preserving explicit component choices and

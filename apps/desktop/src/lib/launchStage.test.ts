@@ -78,6 +78,8 @@ test('a review or merge of a worktree without a chat runs but is recorded nowher
     device: {} as never,
   })
   expect(startMerge).toHaveBeenCalledOnce()
+  // A passed review check pins the HEAD it covered, so a later commit isn't merged unreviewed.
+  expect(startMerge).toHaveBeenCalledWith(expect.objectContaining({ expectedSourceHead: 'h' }))
   expect(recordStageLaunch).not.toHaveBeenCalled()
 })
 

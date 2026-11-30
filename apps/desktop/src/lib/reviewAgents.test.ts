@@ -604,6 +604,34 @@ test('branch merge forwards the source changes the user agreed to commit', async
   expect(mergeAgentStart).toHaveBeenCalledWith(project, request, expect.anything(), 'request')
 })
 
+test('branch merge pins the source HEAD its review check covered', async () => {
+  const project = { projectId: 'p' } as Project
+  const open = tree('/project', 'feature', true)
+  const device = { id: 'agent', name: 'Agent', command: 'claude' } as DeviceManifest
+  const request = {
+    source: open.path,
+    sourceBranch: 'feature',
+    destination: '/project-main',
+    destinationBranch: 'main',
+  }
+  vi.mocked(mergeDestinationResolve).mockResolvedValue(request)
+  vi.mocked(mergeAgentStart).mockResolvedValue('sid')
+  await startMerge({
+    project,
+    source: open,
+    destinationBranch: 'main',
+    device,
+    requestId: 'request',
+    expectedSourceHead: 'reviewed',
+  })
+  expect(mergeAgentStart).toHaveBeenCalledWith(
+    project,
+    { ...request, expectedSourceHead: 'reviewed' },
+    expect.anything(),
+    'request',
+  )
+})
+
 test('resolution failure refreshes data and never launches an agent', async () => {
   const { refreshTasks } = await import('./tasks')
   vi.mocked(mergeDestinationResolve).mockRejectedValue(

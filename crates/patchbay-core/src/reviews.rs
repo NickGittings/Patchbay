@@ -1583,7 +1583,15 @@ fn has_findings(worktree: &Path, branch: &str, clean_ok: bool) -> bool {
     let clean = shown
         .iter()
         .filter(|s| s.truncated || !s.text.trim().is_empty())
-        .all(|s| !s.truncated && s.verdict.as_ref().is_some_and(|v| v.clean));
+        // As the frontend's `verdictKind`: a counted finding is something to fix, whatever
+        // the verdict line says.
+        .all(|s| {
+            !s.truncated
+                && s.verdict.as_ref().is_some_and(|v| {
+                    let c = &v.counts;
+                    v.clean && c.critical + c.high + c.medium + c.low == 0
+                })
+        });
     written && (clean_ok || !clean)
 }
 
@@ -2652,6 +2660,9 @@ mod tests {
         assert_eq!(fix_task(&f.dir, &open, false).unwrap(), None);
         // Text without a readable verdict may still hold findings.
         f.save("P2 file.txt:1: Fix this", true);
+        assert_eq!(fix_task(&f.dir, &open, false).unwrap(), None);
+        // A clean verdict that still counts findings has something to fix.
+        f.save("Verdict: clean\n\n- [low] file.txt:1: Tidy this", true);
         assert_eq!(fix_task(&f.dir, &open, false).unwrap(), None);
     }
 

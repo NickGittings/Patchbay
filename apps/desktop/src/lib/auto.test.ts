@@ -24,6 +24,7 @@ import { useUsage } from './usage'
 import {
   TASK_ROOT_SCOPE,
   TERMINAL_RUNNING,
+  ACTION_BUSY,
   WORKTREE_BUSY,
   type AutoRun,
   type SessionRecord,
@@ -4118,6 +4119,14 @@ test('a run paused only because its worktree was hidden goes on when the user sw
   })
 })
 
+test('the busy refusals Auto waits on match the backend’s text', () => {
+  // Pinned beside `ACTION_RUNNING` and `ENVIRONMENT_STOPPING` in `actions.rs`.
+  expect(ACTION_BUSY).toEqual([
+    'Another environment start or validation is',
+    'An environment is still stopping',
+  ])
+})
+
 test('validation waits for another worktree’s action instead of pausing for a Resume', async () => {
   vi.useFakeTimers()
   vi.setSystemTime(1000)
@@ -4144,6 +4153,23 @@ test('validation waits for another worktree’s action instead of pausing for a 
     await flush()
     expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'paused' })
     expect(autoRun('p', 't')?.reason).toContain("Validation couldn't run")
+  })
+})
+
+test('validation waits on its own worktree’s graph action, then pauses once it never ends', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  load()
+  setRun({ stage: 'validate' })
+  useStore.getState().patchTask('p', 't', { graphActionBusy: true })
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'running' })
+    expect(autoRun('p', 't')?.reason).toBe('Waiting for another graph action to finish')
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'paused' })
+    expect(autoRun('p', 't')?.reason).toContain("another graph action hasn't finished")
   })
 })
 

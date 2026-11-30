@@ -48,6 +48,7 @@ import {
   type Worktree,
   type SessionRecord,
   type SessionState,
+  ACTION_BUSY,
 } from '../types'
 import {
   agentProvider,
@@ -500,11 +501,6 @@ async function resolveAutoMergeRequest(
   // between approval and launch must not merge unreviewed.
   return run.reviewedHead ? { ...request, expectedSourceHead: run.reviewedHead } : request
 }
-/** The backend's refusals while another action runs or an environment stops (core `actions.rs`). */
-const ACTION_BUSY = [
-  'Another environment start or validation is',
-  'An environment is still stopping',
-]
 const actionBusyElsewhere = (error: unknown) =>
   ACTION_BUSY.some((text) => String(error).includes(text))
 /** How long validation waits on another worktree's action before pausing for the user. */
@@ -3002,8 +2998,20 @@ async function drive(projectId: string, task: string | null) {
       return
     }
     if (run.stage === 'validate') {
-      // Another action clears up by itself: wait for it rather than pausing for a Resume.
+      // Another action clears up by itself: wait for it rather than pausing for a Resume, but one
+      // that never clears, such as a hung environment start, pauses for the user in the end.
+      const waited = () => {
+        const wait = controller.validationWait
+        const since = wait?.runId === run.runId ? wait.sinceMs : Date.now()
+        controller.validationWait = { runId: run.runId, sinceMs: since }
+        return Date.now() - since >= VALIDATION_WAIT_MS
+      }
       if (workspace(projectId, task)?.graphActionBusy) {
+        if (waited()) {
+          controller.validationWait = undefined
+          pause("Validation couldn't run: another graph action hasn't finished", 'interrupted')
+          return
+        }
         const reason = 'Waiting for another graph action to finish'
         if (run.reason !== reason) patch(projectId, task, { reason }, reason)
         return
@@ -3022,10 +3030,7 @@ async function drive(projectId: string, task: string | null) {
         // Another worktree's action or a stopping environment clears up by itself: the next poll
         // retries. Anything else pauses for a Resume.
         if (live()) {
-          const wait = controller.validationWait
-          const since = wait?.runId === run.runId ? wait.sinceMs : Date.now()
-          if (actionBusyElsewhere(e) && Date.now() - since < VALIDATION_WAIT_MS) {
-            controller.validationWait = { runId: run.runId, sinceMs: since }
+          if (actionBusyElsewhere(e) && !waited()) {
             const reason = 'Waiting for another worktree’s validation or environment to finish'
             if (autoRun(projectId, task)?.reason !== reason)
               patch(projectId, task, { reason }, reason)

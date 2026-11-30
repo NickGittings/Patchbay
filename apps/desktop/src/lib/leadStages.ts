@@ -168,8 +168,9 @@ async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<Launch
     )
   // The same review gate as the user's merges. The lead merges regardless only when the user
   // asked it to (`mergeAnyway`).
+  let expectedSourceHead: string | undefined
   try {
-    await requireMergeReadiness(
+    expectedSourceHead = await requireMergeReadiness(
       team.projectId,
       source,
       destination,
@@ -185,6 +186,7 @@ async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<Launch
     project,
     source,
     destinationBranch: destination,
+    expectedSourceHead,
     beforeResolve: () => {
       refuseWhileAutoRuns(team.projectId, team.task)
       if (target) refuseWhileAutoRuns(team.projectId, taskOfWorktree(target, team.projectId))

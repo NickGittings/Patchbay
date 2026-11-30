@@ -136,6 +136,14 @@ export interface EffortSettings {
 }
 export type AutoStage =
   'scan' | 'plan' | 'implement' | 'validate' | 'review' | 'fix' | 'mergeGate' | 'merge' | 'done'
+/**
+ * How the backend's refusals of an action start while another action or a stopping environment
+ * holds its lane (`actions.rs` `ACTION_RUNNING`, `ENVIRONMENT_STOPPING`).
+ */
+export const ACTION_BUSY = [
+  'Another environment start or validation is',
+  'An environment is still stopping',
+] as const
 /** The service's refusal of a launch into a session slot whose terminal still runs (`session.rs`). */
 export const TERMINAL_RUNNING = 'Terminal is already running; reconnect instead'
 /** The start of the refusal of an automated launch into a merge agent's reserved worktree. */

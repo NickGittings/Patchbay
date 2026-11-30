@@ -70,9 +70,11 @@ async function leadReviewBase(
   const asked = request.settings.base
   let base = typeof asked === 'string' ? asked : ''
   if (!base) {
-    const { reviewBase } = await import('./reviewGate')
+    const { defaultMergeDestination, reviewBase } = await import('./reviewGate')
     const saved = await reviewRead(team.projectId, source.branch!)
+    // Against the branch the lead's startMerge goes into by default, as Chat's Review again does.
     base = reviewBase(source, projectStateOf(team.projectId)?.tasks ?? [], worktrees, branches, {
+      destination: defaultMergeDestination(source, worktrees, branches),
       saved: saved?.base,
     })
   }

@@ -12,7 +12,7 @@ import {
   planningAgent,
   taskOfWorktree,
 } from '../lib/launchStage'
-import { reviewBase, reviewRecordForFix } from '../lib/reviewGate'
+import { defaultMergeDestination, reviewBase, reviewRecordForFix } from '../lib/reviewGate'
 import type { FlowAction, StepPrompt } from '../lib/simpleFlow'
 import type { useSimpleData } from '../lib/useSimpleData'
 import { workError } from '../lib/workBlocker'
@@ -84,7 +84,9 @@ export default function ChatFlowPrompt({
         })
       case 'review':
         return run(action, async () => {
+          // Against the branch Chat's Merge goes into, so the review it starts can clear that merge.
           const base = reviewBase(source, s.tasks, worktrees, branches, {
+            destination: defaultMergeDestination(source, worktrees, branches),
             saved: reader.findings?.findings?.base,
           })
           if (!base) throw new Error('Choose a review base in the Review view first.')

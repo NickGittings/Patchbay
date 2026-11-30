@@ -161,7 +161,7 @@ export function reviewState(
   if (
     !findings.reviewedHead ||
     findings.reviewedHead !== source?.head ||
-    // Edits made while the agent was reviewing weren't necessarily reviewed.
+    // Uncommitted edits made since the review started, during it or after, weren't reviewed.
     findings.editedSinceStart
   )
     return 'stale'
