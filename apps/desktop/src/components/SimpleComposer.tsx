@@ -143,10 +143,13 @@ export default function SimpleComposer({
     key: string
     text: string
     kind?: ChatFailureKind
+    /** A composer command's own refusal: no connection or settings to fix, so no actions. */
+    command?: boolean
   }>({ key: '', text: '' })
   const error = errorResult.key === scopeKey ? errorResult.text : ''
   const setError = (text: string, kind?: ChatFailureKind) =>
     setErrorResult({ key: scopeKey, text, kind })
+  const setCommandError = (text: string) => setErrorResult({ key: scopeKey, text, command: true })
   const [caret, setCaret] = useState(0)
   const [attaching, setAttaching] = useState(0)
   const shownScope = useRef(scopeKey)
@@ -282,7 +285,8 @@ export default function SimpleComposer({
   const typedCommands = query
     ? []
     : commandCandidates(ui.draft, caret).filter((c) =>
-        c.command === CLEAR_COMMAND ? !!clearLead && leadSelected : compactable,
+        // Mid-turn `/compact` would only be refused, so it is offered at a ready prompt.
+        c.command === CLEAR_COMMAND ? !!clearLead && leadSelected : compactable && ready,
       )
   const mentionListId = useId()
   const queryKey = JSON.stringify([
@@ -398,7 +402,7 @@ export default function SimpleComposer({
     const blocked = clearLead
       ? clearLead()
       : 'Clear lead context needs a coordinated lead. Your draft was kept.'
-    if (blocked) return setError(blocked)
+    if (blocked) return setCommandError(blocked)
     setError('')
     patch({ draft: '', mentions: [] })
   }
@@ -406,22 +410,24 @@ export default function SimpleComposer({
   const send = async (force = false, typed?: string) => {
     const command = composerCommand(typed ?? ui.draft)
     if (command === CLEAR_COMMAND) {
+      if ((typed ?? ui.draft).trim() !== CLEAR_COMMAND)
+        return setCommandError('/clear takes nothing after it. Send /clear on its own.')
       if (clearLead && !leadSelected)
-        return setError('/clear clears the lead’s context. Select the lead to use it.')
+        return setCommandError('/clear clears the lead’s context. Select the lead to use it.')
       return clearLeadContext()
     }
     // An image still saving would land in the next draft instead of this message.
     if (attaching > 0) return
     if (command === COMPACT_COMMAND) {
       if (team && !leadSelected)
-        return setError('/compact compacts the lead’s context. Select the lead to use it.')
+        return setCommandError('/compact compacts the lead’s context. Select the lead to use it.')
       if (!compactable)
-        return setError(
+        return setCommandError(
           '/compact needs a running Claude agent; open the terminal to compact this one.',
         )
       // Queued, it would merge with other messages into one prompt.
       if (force || !ready || useSimpleUi.getState().worktrees[scopeKey]?.queued)
-        return setError('Wait for the agent’s turn and any queued message before /compact.')
+        return setCommandError('Wait for the agent’s turn and any queued message before /compact.')
     }
     if (ui.unconfirmed || submitting.current || !(force ? canForce : status.sendable) || !s.project)
       return
@@ -487,7 +493,11 @@ export default function SimpleComposer({
         cancelled ||
         useStore.getState().project?.id !== projectId
       )
-        throw new Error('The project changed. Your draft was kept.')
+        throw new Error(
+          useStore.getState().chatMode
+            ? 'The project changed. Your draft was kept.'
+            : 'You left Chat before the message was sent. Your draft was kept.',
+        )
     }
     try {
       let target = recipient
@@ -921,7 +931,8 @@ export default function SimpleComposer({
           title={attaching ? 'Attaching image…' : undefined}
           onClick={() => void send()}
         >
-          {status.action === 'queue' ? 'Queue' : 'Send'}
+          {/* Commands never queue: they wait for a ready prompt. */}
+          {status.action === 'queue' && !composerCommand(ui.draft) ? 'Queue' : 'Send'}
         </button>
       </div>
       {drafted && provider && (status.notice === 'missing' || status.notice === 'failed') && (
@@ -957,7 +968,8 @@ export default function SimpleComposer({
           </button>
         </p>
       )}
-      {error && (
+      {error && errorResult.command && <p role="alert">{error}</p>}
+      {error && !errorResult.command && (
         <p role="alert">
           {error}{' '}
           {errorResult.kind === 'access' ? (
