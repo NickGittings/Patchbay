@@ -1,5 +1,15 @@
 import { projectStateOf, useStore } from '../store'
-import type { DeviceManifest, Project, ReviewRequest, SessionRecord, Worktree } from '../types'
+import {
+  PLAN_SCOPE,
+  plannerChatTask,
+  type DeviceManifest,
+  type Project,
+  type ReviewRequest,
+  type SessionRecord,
+  type Worktree,
+} from '../types'
+import { roleDevice } from './agentRoles'
+import { sessionTimeMs } from './sessionList'
 import { gitWorktrees, reviewFixTask, reviewRead } from './ipc'
 import { implementPlannerPlan, type HandoffTarget } from './planHandoff'
 import { reviewWorktreeBusy, startMerge, type MergeOptions } from './reviewAgents'
@@ -11,6 +21,26 @@ import { recordStageLaunch, type StageLaunch } from './stageRecord'
 
 /** The agent already runs, so a failure to record it never reports the launch as failed. */
 const recordQuietly = (launch: StageLaunch) => recordStageLaunch(launch).catch(() => {})
+
+/**
+ * The planner whose plan a build of `task` hands off: the newest one that planned for this
+ * worktree, else the plan role's preset. The lead's Build and Chat's Build pick it the same way.
+ */
+export function planningAgent(projectId: string, task: string | null) {
+  const { sessionRecords, devices, agentRoles } = useStore.getState()
+  return (
+    sessionRecords
+      .filter(
+        (r) =>
+          r.metadata.projectId === projectId &&
+          r.metadata.componentId === PLAN_SCOPE &&
+          !!r.metadata.task &&
+          plannerChatTask(r.metadata.task) === task,
+      )
+      .sort((a, b) => (sessionTimeMs(b) ?? 0) - (sessionTimeMs(a) ?? 0))[0]?.metadata.terminalId ??
+    roleDevice(devices, agentRoles, 'plan')?.id
+  )
+}
 
 /** Build the saved plan from the Plan view. */
 export async function launchBuild(

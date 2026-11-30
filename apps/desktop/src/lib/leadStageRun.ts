@@ -28,15 +28,32 @@ export function savedStage(result: string | null | undefined): StageRun | null {
   }
 }
 
-/** The agents of the lead's running stages, whose questions Chat answers. */
+/**
+ * The agents of the lead's running stages and reviews (a `startReview` or council's members),
+ * whose questions Chat answers.
+ */
 export const leadStageSessions = (team: ChatTeam | undefined) =>
   (team?.requests ?? []).flatMap((request) => {
     const run =
       LEAD_STAGE_ACTIONS.includes(request.action) && request.state === 'running'
         ? savedStage(request.result)
         : null
-    return run ? [run.sessionId] : []
+    const reviewers =
+      request.state === 'running'
+        ? (request.councilRun?.members ?? []).flatMap((m) =>
+            m.sessionId && m.state === 'running' ? [m.sessionId] : [],
+          )
+        : []
+    return [...(run ? [run.sessionId] : []), ...reviewers]
   })
+
+/** The sessions an unfinished Auto run tracks, whose questions Chat answers too. */
+export const autoSessions = (run: AutoRun | null | undefined) =>
+  run && ['running', 'waitingOnYou', 'paused'].includes(run.status)
+    ? [run.inputSessionId, run.sessionId, ...(run.laneSessions ?? []).map((l) => l.sessionId)]
+        .filter((id): id is string => !!id)
+        .filter((id, i, all) => all.indexOf(id) === i)
+    : []
 
 /** A running lead Auto request's saved result: the run whose outcome settles it. */
 export interface LeadAutoRun {

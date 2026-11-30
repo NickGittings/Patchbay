@@ -24,6 +24,7 @@ import {
   planTransfer,
   planTransferPending,
   planWrite,
+  reviewPrune,
   taskActivate,
   taskAttach,
   taskCreate,
@@ -329,6 +330,8 @@ export async function removeTask(id: string, deleteWorktree: boolean) {
   await refreshTasks(projectId).catch(() => {})
   // Also when the refresh failed and the list still holds it.
   forgetAutoDrafts(projectId, (task) => task === id)
+  // Findings of a branch deleted with it go too, whichever view is open.
+  void reviewPrune(projectId).catch(() => {})
   const state = useStore.getState().captureProjects()[projectId]?.state
   if (state?.activeTask === id) activateTaskIn(projectId, null)
   await reconcileFreshSessions().catch(() => {})

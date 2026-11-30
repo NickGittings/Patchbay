@@ -22,6 +22,7 @@ vi.mock('./ipc', () => ({
   mergeOutcome: vi.fn(),
   mergeCleanup: vi.fn(),
   mergeCleanupPreview: vi.fn(),
+  reviewPrune: vi.fn(async () => {}),
   gitWorktrees: vi.fn(),
   terminalStop: vi.fn().mockResolvedValue(undefined),
 }))
@@ -149,6 +150,15 @@ test('merges into other branches and unattached worktrees keep the lead', async 
   trackMergeCleanup(project, request, 'session', 'unattached', 'keep', false)
   for (const job of cleanupJobs()) expect(await completeTaskContext(job)).toBe(true)
   expect(completeTeamTask).not.toHaveBeenCalled()
+})
+
+test('deleting merged work prunes its findings even when Review isn’t open', async () => {
+  const { reviewPrune } = await import('./ipc')
+  vi.mocked(gitWorktrees).mockResolvedValue([])
+  trackMergeCleanup(project, request, 'session', 'merge', 'delete', false)
+  vi.mocked(mergeCleanup).mockResolvedValueOnce(true)
+  await deleteMergedWork(cleanupJobs()[0])
+  expect(reviewPrune).toHaveBeenCalledWith('p')
 })
 
 test('deleting merged work starts its Chat over only once cleanup succeeds', async () => {

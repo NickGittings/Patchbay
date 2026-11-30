@@ -586,6 +586,19 @@ test('the chat stepper reads the review verdict and drops merge for a run in pla
   expect(states(chatStepper('merged', { inPlace: true }))).toBe('plan:done build:done review:done')
 })
 
+test('issues reported without a counted finding never read as ready to merge', () => {
+  const uncounted = {
+    verdict: { clean: false, counts: { critical: 0, high: 0, medium: 0, low: 0 } },
+  } as ReviewFindings
+  expect(flow({ ...snapshot('@review'), findings: uncounted }).prompt).toMatchObject({
+    text: expect.stringContaining('without counting any findings'),
+    actions: [{ action: 'fix' }, { action: 'review' }],
+  })
+  expect(states(chatStepper('reviewed', { issues: 'uncounted' }))).toBe(
+    'plan:done build:done review:attention(Issues not counted) merge:upcoming',
+  )
+})
+
 test('the chat stepper halts the stage in progress and falls back to a given note', () => {
   expect(states(chatStepper('building', { halt: 'paused' }))).toBe(
     'plan:done build:stopped(Paused) review:upcoming merge:upcoming',

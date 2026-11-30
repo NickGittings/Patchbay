@@ -12,6 +12,7 @@ vi.mock('./ipc', () => ({
   taskUpdate: vi.fn(),
   taskList: vi.fn(),
   taskActivate: vi.fn(async () => {}),
+  reviewPrune: vi.fn(async () => {}),
   taskCreate: vi.fn(),
   taskAttach: vi.fn(),
   taskRemove: vi.fn(async () => true),

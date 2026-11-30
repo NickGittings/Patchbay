@@ -6,6 +6,7 @@ import {
   type SessionState,
 } from '../types'
 import { canContinueAuto } from './autoSettings'
+import { verdictKind, verdictTotal } from './reviewGate'
 import type { ChatTeam } from './chatTeams'
 import { savedStage } from './leadStageRun'
 import { reviewerBusy } from './review'
@@ -249,16 +250,24 @@ export function flow(
           actions: [button('review', 'Review again')],
         },
       }
-    const issues = Object.values(verdict.counts).reduce((sum, n) => sum + n, 0)
+    // The same verdict reading as the stage strip, Review and Auto's gate.
+    const kind = verdictKind(verdict)
+    const issues = verdictTotal(verdict)
     return {
       step: 'reviewed',
       agent,
-      prompt: !verdict.clean
-        ? {
-            text: `${issues} issues found. Fix them?`,
-            actions: [button('fix', 'Fix'), button('checkMerge', 'Merge anyway')],
-          }
-        : mergePrompt(),
+      prompt:
+        kind === 'unreadable'
+          ? {
+              text: 'The review reported issues without counting any findings. Open the findings, then fix or review again.',
+              actions: [button('fix', 'Fix'), button('review', 'Review again')],
+            }
+          : kind === 'issues'
+            ? {
+                text: `${issues} ${issues === 1 ? 'issue' : 'issues'} found. Fix ${issues === 1 ? 'it' : 'them'}?`,
+                actions: [button('fix', 'Fix'), button('checkMerge', 'Merge anyway')],
+              }
+            : mergePrompt(),
     }
   }
   if (model.stage === 'build' && own && ended)
@@ -460,7 +469,8 @@ export function chatStepper(
     waitingOnLead = false,
     note: fallback,
   }: {
-    issues?: number
+    /** `uncounted`: issues reported without a single counted finding. */
+    issues?: number | 'uncounted'
     inPlace?: boolean
     halt?: ChatStepperHalt
     /** The stage in progress waits on you, such as Auto waiting for an answer. */
@@ -479,9 +489,11 @@ export function chatStepper(
     reviewed:
       issues === undefined
         ? [2, 'attention', 'No verdict']
-        : issues > 0
-          ? [2, 'attention', `${issues} ${issues === 1 ? 'issue' : 'issues'}`]
-          : [3, 'ready', 'Ready'],
+        : issues === 'uncounted'
+          ? [2, 'attention', 'Issues not counted']
+          : issues > 0
+            ? [2, 'attention', `${issues} ${issues === 1 ? 'issue' : 'issues'}`]
+            : [3, 'ready', 'Ready'],
     fixing: [2, 'current', 'Fixing'],
     fixed: [2, 'ready', 'Re-review'],
     merging: [3, 'current'],

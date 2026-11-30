@@ -53,6 +53,7 @@ vi.mock('./sessionList', () => ({ sessionTimeMs: vi.fn(() => 0) }))
 vi.mock('./launchStage', () => ({
   taskOfWorktree: vi.fn(() => null),
   requireMergeReadiness: vi.fn(async () => {}),
+  planningAgent: vi.fn(() => 'planner'),
 }))
 vi.mock('../types', () => ({
   PLAN_SCOPE: '__plan__',

@@ -1,6 +1,6 @@
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import type { MergeCleanup, MergeRequest, Project } from '../types'
-import { mergeCleanup, mergeCleanupPreview, mergeOutcome, terminalStop } from './ipc'
+import { mergeCleanup, mergeCleanupPreview, mergeOutcome, reviewPrune, terminalStop } from './ipc'
 import { completeTeamTask, forgetTeamChat } from './chatTeams'
 import { autoRuns } from './autoState'
 import { reviewerBusy } from './review'
@@ -206,5 +206,7 @@ export async function deleteMergedWork(job: CleanupJob) {
       await forgetTeamChat(job.projectId, chat)
     await reconcileFreshSessions().catch(() => {})
     await requestGitRefresh(job.projectId).catch(() => {})
+    // The merged branch is gone; so are its findings, whichever view is open.
+    await reviewPrune(job.projectId).catch(() => {})
   }
 }

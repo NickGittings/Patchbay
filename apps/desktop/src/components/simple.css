@@ -110,6 +110,13 @@
   border-radius: var(--radius);
   background: var(--hover);
 }
+.chat-flow-prompt p {
+  margin: 0 0 8px;
+}
+.chat-flow-prompt .row {
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .simple-prompt pre {
   white-space: pre-wrap;
   font: inherit;

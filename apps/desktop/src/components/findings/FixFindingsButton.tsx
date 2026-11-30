@@ -6,18 +6,22 @@ import { launchFix, taskOfWorktree } from '../../lib/launchStage'
 import { useStore } from '../../store'
 import type { SessionRecord } from '../../types'
 
-/** "Fix in Build →" for a review session's findings, once no reviewer still writes. */
+/**
+ * Fix for a review session's findings, once no reviewer still writes: "Fix in Build →" in Review,
+ * which follows the fix agent there, and "Fix" in Chat, which stays and shows it in the chat.
+ */
 export default function FixFindingsButton({
   record,
   hasFindings,
   primary = false,
+  origin = 'manual',
 }: {
   record: SessionRecord
   hasFindings: boolean
   /** Fixing is the worktree's next step. */
   primary?: boolean
+  origin?: 'chat' | 'manual'
 }) {
-  const chatMode = useStore((s) => s.chatMode)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<{ id: string; error: Error }>()
   const blocker = () =>
@@ -31,7 +35,6 @@ export default function FixFindingsButton({
   const reviewing = useStore((s) =>
     reviewWorktreeBusy(s.sessionRecords, s.sessions, record.spec.cwd),
   )
-  if (chatMode) return null
   return (
     <>
       <button
@@ -40,17 +43,19 @@ export default function FixFindingsButton({
         title={
           reviewing
             ? 'Wait for the review to finish (or exit the reviewer); findings may still be partial'
-            : 'Start a fresh agent in the reviewed worktree to address the findings'
+            : !hasFindings
+              ? 'The review found nothing to fix'
+              : 'Start a fresh agent in the reviewed worktree to address the findings'
         }
         onClick={() => {
           setStarting(true)
           setError(undefined)
-          void launchFix('manual', record, 'follow')
+          void launchFix(origin, record, origin === 'chat' ? 'stay' : 'follow')
             .catch((e) => setError({ id: record.id, error: workError(e) }))
             .finally(() => setStarting(false))
         }}
       >
-        {starting ? 'Starting…' : 'Fix in Build →'}
+        {starting ? 'Starting…' : origin === 'chat' ? 'Fix' : 'Fix in Build →'}
       </button>
       {problem && <WorkFeedback error={problem} />}
       {reviewing && !blocked && (

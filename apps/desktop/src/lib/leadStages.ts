@@ -1,5 +1,5 @@
 import { projectOf, projectStateOf, useStore } from '../store'
-import { PLAN_SCOPE, plannerChatTask, plannerSessionId, type MergeRequest } from '../types'
+import { PLAN_SCOPE, plannerSessionId, type MergeRequest } from '../types'
 import { roleDevice } from './agentRoles'
 import { controlTeam, type ChatTeam } from './chatTeams'
 import {
@@ -21,9 +21,8 @@ import {
   reviewWorktreeBusy,
   startMerge,
 } from './reviewAgents'
-import { sessionTimeMs } from './sessionList'
 import { startTerminal } from './sessions'
-import { requireMergeReadiness, taskOfWorktree } from './launchStage'
+import { planningAgent, requireMergeReadiness, taskOfWorktree } from './launchStage'
 import { MergeNotReady, fixableFindings, reviewRecordForFix } from './reviewGate'
 import {
   recordStageLaunch,
@@ -123,18 +122,7 @@ function leadComponents(team: ChatTeam, named: unknown): string[] | undefined {
 }
 
 async function startLeadBuild(team: ChatTeam): Promise<LaunchedStage> {
-  const { sessionRecords, devices, agentRoles } = useStore.getState()
-  const planner =
-    sessionRecords
-      .filter(
-        (r) =>
-          r.metadata.projectId === team.projectId &&
-          r.metadata.componentId === PLAN_SCOPE &&
-          !!r.metadata.task &&
-          plannerChatTask(r.metadata.task) === team.task,
-      )
-      .sort((a, b) => (sessionTimeMs(b) ?? 0) - (sessionTimeMs(a) ?? 0))[0]?.metadata.terminalId ??
-    roleDevice(devices, agentRoles, 'plan')?.id
+  const planner = planningAgent(team.projectId, team.task)
   if (!planner) throw new Error('Choose an agent for the plan role first')
   const launched = await implementPlannerPlan(planner, undefined, undefined, 'stay', target(team))
   await recordLead(team, 'implement', launched)
