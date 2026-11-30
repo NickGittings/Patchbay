@@ -168,7 +168,8 @@ test('cancelling the worktree dialog clears its pending follow-up', async () => 
   expect(then).toHaveBeenCalledExactlyOnceWith(task, 'p')
 })
 
-test('a worktree switch the backend failed to take is sent again on the next change', async () => {
+test('a worktree switch the backend failed to take is sent again after a pause', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
   useStore.setState(useStore.getInitialState())
   useStore.getState().loadProject({
     projectId: 'p',
@@ -184,8 +185,13 @@ test('a worktree switch the backend failed to take is sent again on the next cha
   stop = followActiveTask()
   useStore.getState().setActiveTask('t')
   await vi.waitFor(() => expect(taskActivate).toHaveBeenCalledTimes(1))
-  await Promise.resolve()
+  await vi.waitFor(() => expect(useStore.getState().message).toBe('Error: busy'))
+  // Store changes right after the failure, such as terminal status, don't flood the backend.
   useStore.setState({ highlighted: [] })
+  await Promise.resolve()
+  expect(taskActivate).toHaveBeenCalledTimes(1)
+  vi.advanceTimersByTime(5000)
+  useStore.setState({ highlighted: ['x'] })
   await vi.waitFor(() => expect(taskActivate).toHaveBeenCalledTimes(2))
   expect(taskActivate).toHaveBeenLastCalledWith('t', 'p')
 })

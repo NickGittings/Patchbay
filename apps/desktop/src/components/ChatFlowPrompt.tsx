@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import { useStore } from '../store'
-import { mergeNow, resumeAuto } from '../lib/auto'
+import { autoRun, mergeNow, resumeAuto } from '../lib/auto'
+import { simpleStageOf } from '../lib/simple'
+import { logSimple } from '../lib/simpleActions'
+import { recordAutoControl } from '../lib/stageRecord'
 import { roleDevices } from '../lib/agentRoles'
 import {
   launchBuild,
@@ -55,10 +58,24 @@ export default function ChatFlowPrompt({
       case 'checkMerge':
       case 'merge':
         return setMerging(true)
+      // Narrated as the Auto panel's Resume and Merge now are.
       case 'resumeAuto':
-        return run(action, () => resumeAuto(projectId, task))
+        return run(action, async () => {
+          const auto = autoRun(projectId, task)
+          await resumeAuto(projectId, task)
+          void recordAutoControl(projectId, task, 'resumeAuto', auto, 'chat')
+        })
       case 'mergeApproval':
-        return run(action, async () => mergeNow(projectId, task))
+        return run(action, async () => {
+          const auto = autoRun(projectId, task)
+          await mergeNow(projectId, task)
+          logSimple(projectId, task, {
+            kind: 'action',
+            action,
+            stage: simpleStageOf(auto?.stage),
+            sessionId: auto?.sessionId,
+          })
+        })
       case 'fix':
         return run(action, async () => {
           const record = reviewRecordForFix(s.sessionRecords, projectId, source)

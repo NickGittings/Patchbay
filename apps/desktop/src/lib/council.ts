@@ -251,8 +251,13 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
   // Once a member launched, the latest round is this one's until someone starts another review.
   // A queued member launched after that would make this older round the latest again, over the
   // newer review, so the members still queued stay unlaunched.
+  // A member resumed after its tree changed writes a round of its own, which isn't newer work.
+  const launched = new Set(run.members.filter((m) => m.sessionId).map((m) => laneOf(run, m)))
+  const ownRound =
+    !!findings?.reviewers.length &&
+    findings.reviewers.every((r) => r.lane !== null && launched.has(r.lane))
   const superseded =
-    run.members.some((m) => m.sessionId) && !!findings?.round && findings.round !== run.round
+    launched.size > 0 && !!findings?.round && findings.round !== run.round && !ownRound
   if (superseded)
     for (const member of run.members)
       if (member.state === 'queued') {

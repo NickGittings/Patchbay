@@ -291,6 +291,8 @@ export interface ReviewerStatus {
   verdict: Verdict | null
   /** Launch could not be confirmed; cleared by fresh findings. */
   error?: string | null
+  /** A lane the round expects that no reviewer has started yet, such as a council's queued member. */
+  pending?: boolean
 }
 
 /** Reserved id for changed files under the project root that no component contains. */

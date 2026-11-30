@@ -507,6 +507,8 @@ const ACTION_BUSY = [
 ]
 const actionBusyElsewhere = (error: unknown) =>
   ACTION_BUSY.some((text) => String(error).includes(text))
+/** How long validation waits on another worktree's action before pausing for the user. */
+const VALIDATION_WAIT_MS = 10 * 60 * 1000
 /** A setup problem that only an explicit user change can resolve. */
 class AutoConfigurationError extends Error {}
 const validDestination = (destination: string, source: Worktree, branches: string[]) =>
@@ -849,6 +851,8 @@ interface AutoController {
   pending: boolean
   wake?: () => void
   validating: boolean
+  /** Since when validation has waited on another worktree's action, for this run. */
+  validationWait?: { runId: string; sinceMs: number }
   stopping?: boolean
   controls: number
   gatePoll?: { runId: string; atMs: number }
@@ -3018,16 +3022,24 @@ async function drive(projectId: string, task: string | null) {
         // Another worktree's action or a stopping environment clears up by itself: the next poll
         // retries. Anything else pauses for a Resume.
         if (live()) {
-          if (actionBusyElsewhere(e)) {
+          const wait = controller.validationWait
+          const since = wait?.runId === run.runId ? wait.sinceMs : Date.now()
+          if (actionBusyElsewhere(e) && Date.now() - since < VALIDATION_WAIT_MS) {
+            controller.validationWait = { runId: run.runId, sinceMs: since }
             const reason = 'Waiting for another worktree’s validation or environment to finish'
             if (autoRun(projectId, task)?.reason !== reason)
               patch(projectId, task, { reason }, reason)
-          } else pause(`Validation couldn't run: ${e}`, 'interrupted')
+          } else {
+            // One that never clears, such as a hung environment start, needs the user.
+            controller.validationWait = undefined
+            pause(`Validation couldn't run: ${e}`, 'interrupted')
+          }
         }
         return
       } finally {
         controller.validating = false
       }
+      controller.validationWait = undefined
       if (!live()) return
       const records = useStore.getState().sessionRecords
       const failures = validationFailures(

@@ -18,13 +18,15 @@ export const continuable = (run: Pick<AutoRun, 'status' | 'waitingFor'>) =>
   run.status === 'paused' || (run.status === 'waitingOnYou' && run.waitingFor !== 'agentInput')
 /**
  * Whether Continue moves the run on, the one rule for Chat's Continue work, the Auto panel's Resume,
- * the stage strip's Continue Auto and the lead's resumeAuto: `continuable`. Only the user may resume
- * a run whose Stop hasn't finished; the lead never does.
+ * the stage strip's Continue Auto and the lead's resumeAuto: `continuable`, or a failed run the user
+ * retries after fixing its cause. Only the user may resume a run whose Stop hasn't finished, or one
+ * that failed; the lead never does.
  */
 export const canContinueAuto = (
   run: Pick<AutoRun, 'status' | 'waitingFor' | 'stopPending'>,
   by: 'user' | 'lead' = 'user',
-) => continuable(run) && !(by === 'lead' && run.stopPending)
+) =>
+  by === 'lead' ? continuable(run) && !run.stopPending : continuable(run) || run.status === 'failed'
 /** The source branch's work is in its destination. */
 export const integrated = (outcome: MergeOutcome | undefined) =>
   outcome === 'merged' || outcome === 'alreadyIntegrated'

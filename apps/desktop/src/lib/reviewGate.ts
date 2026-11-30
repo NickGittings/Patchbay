@@ -136,6 +136,8 @@ export function noVerdictReason(
     if (r.finished)
       return r.verdict ? [] : [`${name(r.lane)} wrote findings without a readable verdict.`]
     if (r.error) return [`${name(r.lane)} didn't start: ${r.error.replace(/\.?$/, '.')}`]
+    // A council member still queued, or one whose launch never got that far.
+    if (r.pending) return [`${name(r.lane)} hasn't started.`]
     if (writing(r.lane)) return []
     return [`${name(r.lane)} stopped without writing findings.`]
   })

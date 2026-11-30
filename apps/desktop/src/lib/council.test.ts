@@ -297,3 +297,23 @@ test('a finished lead review reports its findings to the lead', async () => {
   )
   expect(savedCouncil(r)?.members[0].state).toBe('running')
 })
+const secondRound = async (reviewers: ReviewFindings['reviewers']) => {
+  const r = request()
+  await driveCouncil(team, r)
+  r.councilRun = JSON.parse(lastResult()!.result!) as CouncilRun
+  r.state = 'running'
+  // The first member's session ended, which frees its slot for the queued one.
+  withSessions({ 'review-session': { running: false } })
+  vi.mocked(reviewRead).mockResolvedValue({ round: 'later', reviewers } as ReviewFindings)
+  await driveCouncil(team, r)
+}
+test("a resumed member's own round doesn't stop the council's queued members", async () => {
+  await secondRound([{ lane: 'codex', finished: false, verdict: null }])
+  expect(vi.mocked(reviewAgentStart).mock.calls.map(([, r]) => r.lane)).toEqual(['codex', 'claude'])
+})
+test('a newer review of the branch leaves queued members unlaunched', async () => {
+  await secondRound([{ lane: null, finished: false, verdict: null }])
+  expect(reviewAgentStart).toHaveBeenCalledOnce()
+  expect(lastResult()).toMatchObject({ state: 'failed' })
+  expect(lastResult()?.result).toContain('claude: failed — A newer review of this branch started')
+})

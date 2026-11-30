@@ -659,7 +659,10 @@ export async function completeAutoStories(projectId: string, task: string | null
   if (!task) return
   // The run's lineage id too: a story linked before a resume keeps it if its relink didn't save.
   const run = autoWorkspace(projectStateOf(projectId), task)?.auto
-  const ids = [runId, ...(run?.runId === runId && run.ownershipId ? [run.ownershipId] : [])]
+  // A run never resumed is its own lineage: completing it once is enough.
+  const ids = [
+    ...new Set([runId, ...(run?.runId === runId && run.ownershipId ? [run.ownershipId] : [])]),
+  ]
   const stories = projectStateOf(projectId)?.stories ?? []
   const open = ids.filter((id) =>
     stories.some(

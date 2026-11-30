@@ -4139,6 +4139,11 @@ test('validation waits for another worktree’s action instead of pausing for a 
     await flush()
     expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'running' })
     expect(autoRun('p', 't')?.reason).toContain('another worktree')
+    // One that never clears, such as a hung environment start, pauses for the user in the end.
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'paused' })
+    expect(autoRun('p', 't')?.reason).toContain("Validation couldn't run")
   })
 })
 

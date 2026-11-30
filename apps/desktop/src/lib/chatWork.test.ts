@@ -1,6 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
 import type { AutoRun, Task } from '../types'
+import { canContinueAuto } from './autoSettings'
 import { autoRun, pauseAuto, resumeAuto, stopAuto } from './auto'
 import { controlTeam, readChatTeams, teamFor, type ChatTeam } from './chatTeams'
 import {
@@ -173,4 +174,7 @@ test('Continue moves on any run continuable names, never one waiting on an agent
     workSelection('continue', undefined, { ...auto('waitingOnYou'), waitingFor: 'agentInput' })
       .auto,
   ).toBeUndefined()
+  // The user may retry a failed run, as the Auto panel's Resume does; the lead may not.
+  expect(workSelection('continue', undefined, auto('failed')).auto).toBeDefined()
+  expect(canContinueAuto(auto('failed'), 'lead')).toBe(false)
 })

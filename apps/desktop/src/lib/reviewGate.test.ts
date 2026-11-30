@@ -120,6 +120,14 @@ test('no verdict says which reviewer left it, once none still writes', () => {
     "Reviewer codex stopped without writing findings. Reviewer gemini didn't start: spawn failed. Review again for a verdict.",
   )
   expect(noVerdictReason(findings(), () => false)).toBeUndefined()
+  // A council member still queued hasn't stopped; it hasn't started.
+  const queued = findings({
+    verdict: null,
+    reviewers: [reviewers[0], { lane: 'codex', finished: false, verdict: null, pending: true }],
+  })
+  expect(noVerdictReason(queued, () => false)).toBe(
+    "Reviewer codex hasn't started. Review again for a verdict.",
+  )
 })
 
 test('merge readiness holds back every unfinished, stale or unclean review', () => {

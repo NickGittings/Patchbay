@@ -201,9 +201,13 @@ export default function StoryBoard() {
   const leadRequests = useChatTeams(
     (t) => t.teams[projectId ?? '']?.find((team) => team.task === LEAD_HOME_TASK)?.requests,
   )
+  // The project folder's run too, as Chat's `autoOf` finds it.
   const leading = useMemo(
-    () => leadStories(leadRequests, (task) => (task ? runs[task] : undefined)),
-    [leadRequests, runs],
+    () =>
+      leadStories(leadRequests, (task) =>
+        task === activeTask ? auto : taskWorkspaces[task ?? '']?.auto,
+      ),
+    [leadRequests, activeTask, auto, taskWorkspaces],
   )
   const statuses = useMemo(
     () => storyStatuses(stories, tasks, runs, projectId ?? '', sessionRecords),

@@ -542,6 +542,10 @@ pub struct Reviewer {
     pub finished: bool,
     pub verdict: Option<Verdict>,
     pub error: Option<String>,
+    /// A lane the round expects that no reviewer has started yet, such as a council's
+    /// queued member.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// The verdict of several reviewers: issues if any reports issues, and per severity
@@ -1396,12 +1400,14 @@ fn load(root: &Path, branch: &str, limit: usize) -> Option<Findings> {
             error: (!s.fresh())
                 .then(|| s.started.launch_error.clone())
                 .flatten(),
+            pending: false,
         })
         .chain(missing.into_iter().map(|lane| Reviewer {
             lane: Some(lane),
             finished: false,
             verdict: None,
             error: None,
+            pending: true,
         }))
         .collect();
     let verdict = match reviewers.as_slice() {
@@ -3727,9 +3733,12 @@ mod tests {
         assert_eq!(
             half.reviewers
                 .iter()
-                .map(|r| (r.lane.as_deref(), r.finished, r.error.is_some()))
+                .map(|r| (r.lane.as_deref(), r.finished, r.error.is_some(), r.pending))
                 .collect::<Vec<_>>(),
-            [(Some("claude"), true, false), (Some("codex"), false, false)]
+            [
+                (Some("claude"), true, false, false),
+                (Some("codex"), false, false, true)
+            ]
         );
         cleanup([job]);
     }
