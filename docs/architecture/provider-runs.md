@@ -32,7 +32,9 @@ Coordinated implementation requires components in the target repository.
 Integration uses merges so sub-builder commits remain ancestors of the target, enabling recovery after
 a lost reply. A durable journal precedes each merge. On conflicts, the target stays available for
 the Builder to resolve and commit; repeating integration adopts the resolved merge. Validation
-and review wait for the sealed assignment list to be completely integrated. Build shows provider,
+and review wait for the sealed assignment list to be completely integrated (`ensure_integrated`);
+a paused run still holds them, and the refusal says to resume it or stop it to validate or review
+the work as it is. Build shows provider,
 assignment, status, report, terminal, commit, and integration result. Sub-builder tasks and branches remain
 until the user removes them through the existing task controls.
 
@@ -41,9 +43,10 @@ saved state retains scanner and sub-builder selections and the provider-run IDs.
 scheduling while retaining sessions; Stop cancels owned sessions and preserves artifacts. After app
 restart, unfinished runs restore paused and reconcile service records before launching anything.
 Launch request IDs are stored before spawn, and retries of uncertain launches reuse their IDs.
-Session samples taken before a launch cannot fail that launch. The session service protocol is 16,
-which retains briefings for the three new job roles and provides a dedicated operation to recover
-planner scan options on restart without exposing the launch environment.
+Session samples taken before a launch cannot fail that launch. Session service protocol 16 began
+retaining briefings for the three new job roles and added a dedicated operation to recover planner
+scan options on restart without exposing the launch environment; `session::PROTOCOL` holds the
+current version.
 
 Core records live in `<git-common-dir>/patchbay/orchestration.json`, separately from review rounds
 and verdicts. The desktop exposes typed run creation, inspection, control and launch IPC. The agent

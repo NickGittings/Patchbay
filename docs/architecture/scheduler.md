@@ -78,5 +78,5 @@ Manual Resume, Pause, Stop and Skip cancel the pending trigger. Cancelling a sch
 run paused. Async checks verify the run still matches before acting. Authentication failures
 require manual attention without opening a setup dialog; other resume failures also cancel the
 trigger and explain the issue. Scheduling does not grant merge approval or answer input prompts.
-The Auto panel (including Simple mode) displays the date/time/timezone, edit/cancel controls and
+The Auto panel (in Chat too) displays the date/time/timezone, edit/cancel controls and
 app/background requirements; the run activity log records scheduling and resume actions.
