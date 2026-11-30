@@ -34,6 +34,18 @@
   const dialog = () => visible('[role="dialog"][aria-label="Start merge agent"] form')
   const submit = () =>
     dialog().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  // The fixture's review reports a finding (or there is none yet), so every merge here confirms
+  // the review gate's Merge anyway. A changed destination or source asks again.
+  const mergeAnyway = async (label) => {
+    const box = await until(`${label}: Merge anyway offered`, () =>
+      dialog()?.querySelector('.merge-anyway input'),
+    )
+    if (!box.checked) box.click()
+    await until(
+      `${label}: Merge anyway confirmed`,
+      () => dialog()?.querySelector('.merge-anyway input')?.checked,
+    )
+  }
   const text = (sid) => smoke.terminalText(sid).text
   try {
     const opened = await smoke.openProject()
@@ -152,6 +164,16 @@
       'agent preset loaded after opening dialog',
       () => form.querySelector('select[aria-label="Agent"]').value === 'merge-smoke',
     )
+    await until('review gate loaded', () =>
+      form
+        .querySelector('[aria-label="Source review status"]')
+        ?.textContent.includes('not been reviewed'),
+    )
+    assert(
+      form.querySelector('button[type="submit"]').disabled,
+      'an unreviewed merge started without confirmation',
+    )
+    await mergeAnyway('unreviewed')
     assert(
       !form.querySelector('button[type="submit"]').disabled,
       'loaded preset did not enable Start',
@@ -232,8 +254,9 @@
         (b) => b.textContent === 'Fix in Build →',
       )
     assert(fixButton()?.disabled, 'partial findings enabled the fix handoff during review')
-    await until('Reviewed status', () =>
-      visible('.review-status')?.textContent.startsWith('Reviewed'),
+    // A reviewer mid-turn may still write more, so Review doesn't call the branch reviewed yet.
+    await until('Reviewer still writing status', () =>
+      visible('.review-status')?.textContent.startsWith('Reviewer still writing'),
     )
     click(visible('.review-findings-button'))
     await until('Review shows findings in place of the diff', () =>
@@ -260,6 +283,9 @@
     click([...reviewForm.querySelectorAll('button')].find((b) => b.textContent === 'Cancel'))
     await smoke.terminalWrite(reviewSid, '\r')
     await until('reviewer settles at its prompt', () => text(reviewSid).includes('review-idle'))
+    await until('Reviewed status once the reviewer settles', () =>
+      visible('.review-status')?.textContent.startsWith('Reviewed'),
+    )
     await until(
       'an idle running reviewer allows the fix handoff',
       () => fixButton() && !fixButton().disabled,
@@ -343,9 +369,11 @@
     )
     state().setActiveTask(task.id)
     form = await openDialog()
-    await until('merge dialog shows current review', () =>
-      form.querySelector('[aria-label="Source review status"]')?.textContent.includes('current'),
-    )
+    await until('merge dialog shows current review', () => {
+      const status = form.querySelector('[aria-label="Source review status"]')?.textContent
+      // The review covers this HEAD, so only its finding holds the merge back.
+      return status?.includes('issue to fix') && !status.includes('changed since its review')
+    })
     click([...form.querySelectorAll('button')].find((b) => b.textContent === 'Cancel'))
     await smoke.startTerminal('@task', 'shell', null)
     const fixtureShell = smoke.sessionId('@task', 'shell', null)
@@ -363,7 +391,7 @@
     await until('merge dialog shows stale review', () =>
       form
         .querySelector('[aria-label="Source review status"]')
-        ?.textContent.includes('changed since review'),
+        ?.textContent.includes('changed since its review'),
     )
     // Uncommitted source work turns the launch into a question about committing it.
     await smoke.terminalWrite(
@@ -403,6 +431,7 @@
       'printf dirty > merge-smoke-untracked; printf "DIRTY-MERGE-FIXTURE\\n"\r',
     )
     await until('shell wrote dirty file', () => text(shell).includes('\nDIRTY-MERGE-FIXTURE\n'))
+    await mergeAnyway('dirty destination')
     submit()
     await until('dirty destination error', () =>
       dialog()
@@ -416,6 +445,7 @@
     await smoke.terminalWrite(shell, 'rm merge-smoke-untracked; printf "CLEAN-MERGE-FIXTURE\\n"\r')
     await until('dirty file removed', () => text(shell).includes('\nCLEAN-MERGE-FIXTURE\n'))
     choose(form.querySelector('select[aria-label="Destination branch"]'), 'integration')
+    await mergeAnyway('integration')
     submit()
     submit() // Repeated submit must produce a single launch.
     await until('merge terminal', () => visible('[aria-label="Merge agent terminal"]'))
@@ -593,6 +623,8 @@
       form = dialog()
       const select = form.querySelector('select[aria-label="Destination branch"]')
       if (select.value !== 'integration') choose(select, 'integration')
+      const anyway = form.querySelector('.merge-anyway input')
+      if (anyway && !anyway.checked) anyway.click()
       return !form.querySelector('button[type="submit"]').disabled
     })
     // A clean but still-running terminal must not share the merge destination.
@@ -622,13 +654,15 @@
     assert(form.querySelector('button[type="submit"]').disabled, 'missing source allowed launch')
     choose(sourceSelect(), `${parent}/feature`)
     choose(destinationSelect(), 'main')
+    await until('incoming merge held back by stale feature findings', () =>
+      form
+        .querySelector('[aria-label="Source review status"]')
+        ?.textContent.includes('changed since its review'),
+    )
+    await mergeAnyway('incoming')
     await until(
-      'incoming merge ready with feature findings',
-      () =>
-        !form.querySelector('button[type="submit"]').disabled &&
-        form
-          .querySelector('[aria-label="Source review status"]')
-          ?.textContent.includes('changed since review'),
+      'incoming merge ready once confirmed',
+      () => !form.querySelector('button[type="submit"]').disabled,
     )
     assert(destinationSelect().value === 'main', 'source choice changed main destination')
     assert(
@@ -640,6 +674,7 @@
     assert(form.querySelector('button[type="submit"]').disabled, 'same worktree allowed launch')
     choose(sourceSelect(), `${parent}/feature`)
     choose(destinationSelect(), 'main')
+    await mergeAnyway('incoming again')
     submit()
     await until('conflict destination terminal', () => {
       const el = visible('.review-merge-terminal')
