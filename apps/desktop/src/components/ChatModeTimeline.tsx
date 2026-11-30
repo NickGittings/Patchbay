@@ -9,7 +9,7 @@ import type { useSimpleData } from '../lib/useSimpleData'
 import type { SimpleDiff, SimpleUi } from '../lib/simpleUi'
 import type { SessionRecord } from '../types'
 import { reviewState, reviewWorktreeBusy, useRunningReviewLanes } from '../lib/reviewAgents'
-import { fixableFindings, reviewRecordForFix } from '../lib/reviewGate'
+import { reviewRecordForFix } from '../lib/reviewGate'
 import FixFindingsButton from './findings/FixFindingsButton'
 import Markdown from './findings/Markdown'
 import FindingsPanel, { VerdictBadge, SeverityCounts } from './findings/FindingsPanel'
@@ -131,8 +131,7 @@ export default function ChatModeTimeline({
       <div className="simple-thread" ref={threadRef} onScroll={onScroll}>
         {!items.length && (
           <p className="simple-narration">
-            Describe what you want to build or change. Your chat agent starts with your first
-            message.
+            Describe what you want to build or change. Your lead starts with your first message.
           </p>
         )}
         {grouped.map((section, sectionIndex) => {
@@ -200,7 +199,7 @@ export default function ChatModeTimeline({
                         fixRecord && (
                           <FixFindingsButton
                             record={fixRecord}
-                            hasFindings={fixableFindings(findings.findings)}
+                            findings={findings.findings}
                             origin="chat"
                           />
                         )

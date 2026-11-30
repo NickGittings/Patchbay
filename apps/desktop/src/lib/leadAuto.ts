@@ -442,8 +442,7 @@ export async function followLeadAuto(team: ChatTeam, request: Workflow) {
   // Requests settled before follow records were saved are followed through their story, to its
   // end, with the one note those builds sent.
   if (typeof request.settings.story !== 'string') return
-  if (team.messages.some((m) => m.id === noteMessageId(`${FOLLOW_NOTE_PREFIX}${request.id}`)))
-    return
+  if (legacyNoted(team, request)) return
   const state = projectStateOf(team.projectId)
   const story = state?.stories.find((s) => s.id === request.settings.story)
   if (!state || !story?.autoRunId) return
@@ -495,6 +494,18 @@ const followIntro = (request: string) => `Update on workflow ${request}: `
 /** Starts the ids of a request's follow notes. */
 const followIds = (request: string) =>
   `${FOLLOW_NOTE_PREFIX}${hex(`a\n${request}`)}${hex(`b\n${request}`)}-`
+
+/**
+ * Whether a request followed through its story already sent its one note: the `auto-<request>` id
+ * older builds wrote, or a hashed id this build writes (`noteOutcome`).
+ */
+function legacyNoted(team: ChatTeam, request: Workflow) {
+  const legacy = noteMessageId(`${FOLLOW_NOTE_PREFIX}${request.id}`)
+  const prefix = noteMessageId(followIds(request.id))
+  return team.messages.some(
+    (m) => m.sender === PATCHBAY_SENDER && (m.id === legacy || m.id.startsWith(prefix)),
+  )
+}
 
 /** The outcome the lead last heard about a followed request: its latest note, else its result. */
 function lastHeard(team: ChatTeam, request: Workflow) {

@@ -94,6 +94,11 @@ export interface ReviewRequest {
   lane?: string
   /** Shared by reviewers launched together, whose findings combine. */
   round?: string
+  /**
+   * Every lane of a round whose reviewers launch one after another (a council), so it reads
+   * incomplete, never clean, until each has written.
+   */
+  lanes?: string[]
 }
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'

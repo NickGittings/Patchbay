@@ -5,6 +5,7 @@ import { canContinueAuto, STATUS_LABELS } from './autoSettings'
 import { sameAutoRun } from './autoState'
 import { controlTeam, readChatTeams, teamFor, useChatTeams, type ChatTeam } from './chatTeams'
 import type { ProviderRun } from './orchestration'
+import { recordAutoControl, type AutoControl } from './stageRecord'
 import {
   autoBlocker,
   WorkBlocker,
@@ -178,6 +179,7 @@ export async function controlWork(
       } catch (error) {
         throw new WorkBlocker(workError(error).message, open)
       }
+      void recordAutoControl(projectId, task, AUTO_CONTROLS[command], expected, 'chat')
     },
   })
 }
@@ -188,6 +190,11 @@ export function unavailableWork(command: WorkCommand, target: WorkTarget) {
 }
 
 const LEAD_DONE = { pause: 'paused', continue: 'resumed', stop: 'stopped' }
+const AUTO_CONTROLS: Record<WorkCommand, AutoControl> = {
+  pause: 'pauseAuto',
+  continue: 'resumeAuto',
+  stop: 'stopAuto',
+}
 
 /**
  * The lead's pauseAuto, resumeAuto and stopAuto: the same guarded calls as the user's Pause,
@@ -222,5 +229,6 @@ export async function leadAutoControl(
     if (!next || !['running', 'waitingOnYou', 'done'].includes(next.status))
       throw new Error(next?.reason ?? `Auto in ${where} has not resumed.`)
   }
+  void recordAutoControl(projectId, task, AUTO_CONTROLS[command], run, 'lead')
   return `Auto in ${where} ${LEAD_DONE[command]}.`
 }

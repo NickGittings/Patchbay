@@ -561,7 +561,7 @@ test('the chat stepper places each flow step in plan, build, review and merge', 
     'plan:done build:done review:current(Fixing) merge:upcoming',
   )
   expect(states(chatStepper('fixed'))).toBe(
-    'plan:done build:done review:ready(Re-review) merge:upcoming',
+    'plan:done build:done review:ready(Review again) merge:upcoming',
   )
   expect(states(chatStepper('merging'))).toBe('plan:done build:done review:done merge:current')
   expect(states(chatStepper('merged'))).toBe('plan:done build:done review:done merge:done')

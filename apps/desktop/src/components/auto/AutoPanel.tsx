@@ -1,5 +1,6 @@
 import { setAutoKeepAwake, useAutoPower } from '../../lib/autoPower'
 import { logSimple } from '../../lib/simpleActions'
+import { isAutoControl, recordAutoControl } from '../../lib/stageRecord'
 import { simpleStageOf, type SimpleAction } from '../../lib/simple'
 import { useEffect, useState } from 'react'
 import { useStore } from '../../store'
@@ -159,8 +160,10 @@ export default function AutoPanel({
     void Promise.resolve()
       .then(() => fn(projectId, task))
       .then(() => {
-        if (simple)
-          // Auto controls name the agent for the conversation but never claim its run.
+        if (isAutoControl(action))
+          void recordAutoControl(projectId, task, action, run, simple ? 'chat' : 'manual')
+        // Merge approval and skips are Chat's own narration.
+        else if (simple)
           logSimple(projectId, task, {
             kind: 'action',
             action,
@@ -201,12 +204,13 @@ export default function AutoPanel({
         throw new Error('The worktree changed. Open the intended Auto run and try again.')
       await stopAuto(projectId, task, stopRequest.run, { replace: stopRequest.configure })
       const stopped = autoRun(projectId, task)
-      if (simple)
-        logSimple(projectId, task, {
-          kind: 'action',
-          action: 'stopAuto',
-          stage: simpleStageOf(stopRequest.run.stage),
-        })
+      void recordAutoControl(
+        projectId,
+        task,
+        'stopAuto',
+        stopRequest.run,
+        simple ? 'chat' : 'manual',
+      )
       if (stopRequest.configure && stopped?.status === 'stopped') {
         autoDrafts.set(draftKey, replacementAutoDraft(stopRequest.run, stopped.runId))
         if (currentScope()) setFocusSetupFor(stopped.runId)

@@ -23,7 +23,7 @@ import {
 } from './reviewAgents'
 import { startTerminal } from './sessions'
 import { planningAgent, requireMergeReadiness, taskOfWorktree } from './launchStage'
-import { MergeNotReady, fixableFindings, reviewRecordForFix } from './reviewGate'
+import { MergeNotReady, fixRefusal, reviewRecordForFix } from './reviewGate'
 import {
   recordStageLaunch,
   refuseWhileAutoRuns,
@@ -136,8 +136,8 @@ async function startLeadFix(team: ChatTeam): Promise<LaunchedStage> {
   const source = (await gitWorktrees(team.projectId)).find((w) => w.path === team.target)
   const reviewer = reviewRecordForFix(sessionRecords, team.projectId, source)
   if (!reviewer) throw new Error('Review this worktree before fixing its findings')
-  if (source?.branch && !fixableFindings(await reviewRead(team.projectId, source.branch)))
-    throw new Error('The latest review found nothing to fix. Tell the user.')
+  const refused = source?.branch && fixRefusal(await reviewRead(team.projectId, source.branch))
+  if (refused) throw new Error(`${refused}. Tell the user.`)
   const launched = await fixReviewFindings(reviewer, undefined, undefined, 'stay', target(team))
   await recordLead(team, 'fix', launched)
   return launched

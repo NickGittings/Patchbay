@@ -29,7 +29,7 @@ vi.mock('./reviewHandoff', () => ({
 }))
 vi.mock('./reviewGate', () => ({
   MergeNotReady: class MergeNotReady extends Error {},
-  fixableFindings: vi.fn(() => true),
+  fixRefusal: vi.fn(() => undefined),
   reviewRecordForFix: vi.fn(() => ({
     id: 'reviewer',
     metadata: { componentId: '__review__' },
@@ -77,7 +77,7 @@ import { roleDevice } from './agentRoles'
 import { gitWorktrees, mergeOutcome, mergeSourceChanges, planRead, terminalSnapshot } from './ipc'
 import { settleLeadStage, startLeadStage } from './leadStages'
 import { requireMergeReadiness } from './launchStage'
-import { MergeNotReady, fixableFindings, reviewRecordForFix } from './reviewGate'
+import { MergeNotReady, fixRefusal, reviewRecordForFix } from './reviewGate'
 import { implementPlannerPlan } from './planHandoff'
 import { fixReviewFindings } from './reviewHandoff'
 import { mergeDestinationRunning, reviewWorktreeBusy, startMerge } from './reviewAgents'
@@ -288,8 +288,10 @@ test('a merge the review holds back is refused unless the user asked to merge an
 test('a fix needs this branch reviewed here and something left to fix', async () => {
   vi.mocked(reviewRecordForFix).mockReturnValueOnce(undefined)
   await expect(startLeadStage(team, request('startFix'))).rejects.toThrow('Review this worktree')
-  vi.mocked(fixableFindings).mockReturnValueOnce(false)
-  await expect(startLeadStage(team, request('startFix'))).rejects.toThrow('nothing to fix')
+  vi.mocked(fixRefusal).mockReturnValueOnce('The review found nothing to fix')
+  await expect(startLeadStage(team, request('startFix'))).rejects.toThrow(
+    'The review found nothing to fix. Tell the user.',
+  )
   expect(fixReviewFindings).not.toHaveBeenCalled()
 })
 

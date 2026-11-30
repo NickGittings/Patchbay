@@ -1,8 +1,7 @@
 import { mentionKey } from '../lib/chatMentions'
 import type { ChatFailureKind } from '../lib/chatTeams'
 import { useChatIdentity } from '../lib/chatIdentity'
-import { chatRecipient, chatAutoActive, limitStopped } from '../lib/chat'
-import { profileHookProvider } from '../lib/agentProfiles'
+import { chatRecipient, chatAutoActive, limitStopped, recipientProvider } from '../lib/chat'
 import { useClockNow } from '../lib/clock'
 import {
   exhaustedWindows,
@@ -68,7 +67,13 @@ import {
 } from '../lib/simpleComposer'
 import { saveChatAttachment } from '../lib/ipc'
 import { logLaunch, logSimple } from '../lib/simpleActions'
-import { cancelQueued, enqueuePrompt, flushQueued, sendableNow } from '../lib/simpleQueue'
+import {
+  cancelQueued,
+  enqueuePrompt,
+  flushQueued,
+  sendableNow,
+  sendNowOffered,
+} from '../lib/simpleQueue'
 import { refreshSession, reconcileFreshSessions, restartTerminal } from '../lib/sessions'
 import { openIntegrations, useAgentHooksInstalled } from '../lib/agentHooks'
 import { boardOrder } from '../lib/stories'
@@ -226,11 +231,8 @@ export default function SimpleComposer({
   }, [compactSettle])
   const ready = promptReady(state, lastSubmit)
   const running = !!state?.running
-  // The recipient's provider, else that of the planner Send would start; `null` for neither
-  // Claude nor Codex, which can never report a ready prompt.
-  const provider = recipient
-    ? (profileHookProvider(recipient.spec.command) ?? recipient.metadata.adapter ?? null)
-    : null
+  // No recipient yet (before Send starts the planner) has no provider, so no usage warning.
+  const provider = recipient ? recipientProvider(recipient) : null
   // A team send always goes to the lead, so the lead must be the recipient checked here.
   const leadSelected = !!team && (!recipient || recipient.id === team.lead.sessionId)
   // Only Claude reports compaction, which `/compact`'s readiness waits on.
@@ -733,13 +735,19 @@ export default function SimpleComposer({
                   ? 'Queued — sends when the agent finishes its turn'
                   : 'Queued — the agent isn’t confirmed working, so this may not send; continue in its terminal or cancel'}
           </span>
-          <button
-            disabled={pending || !s.serviceConnected || !sendableNow(ui.queued, queuedSession)}
-            title="Types into the agent now, even mid-turn"
-            onClick={() => void flushQueued(scopeKey, true)}
-          >
-            Send now
-          </button>
+          {sendNowOffered(queuedSession) && (
+            <button
+              disabled={pending || !s.serviceConnected || !sendableNow(ui.queued, queuedSession)}
+              title={
+                limitStopped(queuedSession)
+                  ? 'Sends to the agent’s prompt once its usage limit resets'
+                  : 'Types into the agent now, even mid-turn'
+              }
+              onClick={() => void flushQueued(scopeKey, true)}
+            >
+              Send now
+            </button>
+          )}
           <button onClick={() => cancelQueued(scopeKey)}>Cancel</button>
         </div>
       )}
@@ -778,7 +786,9 @@ export default function SimpleComposer({
             candidates.length > 0 ? optionId(candidates[selectedIndex]) : undefined
           }
           value={ui.draft}
-          placeholder="Message the agent… @component to scope, @story to reference · / for commands · paste images · Shift+Enter for a newline"
+          placeholder={`Message ${
+            recipient && team && recipient.id !== team.lead.sessionId ? 'the agent' : 'the lead'
+          }… @component to scope, @story to reference · / for commands · paste images · Shift+Enter for a newline`}
           onSelect={(e) => {
             setCaret(e.currentTarget.selectionStart)
           }}

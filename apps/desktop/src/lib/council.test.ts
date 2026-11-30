@@ -104,6 +104,8 @@ test('mixed-provider reviewers launch within capacity after durable launch inten
       base: 'main',
       branch: 'feature',
       lane: 'codex',
+      // Every member's lane, so the first one's findings never read as the council's verdict.
+      lanes: ['codex', 'claude'],
       focus: 'Security and authentication',
     }),
     presets[0],

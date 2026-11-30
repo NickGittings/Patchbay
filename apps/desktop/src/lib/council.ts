@@ -292,7 +292,7 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
           focus: typeof request.settings.focus === 'string' ? request.settings.focus : undefined,
           branch: run.branch,
           base: run.base,
-          ...(lane ? { lane } : {}),
+          ...(lane ? { lane, lanes: run.members.map((m) => laneOf(run, m)!) } : {}),
           round: run.round,
         },
         member.preset,

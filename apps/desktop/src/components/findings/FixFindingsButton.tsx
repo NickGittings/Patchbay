@@ -4,7 +4,8 @@ import WorkFeedback from '../WorkFeedback'
 import { autoBlocker, workError } from '../../lib/workBlocker'
 import { launchFix, taskOfWorktree } from '../../lib/launchStage'
 import { useStore } from '../../store'
-import type { SessionRecord } from '../../types'
+import type { ReviewFindings, SessionRecord } from '../../types'
+import { fixRefusal } from '../../lib/reviewGate'
 
 /**
  * Fix for a review session's findings, once no reviewer still writes: "Fix in Build →" in Review,
@@ -12,16 +13,18 @@ import type { SessionRecord } from '../../types'
  */
 export default function FixFindingsButton({
   record,
-  hasFindings,
+  findings,
   primary = false,
   origin = 'manual',
 }: {
   record: SessionRecord
-  hasFindings: boolean
+  /** The reviewed branch's saved findings, which say whether anything is left to fix. */
+  findings: ReviewFindings | null | undefined
   /** Fixing is the worktree's next step. */
   primary?: boolean
   origin?: 'chat' | 'manual'
 }) {
+  const refused = fixRefusal(findings)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<{ id: string; error: Error }>()
   const blocker = () =>
@@ -39,12 +42,12 @@ export default function FixFindingsButton({
     <>
       <button
         className={primary ? 'primary' : undefined}
-        disabled={starting || reviewing || !hasFindings || !!blocked}
+        disabled={starting || reviewing || !!refused || !!blocked}
         title={
           reviewing
             ? 'Wait for the review to finish (or exit the reviewer); findings may still be partial'
-            : !hasFindings
-              ? 'The review found nothing to fix'
+            : refused
+              ? refused
               : 'Start a fresh agent in the reviewed worktree to address the findings'
         }
         onClick={() => {

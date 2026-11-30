@@ -3,7 +3,11 @@ import { chatBusy } from './chat'
 import { interruptible, lastSubmission, promptReady } from './simpleComposer'
 import type { SimpleUi } from './simpleUi'
 
-/** The first thing Chat must settle before it can prepare a new Auto run. */
+/**
+ * The first thing Chat must settle before it can prepare a new Auto run. A conversation whose
+ * agent works `elsewhere`, and doesn't seed the goal, can't hold it back: the project's lead busy
+ * in another worktree, with messages queued for it, leaves this worktree's Auto independent.
+ */
 export function chatAutoHandoff(
   ui: Pick<
     SimpleUi,
@@ -14,19 +18,21 @@ export function chatAutoHandoff(
     | 'coordinationReset'
     | 'unconfirmed'
   >,
-  agent: { id: string; name: string; session?: SessionState } | undefined,
+  handoff: { id: string; name: string; session?: SessionState } | undefined,
   connected: boolean,
+  elsewhere = false,
 ) {
+  const agent = elsewhere ? undefined : handoff
   if (ui.connection) return { message: ui.connection }
   if (ui.coordinationReset) return { message: 'Wait for the lead replacement to settle.' }
   if (ui.pendingAction) return { message: 'Wait for the Chat message or agent request to finish.' }
   if (ui.pendingWorkflow) return { message: 'Wait for the current work command to finish.' }
-  if (ui.unconfirmed)
+  if (ui.unconfirmed && !elsewhere)
     return {
       message: 'Check the unconfirmed message in the composer before handing off to Auto.',
       composer: true,
     }
-  if (ui.queued)
+  if (ui.queued && !elsewhere)
     return {
       message: 'Cancel the queued message to return it to your draft, or wait for its delivery.',
       queued: true,

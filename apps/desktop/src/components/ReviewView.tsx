@@ -30,7 +30,7 @@ import { useClockTick } from '../lib/clock'
 import ReviewAgentPanel from './ReviewAgentPanel'
 import { useStore } from '../store'
 import { REVIEW_SCOPE, type Review, type Worktree } from '../types'
-import { fixableFindings, reviewRecordForFix, verdictLabel } from '../lib/reviewGate'
+import { reviewRecordForFix, verdictLabel } from '../lib/reviewGate'
 import ChangeList from './changes/ChangeList'
 import ChangeGroupCard from './changes/ChangeGroupCard'
 import DiffStat from './changes/DiffStat'
@@ -570,7 +570,7 @@ export default function ReviewView() {
                       reviewRecord && (
                         <FixFindingsButton
                           record={reviewRecord}
-                          hasFindings={fixableFindings(findings?.findings)}
+                          findings={findings?.findings}
                           primary={nextFix}
                         />
                       )

@@ -24,7 +24,7 @@ export const COMPACT_COMMAND = '/compact'
 /** Commands the composer runs itself, offered when the draft starts with `/`. */
 export const COMPOSER_COMMANDS = [
   { command: CLEAR_COMMAND, label: 'Clear lead context' },
-  { command: COMPACT_COMMAND, label: 'Compact the agent’s context' },
+  { command: COMPACT_COMMAND, label: 'Compact the lead’s context' },
 ] as const
 export type ComposerCommand = (typeof COMPOSER_COMMANDS)[number]['command']
 

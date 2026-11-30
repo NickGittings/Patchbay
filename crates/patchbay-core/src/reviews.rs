@@ -7,7 +7,7 @@ use crate::policy::Policy;
 use crate::pty::SessionSpec;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
@@ -422,6 +422,10 @@ pub struct ReviewRequest {
     /// Shared by reviewers launched together, so findings combine only within one round.
     #[serde(default)]
     pub round: Option<String>,
+    /// Every lane of a round whose reviewers launch one after another (a council), so
+    /// the round reads incomplete, never clean, until each of them has written.
+    #[serde(default)]
+    pub lanes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,6 +471,10 @@ struct Started {
     round: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lane: Option<String>,
+    /// Every lane the round expects ([`ReviewRequest::lanes`]); empty when its sidecars
+    /// alone tell its reviewers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lanes: Vec<String>,
     /// Existing findings stay available for handoff, but cannot finish this attempt.
     #[serde(default)]
     previous_findings: Option<FindingsStamp>,
@@ -919,6 +927,7 @@ pub fn prepare(
             .filter(|r| !r.is_empty())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         lane: lane.map(Into::into),
+        lanes: request.lanes.clone(),
         previous_findings: None,
         previous: None,
         launch_error: None,
@@ -993,6 +1002,7 @@ pub fn resume_attempt(
         // A resumed reviewer covers the new tree on its own. Pulling its old peers
         // forward would mix commits and could revive findings from an older round.
         round: uuid::Uuid::new_v4().to_string(),
+        lanes: Vec::new(),
         previous_findings: None,
         previous: None,
         launch_error: None,
@@ -1366,6 +1376,17 @@ fn load(root: &Path, branch: &str, limit: usize) -> Option<Findings> {
         && codex
         && (round.iter().any(|s| s.started.excluded_untracked)
             || coverage.is_some_and(|c| c.is_none_or(|c| c.untracked)));
+    // Lanes the round expects that no reviewer started yet (a council's queued members, or
+    // one that never launched) keep it from reading complete.
+    let missing: Vec<String> = round
+        .iter()
+        .flat_map(|s| s.started.lanes.iter())
+        .filter(|lane| !round.iter().any(|s| s.started.lane.as_ref() == Some(*lane)))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .cloned()
+        .collect();
+    let reviewed_head = reviewed_head.filter(|_| missing.is_empty());
     let reviewers: Vec<Reviewer> = round
         .iter()
         .map(|s| Reviewer {
@@ -1376,6 +1397,12 @@ fn load(root: &Path, branch: &str, limit: usize) -> Option<Findings> {
                 .then(|| s.started.launch_error.clone())
                 .flatten(),
         })
+        .chain(missing.into_iter().map(|lane| Reviewer {
+            lane: Some(lane),
+            finished: false,
+            verdict: None,
+            error: None,
+        }))
         .collect();
     let verdict = match reviewers.as_slice() {
         [one] => one.verdict.clone(),
@@ -2459,6 +2486,7 @@ mod tests {
                 base: "main".into(),
                 lane: None,
                 round: None,
+                lanes: Vec::new(),
             };
             Self {
                 dir,
@@ -2527,6 +2555,7 @@ mod tests {
             base: f.request.branch.clone(),
             lane: None,
             round: None,
+            lanes: Vec::new(),
         };
         let terminal = serde_json::from_value(
             serde_json::json!({"id":"review", "name":"Review", "kind":"agent", "command":"claude"}),
@@ -3669,6 +3698,40 @@ mod tests {
         assert!(body.contains("### Reviewer: claude") && body.contains("### Reviewer: codex"));
         assert!(fix_task(&f.dir, &session(&f.dir, Some("feature/a")), false).is_ok());
         cleanup([a, b]);
+    }
+
+    #[test]
+    fn a_council_round_missing_a_member_never_reads_clean() {
+        let f = Fixture::new();
+        let mut request = f.request.clone();
+        request.lane = Some("claude".into());
+        request.round = Some("council".into());
+        request.lanes = vec!["claude".into(), "codex".into()];
+        let terminal = serde_json::from_value(
+            serde_json::json!({"id":"claude", "name":"claude", "kind":"agent", "command":"claude"}),
+        )
+        .unwrap();
+        let job = prepare(&f.project, &request, &terminal, &AllowAll, None)
+            .unwrap()
+            .job;
+        let path = lane_file(&f.dir, &f.request.branch, Some("claude")).unwrap();
+        save_at(
+            &path,
+            "Verdict: clean\nCounts: {\"critical\":0,\"high\":0,\"medium\":0,\"low\":0}\nNone.",
+            true,
+        );
+        // The member still queued (or never launched) has no sidecar, but the round expects it.
+        let half = read(&f.dir, &f.request.branch).unwrap();
+        assert!(half.verdict.is_none());
+        assert!(half.reviewed_head.is_none());
+        assert_eq!(
+            half.reviewers
+                .iter()
+                .map(|r| (r.lane.as_deref(), r.finished, r.error.is_some()))
+                .collect::<Vec<_>>(),
+            [(Some("claude"), true, false), (Some("codex"), false, false)]
+        );
+        cleanup([job]);
     }
 
     #[test]

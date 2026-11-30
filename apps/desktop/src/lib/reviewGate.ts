@@ -104,12 +104,43 @@ export function blockingCount(verdict: Verdict | null | undefined, floor: Severi
 }
 
 /**
- * Whether the saved findings leave something to fix: a verdict with findings, or one that couldn't
- * be read. A clean verdict leaves nothing, and neither does no text at all.
+ * Why the saved findings leave nothing to fix, or undefined when they do (a verdict with findings,
+ * or one that couldn't be read). A clean verdict leaves nothing, and neither does no text at all,
+ * nor text an earlier round wrote while none of the latest round's reviewers wrote (it died or
+ * never started): that review is the one to repeat.
  */
-export function fixableFindings(findings: ReviewFindings | null | undefined) {
-  if (!findings?.text.trim()) return false
-  return verdictKind(findings.verdict) !== 'clean' || findings.truncated
+export function fixRefusal(findings: ReviewFindings | null | undefined) {
+  if (!findings?.text.trim()) return 'The review found nothing to fix'
+  if (findings.reviewers.length && findings.reviewers.every((r) => !r.finished))
+    return 'The latest review wrote no findings; review again before fixing'
+  if (verdictKind(findings.verdict) === 'clean' && !findings.truncated)
+    return 'The review found nothing to fix'
+  return undefined
+}
+
+export const fixableFindings = (findings: ReviewFindings | null | undefined) =>
+  !fixRefusal(findings)
+
+/**
+ * Why the latest round has no verdict, once no reviewer may still write (`writing` tells whether a
+ * lane's reviewer still runs): each reviewer that stopped without findings, with its launch error,
+ * or one that wrote something unreadable. Undefined while it has a verdict or a reviewer writes.
+ */
+export function noVerdictReason(
+  findings: ReviewFindings | null | undefined,
+  writing: (lane: string | null) => boolean,
+) {
+  if (!findings || findings.verdict) return undefined
+  const name = (lane: string | null) => (lane ? `Reviewer ${lane}` : 'The reviewer')
+  const reasons = findings.reviewers.flatMap((r) => {
+    if (r.finished)
+      return r.verdict ? [] : [`${name(r.lane)} wrote findings without a readable verdict.`]
+    if (r.error) return [`${name(r.lane)} didn't start: ${r.error.replace(/\.?$/, '.')}`]
+    if (writing(r.lane)) return []
+    return [`${name(r.lane)} stopped without writing findings.`]
+  })
+  if (findings.reviewers.some((r) => !r.finished && !r.error && writing(r.lane))) return undefined
+  return reasons.length ? `${reasons.join(' ')} Review again for a verdict.` : undefined
 }
 
 export type ReviewFreshness = 'none' | 'writing' | 'current' | 'stale'

@@ -4,6 +4,7 @@ import { parseFindings, severityCounts, type FileRef } from '../../lib/findings'
 import { ago } from '../../lib/review'
 import { isCommitId, shortSha } from '../../lib/commitId'
 import { laneRunning, useRunningReviewLanes } from '../../lib/reviewAgents'
+import { noVerdictReason } from '../../lib/reviewGate'
 import type { LoadedFindings } from '../../lib/useReviewFindings'
 import { SEVERITIES, type ReviewFindings, type Severity } from '../../types'
 import Markdown from './Markdown'
@@ -50,7 +51,13 @@ export function VerdictBadge({
     clean: 'Clean',
     issues: 'Issues',
   }[kind]
-  return <span className={`verdict-badge verdict-${kind}`}>{label}</span>
+  const why =
+    kind === 'unknown' ? noVerdictReason(findings, (lane) => laneRunning(running, lane)) : undefined
+  return (
+    <span className={`verdict-badge verdict-${kind}`} title={why}>
+      {label}
+    </span>
+  )
 }
 
 /** Nonzero severity counts as compact pills; nothing for a clean or unread verdict. */
@@ -125,6 +132,7 @@ export default function FindingsPanel({
     !!findings?.text.trim() &&
     !!findings.reviewers.length &&
     findings.reviewers.every((r) => !r.finished)
+  const noVerdict = noVerdictReason(findings, (lane) => laneRunning(running, lane))
 
   if (!branch)
     return (
@@ -224,9 +232,10 @@ export default function FindingsPanel({
             Showing an earlier attempt’s findings until the current review writes its own.
           </p>
         )}
+        {noVerdict && <p className="findings-note">{noVerdict}</p>}
         {findings.uncovered && (
           <p className="findings-note">
-            Codex’s branch review left out untracked files, so Auto asks before merging.
+            Codex’s branch review left out untracked files, so merging asks you first.
           </p>
         )}
         {findings.truncated && <p className="findings-note">Findings truncated at 64 KiB.</p>}

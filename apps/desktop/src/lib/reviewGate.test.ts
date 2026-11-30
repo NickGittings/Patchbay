@@ -8,7 +8,9 @@ import {
 } from '../types'
 import {
   fixableFindings,
+  fixRefusal,
   mergeReadiness,
+  noVerdictReason,
   reviewBase,
   reviewRecordForFix,
   reviewState,
@@ -98,6 +100,26 @@ test('a clean review has nothing to fix', () => {
   // An unread verdict or cut-off findings may hold something to fix.
   expect(fixableFindings(findings({ verdict: null }))).toBe(true)
   expect(fixableFindings(findings({ truncated: true }))).toBe(true)
+  // Text an earlier round wrote, while the latest round's reviewer died: review again instead.
+  const died = findings({
+    verdict: null,
+    reviewers: [{ lane: null, finished: false, verdict: null }],
+  })
+  expect(fixRefusal(died)).toBe('The latest review wrote no findings; review again before fixing')
+})
+
+test('no verdict says which reviewer left it, once none still writes', () => {
+  const reviewers = [
+    { lane: 'claude', finished: true, verdict: { clean: true, counts: counts() } },
+    { lane: 'codex', finished: false, verdict: null },
+    { lane: 'gemini', finished: false, verdict: null, error: 'spawn failed' },
+  ]
+  const partial = findings({ verdict: null, reviewers })
+  expect(noVerdictReason(partial, (lane) => lane === 'codex')).toBeUndefined()
+  expect(noVerdictReason(partial, () => false)).toBe(
+    "Reviewer codex stopped without writing findings. Reviewer gemini didn't start: spawn failed. Review again for a verdict.",
+  )
+  expect(noVerdictReason(findings(), () => false)).toBeUndefined()
 })
 
 test('merge readiness holds back every unfinished, stale or unclean review', () => {

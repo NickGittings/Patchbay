@@ -79,11 +79,14 @@ test('handoff contains workspace and recent discussion and is bounded', () => {
   expect(handoff).toContain('feature/parser')
   expect(handoff).toContain('src/parser.rs')
   expect(handoff).toContain('User: Fix the parser')
-  expect(handoff).toContain('Agent: Tests pass')
+  expect(handoff).toContain('Lead: Tests pass')
   expect(
-    chatHandoff({ ...simple, log: [{ ...simple.log[0], text: 'x'.repeat(30000) }] }, 'main', [])
+    chatHandoff({ ...simple, log: [{ ...simple.log[0], text: 'x'.repeat(30000) }] }, 'main', [])!
       .length,
   ).toBeLessThan(16500)
+  // Nothing to hand off: Auto infers the goal from the worktree's plan instead.
+  expect(chatHandoff({ ...simple, log: [] }, 'main', [])).toBeUndefined()
+  expect(chatHandoff(null, 'main', [])).toBeUndefined()
 })
 
 test('auto controls manual chat until paused and handoff waits for a settled turn', () => {

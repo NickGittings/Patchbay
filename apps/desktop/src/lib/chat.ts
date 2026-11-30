@@ -1,5 +1,6 @@
 import type { AgentQuestion, SessionRecord, SessionState, UserQuestion } from '../types'
 import type { SimpleState } from './simple'
+import { profileHookProvider } from './agentProfiles'
 
 /** Selection never follows a workflow stage or another agent's input wait. */
 export function chatRecipient(records: readonly SessionRecord[], selected?: string) {
@@ -19,20 +20,33 @@ export function chatBusy(session: SessionState | undefined) {
   )
 }
 
+/**
+ * A chat recipient's provider, read from its launch (a Claude profile's own `claude:<profile>`, else
+ * the recorded adapter), the same for the composer's usage warnings and the limit notice; `null`
+ * for neither Claude nor Codex, which can never report a ready prompt.
+ */
+export function recipientProvider(record: SessionRecord) {
+  return profileHookProvider(record.spec.command) ?? record.metadata.adapter ?? null
+}
+
 /** Its last turn ended on a usage limit, so another prompt would only fail again. */
 export function limitStopped(session: Pick<SessionState, 'status'> | null | undefined) {
   return session?.status?.agent?.limitStoppedMs != null
 }
 
-/** Bounded, editable context; provider transcripts are never silently copied. */
+/**
+ * Bounded, editable context; provider transcripts are never silently copied. Undefined without a
+ * conversation to hand off, so Auto infers the goal from the worktree's plan as it does elsewhere.
+ */
 export function chatHandoff(simple: SimpleState | null, branch: string, files: readonly string[]) {
   const messages = (simple?.log ?? [])
     .filter((e) => e.kind === 'prompt' || e.kind === 'reply')
     .slice(-12)
-    .map((e) => `${e.kind === 'prompt' ? 'User' : 'Agent'}: ${'text' in e ? e.text : ''}`)
+    .map((e) => `${e.kind === 'prompt' ? 'User' : 'Lead'}: ${'text' in e ? e.text : ''}`)
     .join('\n\n')
     .slice(-16000)
-  return `Continue work in this workspace.\nBranch: ${branch}\nChanged files: ${files.join(', ') || 'None'}\n\nConversation context:\n${messages || 'Describe the coding task here.'}`
+  if (!messages) return undefined
+  return `Continue work in this workspace.\nBranch: ${branch}\nChanged files: ${files.join(', ') || 'None'}\n\nConversation context:\n${messages}`
 }
 
 export interface ChatInputRequest {

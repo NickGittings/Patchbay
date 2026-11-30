@@ -495,7 +495,7 @@ export function chatStepper(
             ? [2, 'attention', `${issues} ${issues === 1 ? 'issue' : 'issues'}`]
             : [3, 'ready', 'Ready'],
     fixing: [2, 'current', 'Fixing'],
-    fixed: [2, 'ready', 'Re-review'],
+    fixed: [2, 'ready', 'Review again'],
     merging: [3, 'current'],
     merged: [4, 'done'],
   }
