@@ -18,6 +18,7 @@ import {
   startTerminal,
 } from '../lib/sessions'
 import { ago } from '../lib/review'
+import { setStopSessionsOnQuit, stopSessionsOnQuitEnabled } from '../lib/quitSettings'
 import { useClockTick } from '../lib/clock'
 import {
   DEFAULT_SESSION_LIST_OPTIONS,
@@ -391,6 +392,7 @@ export default function SessionsPanel({
   const historyRequest = useRef(0)
   const [busy, setBusy] = useState(false)
   const [confirmStopAll, setConfirmStopAll] = useState(false)
+  const stopOnQuit = useStore((s) => stopSessionsOnQuitEnabled(s.workspaceSettings))
   useEffect(
     () =>
       useStore.subscribe((s, previous) => {
@@ -464,6 +466,17 @@ export default function SessionsPanel({
             </div>
           </section>
         )}
+        <label
+          className="sessions-quit-setting"
+          title="Off: sessions keep running after Patchbay quits and reconnect when it reopens. On: quitting stops every session in every project and the terminal service. Output is kept."
+        >
+          <input
+            type="checkbox"
+            checked={stopOnQuit}
+            onChange={(e) => setStopSessionsOnQuit(e.target.checked)}
+          />
+          Stop all sessions when Patchbay quits
+        </label>
         <SessionList
           choices={choices}
           choose={choose}

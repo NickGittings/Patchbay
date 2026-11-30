@@ -62,7 +62,7 @@ Use concise commit subjects describing the change. PRs explain behavior, link re
 
 The frontend zustand store owns the map as React Flow nodes/edges; `toProject()` rebuilds the command payload, and `dirty` tracks unsaved map edits. The backend does not own the editable map. `rescan_project` and `add_folder` return additions for the frontend to append.
 
-Terminal processes and backlogs live in `patchbay-sessiond`, using core's session engine. Desktop `service::Bridge` uses pooled loopback connections and an ordered input/resize writer. Sessions outlive the app. Preserve the `Hello`/`Shutdown` retirement wire format and active older sessions when changing the protocol.
+Terminal processes and backlogs live in `patchbay-sessiond`, using core's session engine. Desktop `service::Bridge` uses pooled loopback connections and an ordered input/resize writer. Sessions outlive the app unless the Sessions panel's "Stop all sessions when Patchbay quits" setting (workspace `stopSessionsOnQuit`) is on; then `quit_patchbay` (or `RunEvent::Exit`, reading the saved value) sends `Shutdown { stop_running: true }` via `Bridge::shutdown`. Preserve the `Hello`/`Shutdown` retirement wire format and active older sessions when changing the protocol.
 
 Per-project backend `ProjectAccess { access, watcher, task_root }` owns trusted roots, external-folder grants, Git watchers, and the active task worktree. Backend dialogs grant access; frontend `sync_roots` can only narrow it. Check canonical paths, exclude locked components from launches/briefings, and replace caller-provided project roots with `AccessSnapshot::trust`. Run filesystem and launch work on blocking workers without holding access locks.
 
