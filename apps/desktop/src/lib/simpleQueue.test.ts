@@ -29,6 +29,7 @@ import {
   flushQueued,
   followQueuedPrompts,
   sendableNow,
+  sendNowOffered,
 } from './simpleQueue'
 import { appendDraft, simpleKey, useSimpleUi } from './simpleUi'
 import {
@@ -548,4 +549,14 @@ test('a limit-stopped agent keeps its queue until the user forces delivery', asy
   expect(sendableNow(queued!, session('idle'))).toBe(false)
   await flushQueued(key, true)
   expect(terminalPrompt).toHaveBeenCalledExactlyOnceWith(sid, 1, 'follow  up', true)
+})
+
+test('Send now is offered only to an agent that can take it', () => {
+  const claude = session('working')
+  claude.status!.agent!.provider = 'claude'
+  expect(sendNowOffered(session('working'))).toBe(true)
+  expect(sendNowOffered(claude)).toBe(false)
+  claude.status!.agent!.limitStoppedMs = 5
+  expect(sendNowOffered(claude)).toBe(true)
+  expect(sendNowOffered(undefined)).toBe(false)
 })

@@ -55,6 +55,13 @@ pub trait Terminals {
 }
 use std::time::{Duration, Instant};
 
+/// How every refusal of an action while another action holds its lane starts. Auto
+/// waits on these instead of pausing, matching them by this text (mirrored as
+/// `ACTION_BUSY` in `types.ts`).
+pub const ACTION_RUNNING: &str = "Another environment start or validation is";
+/// How the refusal while an environment still stops starts (mirrored as `ACTION_BUSY`).
+pub const ENVIRONMENT_STOPPING: &str = "An environment is still stopping";
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ActionRequest {
@@ -689,7 +696,7 @@ impl GraphActions {
             let lane = Lane::of(project, plan.task.as_deref());
             ensure!(
                 !state.stopping,
-                "An environment is still stopping; retry when it has stopped"
+                "{ENVIRONMENT_STOPPING}; retry when it has stopped"
             );
             if let Some(other) = state.active.iter().find(|a| a.lane.conflicts(&lane)) {
                 let checkout = other
@@ -698,13 +705,13 @@ impl GraphActions {
                     .map_or_else(|| "the main checkout".into(), |t| format!("task {t}"));
                 if lane == Lane::Project {
                     anyhow::bail!(
-                        "Another environment start or validation is running in {checkout}. This \
+                        "{ACTION_RUNNING} running in {checkout}. This \
                          project runs them one at a time because run & test detection hasn't \
                          found parallel instances safe; retry when it finishes"
                     );
                 }
                 anyhow::bail!(
-                    "Another environment start or validation is still running in {checkout}; \
+                    "{ACTION_RUNNING} still running in {checkout}; \
                      retry when it finishes"
                 );
             }
@@ -1508,6 +1515,13 @@ mod lane_tests {
             ..Default::default()
         });
         p
+    }
+
+    #[test]
+    fn busy_refusals_keep_the_text_auto_waits_on() {
+        // Pinned beside `ACTION_BUSY` in `types.ts`.
+        assert_eq!(ACTION_RUNNING, "Another environment start or validation is");
+        assert_eq!(ENVIRONMENT_STOPPING, "An environment is still stopping");
     }
 
     #[test]

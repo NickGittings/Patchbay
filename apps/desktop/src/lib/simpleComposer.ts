@@ -24,17 +24,19 @@ export const COMPACT_COMMAND = '/compact'
 /** Commands the composer runs itself, offered when the draft starts with `/`. */
 export const COMPOSER_COMMANDS = [
   { command: CLEAR_COMMAND, label: 'Clear lead context' },
-  { command: COMPACT_COMMAND, label: 'Compact the agent’s context' },
+  { command: COMPACT_COMMAND, label: 'Compact the lead’s context' },
 ] as const
 export type ComposerCommand = (typeof COMPOSER_COMMANDS)[number]['command']
 
 /**
- * The command a draft consists of, else `undefined`: the exact command, or `/compact` followed by
- * the provider's summary instructions.
+ * The command a draft consists of, else `undefined`: `/clear` (anything after it is refused, never
+ * sent), or `/compact` followed by the provider's summary instructions.
  */
 export function composerCommand(draft: string): ComposerCommand | undefined {
   const text = draft.trim()
-  if (text === CLEAR_COMMAND) return CLEAR_COMMAND
+  // `/clear` with anything after it is still the composer's: it never reaches a provider.
+  if (text.startsWith(CLEAR_COMMAND) && /^(\s|$)/.test(text.slice(CLEAR_COMMAND.length)))
+    return CLEAR_COMMAND
   if (text.startsWith(COMPACT_COMMAND) && /^(\s|$)/.test(text.slice(COMPACT_COMMAND.length)))
     return COMPACT_COMMAND
   return undefined

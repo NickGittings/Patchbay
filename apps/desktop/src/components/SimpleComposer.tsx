@@ -1,8 +1,7 @@
 import { mentionKey } from '../lib/chatMentions'
 import type { ChatFailureKind } from '../lib/chatTeams'
 import { useChatIdentity } from '../lib/chatIdentity'
-import { chatRecipient, chatAutoActive, limitStopped } from '../lib/chat'
-import { profileHookProvider } from '../lib/agentProfiles'
+import { chatRecipient, chatAutoActive, limitStopped, recipientProvider } from '../lib/chat'
 import { useClockNow } from '../lib/clock'
 import {
   exhaustedWindows,
@@ -68,7 +67,13 @@ import {
 } from '../lib/simpleComposer'
 import { saveChatAttachment } from '../lib/ipc'
 import { logLaunch, logSimple } from '../lib/simpleActions'
-import { cancelQueued, enqueuePrompt, flushQueued, sendableNow } from '../lib/simpleQueue'
+import {
+  cancelQueued,
+  enqueuePrompt,
+  flushQueued,
+  sendableNow,
+  sendNowOffered,
+} from '../lib/simpleQueue'
 import { refreshSession, reconcileFreshSessions, restartTerminal } from '../lib/sessions'
 import { openIntegrations, useAgentHooksInstalled } from '../lib/agentHooks'
 import { boardOrder } from '../lib/stories'
@@ -143,10 +148,13 @@ export default function SimpleComposer({
     key: string
     text: string
     kind?: ChatFailureKind
+    /** A composer command's own refusal: no connection or settings to fix, so no actions. */
+    command?: boolean
   }>({ key: '', text: '' })
   const error = errorResult.key === scopeKey ? errorResult.text : ''
   const setError = (text: string, kind?: ChatFailureKind) =>
     setErrorResult({ key: scopeKey, text, kind })
+  const setCommandError = (text: string) => setErrorResult({ key: scopeKey, text, command: true })
   const [caret, setCaret] = useState(0)
   const [attaching, setAttaching] = useState(0)
   const shownScope = useRef(scopeKey)
@@ -223,11 +231,8 @@ export default function SimpleComposer({
   }, [compactSettle])
   const ready = promptReady(state, lastSubmit)
   const running = !!state?.running
-  // The recipient's provider, else that of the planner Send would start; `null` for neither
-  // Claude nor Codex, which can never report a ready prompt.
-  const provider = recipient
-    ? (profileHookProvider(recipient.spec.command) ?? recipient.metadata.adapter ?? null)
-    : null
+  // No recipient yet (before Send starts the planner) has no provider, so no usage warning.
+  const provider = recipient ? recipientProvider(recipient) : null
   // A team send always goes to the lead, so the lead must be the recipient checked here.
   const leadSelected = !!team && (!recipient || recipient.id === team.lead.sessionId)
   // Only Claude reports compaction, which `/compact`'s readiness waits on.
@@ -282,7 +287,8 @@ export default function SimpleComposer({
   const typedCommands = query
     ? []
     : commandCandidates(ui.draft, caret).filter((c) =>
-        c.command === CLEAR_COMMAND ? !!clearLead && leadSelected : compactable,
+        // Mid-turn `/compact` would only be refused, so it is offered at a ready prompt.
+        c.command === CLEAR_COMMAND ? !!clearLead && leadSelected : compactable && ready,
       )
   const mentionListId = useId()
   const queryKey = JSON.stringify([
@@ -398,7 +404,7 @@ export default function SimpleComposer({
     const blocked = clearLead
       ? clearLead()
       : 'Clear lead context needs a coordinated lead. Your draft was kept.'
-    if (blocked) return setError(blocked)
+    if (blocked) return setCommandError(blocked)
     setError('')
     patch({ draft: '', mentions: [] })
   }
@@ -406,22 +412,24 @@ export default function SimpleComposer({
   const send = async (force = false, typed?: string) => {
     const command = composerCommand(typed ?? ui.draft)
     if (command === CLEAR_COMMAND) {
+      if ((typed ?? ui.draft).trim() !== CLEAR_COMMAND)
+        return setCommandError('/clear takes nothing after it. Send /clear on its own.')
       if (clearLead && !leadSelected)
-        return setError('/clear clears the lead’s context. Select the lead to use it.')
+        return setCommandError('/clear clears the lead’s context. Select the lead to use it.')
       return clearLeadContext()
     }
     // An image still saving would land in the next draft instead of this message.
     if (attaching > 0) return
     if (command === COMPACT_COMMAND) {
       if (team && !leadSelected)
-        return setError('/compact compacts the lead’s context. Select the lead to use it.')
+        return setCommandError('/compact compacts the lead’s context. Select the lead to use it.')
       if (!compactable)
-        return setError(
+        return setCommandError(
           '/compact needs a running Claude agent; open the terminal to compact this one.',
         )
       // Queued, it would merge with other messages into one prompt.
       if (force || !ready || useSimpleUi.getState().worktrees[scopeKey]?.queued)
-        return setError('Wait for the agent’s turn and any queued message before /compact.')
+        return setCommandError('Wait for the agent’s turn and any queued message before /compact.')
     }
     if (ui.unconfirmed || submitting.current || !(force ? canForce : status.sendable) || !s.project)
       return
@@ -487,7 +495,11 @@ export default function SimpleComposer({
         cancelled ||
         useStore.getState().project?.id !== projectId
       )
-        throw new Error('The project changed. Your draft was kept.')
+        throw new Error(
+          useStore.getState().chatMode
+            ? 'The project changed. Your draft was kept.'
+            : 'You left Chat before the message was sent. Your draft was kept.',
+        )
     }
     try {
       let target = recipient
@@ -723,13 +735,19 @@ export default function SimpleComposer({
                   ? 'Queued — sends when the agent finishes its turn'
                   : 'Queued — the agent isn’t confirmed working, so this may not send; continue in its terminal or cancel'}
           </span>
-          <button
-            disabled={pending || !s.serviceConnected || !sendableNow(ui.queued, queuedSession)}
-            title="Types into the agent now, even mid-turn"
-            onClick={() => void flushQueued(scopeKey, true)}
-          >
-            Send now
-          </button>
+          {sendNowOffered(queuedSession) && (
+            <button
+              disabled={pending || !s.serviceConnected || !sendableNow(ui.queued, queuedSession)}
+              title={
+                limitStopped(queuedSession)
+                  ? 'Sends to the agent’s prompt once its usage limit resets'
+                  : 'Types into the agent now, even mid-turn'
+              }
+              onClick={() => void flushQueued(scopeKey, true)}
+            >
+              Send now
+            </button>
+          )}
           <button onClick={() => cancelQueued(scopeKey)}>Cancel</button>
         </div>
       )}
@@ -768,7 +786,9 @@ export default function SimpleComposer({
             candidates.length > 0 ? optionId(candidates[selectedIndex]) : undefined
           }
           value={ui.draft}
-          placeholder="Message the agent… @component to scope, @story to reference · / for commands · paste images · Shift+Enter for a newline"
+          placeholder={`Message ${
+            recipient && team && recipient.id !== team.lead.sessionId ? 'the agent' : 'the lead'
+          }… @component to scope, @story to reference · / for commands · paste images · Shift+Enter for a newline`}
           onSelect={(e) => {
             setCaret(e.currentTarget.selectionStart)
           }}
@@ -921,7 +941,8 @@ export default function SimpleComposer({
           title={attaching ? 'Attaching image…' : undefined}
           onClick={() => void send()}
         >
-          {status.action === 'queue' ? 'Queue' : 'Send'}
+          {/* Commands never queue: they wait for a ready prompt. */}
+          {status.action === 'queue' && !composerCommand(ui.draft) ? 'Queue' : 'Send'}
         </button>
       </div>
       {drafted && provider && (status.notice === 'missing' || status.notice === 'failed') && (
@@ -957,7 +978,8 @@ export default function SimpleComposer({
           </button>
         </p>
       )}
-      {error && (
+      {error && errorResult.command && <p role="alert">{error}</p>}
+      {error && !errorResult.command && (
         <p role="alert">
           {error}{' '}
           {errorResult.kind === 'access' ? (

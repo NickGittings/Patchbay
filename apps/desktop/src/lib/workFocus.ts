@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { useStore } from '../store'
-import type { Task } from '../types'
+import type { AutoRun, Task } from '../types'
+import { followedAutoRuns } from './leadStageRun'
 import { UNSETTLED_REQUESTS, type ChatTeam } from './chatTeams'
 import { simpleKey, useSimpleUi } from './simpleUi'
 
@@ -58,15 +59,22 @@ export function worktreesOf(tasks: readonly Task[], component: string) {
   return tasks.filter((t) => !t.missing && t.components.includes(component))
 }
 
-/** Stories whose lead `startAuto` request is still under way, such as a backlog run's. */
-export function leadStories(requests: ChatTeam['requests']) {
-  return new Set(
-    (requests ?? []).flatMap((r) =>
+/**
+ * Stories whose lead `startAuto` request is still under way, such as a backlog run's, or whose run
+ * the lead still follows after it paused for the user (`followedAutoRuns`, given `runOf`).
+ */
+export function leadStories(
+  requests: ChatTeam['requests'],
+  runOf?: (task: string | null) => AutoRun | null | undefined,
+) {
+  return new Set([
+    ...(requests ?? []).flatMap((r) =>
       r.action === 'startAuto' &&
       typeof r.settings.story === 'string' &&
       UNSETTLED_REQUESTS.includes(r.state)
         ? [r.settings.story]
         : [],
     ),
-  )
+    ...(runOf ? followedAutoRuns(requests, runOf) : []).flatMap((f) => (f.story ? [f.story] : [])),
+  ])
 }

@@ -48,7 +48,7 @@ import {
   type Worktree,
   type SessionRecord,
   type SessionState,
-  SEVERITIES,
+  ACTION_BUSY,
 } from '../types'
 import {
   agentProvider,
@@ -74,18 +74,25 @@ import { fixReviewFindings } from './reviewHandoff'
 import {
   DEFAULT_BRANCHES,
   defaultMergeDestination,
-  defaultReviewBase,
   reviewBaseInputs,
   reviewState,
   startMerge,
   startReviewAgents,
 } from './reviewAgents'
+import {
+  blockingCount as verdictBlocking,
+  mergeReadiness,
+  reviewBase,
+  reviewRecordForFix,
+  verdictKind,
+} from './reviewGate'
 import { reconcileFreshSessions, startTerminal } from './sessions'
 
 import {
   EFFORT,
   integrated,
   STAGE_LABELS,
+  STATUS_LABELS,
   taskPassed,
   unfinished,
   validOverrides,
@@ -103,12 +110,8 @@ export { EFFORT, STAGES, STAGE_LABELS } from './autoSettings'
 export function effortSettings(run: Pick<AutoRun, 'effort' | 'overrides'>): EffortSettings {
   return { ...EFFORT[run.effort], ...run.overrides }
 }
-export function blockingCount(findings: ReviewFindings | null, floor: Severity) {
-  return SEVERITIES.slice(0, SEVERITIES.indexOf(floor) + 1).reduce(
-    (sum, s) => sum + (findings?.verdict?.counts[s] ?? 0),
-    0,
-  )
-}
+export const blockingCount = (findings: ReviewFindings | null, floor: Severity) =>
+  verdictBlocking(findings?.verdict, floor)
 /** One finding per failed validation terminal, for the fix agent's briefing. */
 export function validationFailures(reports: ActionReport[], name: (sessionId: string) => string) {
   return reports
@@ -137,7 +140,7 @@ export interface AutoSnapshot {
   /** HEAD plus changed paths and modification stamps, including uncommitted work. */
   workMark?: string
   findings: ReviewFindings | null
-  freshness: 'none' | 'current' | 'stale'
+  freshness: import('./reviewGate').ReviewFreshness
   outcome: MergeOutcome
   agents: { sessionId: string; stage: AutoStage; state: string; sinceMs: number }[]
   reviewRecord?: SessionRecord
@@ -164,11 +167,8 @@ export type Decision = {
 }
 export function reviewDecision(run: AutoRun, findings: ReviewFindings | null): Decision {
   // Issues without a single counted finding can't be weighed against the severity floor.
-  if (
-    !findings?.verdict ||
-    findings.truncated ||
-    (!findings.verdict.clean && Object.values(findings.verdict.counts).every((n) => n === 0))
-  )
+  const verdict = verdictKind(findings?.verdict)
+  if (verdict === 'none' || verdict === 'unreadable' || findings?.truncated)
     return {
       stage: 'review',
       status: 'paused',
@@ -338,9 +338,16 @@ function needsValidation(snapshot: AutoSnapshot, run: AutoRun) {
   )
 }
 export function mergeableHead(snapshot: AutoSnapshot, run: AutoRun) {
+  // The same gate as every other merge, at this run's severity floor and against its base.
+  const gate = mergeReadiness({
+    findings: snapshot.findings,
+    source: snapshot.source,
+    destination: snapshot.base,
+    floor: effortSettings(run).severityFloor,
+  })
   return !needsValidation(snapshot, run) &&
     snapshot.freshness === 'current' &&
-    !snapshot.findings?.uncovered &&
+    gate.ready &&
     reviewDecision(run, snapshot.findings).stage === 'mergeGate'
     ? snapshot.source.head
     : undefined
@@ -482,7 +489,7 @@ async function resolveAutoMergeRequest(
   source: AutoSnapshot['source'],
   run: AutoRun,
 ): Promise<MergeRequest> {
-  const { destinationBranch, mode } = run.merge
+  const { destinationBranch } = run.merge
   let request: MergeRequest
   try {
     request = await mergeDestinationResolve(project, source.path, source.branch!, destinationBranch)
@@ -490,10 +497,14 @@ async function resolveAutoMergeRequest(
     // Publish a newly registered checkout, including when validation failed after creation.
     void refreshTasks(project.projectId).catch(() => {})
   }
-  return mode === 'auto' && run.reviewedHead
-    ? { ...request, expectedSourceHead: run.reviewedHead }
-    : request
+  // Pin the reviewed HEAD whenever Auto saw one, also after an ask-mode Merge now: a commit landing
+  // between approval and launch must not merge unreviewed.
+  return run.reviewedHead ? { ...request, expectedSourceHead: run.reviewedHead } : request
 }
+const actionBusyElsewhere = (error: unknown) =>
+  ACTION_BUSY.some((text) => String(error).includes(text))
+/** How long validation waits on another worktree's action before pausing for the user. */
+const VALIDATION_WAIT_MS = 10 * 60 * 1000
 /** A setup problem that only an explicit user change can resolve. */
 class AutoConfigurationError extends Error {}
 const validDestination = (destination: string, source: Worktree, branches: string[]) =>
@@ -639,9 +650,7 @@ export async function autoSnapshot(
   const baseInputs = reviewBaseInputs(source, tasks, worktrees, branches)
   const branchBase = run.baseCommit
     ? ''
-    : validDestination(destination, source, branches)
-      ? destination
-      : defaultReviewBase(source, tasks, worktrees, branches)
+    : reviewBase(source, tasks, worktrees, branches, { destination })
   const inPlaceBase =
     run.baseCommit ||
     (!branchBase && !run.branch && worksInPlace(task, source, branches) ? source.head : '')
@@ -739,9 +748,8 @@ export async function autoSnapshot(
     freshness: findings && findings.base !== base ? 'stale' : reviewState(findings, source),
     outcome: 'notMerged',
     agents,
-    reviewRecord: records
-      .filter((r) => r.metadata.componentId === REVIEW_SCOPE && r.spec.cwd === path)
-      .sort((a, b) => (b.snapshot?.startedMs ?? 0) - (a.snapshot?.startedMs ?? 0))[0],
+    // The same review session every fix hands off: this branch's, reviewed in this worktree.
+    reviewRecord: reviewRecordForFix(records, projectId, source),
     inPlace: !!inPlaceBase,
     baseInputs,
   }
@@ -839,6 +847,8 @@ interface AutoController {
   pending: boolean
   wake?: () => void
   validating: boolean
+  /** Since when validation has waited on another worktree's action, for this run. */
+  validationWait?: { runId: string; sinceMs: number }
   stopping?: boolean
   controls: number
   gatePoll?: { runId: string; atMs: number }
@@ -988,6 +998,10 @@ export async function startAuto(projectId: string, task: string | null, settings
     if (controller.phase === 'idle') release(controller)
   }
 }
+/** Who controls a run: the user from the Auto panel or Chat's work controls, or the lead. */
+export type AutoActor = 'user' | 'lead'
+export const PAUSED_BY_LEAD = 'Paused by the lead'
+export const STOPPED_BY_LEAD = 'Stopped by the lead'
 export function pauseAuto(
   projectId: string,
   task: string | null,
@@ -1007,6 +1021,15 @@ export function pauseAuto(
       ? Promise.reject(new Error('Auto is already stopping.'))
       : Promise.resolve()
   const run = autoRun(projectId, task)
+  // A run that ended stays ended: pausing must not reopen it.
+  if (!unfinished(run?.status))
+    return reportFailure
+      ? Promise.reject(
+          new Error(
+            `Auto is ${run ? STATUS_LABELS[run.status].toLowerCase() : 'not running'} here; nothing to pause.`,
+          ),
+        )
+      : Promise.resolve()
   patch(
     projectId,
     task,
@@ -1582,15 +1605,16 @@ export function stopAuto(
   projectId: string,
   task: string | null,
   expected: AutoRun,
-  options?: { replace?: boolean },
+  options?: { replace?: boolean; by?: AutoActor },
 ): Promise<void>
 export function stopAuto(
   projectId: string,
   task: string | null,
   expected?: AutoRun,
-  options?: { replace?: boolean },
+  options?: { replace?: boolean; by?: AutoActor },
 ) {
-  if (expected) return stopSelectedAuto(projectId, task, expected, !!options?.replace)
+  if (expected)
+    return stopSelectedAuto(projectId, task, expected, !!options?.replace, options?.by ?? 'user')
   checkAutoStop(projectId, task)
   snapshotReadEpoch++
   const run = autoRun(projectId, task)
@@ -1636,9 +1660,10 @@ async function stopSelectedAuto(
   task: string | null,
   expected: AutoRun,
   replace: boolean,
+  by: AutoActor,
 ) {
   try {
-    await stopConfirmedAuto(projectId, task, expected)
+    await stopConfirmedAuto(projectId, task, expected, by)
   } catch (error) {
     const now = autoRun(projectId, task)
     if (
@@ -1669,7 +1694,12 @@ function checkAutoStop(projectId: string, task: string | null) {
 }
 
 /** Stop the selected run and wait before offering a replacement. A failed stop remains retryable. */
-async function stopConfirmedAuto(projectId: string, task: string | null, expected: AutoRun) {
+async function stopConfirmedAuto(
+  projectId: string,
+  task: string | null,
+  expected: AutoRun,
+  by: AutoActor = 'user',
+) {
   const run = autoRun(projectId, task)
   if (!run || !sameAutoRun(expected, run) || run.status === 'done' || run.status === 'stopped')
     throw new AutoRunChanged('The Auto run changed. Open Auto and review its current state.')
@@ -1783,7 +1813,13 @@ async function stopConfirmedAuto(projectId: string, task: string | null, expecte
     await autoOwnership(projectId, task, false, run.ownershipId ?? run.runId)
     if (autoRun(projectId, task)?.runId !== runId)
       throw new AutoRunChanged('The Auto run changed. Open Auto to check its current state.')
-    patch(projectId, task, { status: 'stopped', reason: 'Stopped by you' }, 'Auto stopped', false)
+    patch(
+      projectId,
+      task,
+      { status: 'stopped', reason: by === 'lead' ? STOPPED_BY_LEAD : 'Stopped by you' },
+      'Auto stopped',
+      false,
+    )
   } catch (error) {
     if (autoRun(projectId, task)?.runId === runId)
       patch(projectId, task, {
@@ -2962,8 +2998,22 @@ async function drive(projectId: string, task: string | null) {
       return
     }
     if (run.stage === 'validate') {
+      // Another action clears up by itself: wait for it rather than pausing for a Resume, but one
+      // that never clears, such as a hung environment start, pauses for the user in the end.
+      const waited = () => {
+        const wait = controller.validationWait
+        const since = wait?.runId === run.runId ? wait.sinceMs : Date.now()
+        controller.validationWait = { runId: run.runId, sinceMs: since }
+        return Date.now() - since >= VALIDATION_WAIT_MS
+      }
       if (workspace(projectId, task)?.graphActionBusy) {
-        pause('Another graph action is running', 'interrupted')
+        if (waited()) {
+          controller.validationWait = undefined
+          pause("Validation couldn't run: another graph action hasn't finished", 'interrupted')
+          return
+        }
+        const reason = 'Waiting for another graph action to finish'
+        if (run.reason !== reason) patch(projectId, task, { reason }, reason)
         return
       }
       const reports: ActionReport[] = []
@@ -2977,12 +3027,24 @@ async function drive(projectId: string, task: string | null) {
           reports.push(await graphActionIn(projectId, task, project, request))
         }
       } catch (e) {
-        // Another worktree's action or an already running check clears up by itself; Resume retries.
-        if (live()) pause(`Validation couldn't run: ${e}`, 'interrupted')
+        // Another worktree's action or a stopping environment clears up by itself: the next poll
+        // retries. Anything else pauses for a Resume.
+        if (live()) {
+          if (actionBusyElsewhere(e) && !waited()) {
+            const reason = 'Waiting for another worktree’s validation or environment to finish'
+            if (autoRun(projectId, task)?.reason !== reason)
+              patch(projectId, task, { reason }, reason)
+          } else {
+            // One that never clears, such as a hung environment start, needs the user.
+            controller.validationWait = undefined
+            pause(`Validation couldn't run: ${e}`, 'interrupted')
+          }
+        }
         return
       } finally {
         controller.validating = false
       }
+      controller.validationWait = undefined
       if (!live()) return
       const records = useStore.getState().sessionRecords
       const failures = validationFailures(
@@ -3085,7 +3147,7 @@ async function drive(projectId: string, task: string | null) {
       pause('Close the current agent before starting another in this slot')
       return
     }
-    if (run.stage === 'merge' && run.merge.mode === 'auto' && run.reviewedHead) {
+    if (run.stage === 'merge' && run.reviewedHead) {
       const currentSnapshot = await autoSnapshot(projectId, task, run, false, true)
       if (!live() || !useStore.getState().serviceConnected || !driveable(projectId, task)) return
       if (mergeableHead(currentSnapshot, run) !== run.reviewedHead) {
@@ -3466,6 +3528,24 @@ async function driveScheduledResume(projectId: string, task: string | null) {
       )
   }
 }
+/** Paused only because its worktree wasn't shown: it goes on once the user switches back. */
+const resumesWhenShown = (run: AutoRun | null | undefined) =>
+  run?.status === 'paused' && run.pauseKind === 'inactive' && !run.stopPending
+async function resumeWhenShown(projectId: string, task: string | null) {
+  const run = autoRun(projectId, task)
+  if (
+    !resumesWhenShown(run) ||
+    !useStore.getState().serviceConnected ||
+    !driveable(projectId, task, run)
+  )
+    return
+  try {
+    await resumeAuto(projectId, task, true)
+  } catch (e) {
+    if (autoRun(projectId, task)?.runId === run!.runId)
+      pauseAuto(projectId, task, `Couldn't continue: ${String(e)}`, 'needsUser')
+  }
+}
 async function resumeAfterRestart(projectId: string, task: string | null) {
   const run = autoRun(projectId, task)
   if (
@@ -3537,12 +3617,15 @@ export function followAuto() {
     }
     controller.pending = false
     controller.phase = 'driving'
+    const current = autoRun(projectId, task)
     void (
-      autoRun(projectId, task)?.resumeTrigger
+      current?.resumeTrigger
         ? driveScheduledResume(projectId, task)
-        : autoRun(projectId, task)?.restartPending
+        : current?.restartPending
           ? resumeAfterRestart(projectId, task)
-          : drive(projectId, task)
+          : resumesWhenShown(current)
+            ? resumeWhenShown(projectId, task)
+            : drive(projectId, task)
     ).finally(() => release(controller))
   }
   const tick = (keys?: string[]) => {
@@ -3568,6 +3651,7 @@ export function followAuto() {
             run &&
             (run.resumeTrigger ||
               run.restartPending ||
+              (resumesWhenShown(run) && driveable(id, task, run)) ||
               run.status === 'running' ||
               (run.status === 'waitingOnYou' &&
                 (run.waitingFor === 'agentInput' || run.stage === 'mergeGate')))

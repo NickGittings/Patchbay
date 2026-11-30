@@ -24,6 +24,7 @@ import { useUsage } from './usage'
 import {
   TASK_ROOT_SCOPE,
   TERMINAL_RUNNING,
+  ACTION_BUSY,
   WORKTREE_BUSY,
   type AutoRun,
   type SessionRecord,
@@ -122,6 +123,7 @@ const {
   startAuto,
   followAuto,
   pauseAuto,
+  PAUSED_BY_LEAD,
   resumeAuto,
   resumeAutoWithAgent,
   mergeNow,
@@ -507,7 +509,13 @@ test('parallel reviewers share a round; the run waits for all, then stops the ot
     }) as SessionState
   const lane = {
     id: 'lane',
-    metadata: { projectId: 'p', componentId: '@review', kind: 'agent', name: 'Review' },
+    metadata: {
+      projectId: 'p',
+      componentId: '@review',
+      kind: 'agent',
+      name: 'Review',
+      branch: 'feature',
+    },
     spec: { cwd: tree.path, command: 'claude' },
     snapshot: null,
     history: [],
@@ -687,7 +695,7 @@ test('Resume keeps the original primary while a second reviewer needs input', as
     sessionRecords: Object.entries(sessions).map(([id, snapshot]) => ({
       id,
       snapshot,
-      metadata: { projectId: 'p', componentId: '@review', kind: 'agent' },
+      metadata: { projectId: 'p', componentId: '@review', kind: 'agent', branch: 'feature' },
       spec: { cwd: tree.path },
     })) as SessionRecord[],
   })
@@ -1028,6 +1036,25 @@ test('a pause on an agent’s question keeps that wait through later changes unt
   // A new pause states its own wait.
   pauseAuto('p', 't')
   expect(autoRun('p', 't')?.waitingFor).toBeUndefined()
+})
+
+test('Pause never reopens a run that ended, and a lead pause is credited to the lead', async () => {
+  load()
+  for (const status of ['done', 'stopped', 'failed'] as const) {
+    setRun({ status })
+    pauseAuto('p', 't')
+    expect(autoRun('p', 't')?.status).toBe(status)
+    await expect(
+      pauseAuto('p', 't', undefined, undefined, { reportFailure: true }),
+    ).rejects.toThrow('nothing to pause')
+  }
+  setRun({ status: 'running' })
+  await pauseAuto('p', 't', PAUSED_BY_LEAD, 'lead')
+  expect(autoRun('p', 't')).toMatchObject({
+    status: 'paused',
+    pauseKind: 'lead',
+    reason: 'Paused by the lead',
+  })
 })
 
 test('a forced Stop moves the run’s story onto the stopped run’s id', async () => {
@@ -1489,7 +1516,8 @@ test.each(['ask', 'auto'] as const)(
         'feature',
         'main',
       )
-      const pinned = mode === 'auto' ? { ...request, expectedSourceHead: 'abc' } : request
+      // Both modes pin the reviewed HEAD: a commit after Merge now must not merge unreviewed.
+      const pinned = { ...request, expectedSourceHead: 'abc' }
       expect(jobs.startMerge).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           request: pinned,
@@ -1886,7 +1914,7 @@ test.each(['plan', 'implement', 'fix', 'merge'] as const)(
       sessionRecords: [
         {
           id: 'reviewer',
-          metadata: { projectId: 'p', componentId: '@review' },
+          metadata: { projectId: 'p', componentId: '@review', branch: 'feature' },
           spec: { cwd: tree.path },
         },
       ] as SessionRecord[],
@@ -2512,7 +2540,7 @@ test.each(['review', 'fix'] as const)(
         sessionRecords: [
           {
             id: 'reviewer',
-            metadata: { projectId: 'p', componentId: REVIEW_SCOPE },
+            metadata: { projectId: 'p', componentId: REVIEW_SCOPE, branch: 'feature' },
             spec: { cwd: tree.path },
           },
         ] as never,
@@ -3061,7 +3089,7 @@ test.each(['refused', 'empty', 'unconfirmed'] as const)(
       sessionRecords: [
         {
           id: 'reviewer',
-          metadata: { projectId: 'p', componentId: REVIEW_SCOPE },
+          metadata: { projectId: 'p', componentId: REVIEW_SCOPE, branch: 'feature' },
           spec: { cwd: tree.path },
         },
       ] as never,
@@ -3337,6 +3365,7 @@ const reviewRecord = (id: string, lane: string | null, snapshot: SessionState, r
       componentId: '@review',
       kind: 'agent',
       name: `Review ${id}`,
+      branch: tree.branch,
       ...(lane ? { lane } : {}),
     },
     spec: { cwd: tree.path },
@@ -4073,6 +4102,74 @@ test('a background run starts a review in an inactive project tab without changi
     expect(autoRun('p', 't')).toMatchObject({ status: 'running', sessionId: 'bg-review' })
     expect(useStore.getState().project?.id).toBe('q')
     expect(useStore.getState().activeTask).toBeNull()
+  })
+})
+
+test('a run paused only because its worktree was hidden goes on when the user switches back', async () => {
+  load()
+  setRun()
+  useStore.getState().setActiveTask(null, true)
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ status: 'paused', pauseKind: 'inactive' })
+    useStore.getState().setActiveTask('t')
+    await flush()
+    expect(autoRun('p', 't')?.status).not.toBe('paused')
+    expect(autoRun('p', 't')?.pauseKind).toBeUndefined()
+  })
+})
+
+test('the busy refusals Auto waits on match the backend’s text', () => {
+  // Pinned beside `ACTION_RUNNING` and `ENVIRONMENT_STOPPING` in `actions.rs`.
+  expect(ACTION_BUSY).toEqual([
+    'Another environment start or validation is',
+    'An environment is still stopping',
+  ])
+})
+
+test('validation waits for another worktree’s action instead of pausing for a Resume', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  load()
+  useStore.getState().addComponent({ x: 0, y: 0 })
+  const id = useStore.getState().selectedId!
+  vi.mocked(ipc.gitReview).mockResolvedValue({
+    ahead: true,
+    changes: { [id]: [{ path: 'file.txt', kind: 'modified' }] },
+    affected: [],
+  })
+  vi.mocked(ipc.graphActionRun).mockRejectedValue(
+    new Error(
+      'Another environment start or validation is still running in task x; retry when it finishes',
+    ),
+  )
+  setRun({ stage: 'validate' })
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'running' })
+    expect(autoRun('p', 't')?.reason).toContain('another worktree')
+    // One that never clears, such as a hung environment start, pauses for the user in the end.
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'paused' })
+    expect(autoRun('p', 't')?.reason).toContain("Validation couldn't run")
+  })
+})
+
+test('validation waits on its own worktree’s graph action, then pauses once it never ends', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  load()
+  setRun({ stage: 'validate' })
+  useStore.getState().patchTask('p', 't', { graphActionBusy: true })
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'running' })
+    expect(autoRun('p', 't')?.reason).toBe('Waiting for another graph action to finish')
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', status: 'paused' })
+    expect(autoRun('p', 't')?.reason).toContain("another graph action hasn't finished")
   })
 })
 

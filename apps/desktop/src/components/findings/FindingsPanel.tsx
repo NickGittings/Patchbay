@@ -4,6 +4,7 @@ import { parseFindings, severityCounts, type FileRef } from '../../lib/findings'
 import { ago } from '../../lib/review'
 import { isCommitId, shortSha } from '../../lib/commitId'
 import { laneRunning, useRunningReviewLanes } from '../../lib/reviewAgents'
+import { noVerdictReason } from '../../lib/reviewGate'
 import type { LoadedFindings } from '../../lib/useReviewFindings'
 import { SEVERITIES, type ReviewFindings, type Severity } from '../../types'
 import Markdown from './Markdown'
@@ -11,7 +12,7 @@ import './findings.css'
 import PanelStatus from '../PanelStatus'
 import EmptyState from '../EmptyState'
 
-export type FindingsStatus = 'none' | 'current' | 'stale'
+export type FindingsStatus = import('../../lib/reviewGate').ReviewFreshness
 
 const SEVERITY_LABEL: Record<Severity, string> = {
   critical: 'Critical',
@@ -50,17 +51,34 @@ export function VerdictBadge({
     clean: 'Clean',
     issues: 'Issues',
   }[kind]
-  return <span className={`verdict-badge verdict-${kind}`}>{label}</span>
+  const why =
+    kind === 'unknown' ? noVerdictReason(findings, (lane) => laneRunning(running, lane)) : undefined
+  return (
+    <span className={`verdict-badge verdict-${kind}`} title={why}>
+      {label}
+    </span>
+  )
 }
 
 /** Nonzero severity counts as compact pills; nothing for a clean or unread verdict. */
 export function SeverityCounts({ findings }: { findings: ReviewFindings | null | undefined }) {
   const counts = findings?.verdict?.counts
   if (!counts) return null
+  // Several reviewers often report the same finding, so the verdict counts the most any one of
+  // them reported per severity, while the filter chips count every reviewer's cards.
+  const combined = (findings?.reviewers.length ?? 0) > 1
   return (
     <span className="severity-counts">
       {SEVERITIES.filter((s) => counts[s] > 0).map((s) => (
-        <span key={s} className={`severity-pill severity-${s}`} title={SEVERITY_LABEL[s]}>
+        <span
+          key={s}
+          className={`severity-pill severity-${s}`}
+          title={
+            combined
+              ? `${SEVERITY_LABEL[s]}: the most any one reviewer reported`
+              : SEVERITY_LABEL[s]
+          }
+        >
           {counts[s]} {s}
         </span>
       ))}
@@ -114,6 +132,7 @@ export default function FindingsPanel({
     !!findings?.text.trim() &&
     !!findings.reviewers.length &&
     findings.reviewers.every((r) => !r.finished)
+  const noVerdict = noVerdictReason(findings, (lane) => laneRunning(running, lane))
 
   if (!branch)
     return (
@@ -149,7 +168,11 @@ export default function FindingsPanel({
           <VerdictBadge findings={findings} running={running} />
           <span className="findings-meta">
             Against {isCommitId(findings.base) ? shortSha(findings.base) : findings.base} ·{' '}
-            {status === 'stale' ? 'Changed since review · ' : ''}
+            {status === 'stale'
+              ? 'Changed since review · '
+              : status === 'writing'
+                ? 'Reviewer still writing · '
+                : ''}
             {findings.modifiedMs > 0 ? `reviewed ${ago(findings.modifiedMs)}` : 'not written yet'}
           </span>
           <span className="spacer" />
@@ -209,9 +232,10 @@ export default function FindingsPanel({
             Showing an earlier attempt’s findings until the current review writes its own.
           </p>
         )}
+        {noVerdict && <p className="findings-note">{noVerdict}</p>}
         {findings.uncovered && (
           <p className="findings-note">
-            Codex’s branch review left out untracked files, so Auto asks before merging.
+            Codex’s branch review left out untracked files, so merging asks you first.
           </p>
         )}
         {findings.truncated && <p className="findings-note">Findings truncated at 64 KiB.</p>}

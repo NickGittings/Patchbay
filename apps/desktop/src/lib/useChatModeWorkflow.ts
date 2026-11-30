@@ -147,12 +147,20 @@ export function useChatModeWorkflow({
     if (!record) return
     return { id: record.id, name: record.metadata.name, session: state.sessions[record.id] }
   }
+  /** The conversation's agent works elsewhere and its chat doesn't seed this worktree's goal. */
+  const elsewhere = (agent: ReturnType<typeof handoffAgent>) => {
+    if (!agent || chat.task === task) return false
+    const record = useStore.getState().sessionRecords.find((r) => r.id === agent.id)
+    return (record?.metadata.task ?? null) !== task
+  }
   const handoffBlock = (duringInterrupt = false) => {
     const ui = useSimpleUi.getState().worktrees[chat.key]
+    const agent = handoffAgent()
     return chatAutoHandoff(
       duringInterrupt ? { ...ui, pendingWorkflow: false } : (ui ?? {}),
-      handoffAgent(),
+      agent,
       useStore.getState().serviceConnected,
+      elsewhere(agent),
     )
   }
   const closeAutoPrompt = () => setAutoPrompt(undefined)
@@ -175,17 +183,21 @@ export function useChatModeWorkflow({
       existing?.goal !== undefined && existing.goal !== existing.chatGoal
         ? existing.goal
         : undefined
+    // Only the focused worktree's own conversation seeds its goal: the lead's project-folder chat
+    // may be about other worktrees. Without one the dialog infers the goal from the worktree's
+    // plan, as the regular views' Auto does.
     const chatGoal = kept
       ? existing?.chatGoal
       : chatHandoff(
-          chat.simple ?? simple,
+          chat.task === task ? (chat.simple ?? simple) : simple,
           source?.branch ?? 'Project folder',
           changed.map((f) => f.path),
         )
+    const { goal: _goal, chatGoal: _chatGoal, ...rest } = existing ?? emptyAutoDraft()
     autoDrafts.set(draftKey, {
-      ...(existing ?? emptyAutoDraft()),
-      goal: kept ?? chatGoal,
-      chatGoal,
+      ...rest,
+      ...(kept !== undefined ? { goal: kept } : chatGoal !== undefined ? { goal: chatGoal } : {}),
+      ...(chatGoal !== undefined ? { chatGoal } : {}),
       autonomous: existing?.autonomous ?? true,
     })
     useStore.setState((s) => ({ autoDraftVersion: s.autoDraftVersion + 1 }))

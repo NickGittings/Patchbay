@@ -16,6 +16,7 @@ import {
   PARENT_FILTERS,
   progressLabel,
   reorder,
+  runOfStory,
   searchStories,
   siblings,
   sourceName,
@@ -200,7 +201,14 @@ export default function StoryBoard() {
   const leadRequests = useChatTeams(
     (t) => t.teams[projectId ?? '']?.find((team) => team.task === LEAD_HOME_TASK)?.requests,
   )
-  const leading = useMemo(() => leadStories(leadRequests), [leadRequests])
+  // The project folder's run too, as Chat's `autoOf` finds it.
+  const leading = useMemo(
+    () =>
+      leadStories(leadRequests, (task) =>
+        task === activeTask ? auto : taskWorkspaces[task ?? '']?.auto,
+      ),
+    [leadRequests, activeTask, auto, taskWorkspaces],
+  )
   const statuses = useMemo(
     () => storyStatuses(stories, tasks, runs, projectId ?? '', sessionRecords),
     [stories, tasks, runs, projectId, sessionRecords],
@@ -298,7 +306,7 @@ export default function StoryBoard() {
             const value = statuses.get(item.id)!.value
             // The worktree's Auto run: this item's own, or whatever still runs there.
             const run = worktree && runs[worktree.id]
-            const stage = run && (run.runId === item.autoRunId || unfinished(run.status)) && run
+            const stage = run && (runOfStory(run, item.autoRunId) || unfinished(run.status)) && run
             return (
               <button
                 key={item.id}

@@ -4,8 +4,9 @@ import {
   reconcileMergeDestination,
   mergeDestinations,
   mergeDestinationRunning,
-  reviewState,
+  reviewWorktreeBusy,
 } from '../lib/reviewAgents'
+import { mergeReadiness } from '../lib/reviewGate'
 import { launchMerge, mergeAutoBlocker, taskOfWorktree } from '../lib/launchStage'
 import { useMergeSourceChanges } from '../lib/useMergeSourceChanges'
 import { useReviewFindings } from '../lib/useReviewFindings'
@@ -20,6 +21,7 @@ export default function MergeAgentDialog({
   close,
   launched,
   onError,
+  origin = 'manual',
 }: {
   source: Worktree
   worktrees: Worktree[]
@@ -27,6 +29,8 @@ export default function MergeAgentDialog({
   close: () => void
   launched: (sid: string) => void
   onError?: (error: Error) => void
+  /** Where the merge was asked for, recorded with its launch. */
+  origin?: 'chat' | 'manual'
 }) {
   // Capture this dialog's project so switching tabs cannot redirect a pending launch.
   const [project] = useState(() => useStore.getState().toProject())
@@ -38,11 +42,22 @@ export default function MergeAgentDialog({
   // Drop invalid destinations immediately so a later source change cannot restore an old choice.
   if (destination !== selection.destination) setSelection({ ...selection, destination })
   const loaded = useReviewFindings(project.projectId, source?.branch)
-  const status = reviewState(loaded?.findings, source)
   const records = useStore((s) => s.sessionRecords)
   const sessions = useStore((s) => s.sessions)
   const destinations = mergeDestinations(source, worktrees, branches)
   const target = destinations.find((d) => d.branch === destination)
+  const reviewing = !!source && reviewWorktreeBusy(records, sessions, source.path)
+  // The same review gate as every merge path; here it asks for confirmation instead of refusing.
+  const gate = mergeReadiness({
+    findings: loaded?.findings,
+    source,
+    destination: target?.branch,
+    busy: reviewing,
+  })
+  // Confirmed for exactly this source, destination and set of reasons.
+  const gateKey = JSON.stringify([source?.path, source?.head, target?.branch, gate.reasons])
+  const [confirmed, setConfirmed] = useState<string>()
+  const mergeAnyway = !gate.ready && confirmed === gateKey
   const sourceTask = source && taskOfWorktree(source, project.projectId)
   const blockedMessage = useStore(
     () => mergeAutoBlocker(project.projectId, sourceTask, target?.worktree)?.message,
@@ -83,23 +98,34 @@ export default function MergeAgentDialog({
           </select>
         </label>
       )}
-      ready={!!source?.branch && !!target?.branch && !!changes}
+      ready={
+        !!source?.branch && !!target?.branch && !!changes && !!loaded && (gate.ready || mergeAnyway)
+      }
       running={mergeDestinationRunning(records, sessions, target?.worktree?.path ?? '')}
       runningText={`A merge agent is running in ${target?.branch}. Finish the merge or stop that agent first.`}
       blocker={blocker}
       onError={onError}
       offlineText="Reconnect before starting a merge agent."
       hint="Merges the whole committed branch, resolves conflicts, and runs relevant checks before completing the local merge. The destination worktree must be clean; uncommitted source changes can be committed first. Leaves pushing to you."
-      submitLabel={commitFirst ? 'Commit and merge' : undefined}
+      submitLabel={
+        mergeAnyway
+          ? commitFirst
+            ? 'Commit and merge anyway'
+            : 'Merge anyway'
+          : commitFirst
+            ? 'Commit and merge'
+            : undefined
+      }
       launch={async ([device]) => {
         const requestId = crypto.randomUUID()
         try {
-          const started = await launchMerge('manual', sourceTask, {
+          const started = await launchMerge(origin, sourceTask, {
             project,
             source: source!,
             destinationBranch: target!.branch,
             device,
             requestId,
+            force: mergeAnyway,
             ...(commitFirst ? { commitSource: changes } : {}),
           })
           if (started.kind !== 'started') throw new Error('The merge did not start')
@@ -122,12 +148,24 @@ export default function MergeAgentDialog({
                 ? loaded.error
                 : !loaded
                   ? 'Loading review status…'
-                  : status === 'none'
-                    ? 'No review findings for this branch.'
-                    : status === 'current'
-                      ? 'Review findings are current.'
-                      : 'Review findings exist; changed since review.'}
+                  : gate.ready
+                    ? 'Reviewed with no issues; the review covers the branch as it is now.'
+                    : gate.reasons.join(' ')}
           </p>
+          {source && loaded && !gate.ready && (
+            <label className="merge-anyway">
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={mergeAnyway}
+                onChange={(e) => {
+                  setConfirmed(e.target.checked ? gateKey : undefined)
+                  clearError()
+                }}
+              />
+              Merge anyway
+            </label>
+          )}
           {!target && source && !destinations.length && (
             <p role="status">Create another local branch before merging this worktree.</p>
           )}

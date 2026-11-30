@@ -94,6 +94,11 @@ export interface ReviewRequest {
   lane?: string
   /** Shared by reviewers launched together, whose findings combine. */
   round?: string
+  /**
+   * Every lane of a round whose reviewers launch one after another (a council), so it reads
+   * incomplete, never clean, until each has written.
+   */
+  lanes?: string[]
 }
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
@@ -131,6 +136,14 @@ export interface EffortSettings {
 }
 export type AutoStage =
   'scan' | 'plan' | 'implement' | 'validate' | 'review' | 'fix' | 'mergeGate' | 'merge' | 'done'
+/**
+ * How the backend's refusals of an action start while another action or a stopping environment
+ * holds its lane (`actions.rs` `ACTION_RUNNING`, `ENVIRONMENT_STOPPING`).
+ */
+export const ACTION_BUSY = [
+  'Another environment start or validation is',
+  'An environment is still stopping',
+] as const
 /** The service's refusal of a launch into a session slot whose terminal still runs (`session.rs`). */
 export const TERMINAL_RUNNING = 'Terminal is already running; reconnect instead'
 /** The start of the refusal of an automated launch into a merge agent's reserved worktree. */
@@ -185,7 +198,9 @@ export interface AutoRun {
   }
   /** Providers whose agents stopped at a limit mid-turn, known even without a reset time. */
   limitedProviders?: ('claude' | 'codex')[]
-  pauseKind?: 'user' | 'restored' | 'inactive' | 'interrupted' | 'needsUser' | 'usage' | 'scheduled'
+  /** `lead`: the Chat lead paused it, like `user` a deliberate pause nothing resumes by itself. */
+  pauseKind?:
+    'user' | 'lead' | 'restored' | 'inactive' | 'interrupted' | 'needsUser' | 'usage' | 'scheduled'
   pausedMs?: number
   stage: AutoStage
   goal: string
@@ -284,6 +299,8 @@ export interface ReviewerStatus {
   verdict: Verdict | null
   /** Launch could not be confirmed; cleared by fresh findings. */
   error?: string | null
+  /** A lane the round expects that no reviewer has started yet, such as a council's queued member. */
+  pending?: boolean
 }
 
 /** Reserved id for changed files under the project root that no component contains. */

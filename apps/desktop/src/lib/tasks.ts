@@ -24,6 +24,7 @@ import {
   planTransfer,
   planTransferPending,
   planWrite,
+  reviewPrune,
   taskActivate,
   taskAttach,
   taskCreate,
@@ -155,6 +156,9 @@ function activateTaskIn(projectId: string, task: string | null) {
  * window calls this once; switching tasks never stops terminals, and switching project tabs is
  * not a task switch.
  */
+/** How long a failed worktree activation waits before store changes retry it. */
+const ACTIVATION_RETRY_MS = 5000
+
 export function followActiveTask() {
   const listener = listen<import('../types').TaskActivity>(TASK_ACTIVITY_EVENT, (event) =>
     applyTaskActivity(event.payload),
@@ -189,6 +193,11 @@ export function followActiveTask() {
     scopeWrites.set(key, write)
   }
   const sent = new Map<string, string | null>()
+  // Never a task id: an activation that failed, which a later store change retries once a choice
+  // of worktree changes or `ACTIVATION_RETRY_MS` passed, so constant store updates don't flood it.
+  const UNSENT = '\0unsent'
+  const retryAt = new Map<string, number>()
+  const failedWith = new Map<string, string>()
   const activating = new Map<string, Promise<void>>()
   const activate = (projectId: string): Promise<void> => {
     const current = () => useStore.getState().captureProjects()[projectId]?.state?.activeTask
@@ -197,9 +206,27 @@ export function followActiveTask() {
       while (current() !== undefined && sent.get(projectId) !== current()) {
         const task = current() ?? null
         sent.set(projectId, task)
-        await taskActivate(task, projectId).catch((e) =>
-          useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+        const failed = await taskActivate(task, projectId).then(
+          () => false,
+          (e) => {
+            // A retry failing the same way doesn't bring the same error back.
+            const error = `${task}\0${String(e)}`
+            if (failedWith.get(projectId) !== error)
+              useStore.getState().setMessage(String(e), undefined, undefined, 'error')
+            failedWith.set(projectId, error)
+            return true
+          },
         )
+        // The backend never heard of this choice, so a later store change sends it again.
+        if (failed) {
+          if (sent.get(projectId) === task) sent.set(projectId, UNSENT)
+          // A worktree chosen meanwhile is sent now; only a retry of this one waits.
+          if ((current() ?? null) !== task) continue
+          retryAt.set(projectId, Date.now() + ACTIVATION_RETRY_MS)
+          break
+        }
+        failedWith.delete(projectId)
+        retryAt.delete(projectId)
       }
     })().finally(() => activating.delete(projectId))
     activating.set(projectId, running)
@@ -228,7 +255,9 @@ export function followActiveTask() {
       )
     }
     // Also covers a task restored with the workspace, which the backend hasn't heard of.
-    if ((sent.get(id) ?? null) !== s.activeTask) void activate(id)
+    const chose = id !== prev.project?.id || s.activeTask !== prev.activeTask
+    if ((sent.get(id) ?? null) !== s.activeTask && (chose || Date.now() >= (retryAt.get(id) ?? 0)))
+      void activate(id)
     if (id !== prev.project?.id || s.activeTask === prev.activeTask) return
     invalidateGitRefresh(id)
     useStore.getState().setGitStatus({ changes: {}, repos: {} })
@@ -318,6 +347,8 @@ export async function removeTask(id: string, deleteWorktree: boolean) {
   await refreshTasks(projectId).catch(() => {})
   // Also when the refresh failed and the list still holds it.
   forgetAutoDrafts(projectId, (task) => task === id)
+  // Findings of a branch deleted with it go too, whichever view is open.
+  void reviewPrune(projectId).catch(() => {})
   const state = useStore.getState().captureProjects()[projectId]?.state
   if (state?.activeTask === id) activateTaskIn(projectId, null)
   await reconcileFreshSessions().catch(() => {})

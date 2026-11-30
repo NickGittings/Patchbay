@@ -70,16 +70,13 @@ async function leadReviewBase(
   const asked = request.settings.base
   let base = typeof asked === 'string' ? asked : ''
   if (!base) {
-    const { chatReviewBase } = await import('./reviewAgents')
+    const { defaultMergeDestination, reviewBase } = await import('./reviewGate')
     const saved = await reviewRead(team.projectId, source.branch!)
-    base =
-      chatReviewBase(
-        source,
-        projectStateOf(team.projectId)?.tasks ?? [],
-        worktrees,
-        branches,
-        saved?.base,
-      ) ?? ''
+    // Against the branch the lead's startMerge goes into by default, as Chat's Review again does.
+    base = reviewBase(source, projectStateOf(team.projectId)?.tasks ?? [], worktrees, branches, {
+      destination: defaultMergeDestination(source, worktrees, branches),
+      saved: saved?.base,
+    })
   }
   if (!base || !branches.includes(base)) throw new Error('Choose an existing review base branch')
   return base
@@ -253,6 +250,22 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
       member.error = 'Reviewer session no longer exists'
     }
   }
+  // Once a member launched, the latest round is this one's until someone starts another review.
+  // A queued member launched after that would make this older round the latest again, over the
+  // newer review, so the members still queued stay unlaunched.
+  // A member resumed after its tree changed writes a round of its own, which isn't newer work.
+  const launched = new Set(run.members.filter((m) => m.sessionId).map((m) => laneOf(run, m)))
+  const ownRound =
+    !!findings?.reviewers.length &&
+    findings.reviewers.every((r) => r.lane !== null && launched.has(r.lane))
+  const superseded =
+    launched.size > 0 && !!findings?.round && findings.round !== run.round && !ownRound
+  if (superseded)
+    for (const member of run.members)
+      if (member.state === 'queued') {
+        member.state = 'failed'
+        member.error = `A newer review of this branch started; request a new ${noun} to include this reviewer.`
+      }
   let capacity =
     (leadReview(request) ? run.members.length : (request.council?.[0].concurrency ?? 2)) -
     run.members.filter((m) => m.state === 'running' || m.state === 'launching').length
@@ -274,10 +287,11 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
       if (leadReview(request))
         await requireProviderAuth({ terminal: member.preset, project, task: team.task })
       else await requireTeamPreset(member.preset, project, team.task)
-      const { retireReviewSlots } = await import('./simpleReview')
+      const { adoptLaunchedGenerations, retireReviewSlots } = await import('./simpleReview')
       const lane = laneOf(run, member)
       await retireReviewSlots(team.projectId, team.target, [lane])
       await listenForTerminals()
+      const before = useStore.getState()
       member.sessionId = await reviewAgentStart(
         project,
         {
@@ -285,7 +299,7 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
           focus: typeof request.settings.focus === 'string' ? request.settings.focus : undefined,
           branch: run.branch,
           base: run.base,
-          ...(lane ? { lane } : {}),
+          ...(lane ? { lane, lanes: run.members.map((m) => laneOf(run, m)!) } : {}),
           round: run.round,
         },
         member.preset,
@@ -294,6 +308,8 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
       member.state = 'running'
       // The reviewer is running now, so a failed refresh must not report it as failed.
       await reconcileFreshSessions().catch(() => {})
+      // As for the user's reviews: a reused slot's settled generation must not read as finished.
+      await adoptLaunchedGenerations([member.sessionId], before.sessions, before.sessionRecords)
       await recordLeadReviewer(team, request, member)
     } catch (error) {
       // A lost reply can hide a successful launch. Reconcile before declaring failure.
@@ -329,7 +345,7 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
       .map((m) => `${m.preset.name}: ${m.state}${m.error ? ' — ' + m.error : ''}`)
       .join('\n')
     const heading = leadReview(request)
-      ? `Review ${run.round} of ${run.branch} against ${run.base}. ${complete ? 'All reviewers completed.' : 'INCOMPLETE OR STALE: do not report a clean verdict.'}\n${summary}\nThe findings are in Review, where the user can fix or merge.`
+      ? `Review ${run.round} of ${run.branch} against ${run.base}. ${complete ? 'All reviewers completed.' : 'INCOMPLETE OR STALE: do not report a clean verdict.'}\n${summary}\nChat and Review show the findings, where the user can fix them or merge.`
       : `Council ${run.round} against ${run.base}. ${complete ? 'All members completed.' : 'INCOMPLETE OR STALE: do not report a clean council verdict.'}\n${summary}\nConsolidate duplicate findings with attribution and explain disagreements.`
     const text = `${heading}\n${current?.round === run.round ? current.text.slice(0, 10000) + (current.text.length > 10000 ? '\n[Findings excerpt; open Review for the full reports.]' : '') : 'Saved findings belong to another review round.'}`
     await controlTeam(team, {

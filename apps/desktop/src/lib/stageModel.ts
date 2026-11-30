@@ -1,4 +1,5 @@
 import { LEAD_RECIPIENT, type AutoRun, type AutoStage } from '../types'
+import { verdictKind, verdictTotal } from './reviewGate'
 import { chatAutoActive } from './chat'
 import type { ChatTeam } from './chatTeams'
 import {
@@ -133,7 +134,11 @@ export function stageModel({ snapshot, model, team }: StageModelInput) {
   const stepper = autoShown
     ? autoStepper(auto)
     : chatStepper(state.step, {
-        issues: verdict ? Object.values(verdict.counts).reduce((sum, n) => sum + n, 0) : undefined,
+        issues: !verdict
+          ? undefined
+          : verdictKind(verdict) === 'unreadable'
+            ? 'uncounted'
+            : verdictTotal(verdict),
         // A worktree Auto ran in place has no Merge, even once later work follows the run.
         inPlace: !!auto && !['stopped', 'failed'].includes(auto.status) && runsInPlace(auto),
         halt: team?.state === 'paused' || team?.state === 'stopped' ? team.state : undefined,

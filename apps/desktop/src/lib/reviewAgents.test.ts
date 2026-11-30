@@ -43,20 +43,6 @@ const tree = (path: string, branch: string | undefined, current = false): Worktr
 })
 const source = tree('/feature', 'feature')
 
-test('Chat reviews an unchecked merge destination instead of a different task base', async () => {
-  const { chatReviewBase } = await import('./reviewAgents')
-  const open = tree('/feature', 'feature', true)
-  const branches = ['feature', 'main', 'develop']
-  const task = { worktree: open.path, base: 'develop' } as Task
-  expect(chatReviewBase(open, [task], [open], branches)).toBe('main')
-  expect(chatReviewBase(open, [], [open], branches)).toBe('main')
-  expect(chatReviewBase(open, [task], [open], branches, 'develop')).toBe('develop')
-  expect(chatReviewBase(open, [task], [open], branches, 'deleted')).toBe('main')
-  expect(chatReviewBase(open, [task], [open], branches, 'feature')).toBe('main')
-  expect(chatReviewBase(open, [task], [open], ['feature', 'develop'])).toBe('develop')
-  expect(chatReviewBase(undefined, [], [], [])).toBeUndefined()
-})
-
 beforeEach(() => {
   vi.resetAllMocks()
   useStore.setState(useStore.getInitialState())
@@ -219,55 +205,13 @@ test('Review automatically selects only running merges and permits explicit fini
   expect(currentReviewAgentRecord([done], {}, 'done')).toBe(done)
 })
 
-test('review base prefers the matching task base then the open branch', async () => {
-  const { defaultReviewBase } = await import('./reviewAgents')
-  const task = { worktree: '/feature', base: 'release' } as Task
-  expect(defaultReviewBase(source, [task], [tree('/main', 'main', true)])).toBe('release')
-  expect(defaultReviewBase(source, [], [tree('/main', 'main', true)])).toBe('main')
-  expect(
-    defaultReviewBase(source, [{ ...task, missing: true }], [tree('/main', 'main', true)]),
-  ).toBe('main')
-  expect(defaultReviewBase(source, [], [])).toBe('')
-})
-
-test('local branches supply bases when no worktree or task names one', async () => {
-  const { defaultReviewBase, reviewBases } = await import('./reviewAgents')
+test('local branches supply review bases, never the branch itself', async () => {
+  const { reviewBases } = await import('./reviewAgents')
   const open = { ...source, current: true }
-  const branches = ['feature', 'main', 'topic']
-  expect(reviewBases(open, [], [open], branches)).toEqual(['main', 'topic'])
-  expect(defaultReviewBase(open, [], [open], branches)).toBe('main')
-  expect(defaultReviewBase(open, [], [open], ['feature', 'master'])).toBe('master')
-  expect(defaultReviewBase(open, [], [open], ['feature', 'topic'])).toBe('')
-})
-
-test('a branch is never its own review base', async () => {
-  const { defaultReviewBase, reviewBases } = await import('./reviewAgents')
-  const open = { ...source, current: true }
-  expect(defaultReviewBase(open, [], [open])).toBe('')
-  const own = { worktree: source.path, base: source.branch } as Task
-  expect(defaultReviewBase(source, [own], [tree('/main', 'main', true)])).toBe('main')
+  expect(reviewBases(open, [], [open], ['feature', 'main', 'topic'])).toEqual(['main', 'topic'])
   expect(
     reviewBases(open, [{ base: 'release' } as Task], [open, tree('/main', 'main', false)]),
   ).toEqual(['main', 'release'])
-})
-
-test('saved review bases fall back after a branch is renamed or deleted', async () => {
-  const { availableReviewBase } = await import('./reviewAgents')
-  const worktrees = [source, tree('/main', 'main', true)]
-  const tasks = [{ worktree: source.path, base: 'old-release' } as Task]
-  expect(
-    availableReviewBase(source, tasks, worktrees, ['feature', 'main', 'release'], 'release'),
-  ).toBe('release')
-  expect(
-    availableReviewBase(source, tasks, worktrees, ['feature', 'main', 'release'], 'old-release'),
-  ).toBe('main')
-  // The task's old base must not become the fallback for deleted findings either.
-  expect(availableReviewBase(source, tasks, worktrees, ['feature', 'main'], 'release')).toBe('main')
-  const open = { ...source, current: true }
-  expect(availableReviewBase(open, tasks, [open], ['feature', 'master'], 'release')).toBe('master')
-  expect(availableReviewBase(open, tasks, [open], ['feature'], 'release')).toBeUndefined()
-  expect(availableReviewBase(undefined, tasks, worktrees, ['main'], 'main')).toBeUndefined()
-  expect(availableReviewBase(source, [], worktrees, ['feature', 'main'], 'feature')).toBe('main')
 })
 
 test('findings become stale for new HEADs, newer edits and unfinished review attempts', async () => {
@@ -658,6 +602,34 @@ test('branch merge forwards the source changes the user agreed to commit', async
     commitSource,
   )
   expect(mergeAgentStart).toHaveBeenCalledWith(project, request, expect.anything(), 'request')
+})
+
+test('branch merge pins the source HEAD its review check covered', async () => {
+  const project = { projectId: 'p' } as Project
+  const open = tree('/project', 'feature', true)
+  const device = { id: 'agent', name: 'Agent', command: 'claude' } as DeviceManifest
+  const request = {
+    source: open.path,
+    sourceBranch: 'feature',
+    destination: '/project-main',
+    destinationBranch: 'main',
+  }
+  vi.mocked(mergeDestinationResolve).mockResolvedValue(request)
+  vi.mocked(mergeAgentStart).mockResolvedValue('sid')
+  await startMerge({
+    project,
+    source: open,
+    destinationBranch: 'main',
+    device,
+    requestId: 'request',
+    expectedSourceHead: 'reviewed',
+  })
+  expect(mergeAgentStart).toHaveBeenCalledWith(
+    project,
+    { ...request, expectedSourceHead: 'reviewed' },
+    expect.anything(),
+    'request',
+  )
 })
 
 test('resolution failure refreshes data and never launches an agent', async () => {

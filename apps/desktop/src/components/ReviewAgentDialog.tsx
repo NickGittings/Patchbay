@@ -2,7 +2,7 @@ import { autoBlocker } from '../lib/workBlocker'
 import { useEffect, useState } from 'react'
 import { launchReview, taskOfWorktree } from '../lib/launchStage'
 import { gitBranches } from '../lib/ipc'
-import { defaultReviewBase, reviewBases, reviewWorktreeBusy } from '../lib/reviewAgents'
+import { reviewBase, reviewBases, reviewWorktreeBusy } from '../lib/reviewAgents'
 import { useStore } from '../store'
 import type { Worktree } from '../types'
 import AgentJobDialog from './AgentJobDialog'
@@ -37,7 +37,7 @@ export default function ReviewAgentDialog({
   const base =
     picked !== undefined && (!picked || bases.includes(picked))
       ? picked
-      : defaultReviewBase(source, tasks, worktrees, branches)
+      : reviewBase(source, tasks, worktrees, branches)
   useEffect(() => {
     let disposed = false
     let pending = false
@@ -77,7 +77,7 @@ export default function ReviewAgentDialog({
       blocker={blocker}
       onError={onError}
       offlineText="Reconnect before starting a review agent."
-      hint="Reviews committed work since the merge base, uncommitted changes, and untracked files. Reports findings only; fixes belong in Build. Read-only behavior relies on the briefing, not on rewriting your agent command."
+      hint="Reviews committed work since the merge base and uncommitted changes. Claude and other agents also review untracked files; Codex’s native review leaves them out, so merging after it asks you first. Reports findings only; fixes belong in Build. Codex runs in a read-only sandbox; other agents stay read-only through the briefing, not by rewriting your agent command."
       launch={async (devices) => {
         const { started, errors } = await launchReview(
           'manual',

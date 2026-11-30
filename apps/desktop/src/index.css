@@ -2538,6 +2538,16 @@ button.stack-terminal:focus-visible {
 .task-dialog .row {
   gap: 8px;
 }
+.task-dialog label.merge-anyway {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+.task-dialog label.merge-anyway input {
+  width: auto;
+  flex: none;
+}
 .extension-overlay.centered {
   align-items: center;
   padding: 24px;

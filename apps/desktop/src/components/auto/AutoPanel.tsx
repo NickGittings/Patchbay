@@ -1,5 +1,6 @@
 import { setAutoKeepAwake, useAutoPower } from '../../lib/autoPower'
 import { logSimple } from '../../lib/simpleActions'
+import { isAutoControl, recordAutoControl } from '../../lib/stageRecord'
 import { simpleStageOf, type SimpleAction } from '../../lib/simple'
 import { useEffect, useState } from 'react'
 import { useStore } from '../../store'
@@ -32,7 +33,12 @@ import {
 } from '../../lib/workBlocker'
 import Dialog from '../Dialog'
 import { autoDraftKey, autoDrafts, replacementAutoDraft } from '../../lib/autoDrafts'
-import { finished as ended, STATUS_LABELS, taskPassed } from '../../lib/autoSettings'
+import {
+  canContinueAuto,
+  finished as ended,
+  STATUS_LABELS,
+  taskPassed,
+} from '../../lib/autoSettings'
 import PanelContent from '../PanelContent'
 import { PanelDetails } from '../PanelSection'
 import { SeverityCounts, VerdictBadge } from '../findings/FindingsPanel'
@@ -154,8 +160,10 @@ export default function AutoPanel({
     void Promise.resolve()
       .then(() => fn(projectId, task))
       .then(() => {
-        if (simple)
-          // Auto controls name the agent for the conversation but never claim its run.
+        if (isAutoControl(action))
+          void recordAutoControl(projectId, task, action, run, simple ? 'chat' : 'manual')
+        // Merge approval and skips are Chat's own narration.
+        else if (simple)
           logSimple(projectId, task, {
             kind: 'action',
             action,
@@ -196,12 +204,13 @@ export default function AutoPanel({
         throw new Error('The worktree changed. Open the intended Auto run and try again.')
       await stopAuto(projectId, task, stopRequest.run, { replace: stopRequest.configure })
       const stopped = autoRun(projectId, task)
-      if (simple)
-        logSimple(projectId, task, {
-          kind: 'action',
-          action: 'stopAuto',
-          stage: simpleStageOf(stopRequest.run.stage),
-        })
+      void recordAutoControl(
+        projectId,
+        task,
+        'stopAuto',
+        stopRequest.run,
+        simple ? 'chat' : 'manual',
+      )
       if (stopRequest.configure && stopped?.status === 'stopped') {
         autoDrafts.set(draftKey, replacementAutoDraft(stopRequest.run, stopped.runId))
         if (currentScope()) setFocusSetupFor(stopped.runId)
@@ -351,7 +360,8 @@ export default function AutoPanel({
               Pause
             </button>
           ) : (
-            stoppable && (
+            // The one rule for Continue, as in Chat's Continue work and the stage strip.
+            canContinueAuto(run) && (
               <button
                 className={
                   run.stage === 'mergeGate' && run.status === 'waitingOnYou' ? undefined : 'primary'

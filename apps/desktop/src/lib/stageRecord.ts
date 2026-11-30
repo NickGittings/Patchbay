@@ -2,8 +2,9 @@ import { useStore } from '../store'
 import { PROJECT_DRAFT, plannerChatTask, plannerSessionId, type MergeRequest } from '../types'
 import { noteLead, projectTeam } from './chatTeams'
 import { stageWhere } from './worktreeLabel'
-import type { SimpleOrigin, SimpleStage } from './simple'
-import { logLaunch } from './simpleActions'
+import type { AutoRun } from '../types'
+import { simpleStageOf, type SimpleOrigin, type SimpleStage } from './simple'
+import { logLaunch, logSimple } from './simpleActions'
 import { retireStageAgents } from './stageRetire'
 
 export type StageAction = 'plan' | 'implement' | 'fix' | 'review' | 'merge'
@@ -101,6 +102,40 @@ export async function recordStageLaunch(launch: StageLaunch) {
     ids,
     launched[0].requestId,
     launch.from ?? WHERE[origin],
+  )
+}
+
+export type AutoControl = 'autopilot' | 'pauseAuto' | 'resumeAuto' | 'stopAuto'
+const AUTO_CONTROLS = new Set<string>(['autopilot', 'pauseAuto', 'resumeAuto', 'stopAuto'])
+export const isAutoControl = (action: string): action is AutoControl => AUTO_CONTROLS.has(action)
+
+/**
+ * Record an Auto start, pause, resume or stop in its worktree's chat log, whichever route sent it
+ * (the Auto panel or dialog, Chat's ••• menu, the lead), so the timeline doesn't depend on where
+ * it was pressed. An Auto run the user started also reaches the project's lead, like a stage the
+ * user launched; the lead's own runs are announced by its workflow. The log names the run's agent
+ * for the conversation but never claims it. Recording never fails the control.
+ */
+export async function recordAutoControl(
+  projectId: string,
+  task: string | null,
+  action: AutoControl,
+  run: AutoRun | null | undefined,
+  origin: SimpleOrigin,
+) {
+  logSimple(projectId, task, {
+    kind: 'action',
+    action,
+    stage: action === 'autopilot' ? 'plan' : simpleStageOf(run?.stage),
+    ...(action !== 'autopilot' && run?.sessionId ? { sessionId: run.sessionId } : {}),
+  })
+  if (action !== 'autopilot' || (origin !== 'chat' && origin !== 'manual')) return
+  await noteLead(
+    projectTeam(projectId),
+    `an Auto run${stageWhere({ projectId, task })}`,
+    [],
+    undefined,
+    WHERE[origin],
   )
 }
 

@@ -1,8 +1,19 @@
 import { projectStateOf, useStore } from '../store'
-import type { DeviceManifest, Project, ReviewRequest, SessionRecord, Worktree } from '../types'
-import { gitWorktrees, reviewFixTask } from './ipc'
+import {
+  PLAN_SCOPE,
+  plannerChatTask,
+  type DeviceManifest,
+  type Project,
+  type ReviewRequest,
+  type SessionRecord,
+  type Worktree,
+} from '../types'
+import { roleDevice } from './agentRoles'
+import { sessionTimeMs } from './sessionList'
+import { gitWorktrees, reviewFixTask, reviewRead } from './ipc'
 import { implementPlannerPlan, type HandoffTarget } from './planHandoff'
-import { startMerge, type MergeOptions } from './reviewAgents'
+import { reviewWorktreeBusy, startMerge, type MergeOptions } from './reviewAgents'
+import { MergeNotReady, mergeReadiness } from './reviewGate'
 import { fixReviewFindings } from './reviewHandoff'
 import { startSimpleReview } from './simpleReview'
 import { autoBlocker, refuseWhileAutoRuns } from './workBlocker'
@@ -10,6 +21,26 @@ import { recordStageLaunch, type StageLaunch } from './stageRecord'
 
 /** The agent already runs, so a failure to record it never reports the launch as failed. */
 const recordQuietly = (launch: StageLaunch) => recordStageLaunch(launch).catch(() => {})
+
+/**
+ * The planner whose plan a build of `task` hands off: the newest one that planned for this
+ * worktree, else the plan role's preset. The lead's Build and Chat's Build pick it the same way.
+ */
+export function planningAgent(projectId: string, task: string | null) {
+  const { sessionRecords, devices, agentRoles } = useStore.getState()
+  return (
+    sessionRecords
+      .filter(
+        (r) =>
+          r.metadata.projectId === projectId &&
+          r.metadata.componentId === PLAN_SCOPE &&
+          !!r.metadata.task &&
+          plannerChatTask(r.metadata.task) === task,
+      )
+      .sort((a, b) => (sessionTimeMs(b) ?? 0) - (sessionTimeMs(a) ?? 0))[0]?.metadata.terminalId ??
+    roleDevice(devices, agentRoles, 'plan')?.id
+  )
+}
 
 /** Build the saved plan from the Plan view. */
 export async function launchBuild(
@@ -78,17 +109,61 @@ export async function launchReview(
 }
 
 /**
+ * Whether the review lets `source` merge into `destinationBranch` now (`mergeReadiness`), from the
+ * saved findings and the reviewers still running in its worktree.
+ */
+export async function sourceMergeReadiness(
+  projectId: string,
+  source: Worktree,
+  destinationBranch: string,
+) {
+  const findings = source.branch ? await reviewRead(projectId, source.branch) : null
+  const { sessionRecords, sessions } = useStore.getState()
+  return mergeReadiness({
+    findings,
+    source,
+    destination: destinationBranch,
+    busy: reviewWorktreeBusy(sessionRecords, sessions, source.path),
+  })
+}
+
+/**
+ * Refuse a merge the review holds back (`MergeNotReady`), unless `force`: the user confirmed
+ * Merge anyway, or asked the lead to merge regardless. Returns the reviewed HEAD a passed check
+ * pins the merge to (`expectedSourceHead`), so a commit landing before it starts isn't merged
+ * unreviewed.
+ */
+export async function requireMergeReadiness(
+  projectId: string,
+  source: Worktree,
+  destinationBranch: string,
+  force = false,
+): Promise<string | undefined> {
+  if (force) return undefined
+  const readiness = await sourceMergeReadiness(projectId, source, destinationBranch)
+  if (!readiness.ready) throw new MergeNotReady(readiness)
+  return source.head
+}
+
+/**
  * Merge from the Review view through the shared preflight. Only a merge that started is
- * recorded; conflicts and uncommitted changes come back for the caller to show.
+ * recorded; conflicts and uncommitted changes come back for the caller to show. The review gate
+ * refuses a merge it holds back unless `force` confirms it.
  */
 export async function launchMerge(
   origin: 'chat' | 'manual',
   /** `undefined` for a source worktree without a chat: the merge runs, unrecorded. */
   task: string | null | undefined,
-  options: Extract<MergeOptions, { source: unknown }>,
+  { force, ...options }: Extract<MergeOptions, { source: unknown }> & { force?: boolean },
 ) {
   const projectId = options.project.projectId!
   refuseWhileAutoRuns(projectId, task)
+  const expectedSourceHead = await requireMergeReadiness(
+    projectId,
+    options.source,
+    options.destinationBranch,
+    force,
+  )
   // The merge agent works in the destination, which Auto may own too.
   const destination = (await gitWorktrees(projectId)).find(
     (w) => w.branch === options.destinationBranch,
@@ -100,6 +175,7 @@ export async function launchMerge(
   check(destination)
   const started = await startMerge({
     ...options,
+    expectedSourceHead,
     beforeResolve: () => check(destination),
     beforeLaunch: (request) =>
       check(

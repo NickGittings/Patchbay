@@ -481,6 +481,11 @@ pub fn read(root: &Path, project_id: &str, id: &str) -> Result<Run> {
         .ok_or_else(|| anyhow!("Unknown provider run"))
 }
 /// Validation and review of a target wait for its complete implementation assignment list.
+/// A paused run still holds them back, and the refusal says how to release it.
+///
+/// # Errors
+/// Fails while an unstopped implementation run of `worktree` has assignments left to
+/// integrate, or when the runs can't be read.
 pub fn ensure_integrated(root: &Path, project_id: &str, worktree: &Path) -> Result<()> {
     let worktree = crate::git::repo_root(worktree).unwrap_or_else(|| worktree.to_path_buf());
     // Projects outside Git have no provider runs.
@@ -492,8 +497,14 @@ pub fn ensure_integrated(root: &Path, project_id: &str, worktree: &Path) -> Resu
             && Path::new(&r.target) == worktree
             && r.state != State::Stopped
         {
+            let integrated = r.sealed && !r.jobs.is_empty() && r.jobs.iter().all(job_done);
             ensure!(
-                r.sealed && !r.jobs.is_empty() && r.jobs.iter().all(job_done),
+                integrated || r.state != State::Paused,
+                "The coordinated build \"{}\" is paused before all its assignments were integrated. Resume it to finish integrating, or stop it to validate or review the work as it is.",
+                r.goal
+            );
+            ensure!(
+                integrated,
                 "All implementation assignments must be integrated before validation or review"
             );
         }
@@ -2063,6 +2074,16 @@ mod tests {
         let (r, coordinator) = f.coordinator(&r);
         let r = f.assignments(&r, &coordinator, vec![]);
         assert!(ensure_integrated(&f.root, "p", &f.root).is_err());
+        // Paused, the refusal names the way out instead of waiting forever.
+        let paused = control(&f.root, "p", &r.id, Control::Pause).unwrap();
+        assert_eq!(paused.state, State::Paused);
+        let refused = ensure_integrated(&f.root, "p", &f.root).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("Resume it to finish integrating, or stop it")
+        );
+        let r = control(&f.root, "p", &r.id, Control::Resume).unwrap();
         let r = f.complete_worker(&r, "a", "a.txt", "a");
         let mut intent = r.jobs[0].clone();
         intent.state = JobState::Integrating;

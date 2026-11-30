@@ -1,14 +1,15 @@
 import { projectOf, projectStateOf, useStore } from '../store'
-import {
-  PLAN_SCOPE,
-  REVIEW_SCOPE,
-  plannerChatTask,
-  plannerSessionId,
-  type MergeRequest,
-} from '../types'
+import { PLAN_SCOPE, plannerSessionId, type MergeRequest } from '../types'
 import { roleDevice } from './agentRoles'
 import { controlTeam, type ChatTeam } from './chatTeams'
-import { gitBranches, gitWorktrees, mergeOutcome, planRead, terminalSnapshot } from './ipc'
+import {
+  gitBranches,
+  gitWorktrees,
+  mergeOutcome,
+  planRead,
+  reviewRead,
+  terminalSnapshot,
+} from './ipc'
 import { savedStage, type StageRun } from './leadStageRun'
 import { stageWhere } from './worktreeLabel'
 import { implementPlannerPlan, type HandoffTarget } from './planHandoff'
@@ -17,13 +18,12 @@ import { fixReviewFindings } from './reviewHandoff'
 import {
   defaultMergeDestination,
   mergeDestinationRunning,
-  reviewAgentRecords,
   reviewWorktreeBusy,
   startMerge,
 } from './reviewAgents'
-import { sessionTimeMs } from './sessionList'
 import { startTerminal } from './sessions'
-import { taskOfWorktree } from './launchStage'
+import { planningAgent, requireMergeReadiness, taskOfWorktree } from './launchStage'
+import { MergeNotReady, fixRefusal, reviewRecordForFix } from './reviewGate'
 import {
   recordStageLaunch,
   refuseWhileAutoRuns,
@@ -122,18 +122,7 @@ function leadComponents(team: ChatTeam, named: unknown): string[] | undefined {
 }
 
 async function startLeadBuild(team: ChatTeam): Promise<LaunchedStage> {
-  const { sessionRecords, devices, agentRoles } = useStore.getState()
-  const planner =
-    sessionRecords
-      .filter(
-        (r) =>
-          r.metadata.projectId === team.projectId &&
-          r.metadata.componentId === PLAN_SCOPE &&
-          !!r.metadata.task &&
-          plannerChatTask(r.metadata.task) === team.task,
-      )
-      .sort((a, b) => (sessionTimeMs(b) ?? 0) - (sessionTimeMs(a) ?? 0))[0]?.metadata.terminalId ??
-    roleDevice(devices, agentRoles, 'plan')?.id
+  const planner = planningAgent(team.projectId, team.task)
   if (!planner) throw new Error('Choose an agent for the plan role first')
   const launched = await implementPlannerPlan(planner, undefined, undefined, 'stay', target(team))
   await recordLead(team, 'implement', launched)
@@ -144,10 +133,11 @@ async function startLeadFix(team: ChatTeam): Promise<LaunchedStage> {
   const { sessionRecords, sessions } = useStore.getState()
   if (reviewWorktreeBusy(sessionRecords, sessions, team.target))
     throw new Error('Wait for the current review to finish before fixing its findings')
-  const reviewer = reviewAgentRecords(sessionRecords, team.projectId).find(
-    (r) => r.metadata.componentId === REVIEW_SCOPE && r.spec.cwd === team.target,
-  )
+  const source = (await gitWorktrees(team.projectId)).find((w) => w.path === team.target)
+  const reviewer = reviewRecordForFix(sessionRecords, team.projectId, source)
   if (!reviewer) throw new Error('Review this worktree before fixing its findings')
+  const refused = source?.branch && fixRefusal(await reviewRead(team.projectId, source.branch))
+  if (refused) throw new Error(`${refused}. Tell the user.`)
   const launched = await fixReviewFindings(reviewer, undefined, undefined, 'stay', target(team))
   await recordLead(team, 'fix', launched)
   return launched
@@ -176,10 +166,27 @@ async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<Launch
     throw new Error(
       'A merge agent is already running in this destination. Ask the user how to proceed.',
     )
+  // The same review gate as the user's merges. The lead merges regardless only when the user
+  // asked it to (`mergeAnyway`).
+  let expectedSourceHead: string | undefined
+  try {
+    expectedSourceHead = await requireMergeReadiness(
+      team.projectId,
+      source,
+      destination,
+      request.settings.mergeAnyway === true,
+    )
+  } catch (error) {
+    if (!(error instanceof MergeNotReady)) throw error
+    throw new Error(
+      `${error.message} Tell the user. Retry with "mergeAnyway": true only if they ask to merge regardless.`,
+    )
+  }
   const started = await startMerge({
     project,
     source,
     destinationBranch: destination,
+    expectedSourceHead,
     beforeResolve: () => {
       refuseWhileAutoRuns(team.projectId, team.task)
       if (target) refuseWhileAutoRuns(team.projectId, taskOfWorktree(target, team.projectId))

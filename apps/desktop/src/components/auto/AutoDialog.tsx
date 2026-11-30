@@ -1,6 +1,6 @@
 import PanelSection, { PanelDetails } from '../PanelSection'
 import { linkAutoStory } from '../../lib/stories'
-import { logSimple } from '../../lib/simpleActions'
+import { recordAutoControl } from '../../lib/stageRecord'
 import { useContext, useEffect, useId, useMemo, useState } from 'react'
 import ReviewerPicker from '../ReviewerPicker'
 import MergeFields from './MergeFields'
@@ -547,8 +547,7 @@ export default function AutoDialog({
             .then(async () => {
               await linkAutoStory(projectId, task, pendingStory)
               autoDrafts.delete(draftKey)
-              if (simple)
-                logSimple(projectId, task, { kind: 'action', action: 'autopilot', stage: 'plan' })
+              void recordAutoControl(projectId, task, 'autopilot', null, simple ? 'chat' : 'manual')
             })
             .catch((e) => setError(String(e)))
             .finally(() => setStarting(false))

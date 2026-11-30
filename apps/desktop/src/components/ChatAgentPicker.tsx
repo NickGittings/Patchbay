@@ -31,6 +31,9 @@ export default function ChatAgentPicker({
     ui.chatPreset ?? s.workspaceSettings.chatAgent,
   )
   const presets = agentDevices(s.devices)
+  // The conversation's partner is its lead, or the agent that becomes it, unless another agent was
+  // picked to talk to.
+  const lead = !recipient || !team || recipient.id === team.lead.sessionId
   // A team can replace its lead at any time; only an unmanaged agent has to finish first.
   const leadBusy = chatBusy(s.sessions[team?.lead.sessionId ?? recipient?.id ?? ''])
   const disabled =
@@ -58,9 +61,11 @@ export default function ChatAgentPicker({
   const pending = presets.find((a) => a.id === confirming)
   return (
     <div className="chat-agent-picker">
-      <span>Agent: {recipient?.metadata.name ?? preset?.name ?? 'Unavailable'}</span>
+      <span>
+        {lead ? 'Lead' : 'Agent'}: {recipient?.metadata.name ?? preset?.name ?? 'Unavailable'}
+      </span>
       <button disabled={disabled} aria-expanded={open} onClick={() => setOpen(!open)}>
-        Switch agent…
+        Switch lead…
       </button>
       {open && (
         <div className="chat-agent-switch">
@@ -68,7 +73,7 @@ export default function ChatAgentPicker({
             Switching starts a fresh agent conversation with retained work context and sub-builders.
           </p>
           <select
-            aria-label="Switch chat agent"
+            aria-label="Switch chat lead"
             value=""
             disabled={disabled}
             onChange={(e) => {

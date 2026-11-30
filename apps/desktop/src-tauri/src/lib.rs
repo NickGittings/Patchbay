@@ -2530,7 +2530,10 @@ async fn merge_cleanup_preview(
     .await
 }
 
-/// Cleanup is restricted to the main window and registered repository.
+/// Cleanup is restricted to the main window and registered repository. Like
+/// [`task_remove`], returns whether the finished chat's sessions were cleared: a
+/// failure to clear them or retire its chat never fails a cleanup that already
+/// removed the worktree, though failing to remove the task's own record does.
 #[tauri::command]
 async fn merge_cleanup(
     app: AppHandle,
@@ -2539,7 +2542,7 @@ async fn merge_cleanup(
     project_id: String,
     mut project: Project,
     request: patchbay_core::merges::MergeRequest,
-) -> CmdResult<()> {
+) -> CmdResult<bool> {
     main_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
@@ -2637,7 +2640,7 @@ async fn merge_cleanup(
         // Even if branch deletion failed, retire sessions and task metadata once
         // the worktree is gone. Preserve the partial-failure message for the user.
         if removed.exists() {
-            return cleanup;
+            return cleanup.map(|()| true);
         }
         // Stop watching the removed worktree if it was the active one, as `task_remove` does.
         {
@@ -2673,14 +2676,17 @@ async fn merge_cleanup(
                 id: record.id,
             });
         }
+        let mut cleared = true;
         if let Some(task) = task {
-            tasks::remove_with_sessions(&root, &task.id, true, &*bridge).map_err(err)?;
-            retire_chat_team(&root, &project_id, Some(&task.id), &bridge)?;
+            let removed =
+                tasks::remove_with_sessions(&root, &task.id, true, &*bridge).map_err(err)?;
+            cleared &= removed.sessions_cleared;
+            cleared &= retire_chat_team(&root, &project_id, Some(&task.id), &bridge).is_ok();
         }
         if let Some(chat) = finished_chat {
-            retire_chat_team(&root, &project_id, chat.as_deref(), &bridge)?;
+            cleared &= retire_chat_team(&root, &project_id, chat.as_deref(), &bridge).is_ok();
         }
-        cleanup
+        cleanup.map(|()| cleared)
     })
     .await
 }
@@ -2775,12 +2781,14 @@ fn recorded_fix(
 }
 
 /// The task a fix for review `session_id` runs in; `None` for the project folder.
-/// Refuses everything the launch would, before the webview changes anything.
+/// Refuses everything the launch would, before the webview changes anything, and a
+/// clean review unless `clean_ok` (Auto fixing validation failures beside it).
 #[tauri::command]
 async fn review_fix_task(
     state: State<'_, AppState>,
     project_id: String,
     session_id: String,
+    clean_ok: Option<bool>,
 ) -> CmdResult<Option<String>> {
     let scoped = state.project(&project_id)?;
     let root = scoped
@@ -2791,7 +2799,7 @@ async fn review_fix_task(
     let bridge = state.service.clone();
     blocking(move || {
         let review = recorded_review(&bridge, &project_id, &session_id)?;
-        patchbay_core::reviews::fix_task(&root, &review).map_err(err)
+        patchbay_core::reviews::fix_task(&root, &review, clean_ok.unwrap_or(false)).map_err(err)
     })
     .await
 }

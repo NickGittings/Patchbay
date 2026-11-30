@@ -9,7 +9,7 @@ import {
   type ChatTeam,
 } from './chatTeams'
 import { fnv1a } from './hash'
-import { savedAutoRun, type LeadAutoRun } from './leadStageRun'
+import { FOLLOWED, savedAutoRun, type LeadAutoRun } from './leadStageRun'
 import { gitBranches, gitWorktrees } from './ipc'
 
 type Workflow = NonNullable<ChatTeam['requests']>[number]
@@ -38,7 +38,7 @@ export function freeBranch(wanted: string, branches: readonly string[]) {
  * Ends a result whose run goes on after it settles: `followLeadAuto` reports how it ends, or that
  * it paused again after a resume.
  */
-export const FOLLOWED = 'Patchbay will note how its run ends.'
+export { FOLLOWED }
 
 /** The run a settled `startAuto` still follows, saved on the request as `follow`. */
 export interface LeadAutoFollow {
@@ -119,6 +119,11 @@ export function autoOutcome(
     return {
       state: 'failed',
       text: `${label}${where} did not finish stopping: ${reason('its agents are still stopping')}. Tell the user; don't resume it.${followed}`,
+    }
+  if (run.status === 'paused' && run.pauseKind === 'lead')
+    return {
+      state: 'failed',
+      text: `${label}${where} is paused, as you paused it. Use resumeAuto with {"request": "${request}"} once the user wants it to go on.${followed}`,
     }
   if (run.status === 'paused' && (run.pauseKind === 'user' || !run.pauseKind))
     return {
@@ -437,8 +442,7 @@ export async function followLeadAuto(team: ChatTeam, request: Workflow) {
   // Requests settled before follow records were saved are followed through their story, to its
   // end, with the one note those builds sent.
   if (typeof request.settings.story !== 'string') return
-  if (team.messages.some((m) => m.id === noteMessageId(`${FOLLOW_NOTE_PREFIX}${request.id}`)))
-    return
+  if (legacyNoted(team, request)) return
   const state = projectStateOf(team.projectId)
   const story = state?.stories.find((s) => s.id === request.settings.story)
   if (!state || !story?.autoRunId) return
@@ -490,6 +494,18 @@ const followIntro = (request: string) => `Update on workflow ${request}: `
 /** Starts the ids of a request's follow notes. */
 const followIds = (request: string) =>
   `${FOLLOW_NOTE_PREFIX}${hex(`a\n${request}`)}${hex(`b\n${request}`)}-`
+
+/**
+ * Whether a request followed through its story already sent its one note: the `auto-<request>` id
+ * older builds wrote, or a hashed id this build writes (`noteOutcome`).
+ */
+function legacyNoted(team: ChatTeam, request: Workflow) {
+  const legacy = noteMessageId(`${FOLLOW_NOTE_PREFIX}${request.id}`)
+  const prefix = noteMessageId(followIds(request.id))
+  return team.messages.some(
+    (m) => m.sender === PATCHBAY_SENDER && (m.id === legacy || m.id.startsWith(prefix)),
+  )
+}
 
 /** The outcome the lead last heard about a followed request: its latest note, else its result. */
 function lastHeard(team: ChatTeam, request: Workflow) {

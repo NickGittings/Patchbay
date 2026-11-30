@@ -32,7 +32,9 @@ Coordinated implementation requires components in the target repository.
 Integration uses merges so sub-builder commits remain ancestors of the target, enabling recovery after
 a lost reply. A durable journal precedes each merge. On conflicts, the target stays available for
 the Builder to resolve and commit; repeating integration adopts the resolved merge. Validation
-and review wait for the sealed assignment list to be completely integrated. Build shows provider,
+and review wait for the sealed assignment list to be completely integrated (`ensure_integrated`);
+a paused run still holds them, and the refusal says to resume it or stop it to validate or review
+the work as it is. Build shows provider,
 assignment, status, report, terminal, commit, and integration result. Sub-builder tasks and branches remain
 until the user removes them through the existing task controls.
 
