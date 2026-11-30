@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
 import { focusTeam, LEAD_HOME_TASK, useChatTeams } from './chatTeams'
 import { useExpiredDeadline } from './clock'
-import { chatReviewBase } from './reviewAgents'
+import { reviewBase } from './reviewAgents'
 import { LAUNCH_RECORD_GRACE_MS, pendingLaunch, recordStage, thread } from './simple'
 import { EMPTY_SIMPLE_UI, simpleKey, useSimpleUi } from './simpleUi'
 import { stageModel } from './stageModel'
@@ -79,7 +79,8 @@ export function useStageModel(explicit?: WorktreeReader) {
     model.stage === 'merge'
       ? worktrees.find((w) => w.path === merging?.spec.cwd)?.branch
       : undefined
-  const base = chatReviewBase(source, s.tasks, worktrees, branches, mergeBase)
+  const base =
+    reviewBase(source, s.tasks, worktrees, branches, { destination: mergeBase }) || undefined
   const flowSnapshot = {
     ...snapshot,
     worktree,

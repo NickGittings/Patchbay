@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useStore } from '../store'
 import type { SessionRecord } from '../types'
 import { agentDevices } from '../lib/plan'
-import { chatAutoActive, chatRecipient, limitStopped } from '../lib/chat'
+import { chatAutoActive, chatRecipient, limitStopped, recipientProvider } from '../lib/chat'
 import { changeChatAgent } from '../lib/chatAgent'
 import { useChatTeams } from '../lib/chatTeams'
 import { autoOf, simpleOf } from '../lib/chatHome'
@@ -34,7 +34,7 @@ export default function ChatLimitNotice({
   const [error, setError] = useState('')
   const recipient = chatRecipient(records, simpleOf(s, task)?.selectedAgent)
   const session = recipient && s.sessions[recipient.id]
-  const provider = session?.status?.agent?.provider
+  const provider = recipient ? recipientProvider(recipient) : null
   const presets = agentDevices(s.devices)
   const now = useClockNow(
     [
@@ -43,7 +43,9 @@ export default function ChatLimitNotice({
     ].map((w) => w.window.resetsAtMs),
   )
   if (!recipient || !limitStopped(session)) return null
-  const name = provider ? providerName(provider) : recipient.metadata.name
+  const name = provider
+    ? providerName(provider.startsWith('claude') ? 'claude' : 'codex')
+    : recipient.metadata.name
   const resetsAt = Math.max(
     0,
     ...exhaustedWindows(usage, provider, now).map((w) => w.window.resetsAtMs),

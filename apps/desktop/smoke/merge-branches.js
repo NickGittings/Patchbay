@@ -145,6 +145,16 @@
         (await smoke.gitWorktrees(project.projectId)).length === 1,
         'opening dialog created a checkout',
       )
+      // The branch has no review, so the merge gate asks for confirmation first.
+      assert(
+        form.querySelector('button[type="submit"]').disabled,
+        'an unreviewed merge started without confirmation',
+      )
+      form.querySelector('.merge-anyway input').click()
+      await until('Merge anyway enables Start', () => {
+        const submit = form.querySelector('button[type="submit"]')
+        return !submit.disabled && submit.textContent === 'Merge anyway'
+      })
       form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     }
     const record = await until('destination merge launched', () =>

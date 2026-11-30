@@ -8,7 +8,9 @@ import type { SimpleFlow } from '../lib/simpleFlow'
 import type { useSimpleData } from '../lib/useSimpleData'
 import type { SimpleDiff, SimpleUi } from '../lib/simpleUi'
 import type { SessionRecord } from '../types'
-import { reviewState, useRunningReviewLanes } from '../lib/reviewAgents'
+import { reviewState, reviewWorktreeBusy, useRunningReviewLanes } from '../lib/reviewAgents'
+import { reviewRecordForFix } from '../lib/reviewGate'
+import FixFindingsButton from './findings/FixFindingsButton'
 import Markdown from './findings/Markdown'
 import FindingsPanel, { VerdictBadge, SeverityCounts } from './findings/FindingsPanel'
 import SimpleAgent from './SimpleAgent'
@@ -66,6 +68,13 @@ export default function ChatModeTimeline({
 }: TimelineProps) {
   const inputKey = JSON.stringify(questions)
   const runningReview = useRunningReviewLanes(source?.branch)
+  const reviewing = useStore(
+    (st) => !!source && reviewWorktreeBusy(st.sessionRecords, st.sessions, source.path),
+  )
+  // The review a fix hands off, as in Review: this branch's, reviewed in this worktree.
+  const fixRecord = useStore((st) =>
+    reviewRecordForFix(st.sessionRecords, st.project?.id, source ?? undefined),
+  )
   const grouped = sections(items, model.records)
   const latestMergeResult = items.findLast(
     (item) => item.kind === 'result' && item.result === 'merge',
@@ -122,8 +131,7 @@ export default function ChatModeTimeline({
       <div className="simple-thread" ref={threadRef} onScroll={onScroll}>
         {!items.length && (
           <p className="simple-narration">
-            Describe what you want to build or change. Your chat agent starts with your first
-            message.
+            Describe what you want to build or change. Your lead starts with your first message.
           </p>
         )}
         {grouped.map((section, sectionIndex) => {
@@ -186,7 +194,16 @@ export default function ChatModeTimeline({
                     <FindingsPanel
                       loaded={findings}
                       branch={source?.branch}
-                      status={reviewState(findings.findings, source)}
+                      status={reviewState(findings.findings, source, reviewing)}
+                      actions={
+                        fixRecord && (
+                          <FixFindingsButton
+                            record={fixRecord}
+                            findings={findings.findings}
+                            origin="chat"
+                          />
+                        )
+                      }
                       onOpenFile={(ref) => openFile(ref.path, ref.line)}
                       canOpen={() => true}
                     />

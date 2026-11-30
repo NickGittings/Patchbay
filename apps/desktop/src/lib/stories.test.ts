@@ -40,6 +40,7 @@ const {
   relinkAutoStories,
   updateStory,
   completeAutoStories,
+  runOfStory,
   boardOrder,
   siblings,
   reorder,
@@ -364,6 +365,20 @@ test('Reopen preserves the matching unfinished Auto run, including in a backgrou
   vi.mocked(ipc.storyCompleteAuto).mockResolvedValueOnce([{ ...reopened, status: 'done' }])
   await completeAutoStories('p', 'task', 'run')
   expect(ipc.storyCompleteAuto).toHaveBeenCalledWith('p', 'task', 'run')
+  expect(useStore.getState().stories[0].status).toBe('done')
+})
+test('a story linked to the run’s lineage id completes and shows with its resumed run', async () => {
+  const linked = { ...story('s'), task: 'task', autoRunId: 'first', status: 'building' as const }
+  const resumed = run({ runId: 'resumed', ownershipId: 'first', status: 'done' })
+  expect(runOfStory(resumed, 'first')).toBe(true)
+  expect(runOfStory(resumed, 'resumed')).toBe(true)
+  expect(runOfStory(resumed, 'other')).toBe(false)
+  expect(runOfStory(resumed, '')).toBe(false)
+  useStore.setState({ stories: [linked] })
+  useStore.getState().patchTask('p', 'task', { auto: resumed })
+  vi.mocked(ipc.storyCompleteAuto).mockResolvedValueOnce([{ ...linked, status: 'done' }])
+  await completeAutoStories('p', 'task', 'resumed')
+  expect(ipc.storyCompleteAuto).toHaveBeenCalledExactlyOnceWith('p', 'task', 'first')
   expect(useStore.getState().stories[0].status).toBe('done')
 })
 test('goals include acceptance and descendants in hierarchy order', () => {

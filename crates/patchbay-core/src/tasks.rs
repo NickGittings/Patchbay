@@ -1302,6 +1302,7 @@ mod tests {
                 base: "main".into(),
                 lane: None,
                 round: None,
+                lanes: Vec::new(),
             },
             &terminal,
             &crate::policy::AllowAll,

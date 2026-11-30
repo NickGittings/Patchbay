@@ -51,6 +51,8 @@ const GIT_DIRTY_EVENT: &str = "patchbay://git-dirty";
 const BRANCHES_CHANGED_EVENT: &str = "patchbay://branches-changed";
 const MENU_ACTION_EVENT: &str = "patchbay://menu-action";
 const QUIT_REQUEST_EVENT: &str = "patchbay://quit-request";
+/// How long an exit outside `quit_patchbay` waits to hand sessions a stop request.
+const EXIT_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// A component pop-out's window label. Must match `componentLabel` in `windows.ts`:
 /// the code points of `JSON.stringify([projectId, componentId])` in hex.
@@ -67,6 +69,8 @@ pub(crate) fn component_window_label(project_id: &str, component_id: &str) -> St
 struct AppState {
     provider_auth: Arc<patchbay_core::provider_auth::AuthManager>,
     quitting: std::sync::atomic::AtomicBool,
+    /// `quit_patchbay` is stopping sessions; another quit waits for it.
+    stopping_sessions: std::sync::atomic::AtomicBool,
     layout_dirty: std::sync::atomic::AtomicBool,
     service: Arc<service::Bridge>,
     agent_commands: Mutex<Option<Arc<patchbay_core::agent_bridge::Server>>>,
@@ -2595,7 +2599,10 @@ async fn merge_cleanup_preview(
     .await
 }
 
-/// Cleanup is restricted to the main window and registered repository.
+/// Cleanup is restricted to the main window and registered repository. Like
+/// [`task_remove`], returns whether the finished chat's sessions were cleared: a
+/// failure to clear them or retire its chat never fails a cleanup that already
+/// removed the worktree, though failing to remove the task's own record does.
 #[tauri::command]
 async fn merge_cleanup(
     app: AppHandle,
@@ -2604,7 +2611,7 @@ async fn merge_cleanup(
     project_id: String,
     mut project: Project,
     request: patchbay_core::merges::MergeRequest,
-) -> CmdResult<()> {
+) -> CmdResult<bool> {
     main_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
@@ -2702,7 +2709,7 @@ async fn merge_cleanup(
         // Even if branch deletion failed, retire sessions and task metadata once
         // the worktree is gone. Preserve the partial-failure message for the user.
         if removed.exists() {
-            return cleanup;
+            return cleanup.map(|()| true);
         }
         // Stop watching the removed worktree if it was the active one, as `task_remove` does.
         {
@@ -2738,14 +2745,17 @@ async fn merge_cleanup(
                 id: record.id,
             });
         }
+        let mut cleared = true;
         if let Some(task) = task {
-            tasks::remove_with_sessions(&root, &task.id, true, &*bridge).map_err(err)?;
-            retire_chat_team(&root, &project_id, Some(&task.id), &bridge)?;
+            let removed =
+                tasks::remove_with_sessions(&root, &task.id, true, &*bridge).map_err(err)?;
+            cleared &= removed.sessions_cleared;
+            cleared &= retire_chat_team(&root, &project_id, Some(&task.id), &bridge).is_ok();
         }
         if let Some(chat) = finished_chat {
-            retire_chat_team(&root, &project_id, chat.as_deref(), &bridge)?;
+            cleared &= retire_chat_team(&root, &project_id, chat.as_deref(), &bridge).is_ok();
         }
-        cleanup
+        cleanup.map(|()| cleared)
     })
     .await
 }
@@ -2840,12 +2850,14 @@ fn recorded_fix(
 }
 
 /// The task a fix for review `session_id` runs in; `None` for the project folder.
-/// Refuses everything the launch would, before the webview changes anything.
+/// Refuses everything the launch would, before the webview changes anything, and a
+/// clean review unless `clean_ok` (Auto fixing validation failures beside it).
 #[tauri::command]
 async fn review_fix_task(
     state: State<'_, AppState>,
     project_id: String,
     session_id: String,
+    clean_ok: Option<bool>,
 ) -> CmdResult<Option<String>> {
     let scoped = state.project(&project_id)?;
     let root = scoped
@@ -2856,7 +2868,7 @@ async fn review_fix_task(
     let bridge = state.service.clone();
     blocking(move || {
         let review = recorded_review(&bridge, &project_id, &session_id)?;
-        patchbay_core::reviews::fix_task(&root, &review).map_err(err)
+        patchbay_core::reviews::fix_task(&root, &review, clean_ok.unwrap_or(false)).map_err(err)
     })
     .await
 }
@@ -3233,12 +3245,57 @@ async fn session_conversation(
 async fn session_forget(state: State<'_, AppState>, session_id: String) -> CmdResult<()> {
     service(&state, Request::Forget { id: session_id }).await
 }
+/// Machine-local workspace setting: quitting stops every session and the terminal service.
+const STOP_SESSIONS_ON_QUIT_SETTING: &str = "stopSessionsOnQuit";
+fn stop_sessions_enabled(settings: &serde_json::Value) -> bool {
+    settings
+        .get(STOP_SESSIONS_ON_QUIT_SETTING)
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+/// The saved setting: the restored workspace once loaded, otherwise the document on disk,
+/// so a quit during restore still honors it. Reads disk; call off the main thread.
+fn saved_stop_sessions_on_quit(state: &AppState) -> bool {
+    if state
+        .workspace_ready
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return stop_sessions_enabled(&state.workspace.lock().unwrap().settings);
+    }
+    workspace_path()
+        .ok()
+        .and_then(|path| Workspace::load(&path).ok())
+        .is_some_and(|document| stop_sessions_enabled(&document.settings))
+}
+/// `stop_sessions` is the main window's current setting; `None` (still restoring) uses the
+/// saved one. Sessions stop before exiting, while the main window shows that it is stopping.
 #[tauri::command]
-async fn quit_patchbay(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+async fn quit_patchbay(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    stop_sessions: Option<bool>,
+) -> CmdResult<()> {
     state
         .quitting
         .store(true, std::sync::atomic::Ordering::Release);
     layout::save(&app);
+    let handle = app.clone();
+    let stopped = blocking(move || {
+        let state = handle.state::<AppState>();
+        if stop_sessions.unwrap_or_else(|| saved_stop_sessions_on_quit(&state)) {
+            state
+                .stopping_sessions
+                .store(true, std::sync::atomic::Ordering::Release);
+            state.service.shutdown()
+        } else {
+            state.service.disconnect();
+            Ok(())
+        }
+    })
+    .await;
+    if let Err(e) = stopped {
+        eprintln!("Couldn't stop sessions on quit: {e}");
+    }
     app.exit(0);
     Ok(())
 }
@@ -3849,6 +3906,13 @@ pub fn run() {
             if let RunEvent::ExitRequested { api, code, .. } = &event {
                 let state = app.state::<AppState>();
                 if code.is_none()
+                    && state
+                        .stopping_sessions
+                        .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    // `quit_patchbay` exits once its sessions have stopped.
+                    api.prevent_exit();
+                } else if code.is_none()
                     && !state.quitting.load(std::sync::atomic::Ordering::Acquire)
                     && app.get_webview_window("main").is_some()
                 {
@@ -3878,6 +3942,23 @@ pub fn run() {
                     .take()
                 {
                     server.stop();
+                }
+                // `quit_patchbay` already stopped or disconnected the service; this covers
+                // quits that bypass the main window. It runs off the event loop, waiting a
+                // bounded time: the service finishes stopping once it has the request.
+                let service = app.state::<AppState>().service.clone();
+                if !service.is_stopped() {
+                    let handle = app.clone();
+                    let (done, finished) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        if saved_stop_sessions_on_quit(&handle.state::<AppState>())
+                            && let Err(e) = service.shutdown()
+                        {
+                            eprintln!("Couldn't stop sessions on quit: {e}");
+                        }
+                        let _ = done.send(());
+                    });
+                    let _ = finished.recv_timeout(EXIT_STOP_WAIT);
                 }
                 app.state::<AppState>().service.disconnect();
             }
@@ -5031,5 +5112,24 @@ mod window_label_tests {
             super::component_window_label("p", "a\"/ü😀"),
             "component-5b-22-70-22-2c-22-61-5c-22-2f-fc-1f600-22-5d"
         );
+    }
+}
+
+#[cfg(test)]
+mod quit_tests {
+    /// The key is pinned in `src/lib/quitSettings.test.ts` too.
+    #[test]
+    fn stop_sessions_on_quit_needs_the_saved_setting_on() {
+        use super::stop_sessions_enabled;
+        assert!(stop_sessions_enabled(
+            &serde_json::json!({"stopSessionsOnQuit": true})
+        ));
+        assert!(!stop_sessions_enabled(
+            &serde_json::json!({"stopSessionsOnQuit": false})
+        ));
+        assert!(!stop_sessions_enabled(
+            &serde_json::json!({"stopSessionsOnQuit": "yes"})
+        ));
+        assert!(!stop_sessions_enabled(&serde_json::Value::Null));
     }
 }

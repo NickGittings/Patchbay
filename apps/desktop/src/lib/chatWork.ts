@@ -1,9 +1,11 @@
 import { useStore } from '../store'
 import type { AutoRun, SessionState } from '../types'
-import { autoRun, pauseAuto, resumeAuto, stopAuto } from './auto'
+import { autoRun, pauseAuto, PAUSED_BY_LEAD, resumeAuto, stopAuto } from './auto'
+import { canContinueAuto, STATUS_LABELS } from './autoSettings'
 import { sameAutoRun } from './autoState'
 import { controlTeam, readChatTeams, teamFor, useChatTeams, type ChatTeam } from './chatTeams'
 import type { ProviderRun } from './orchestration'
+import { recordAutoControl, type AutoControl } from './stageRecord'
 import {
   autoBlocker,
   WorkBlocker,
@@ -31,7 +33,7 @@ export function workSelection(command: WorkCommand, team?: ChatTeam, auto?: Auto
       (command === 'pause'
         ? ['running', 'waitingOnYou'].includes(auto.status)
         : command === 'continue'
-          ? auto.status === 'paused'
+          ? canContinueAuto(auto)
           : !['done', 'stopped'].includes(auto.status))
         ? auto
         : undefined,
@@ -177,6 +179,7 @@ export async function controlWork(
       } catch (error) {
         throw new WorkBlocker(workError(error).message, open)
       }
+      void recordAutoControl(projectId, task, AUTO_CONTROLS[command], expected, 'chat')
     },
   })
 }
@@ -184,4 +187,48 @@ export async function controlWork(
 export function unavailableWork(command: WorkCommand, target: WorkTarget) {
   const activity = { pause: 'is running', continue: 'can continue', stop: 'can be stopped' }
   return `No Chat coordination or Auto run ${activity[command]} in ${worktreeLabel(target)}.`
+}
+
+const LEAD_DONE = { pause: 'paused', continue: 'resumed', stop: 'stopped' }
+const AUTO_CONTROLS: Record<WorkCommand, AutoControl> = {
+  pause: 'pauseAuto',
+  continue: 'resumeAuto',
+  stop: 'stopAuto',
+}
+
+/**
+ * The lead's pauseAuto, resumeAuto and stopAuto: the same guarded calls as the user's Pause,
+ * Continue and Stop work (a status check first, Stop waiting for the run's agents), credited to
+ * the lead, and never a resume while a Stop is still pending. Resolves with what happened for the
+ * lead; rejects with why nothing changed.
+ */
+export async function leadAutoControl(
+  projectId: string,
+  task: string | null,
+  command: WorkCommand,
+) {
+  const where = worktreeLabel({ projectId, task })
+  const run = autoRun(projectId, task)
+  if (!run) throw new Error(`No Auto run in ${where}.`)
+  const allowed =
+    command === 'continue'
+      ? canContinueAuto(run, 'lead')
+      : !!workSelection(command, undefined, run).auto
+  if (!allowed)
+    throw new Error(
+      `Auto in ${where} is ${STATUS_LABELS[run.status].toLowerCase()}${
+        run.stopPending ? ' and still stopping' : ''
+      }, so it can't be ${LEAD_DONE[command]}.`,
+    )
+  if (command === 'stop') await stopAuto(projectId, task, run, { by: 'lead' })
+  else if (command === 'pause')
+    await pauseAuto(projectId, task, PAUSED_BY_LEAD, 'lead', { reportFailure: true })
+  else {
+    await resumeAuto(projectId, task)
+    const next = autoRun(projectId, task)
+    if (!next || !['running', 'waitingOnYou', 'done'].includes(next.status))
+      throw new Error(next?.reason ?? `Auto in ${where} has not resumed.`)
+  }
+  void recordAutoControl(projectId, task, AUTO_CONTROLS[command], run, 'lead')
+  return `Auto in ${where} ${LEAD_DONE[command]}.`
 }

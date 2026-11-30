@@ -399,7 +399,12 @@
     )
     smoke.store.setState({ stories: [...beforeScrollStories, ...scrollItems] })
     try {
-      await until('scroll fixtures', () => document.querySelectorAll('.story-card').length > 100)
+      await until('scroll fixtures', () => {
+        // A background story poll can replace the fixtures before they render, under load.
+        if (!state().stories.some((s) => s.id === scrollItems[0].id))
+          smoke.store.setState({ stories: [...state().stories, ...scrollItems] })
+        return document.querySelectorAll('.story-card').length > 100
+      })
       // Measure without yielding so background story polling cannot replace these fixtures.
       for (const column of document.querySelectorAll('.story-column')) {
         const header = column.querySelector('header')

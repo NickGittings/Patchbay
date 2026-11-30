@@ -25,6 +25,7 @@ vi.mock('../../lib/autoPower', () => ({
   setAutoKeepAwake: vi.fn(),
 }))
 vi.mock('../../lib/simpleActions', () => ({ logSimple: vi.fn() }))
+vi.mock('../../lib/stageRecord', () => ({ isAutoControl: () => true, recordAutoControl: vi.fn() }))
 vi.mock('../../lib/attention', () => ({ revealTerminal: vi.fn() }))
 vi.mock('../../lib/tasks', () => ({ activeTaskOf: () => ({ branch: 'feature' }) }))
 vi.mock('../../lib/useReviewFindings', () => ({

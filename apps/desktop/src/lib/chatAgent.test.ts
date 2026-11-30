@@ -122,6 +122,18 @@ test('switching uses a new preset conversation through the context handoff', asy
   expect(newLead).toHaveBeenCalledTimes(1)
 })
 
+test('switching before a team exists starts a fresh agent of the chosen preset', async () => {
+  mockAgentStartup()
+  await switchChatAgent('p', null, 'claude')
+  expect(newLead).not.toHaveBeenCalled()
+  expect(useSimpleUi.getState().worktrees[simpleKey('p', null)].chatPreset).toBe('claude')
+  expect(startTerminal).toHaveBeenCalledOnce()
+  expect(useStore.getState().rootTerminals).toContainEqual(
+    expect.objectContaining({ command: 'claude' }),
+  )
+  expect(useStore.getState().simple?.selectedAgent).toBe(useStore.getState().sessionRecords[0].id)
+})
+
 test('a team with a forgotten lead requires continuation before launching another session', async () => {
   const team = { id: 'team', projectId: 'p', task: null } as NonNullable<ReturnType<typeof teamFor>>
   vi.mocked(teamFor).mockReturnValue(team)

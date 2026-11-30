@@ -1,5 +1,12 @@
 import { useStore } from '../store'
-import { REVIEW_SCOPE, type DeviceManifest, type Project, type ReviewRequest } from '../types'
+import {
+  REVIEW_SCOPE,
+  type DeviceManifest,
+  type Project,
+  type ReviewRequest,
+  type SessionRecord,
+  type SessionState,
+} from '../types'
 import { terminalSnapshot } from './ipc'
 import { stopAndWait } from './stopAndWait'
 import { reviewWorktreeBusy, startReviewAgents } from './reviewAgents'
@@ -41,14 +48,31 @@ export async function startSimpleReview(
   )
   current()
   const result = await startReviewAgents(project, request, devices)
-  // Reconciliation can fail after a successful launch. Never leave the settled generation
-  // in the store, or startup idle will look like a finished review.
+  await adoptLaunchedGenerations(
+    result.started.map((r) => r.sessionId),
+    initial.sessions,
+    records,
+  )
+  return result
+}
+
+/**
+ * After launching reviewers into reused slots, show each one's new process generation. The
+ * reconciliation after a launch can fail; the settled generation must never stay in the store, or
+ * its idle prompt would read as the new review finishing. Every review launch, the user's, the
+ * lead's and a council's, goes through this. `before` holds the sessions as they were before the
+ * launch.
+ */
+export async function adoptLaunchedGenerations(
+  sessionIds: string[],
+  before: Record<string, SessionState>,
+  records: SessionRecord[],
+) {
   await Promise.all(
-    result.started.map(async ({ sessionId }) => {
+    sessionIds.map(async (sessionId) => {
       const snapshot = await terminalSnapshot(sessionId, 0).catch(() => null)
       const known = useStore.getState().sessions[sessionId]
-      const previous =
-        initial.sessions[sessionId] ?? records.find((r) => r.id === sessionId)?.snapshot
+      const previous = before[sessionId] ?? records.find((r) => r.id === sessionId)?.snapshot
       if (snapshot && (snapshot.generation ?? 0) > (known?.generation ?? 0)) {
         const record = useStore.getState().sessionRecords.find((r) => r.id === sessionId)
         useStore.getState().setSession(sessionId, sessionFromSnapshot(known, snapshot, record))
@@ -57,7 +81,6 @@ export async function startSimpleReview(
       }
     }),
   )
-  return result
 }
 
 /** Retire only settled generations in the exact review lanes being reused. */

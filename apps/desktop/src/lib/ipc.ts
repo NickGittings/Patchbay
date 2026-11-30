@@ -542,7 +542,9 @@ export const sessionResume = (
 export const sessionConversation = (sessionId: string, conversationId: string) =>
   invoke<void>('session_conversation', { sessionId, conversationId })
 export const sessionForget = (sessionId: string) => invoke<void>('session_forget', { sessionId })
-export const quitPatchbay = () => invoke<void>('quit_patchbay')
+/** `stopSessions` undefined: the backend uses the saved "stop all sessions on quit" setting. */
+export const quitPatchbay = (stopSessions?: boolean) =>
+  invoke<void>('quit_patchbay', { stopSessions })
 export const workspaceLoad = () =>
   invoke<{ document: WorkspaceDocument; opened: OpenedProject[]; errors: Record<string, string> }>(
     'workspace_load',
@@ -645,8 +647,9 @@ export const setExtensionHosts = (id: string, hosts: string[]) =>
   invoke<ExtensionRegistry>('set_extension_hosts', { id, hosts })
 
 /** The task a fix for review session `sessionId` runs in; `null` for the project folder. */
-export const reviewFixTask = (sessionId: string, projectId: string) =>
-  invoke<string | null>('review_fix_task', { sessionId, projectId })
+/** Refuses a clean review unless `cleanOk`: Auto fixing validation failures beside it. */
+export const reviewFixTask = (sessionId: string, projectId: string, cleanOk = false) =>
+  invoke<string | null>('review_fix_task', { sessionId, projectId, cleanOk })
 export const taskRootStart = async (
   project: Project,
   componentIds: string[],
@@ -1026,8 +1029,9 @@ export const gitSync = (
   projectId = useStore.getState().project?.id,
 ) => invoke<SyncStatus>('git_sync', { components, worktree, repo, action, projectId })
 
+/** Resolves whether the finished chat's sessions were cleared, as `taskRemove` does. */
 export const mergeCleanup = (project: Project, request: import('../types').MergeRequest) =>
-  invoke<void>('merge_cleanup', { projectId: project.projectId, project, request })
+  invoke<boolean>('merge_cleanup', { projectId: project.projectId, project, request })
 
 export interface MergeCleanupPreview {
   restore: boolean

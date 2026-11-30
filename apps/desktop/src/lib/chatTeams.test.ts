@@ -13,6 +13,7 @@ vi.mock('./auto', () => ({
   resumeAuto: vi.fn(),
   stopAuto: vi.fn(),
 }))
+vi.mock('./chatWork', () => ({ leadAutoControl: vi.fn(async () => 'Auto paused.') }))
 vi.mock('./leadStages', () => ({ startLeadStage: vi.fn(), settleLeadStage: vi.fn() }))
 vi.mock('./stories', () => ({
   findStory: vi.fn(async (_project: string, id: string) => ({
@@ -35,7 +36,8 @@ vi.mock('./tasks', () => ({
   branchFor: vi.fn((title: string) => title.toLowerCase()),
   createBackgroundTask: vi.fn(async () => ({ id: 'wt', worktree: '/p-import-2' })),
 }))
-import { startAuto, pauseAuto } from './auto'
+import { startAuto } from './auto'
+import { leadAutoControl } from './chatWork'
 import { settleLeadStage, startLeadStage } from './leadStages'
 import { invoke } from '@tauri-apps/api/core'
 import { taskList } from './ipc'
@@ -507,7 +509,7 @@ function startsRun() {
 test('lead workflow controls claim requests once before applying the existing Auto handler', async () => {
   const saved = mockRequestDriver('pauseAuto')
   await Promise.all([refreshChatTeams('p'), refreshChatTeams('p')])
-  expect(pauseAuto).toHaveBeenCalledExactlyOnceWith('p', null)
+  expect(leadAutoControl).toHaveBeenCalledExactlyOnceWith('p', null, 'pause')
   expect(saved.requests![0].state).toBe('completed')
 })
 test.each(['startPlan', 'startBuild', 'startFix', 'startMerge'] satisfies WorkflowAction[])(
@@ -892,7 +894,7 @@ test('pause controls the run of the startAuto request it names', async () => {
     result: JSON.stringify({ task: 'wt', runId: 'run', story: 's1' }),
   })
   await refreshChatTeams('p')
-  expect(pauseAuto).toHaveBeenCalledExactlyOnceWith('p', 'wt')
+  expect(leadAutoControl).toHaveBeenCalledExactlyOnceWith('p', 'wt', 'pause')
 })
 
 test('a new worktree needs a story', async () => {

@@ -8,10 +8,14 @@ vi.mock('./ipc', () => ({
   terminalStop: vi.fn(async () => {}),
 }))
 vi.mock('./providerAuth', () => ({ requireProviderAuth: vi.fn(async () => {}) }))
-vi.mock('./simpleReview', () => ({ retireReviewSlots: vi.fn(async () => {}) }))
-vi.mock('./reviewAgents', () => ({
-  reviewWorktreeBusy: vi.fn(() => false),
-  chatReviewBase: vi.fn(() => 'main'),
+vi.mock('./simpleReview', () => ({
+  retireReviewSlots: vi.fn(async () => {}),
+  adoptLaunchedGenerations: vi.fn(async () => {}),
+}))
+vi.mock('./reviewAgents', () => ({ reviewWorktreeBusy: vi.fn(() => false) }))
+vi.mock('./reviewGate', () => ({
+  reviewBase: vi.fn(() => 'main'),
+  defaultMergeDestination: vi.fn(() => 'main'),
 }))
 vi.mock('./agentRoles', () => ({ roleDevices: vi.fn(() => []) }))
 vi.mock('./stageRecord', () => ({
@@ -42,7 +46,7 @@ import {
 import { controlTeam, requireTeamPreset, type ChatTeam } from './chatTeams'
 import { gitBranches, gitWorktrees, reviewAgentStart, reviewRead, terminalSnapshot } from './ipc'
 import { requireProviderAuth } from './providerAuth'
-import { chatReviewBase } from './reviewAgents'
+import { reviewBase } from './reviewGate'
 import { reconcileFreshSessions } from './sessions'
 import { useStore } from '../store'
 import { roleDevices } from './agentRoles'
@@ -103,6 +107,8 @@ test('mixed-provider reviewers launch within capacity after durable launch inten
       base: 'main',
       branch: 'feature',
       lane: 'codex',
+      // Every member's lane, so the first one's findings never read as the council's verdict.
+      lanes: ['codex', 'claude'],
       focus: 'Security and authentication',
     }),
     presets[0],
@@ -264,7 +270,7 @@ test('an explicit lead review base skips the saved base lookup', async () => {
   await driveCouncil(team, r)
   expect(gitWorktrees).toHaveBeenCalledOnce()
   expect(gitBranches).toHaveBeenCalledOnce()
-  expect(chatReviewBase).not.toHaveBeenCalled()
+  expect(reviewBase).not.toHaveBeenCalled()
 })
 test('a finished lead review reports its findings to the lead', async () => {
   const r = leadReview('running')
@@ -293,4 +299,24 @@ test('a finished lead review reports its findings to the lead', async () => {
     }),
   )
   expect(savedCouncil(r)?.members[0].state).toBe('running')
+})
+const secondRound = async (reviewers: ReviewFindings['reviewers']) => {
+  const r = request()
+  await driveCouncil(team, r)
+  r.councilRun = JSON.parse(lastResult()!.result!) as CouncilRun
+  r.state = 'running'
+  // The first member's session ended, which frees its slot for the queued one.
+  withSessions({ 'review-session': { running: false } })
+  vi.mocked(reviewRead).mockResolvedValue({ round: 'later', reviewers } as ReviewFindings)
+  await driveCouncil(team, r)
+}
+test("a resumed member's own round doesn't stop the council's queued members", async () => {
+  await secondRound([{ lane: 'codex', finished: false, verdict: null }])
+  expect(vi.mocked(reviewAgentStart).mock.calls.map(([, r]) => r.lane)).toEqual(['codex', 'claude'])
+})
+test('a newer review of the branch leaves queued members unlaunched', async () => {
+  await secondRound([{ lane: null, finished: false, verdict: null }])
+  expect(reviewAgentStart).toHaveBeenCalledOnce()
+  expect(lastResult()).toMatchObject({ state: 'failed' })
+  expect(lastResult()?.result).toContain('claude: failed — A newer review of this branch started')
 })

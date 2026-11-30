@@ -62,6 +62,14 @@ function clearSettling(key?: string) {
     }
 }
 
+/**
+ * Whether Send now is offered at all: Codex takes a message mid-turn, and any agent stopped at its
+ * usage limit takes one once it resets. A Claude turn can't, so its queued message only waits.
+ */
+export function sendNowOffered(session: SessionState | undefined) {
+  return session?.status?.agent?.provider === 'codex' || limitStopped(session)
+}
+
 /** Whether Send now can deliver: into a working Codex turn, or to a limit-stopped agent's prompt. */
 export function sendableNow(queued: QueuedPrompt, session: SessionState | undefined) {
   return (

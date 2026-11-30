@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from 'vitest'
-vi.mock('./simpleActions', () => ({ logLaunch: vi.fn(async () => {}) }))
+vi.mock('./simpleActions', () => ({ logLaunch: vi.fn(async () => {}), logSimple: vi.fn() }))
 vi.mock('./stageRetire', () => ({ retireStageAgents: vi.fn(async () => {}) }))
 vi.mock('./chatTeams', () => ({
   noteLead: vi.fn(async () => {}),
@@ -8,10 +8,16 @@ vi.mock('./chatTeams', () => ({
 const team = vi.hoisted(() => ({ id: 'team' }))
 import { useStore } from '../store'
 import { noteLead } from './chatTeams'
-import { logLaunch } from './simpleActions'
-import { recordPlannerStart, recordStageLaunch, type StageAction } from './stageRecord'
+import { logLaunch, logSimple } from './simpleActions'
+import {
+  recordAutoControl,
+  recordPlannerStart,
+  recordStageLaunch,
+  type StageAction,
+} from './stageRecord'
 import { retireStageAgents } from './stageRetire'
 import type { SimpleOrigin } from './simple'
+import type { AutoRun } from '../types'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -139,4 +145,33 @@ test('a main-worktree planner from the Sessions panel records in the project fol
   recordPlannerStart('p', '_worktree_main', 'claude', 'request')
   await vi.waitFor(() => expect(logLaunch).toHaveBeenCalled())
   expect(vi.mocked(logLaunch).mock.calls[0][1]).toBeNull()
+})
+
+test('Auto controls log the same way from every route, and only a user start reaches the lead', async () => {
+  const run = { stage: 'review', sessionId: 'reviewer' } as AutoRun
+  for (const origin of ['chat', 'manual', 'lead'] as const) {
+    await recordAutoControl('p', 't', 'pauseAuto', run, origin)
+    expect(logSimple).toHaveBeenLastCalledWith('p', 't', {
+      kind: 'action',
+      action: 'pauseAuto',
+      stage: 'review',
+      sessionId: 'reviewer',
+    })
+  }
+  expect(noteLead).not.toHaveBeenCalled()
+  await recordAutoControl('p', 't', 'autopilot', null, 'lead')
+  expect(noteLead).not.toHaveBeenCalled()
+  await recordAutoControl('p', 't', 'autopilot', null, 'manual')
+  expect(logSimple).toHaveBeenLastCalledWith('p', 't', {
+    kind: 'action',
+    action: 'autopilot',
+    stage: 'plan',
+  })
+  expect(noteLead).toHaveBeenCalledWith(
+    team,
+    expect.stringMatching(/^an Auto run/),
+    [],
+    undefined,
+    'outside Chat',
+  )
 })

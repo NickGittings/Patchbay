@@ -42,6 +42,9 @@ pub struct Bridge {
     retirement: Mutex<Retirement>,
     /// The connected service is a previous build that kept running work through an update.
     outdated: AtomicBool,
+    /// Held by the poller while it connects (possibly starting a service), so `shutdown`
+    /// stops whatever that start produced.
+    ensuring: Mutex<()>,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,6 +105,7 @@ impl Default for Bridge {
             stopped: AtomicBool::new(false),
             retirement: Mutex::default(),
             outdated: AtomicBool::new(false),
+            ensuring: Mutex::default(),
         }
     }
 }
@@ -367,6 +371,30 @@ impl Bridge {
         self.outdated.store(false, Ordering::Release);
         self.pool.lock().unwrap().clear();
     }
+    /// Stop every session and the service itself (the "Stop all sessions when Patchbay
+    /// quits" setting). Stopping the poller first keeps it from launching a replacement;
+    /// one it is starting right now is waited for, then stopped too. The service finishes
+    /// stopping once it has read the request, even if this process exits first.
+    ///
+    /// # Errors
+    /// Fails when no service can be reached or it refuses to shut down.
+    pub fn shutdown(&self) -> Result<(), String> {
+        self.stopped.store(true, Ordering::Release);
+        drop(self.ensuring.lock().unwrap());
+        let result = match self.call::<serde_json::Value>(Request::Shutdown { stop_running: true })
+        {
+            Ok(_) => Ok(()),
+            // Between reconnects, or serving an older build or protocol: reach it directly.
+            Err(e) => shutdown_directly().map_err(|direct| format!("{e}; {direct}")),
+        };
+        self.disconnect();
+        result
+    }
+    /// Whether the bridge was disconnected or shut down for good.
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
     pub fn disconnect(&self) {
         self.stopped.store(true, Ordering::Release);
         self.writes.lock().unwrap().take();
@@ -417,8 +445,13 @@ impl Bridge {
                     layout_changed = None;
                 }
                 let Some(client) = poller.as_mut() else {
+                    let ensuring = bridge.ensuring.lock().unwrap();
+                    if bridge.stopped.load(Ordering::Acquire) {
+                        break;
+                    }
                     let connection = session::runtime_dir()
                         .and_then(|dir| Client::ensure_as(&dir, &helper, Some(&bridge.name)));
+                    drop(ensuring);
                     match connection {
                         Ok(mut client) => {
                             // Subscribe to the event cursor before reconciling snapshots.
@@ -502,6 +535,24 @@ impl Bridge {
             }
         });
     }
+}
+/// Shut down the service without the bridge: an older protocol or build is retired with
+/// its running work stopped, a current one is sent `Shutdown`. Never starts a service.
+fn shutdown_directly() -> Result<(), String> {
+    let dir = session::runtime_dir().map_err(|e| e.to_string())?;
+    if session::retire_outdated(&dir, true)
+        .map_err(|e| e.to_string())?
+        .is_some()
+        || session::retire_outdated_build(&dir, &helper(), true).map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    session::Client::connect(&dir)
+        .and_then(|mut client| {
+            client.call::<serde_json::Value>(Request::Shutdown { stop_running: true })
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 pub(crate) fn helper() -> PathBuf {
     std::env::current_exe()

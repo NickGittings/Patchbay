@@ -51,6 +51,7 @@ export function chatAgentCards({
   allJobs,
   includeSharedPlanners = false,
   project = false,
+  autoOf,
   placeOf = () => '',
 }: {
   records: readonly SessionRecord[]
@@ -67,9 +68,11 @@ export function chatAgentCards({
   project?: boolean
   /** A worktree's label: its name and branch. */
   placeOf?: (task: string | null) => string
+  /** Each worktree's Auto run, so runs the lead follows after a pause stay its (`leadLaunches`). */
+  autoOf?: (task: string | null) => import('../types').AutoRun | null | undefined
 }): AgentCard[] {
   const identity = (record: SessionRecord | undefined) => chatIdentity(record, teams, runs)
-  const launches = leadLaunches(team)
+  const launches = leadLaunches(team, autoOf)
   const isLead = (record: SessionRecord) => record.id === team?.lead.sessionId
   // Before the live session map fills, the record's last snapshot says whether it runs.
   const leadRunning = (record: SessionRecord) => !!(sessions[record.id] ?? record.snapshot)?.running

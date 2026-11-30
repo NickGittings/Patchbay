@@ -268,8 +268,22 @@ export function searchStories(items: Story[], query: string): Story[] {
 
 type StoryRuns = Record<
   string,
-  (Pick<AutoRun, 'runId' | 'status'> & Partial<Pick<AutoRun, 'stage'>>) | null | undefined
+  | (Pick<AutoRun, 'runId' | 'status'> & Partial<Pick<AutoRun, 'stage' | 'ownershipId'>>)
+  | null
+  | undefined
 >
+
+/**
+ * Whether `run` is the Auto run a story is linked to: by its current id, or by the lineage id it
+ * keeps through every resume (`ownershipId`), as the lead follows it. A story linked before a
+ * resume whose relink didn't save still belongs to the run.
+ */
+export function runOfStory(
+  run: (Pick<AutoRun, 'runId'> & Partial<Pick<AutoRun, 'ownershipId'>>) | null | undefined,
+  autoRunId: string | null | undefined,
+) {
+  return !!run && !!autoRunId && (run.runId === autoRunId || run.ownershipId === autoRunId)
+}
 
 const AUTO_STORY_STATUS: Record<AutoStage, LiveStoryStatus | null> = {
   scan: 'planned',
@@ -295,8 +309,7 @@ function ownStatus(
   const task = story.task && tasks.find((t) => t.id === story.task)
   if (
     story.task &&
-    story.autoRunId &&
-    runs[story.task]?.runId === story.autoRunId &&
+    runOfStory(runs[story.task], story.autoRunId) &&
     runs[story.task]?.status === 'done'
   )
     return { value: 'done', source: 'auto' }
@@ -362,7 +375,7 @@ export function storyStatuses(
 export function reopenStoryPatch(story: Story, run?: StoryRuns[string]): StoryPatch {
   return {
     reopen: true,
-    ...(run && run.runId === story.autoRunId && unfinished(run.status) ? {} : { autoRunId: '' }),
+    ...(run && runOfStory(run, story.autoRunId) && unfinished(run.status) ? {} : { autoRunId: '' }),
   }
 }
 
@@ -629,8 +642,9 @@ export async function relinkAutoStories(
   to: string,
 ) {
   if (!task || from === to) return
+  const lineage = autoWorkspace(projectStateOf(projectId), task)?.auto?.ownershipId
   const linked = (projectStateOf(projectId)?.stories ?? []).filter(
-    (s) => s.task === task && s.autoRunId === from,
+    (s) => s.task === task && !!s.autoRunId && (s.autoRunId === from || s.autoRunId === lineage),
   )
   // Every story is tried, so one failed save doesn't leave the rest on the old id.
   const results = await Promise.allSettled(
@@ -643,20 +657,28 @@ export async function relinkAutoStories(
 /** Only the run linked to this story can complete it; save before normal worktree cleanup. */
 export async function completeAutoStories(projectId: string, task: string | null, runId: string) {
   if (!task) return
+  // The run's lineage id too: a story linked before a resume keeps it if its relink didn't save.
+  const run = autoWorkspace(projectStateOf(projectId), task)?.auto
+  // A run never resumed is its own lineage: completing it once is enough.
+  const ids = [
+    ...new Set([runId, ...(run?.runId === runId && run.ownershipId ? [run.ownershipId] : [])]),
+  ]
   const stories = projectStateOf(projectId)?.stories ?? []
-  if (
-    !stories.some(
-      (s) => s.kind === 'story' && s.task === task && s.autoRunId === runId && s.status !== 'done',
-    )
+  const open = ids.filter((id) =>
+    stories.some(
+      (s) => s.kind === 'story' && s.task === task && s.autoRunId === id && s.status !== 'done',
+    ),
   )
-    return
-  const completed = await storyCompleteAuto(projectId, task, runId)
+  if (!open.length) return
+  const completed = (
+    await Promise.all(open.map((id) => storyCompleteAuto(projectId, task, id)))
+  ).flat()
   requests.set(projectId, (requests.get(projectId) ?? 0) + 1)
   const state = projectStateOf(projectId)
   if (state)
     useStore.getState().patchProject(projectId, {
       stories: state.stories.map((s) =>
-        s.task === task && s.autoRunId === runId
+        s.task === task && !!s.autoRunId && open.includes(s.autoRunId)
           ? (completed.find((done) => done.id === s.id) ?? s)
           : s,
       ),

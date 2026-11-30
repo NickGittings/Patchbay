@@ -282,7 +282,9 @@ test('a /compact that reports no compaction returns the prompt once it settles',
 test('composer commands match only the exact command and complete from a leading slash', () => {
   expect(composerCommand(' /clear ')).toBe('/clear')
   expect(composerCommand('/compact')).toBe('/compact')
-  expect(composerCommand('/clear now')).toBeUndefined()
+  // Anything after /clear stays in the composer, which refuses it, rather than reaching a provider.
+  expect(composerCommand('/clear now')).toBe('/clear')
+  expect(composerCommand('/clearer')).toBeUndefined()
   expect(composerCommand('/compact keep the API notes')).toBe('/compact')
   expect(composerCommand('/compacted')).toBeUndefined()
   expect(composerCommand('please /clear')).toBeUndefined()

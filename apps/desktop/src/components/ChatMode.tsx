@@ -10,7 +10,7 @@ import { chatIdentity } from '../lib/chatIdentity'
 import { thread } from '../lib/simple'
 import { changedFileRef } from '../lib/review'
 import { profileHookProvider } from '../lib/agentProfiles'
-import { leadStageSessions } from '../lib/leadStageRun'
+import { autoSessions, leadLaunches, leadStageSessions } from '../lib/leadStageRun'
 import { useStageModel } from '../lib/useStageModel'
 import type { useSimpleData } from '../lib/useSimpleData'
 import {
@@ -38,9 +38,11 @@ import WorkFeedback from './WorkFeedback'
 import { useChatModeWorkflow } from '../lib/useChatModeWorkflow'
 import { useChatIdentity } from '../lib/chatIdentity'
 import { stopTerminal } from '../lib/sessions'
+import { reviewPrune } from '../lib/ipc'
 import { focusTerminal } from '../lib/terminals'
 import { useRail } from '../lib/rail'
 import ChatModeTimeline from './ChatModeTimeline'
+import ChatFlowPrompt from './ChatFlowPrompt'
 import StageStrip from './StageStrip'
 import { ChatCoordinationAlerts } from './ChatCoordination'
 import SimpleComposer from './SimpleComposer'
@@ -74,6 +76,7 @@ export default function ChatMode({
       sessions: s.sessions,
       simple: s.simple,
       auto: s.auto,
+      taskWorkspaces: s.taskWorkspaces,
       devices: s.devices,
       agentRoles: s.agentRoles,
       revealed: s.revealed,
@@ -175,6 +178,23 @@ export default function ChatMode({
     const record = s.sessionRecords.find((r) => r.id === id)
     return record && !conversation.includes(record) && !workers.includes(record) ? [record] : []
   })
+  // Auto's agents ask here too: the focused worktree's run, the project folder's, and every run the
+  // lead started or follows, since in Chat the user answers only here.
+  const autoOfTask = (t: string | null) =>
+    t === s.activeTask ? s.auto : s.taskWorkspaces[t ?? '']?.auto
+  const autoTasks = new Set([task, chatTask, ...leadLaunches(chatTeam, autoOfTask).tasks])
+  const autoAgents = [...autoTasks]
+    .flatMap((t) => autoSessions(t === chatTask ? chatAuto : autoOfTask(t)))
+    .flatMap((id) => {
+      const record = s.sessionRecords.find((r) => r.id === id)
+      return record &&
+        !conversation.includes(record) &&
+        !workers.includes(record) &&
+        !stageAgents.includes(record)
+        ? [record]
+        : []
+    })
+    .filter((r, i, all) => all.indexOf(r) === i)
   // A worktree's lead from before one lead per project, finishing its work: Chat stays the
   // project's conversation, but that lead's questions are answered here.
   const earlierTeam = focused ? allTeams?.find((t) => t.task === task) : undefined
@@ -187,9 +207,9 @@ export default function ChatMode({
     (r) =>
       earlierTeam?.state !== 'stopped' &&
       earlierLeads.has(r.id) &&
-      ![...conversation, ...workers, ...stageAgents].includes(r),
+      ![...conversation, ...workers, ...stageAgents, ...autoAgents].includes(r),
   )
-  const askers = [...conversation, ...workers, ...stageAgents, ...earlierAskers]
+  const askers = [...conversation, ...workers, ...stageAgents, ...autoAgents, ...earlierAskers]
   const waits = chatInputRequests(askers, s.sessions, chatUi.inputRequests)
   const inputKey = JSON.stringify(waits)
   const questions = withOfferedQuestions(waits, offered, askers, s.sessions)
@@ -198,6 +218,10 @@ export default function ChatMode({
   useEffect(() => {
     void listenAgentQuestions()
   }, [])
+  // Findings of deleted or renamed branches are dropped once per visit, as Review does.
+  useEffect(() => {
+    if (projectId) reviewPrune(projectId).catch(() => {})
+  }, [projectId])
   useEffect(() => watchQuestions(JSON.parse(askerKey)), [askerKey])
   useEffect(() => () => watchQuestions(null), [])
   useEffect(() => {
@@ -585,6 +609,17 @@ export default function ChatMode({
         openFile={openFile}
         openDiff={openDiff}
       />
+      {state.prompt && state.step !== 'merged' && state.step !== 'merging' && (
+        <ChatFlowPrompt
+          prompt={state.prompt}
+          reader={reader}
+          focusComposer={() =>
+            chatRef.current
+              ?.querySelector<HTMLTextAreaElement>('.simple-composer textarea')
+              ?.focus()
+          }
+        />
+      )}
       {drawerShown && drawerRecord && (
         <ChatTerminalPanel
           record={drawerRecord}

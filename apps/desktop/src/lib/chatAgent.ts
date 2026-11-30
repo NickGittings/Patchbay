@@ -71,7 +71,7 @@ async function launchChatAgent(projectId: string, task: string | null) {
     action: 'selectAgent',
     stage: 'build',
     sessionId: sid,
-    text: `Agent: ${record.metadata.name}.`,
+    text: `Lead: ${record.metadata.name}.`,
   })
   return record
 }
@@ -91,7 +91,14 @@ export async function switchChatAgent(projectId: string, task: string | null, pr
   const preset = planTerminals(useStore.getState().devices).find((p) => p.id === presetId)
   if (!preset) throw new Error('This agent preset is no longer available.')
   const team = teamFor(projectId, task)
-  if (!team) throw new Error('Agent coordination is unavailable. Retry after reconnecting.')
+  // An agent chatting without a team (coordination couldn't start, or waits for a project-folder
+  // Auto run) is replaced like a first start: a fresh agent of the chosen preset becomes the
+  // recipient, and coordination starts with it where it can.
+  if (!team) {
+    useSimpleUi.getState().patch(simpleKey(projectId, task), { chatPreset: presetId })
+    await startChatAgent(projectId, task)
+    return
+  }
   const terminal = { ...preset, id: `chat-${crypto.randomUUID()}` }
   const project = projectStateOf(projectId)
   if (!project) throw new Error('The project is no longer available. Your draft was kept.')

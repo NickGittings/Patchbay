@@ -238,6 +238,21 @@ test('a story that needed the user notes the lead once its run ends', async () =
       team([settled], [{ id, sender: 'patchbay', text } as ChatTeam['messages'][number]]),
       settled,
     )
+  // A different outcome later (the merge finished the run) is not noted again either.
+  project([story({ autoRunId: 'run' })], run({ status: 'done', stage: 'done' }))
+  await followLeadAuto(
+    team(
+      [settled],
+      [
+        {
+          id: `note-${note && 'id' in note ? note.id : ''}`,
+          sender: 'patchbay',
+          text,
+        } as ChatTeam['messages'][number],
+      ],
+    ),
+    settled,
+  )
   const failed = request({ state: 'failed', result: 'Story s1 failed: x.' })
   await followLeadAuto(team([failed]), failed)
   expect(controlTeam).not.toHaveBeenCalled()
