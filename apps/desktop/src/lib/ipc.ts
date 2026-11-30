@@ -644,8 +644,9 @@ export const setExtensionHosts = (id: string, hosts: string[]) =>
   invoke<ExtensionRegistry>('set_extension_hosts', { id, hosts })
 
 /** The task a fix for review session `sessionId` runs in; `null` for the project folder. */
-export const reviewFixTask = (sessionId: string, projectId: string) =>
-  invoke<string | null>('review_fix_task', { sessionId, projectId })
+/** Refuses a clean review unless `cleanOk`: Auto fixing validation failures beside it. */
+export const reviewFixTask = (sessionId: string, projectId: string, cleanOk = false) =>
+  invoke<string | null>('review_fix_task', { sessionId, projectId, cleanOk })
 export const taskRootStart = async (
   project: Project,
   componentIds: string[],

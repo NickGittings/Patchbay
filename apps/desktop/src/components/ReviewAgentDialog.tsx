@@ -2,7 +2,7 @@ import { autoBlocker } from '../lib/workBlocker'
 import { useEffect, useState } from 'react'
 import { launchReview, taskOfWorktree } from '../lib/launchStage'
 import { gitBranches } from '../lib/ipc'
-import { defaultReviewBase, reviewBases, reviewWorktreeBusy } from '../lib/reviewAgents'
+import { reviewBase, reviewBases, reviewWorktreeBusy } from '../lib/reviewAgents'
 import { useStore } from '../store'
 import type { Worktree } from '../types'
 import AgentJobDialog from './AgentJobDialog'
@@ -37,7 +37,7 @@ export default function ReviewAgentDialog({
   const base =
     picked !== undefined && (!picked || bases.includes(picked))
       ? picked
-      : defaultReviewBase(source, tasks, worktrees, branches)
+      : reviewBase(source, tasks, worktrees, branches)
   useEffect(() => {
     let disposed = false
     let pending = false

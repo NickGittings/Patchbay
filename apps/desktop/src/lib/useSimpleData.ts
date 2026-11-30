@@ -9,7 +9,7 @@ import {
   proposalRead,
   onProposal,
 } from './ipc'
-import { chatReviewBase } from './reviewAgents'
+import { reviewBase } from './reviewAgents'
 import { activeWorktree } from './tasks'
 import { relatedSession, workflowLog } from './simple'
 import { changeGroups } from './changeGroups'
@@ -97,7 +97,8 @@ export function useSimpleData(visible: boolean, diff = true) {
         // Resolve the comparison from fresh metadata on every read, so an old
         // saved base cannot prevent these artifacts from refreshing.
         const source = worktrees.find((w) => (worktree ? w.path === worktree : w.current))
-        const base = chatReviewBase(source, state.tasks, worktrees, branches, savedBase)
+        const base =
+          reviewBase(source, state.tasks, worktrees, branches, { saved: savedBase }) || undefined
         const review = diff ? await gitReview(project, worktree, base) : undefined
         const merge = latestMerge(state)
         const request: MergeRequest | undefined =

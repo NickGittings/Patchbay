@@ -1,8 +1,9 @@
 import { projectStateOf, useStore } from '../store'
 import type { DeviceManifest, Project, ReviewRequest, SessionRecord, Worktree } from '../types'
-import { gitWorktrees, reviewFixTask } from './ipc'
+import { gitWorktrees, reviewFixTask, reviewRead } from './ipc'
 import { implementPlannerPlan, type HandoffTarget } from './planHandoff'
-import { startMerge, type MergeOptions } from './reviewAgents'
+import { reviewWorktreeBusy, startMerge, type MergeOptions } from './reviewAgents'
+import { MergeNotReady, mergeReadiness } from './reviewGate'
 import { fixReviewFindings } from './reviewHandoff'
 import { startSimpleReview } from './simpleReview'
 import { autoBlocker, refuseWhileAutoRuns } from './workBlocker'
@@ -78,17 +79,53 @@ export async function launchReview(
 }
 
 /**
+ * Whether the review lets `source` merge into `destinationBranch` now (`mergeReadiness`), from the
+ * saved findings and the reviewers still running in its worktree.
+ */
+export async function sourceMergeReadiness(
+  projectId: string,
+  source: Worktree,
+  destinationBranch: string,
+) {
+  const findings = source.branch ? await reviewRead(projectId, source.branch) : null
+  const { sessionRecords, sessions } = useStore.getState()
+  return mergeReadiness({
+    findings,
+    source,
+    destination: destinationBranch,
+    busy: reviewWorktreeBusy(sessionRecords, sessions, source.path),
+  })
+}
+
+/**
+ * Refuse a merge the review holds back (`MergeNotReady`), unless `force`: the user confirmed
+ * Merge anyway, or asked the lead to merge regardless.
+ */
+export async function requireMergeReadiness(
+  projectId: string,
+  source: Worktree,
+  destinationBranch: string,
+  force = false,
+) {
+  if (force) return
+  const readiness = await sourceMergeReadiness(projectId, source, destinationBranch)
+  if (!readiness.ready) throw new MergeNotReady(readiness)
+}
+
+/**
  * Merge from the Review view through the shared preflight. Only a merge that started is
- * recorded; conflicts and uncommitted changes come back for the caller to show.
+ * recorded; conflicts and uncommitted changes come back for the caller to show. The review gate
+ * refuses a merge it holds back unless `force` confirms it.
  */
 export async function launchMerge(
   origin: 'chat' | 'manual',
   /** `undefined` for a source worktree without a chat: the merge runs, unrecorded. */
   task: string | null | undefined,
-  options: Extract<MergeOptions, { source: unknown }>,
+  { force, ...options }: Extract<MergeOptions, { source: unknown }> & { force?: boolean },
 ) {
   const projectId = options.project.projectId!
   refuseWhileAutoRuns(projectId, task)
+  await requireMergeReadiness(projectId, options.source, options.destinationBranch, force)
   // The merge agent works in the destination, which Auto may own too.
   const destination = (await gitWorktrees(projectId)).find(
     (w) => w.branch === options.destinationBranch,

@@ -1537,26 +1537,42 @@ fn rounds(root: &Path, branch: &str) -> Vec<(String, Vec<(PathBuf, Started)>)> {
     rounds
 }
 
-/// Whether `branch` has nonempty findings saved, without reading their
-/// freshness or more than the start of each file.
-fn has_findings(worktree: &Path, branch: &str) -> bool {
-    saved(worktree, branch, 4096)
-        .shown()
+/// Whether `branch` has findings saved that leave something to fix, without
+/// reading their freshness or more than the start of each file. A clean verdict
+/// leaves nothing, unless `clean_ok` (Auto fixing validation failures beside it).
+fn has_findings(worktree: &Path, branch: &str, clean_ok: bool) -> bool {
+    let lanes = saved(worktree, branch, 4096);
+    let shown = lanes.shown();
+    // A long file counts even if it were blank throughout; `handoff` still checks.
+    let written = shown
         .iter()
-        // A long file counts even if it were blank throughout; `handoff` still checks.
-        .any(|s| s.truncated || !s.text.trim().is_empty())
+        .any(|s| s.truncated || !s.text.trim().is_empty());
+    let clean = shown
+        .iter()
+        .filter(|s| s.truncated || !s.text.trim().is_empty())
+        .all(|s| !s.truncated && s.verdict.as_ref().is_some_and(|v| v.clean));
+    written && (clean_ok || !clean)
+}
+
+fn nothing_to_fix(branch: &str) -> anyhow::Error {
+    anyhow::anyhow!("The review of {branch} is clean; there is nothing to fix")
 }
 
 /// The task a fix for review `session` runs in: the stored task holding the
 /// reviewed worktree, else `None` for the project folder `root` sits in. Makes
-/// [`handoff`]'s checks first, so a refused fix changes nothing.
+/// [`handoff`]'s checks first, so a refused fix changes nothing. A clean review
+/// has nothing to fix unless `clean_ok`.
 ///
 /// # Errors
-/// Fails as [`handoff`] would, or when neither the project folder nor a task
-/// holds the reviewed worktree.
-pub fn fix_task(root: &Path, session: &Session) -> Result<Option<String>> {
+/// Fails as [`handoff`] would, when the review is clean and not `clean_ok`, or
+/// when neither the project folder nor a task holds the reviewed worktree.
+pub fn fix_task(root: &Path, session: &Session, clean_ok: bool) -> Result<Option<String>> {
     let (worktree, branch) = target(session)?;
-    ensure!(has_findings(&worktree, branch), no_findings(branch));
+    ensure!(has_findings(&worktree, branch, true), no_findings(branch));
+    ensure!(
+        has_findings(&worktree, branch, clean_ok),
+        nothing_to_fix(branch)
+    );
     git::run(git::git(&worktree).args(["rev-parse", "--verify", "--quiet", "HEAD"]))
         .with_context(|| format!("{branch} has no commit to fix yet"))?;
     // The store is per repository, so a match is also in `root`'s repository.
@@ -2563,10 +2579,10 @@ mod tests {
         let f = Fixture::new();
         f.prepare("claude").unwrap();
         f.save("Finding", true);
-        let error = fix_task(&f.dir, &session(&f.dir, None)).unwrap_err();
+        let error = fix_task(&f.dir, &session(&f.dir, None), false).unwrap_err();
         assert!(error.to_string().contains("predates recorded branches"));
         let gone = f.dir.join("gone");
-        let error = fix_task(&f.dir, &session(&gone, Some("feature/a"))).unwrap_err();
+        let error = fix_task(&f.dir, &session(&gone, Some("feature/a")), false).unwrap_err();
         assert!(error.to_string().contains("no longer exists"));
         // A fix agent started in a subfolder maps back to its worktree's review.
         let sub = f.dir.join("app");
@@ -2579,12 +2595,29 @@ mod tests {
         let f = Fixture::new();
         let open = session(&f.dir, Some("feature/a"));
         f.prepare("claude").unwrap();
-        let error = fix_task(&f.dir, &open).unwrap_err();
+        let error = fix_task(&f.dir, &open, false).unwrap_err();
         assert!(error.to_string().contains("No review findings"));
         f.save("Finding", true);
         git::run(git::git(&f.dir).args(["checkout", "-q", "main"])).unwrap();
-        let error = fix_task(&f.dir, &open).unwrap_err();
+        let error = fix_task(&f.dir, &open, false).unwrap_err();
         assert!(error.to_string().contains("no longer checked out"));
+    }
+
+    #[test]
+    fn fix_task_refuses_a_clean_review_unless_auto_fixes_beside_it() {
+        let f = Fixture::new();
+        let open = session(&f.dir, Some("feature/a"));
+        f.prepare("claude").unwrap();
+        f.save("Verdict: clean\n\nNothing to report.", true);
+        let error = fix_task(&f.dir, &open, false).unwrap_err();
+        assert!(error.to_string().contains("nothing to fix"));
+        // Auto may still hand a clean review to a fix agent beside validation failures.
+        assert_eq!(fix_task(&f.dir, &open, true).unwrap(), None);
+        f.save("Verdict: issues\n\n- [high] file.txt:1: Fix this", true);
+        assert_eq!(fix_task(&f.dir, &open, false).unwrap(), None);
+        // Text without a readable verdict may still hold findings.
+        f.save("P2 file.txt:1: Fix this", true);
+        assert_eq!(fix_task(&f.dir, &open, false).unwrap(), None);
     }
 
     #[test]
@@ -2596,18 +2629,18 @@ mod tests {
         // A project opened in a subfolder still reviews at the worktree's top.
         let sub = f.dir.join("app");
         fs::create_dir_all(&sub).unwrap();
-        assert_eq!(fix_task(&sub, &open).unwrap(), None);
+        assert_eq!(fix_task(&sub, &open, false).unwrap(), None);
         let linked = reviewed_linked(&f);
         let other = session(&linked, Some("main"));
-        let error = fix_task(&f.dir, &other).unwrap_err();
+        let error = fix_task(&f.dir, &other, false).unwrap_err();
         assert!(error.to_string().contains("Add this worktree as a task"));
         let canonical = linked.canonicalize().unwrap();
         let task =
             crate::tasks::attach(&f.dir, &canonical.display().to_string(), None, vec![]).unwrap();
-        assert_eq!(fix_task(&f.dir, &other).unwrap(), Some(task.id));
+        assert_eq!(fix_task(&f.dir, &other, false).unwrap(), Some(task.id));
         // A task holding the open checkout wins over the bare project folder.
         let own = crate::tasks::attach(&f.dir, &f.dir.display().to_string(), None, vec![]).unwrap();
-        assert_eq!(fix_task(&sub, &open).unwrap(), Some(own.id));
+        assert_eq!(fix_task(&sub, &open, false).unwrap(), Some(own.id));
     }
 
     #[test]
@@ -3634,7 +3667,7 @@ mod tests {
         let body = fix_body(&f);
         assert!(body.contains("2 reviewers reviewed this branch independently"));
         assert!(body.contains("### Reviewer: claude") && body.contains("### Reviewer: codex"));
-        assert!(fix_task(&f.dir, &session(&f.dir, Some("feature/a"))).is_ok());
+        assert!(fix_task(&f.dir, &session(&f.dir, Some("feature/a")), false).is_ok());
         cleanup([a, b]);
     }
 

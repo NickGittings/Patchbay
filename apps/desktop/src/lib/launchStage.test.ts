@@ -6,7 +6,16 @@ vi.mock('./simpleReview', () => ({
     round: 'round',
   })),
 }))
-vi.mock('./reviewAgents', () => ({ startMerge: vi.fn() }))
+vi.mock('./reviewAgents', () => ({ startMerge: vi.fn(), reviewWorktreeBusy: vi.fn(() => false) }))
+vi.mock('./reviewGate', async () => ({
+  ...(await vi.importActual<typeof import('./reviewGate')>('./reviewGate')),
+  mergeReadiness: vi.fn(() => ({
+    ready: true,
+    freshness: 'current',
+    verdict: 'clean',
+    reasons: [],
+  })),
+}))
 vi.mock('./stageRecord', async () => ({
   ...(await vi.importActual<typeof import('./stageRecord')>('./stageRecord')),
   recordStageLaunch: vi.fn(async () => {}),
@@ -15,6 +24,7 @@ vi.mock('./planHandoff', () => ({ implementPlannerPlan: vi.fn() }))
 vi.mock('./ipc', () => ({
   gitWorktrees: vi.fn(async () => []),
   reviewFixTask: vi.fn(async () => null),
+  reviewRead: vi.fn(async () => null),
 }))
 vi.mock('./reviewHandoff', () => ({ fixReviewFindings: vi.fn() }))
 import { useStore } from '../store'
@@ -22,6 +32,7 @@ import type { AutoRun, Project, Task } from '../types'
 import { launchFix, launchMerge, launchReview, taskOfWorktree } from './launchStage'
 import { fixReviewFindings } from './reviewHandoff'
 import { startMerge } from './reviewAgents'
+import { mergeReadiness } from './reviewGate'
 import { startSimpleReview } from './simpleReview'
 import { recordStageLaunch } from './stageRecord'
 
@@ -209,4 +220,31 @@ test('merge rechecks the resolved destination when Auto takes it during prefligh
   ).rejects.toMatchObject({
     recovery: { kind: 'auto', target: { projectId: 'p', task: 't' } },
   })
+})
+
+test('a merge the review holds back asks for Merge anyway before it starts', async () => {
+  vi.mocked(mergeReadiness).mockReturnValue({
+    ready: false,
+    freshness: 'writing',
+    verdict: 'none',
+    reasons: ['A reviewer is still writing its findings.'],
+  })
+  vi.mocked(startMerge).mockResolvedValue({
+    kind: 'started',
+    sessionId: 'merger',
+    requestId: 'merge-request',
+    request: { source: '/x', sourceBranch: 'x', destination: '/p', destinationBranch: 'main' },
+  })
+  const options = {
+    project,
+    source: { path: '/x', branch: 'x', head: 'h', main: false, current: false },
+    destinationBranch: 'main',
+    device: {} as never,
+  }
+  await expect(launchMerge('manual', undefined, options)).rejects.toThrow('still writing')
+  expect(startMerge).not.toHaveBeenCalled()
+  await launchMerge('manual', undefined, { ...options, force: true })
+  expect(startMerge).toHaveBeenCalledOnce()
+  expect(vi.mocked(startMerge).mock.calls[0][0]).not.toHaveProperty('force')
+  vi.mocked(mergeReadiness).mockReset()
 })

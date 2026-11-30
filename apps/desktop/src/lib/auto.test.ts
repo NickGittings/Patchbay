@@ -507,7 +507,13 @@ test('parallel reviewers share a round; the run waits for all, then stops the ot
     }) as SessionState
   const lane = {
     id: 'lane',
-    metadata: { projectId: 'p', componentId: '@review', kind: 'agent', name: 'Review' },
+    metadata: {
+      projectId: 'p',
+      componentId: '@review',
+      kind: 'agent',
+      name: 'Review',
+      branch: 'feature',
+    },
     spec: { cwd: tree.path, command: 'claude' },
     snapshot: null,
     history: [],
@@ -687,7 +693,7 @@ test('Resume keeps the original primary while a second reviewer needs input', as
     sessionRecords: Object.entries(sessions).map(([id, snapshot]) => ({
       id,
       snapshot,
-      metadata: { projectId: 'p', componentId: '@review', kind: 'agent' },
+      metadata: { projectId: 'p', componentId: '@review', kind: 'agent', branch: 'feature' },
       spec: { cwd: tree.path },
     })) as SessionRecord[],
   })
@@ -1489,7 +1495,8 @@ test.each(['ask', 'auto'] as const)(
         'feature',
         'main',
       )
-      const pinned = mode === 'auto' ? { ...request, expectedSourceHead: 'abc' } : request
+      // Both modes pin the reviewed HEAD: a commit after Merge now must not merge unreviewed.
+      const pinned = { ...request, expectedSourceHead: 'abc' }
       expect(jobs.startMerge).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           request: pinned,
@@ -1886,7 +1893,7 @@ test.each(['plan', 'implement', 'fix', 'merge'] as const)(
       sessionRecords: [
         {
           id: 'reviewer',
-          metadata: { projectId: 'p', componentId: '@review' },
+          metadata: { projectId: 'p', componentId: '@review', branch: 'feature' },
           spec: { cwd: tree.path },
         },
       ] as SessionRecord[],
@@ -2512,7 +2519,7 @@ test.each(['review', 'fix'] as const)(
         sessionRecords: [
           {
             id: 'reviewer',
-            metadata: { projectId: 'p', componentId: REVIEW_SCOPE },
+            metadata: { projectId: 'p', componentId: REVIEW_SCOPE, branch: 'feature' },
             spec: { cwd: tree.path },
           },
         ] as never,
@@ -3061,7 +3068,7 @@ test.each(['refused', 'empty', 'unconfirmed'] as const)(
       sessionRecords: [
         {
           id: 'reviewer',
-          metadata: { projectId: 'p', componentId: REVIEW_SCOPE },
+          metadata: { projectId: 'p', componentId: REVIEW_SCOPE, branch: 'feature' },
           spec: { cwd: tree.path },
         },
       ] as never,
@@ -3337,6 +3344,7 @@ const reviewRecord = (id: string, lane: string | null, snapshot: SessionState, r
       componentId: '@review',
       kind: 'agent',
       name: `Review ${id}`,
+      branch: tree.branch,
       ...(lane ? { lane } : {}),
     },
     spec: { cwd: tree.path },

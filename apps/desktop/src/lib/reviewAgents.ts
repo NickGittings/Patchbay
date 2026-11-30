@@ -6,7 +6,6 @@ import {
   type AutoBrief,
   type MergeCleanup,
   type ReviewRequest,
-  type ReviewFindings,
   type Task,
   type DeviceManifest,
   type MergeRequest,
@@ -29,21 +28,15 @@ import { useStore } from '../store'
 import { listenForTerminals, reconcileFreshSessions } from './sessions'
 import { sessionLive, sessionTimeMs } from './sessionList'
 export { reviewWorktreeBusy } from './review'
+import { defaultMergeDestination, mergeDestinations } from './reviewGate'
+export {
+  DEFAULT_BRANCHES,
+  defaultMergeDestination,
+  mergeDestinations,
+  reviewBase,
+  reviewState,
+} from './reviewGate'
 import { agentTerminal } from './plan'
-
-/** Existing local branches, with a checkout when one is already available. */
-export function mergeDestinations(
-  source: Worktree | undefined,
-  worktrees: Worktree[],
-  branches?: string[],
-) {
-  return [...new Set(branches ?? worktrees.flatMap((w) => (w.branch ? [w.branch] : [])))]
-    .filter((branch) => branch !== source?.branch)
-    .map((branch) => ({
-      branch,
-      worktree: worktrees.find((w) => w.branch === branch && w.path !== source?.path),
-    }))
-}
 
 /** Always start with the branch being reviewed, including the primary checkout. */
 export function initialMergeSelection(
@@ -67,20 +60,6 @@ export function reconcileMergeDestination(
     : source
       ? defaultMergeDestination(source, worktrees, branches)
       : ''
-}
-
-/** Prefer the open checkout, then local main/master; otherwise require a choice. */
-export function defaultMergeDestination(
-  source: Worktree | undefined,
-  worktrees: Worktree[],
-  branches?: string[],
-) {
-  const destinations = mergeDestinations(source, worktrees, branches)
-  return (
-    destinations.find((d) => d.worktree?.current)?.branch ??
-    DEFAULT_BRANCHES.find((branch) => destinations.some((d) => d.branch === branch)) ??
-    ''
-  )
 }
 
 /** Live events take precedence over an older session-list snapshot after Stop. */
@@ -389,64 +368,7 @@ export function reviewBases(
   ]
 }
 
-/** A repository's usual default branches, in the order they are preferred. */
-export const DEFAULT_BRANCHES = ['main', 'master']
-
-/**
- * The source's task base, else the open worktree's branch, else a local `DEFAULT_BRANCHES` one;
- * never the source branch.
- */
-export function defaultReviewBase(
-  source: Worktree,
-  tasks: Task[],
-  worktrees: Worktree[],
-  branches: string[] = [],
-) {
-  const candidates = [
-    tasks.find((t) => !t.missing && t.worktree === source.path)?.base,
-    worktrees.find((w) => w.current)?.branch,
-    ...DEFAULT_BRANCHES.filter((b) => branches.includes(b)),
-  ]
-  return candidates.find((b): b is string => !!b && b !== source.branch) ?? ''
-}
-
-/** Historical findings and task bases may name branches that were renamed or deleted. */
-export function availableReviewBase(
-  source: Worktree | undefined,
-  tasks: Task[],
-  worktrees: Worktree[],
-  branches: string[],
-  savedBase?: string | null,
-) {
-  if (!source) return undefined
-  if (savedBase && savedBase !== source.branch && branches.includes(savedBase)) return savedBase
-  return (
-    defaultReviewBase(
-      source,
-      tasks.filter((t) => t.base && branches.includes(t.base)),
-      worktrees.filter((w) => w.branch && branches.includes(w.branch)),
-      branches,
-    ) || undefined
-  )
-}
-
-/** Chat reviews against its merge destination even when that branch has no checkout. */
-export function chatReviewBase(
-  source: Worktree | undefined,
-  tasks: Task[],
-  worktrees: Worktree[],
-  branches: string[],
-  savedBase?: string | null,
-) {
-  if (!source) return undefined
-  if (savedBase && savedBase !== source.branch && branches.includes(savedBase)) return savedBase
-  return (
-    defaultMergeDestination(source, worktrees, branches) ||
-    availableReviewBase(source, tasks, worktrees, branches)
-  )
-}
-
-/** What `defaultReviewBase` decides from, so a change to any of it can be noticed. */
+/** What `reviewBase` decides from, so a change to any of it can be noticed. */
 export const reviewBaseInputs = (
   source: Worktree,
   tasks: Task[],
@@ -460,18 +382,3 @@ export const reviewBaseInputs = (
     worktrees.find((w) => w.current)?.branch ?? null,
     branches,
   ])
-
-export function reviewState(
-  findings: ReviewFindings | null | undefined,
-  source: Worktree | undefined,
-): 'none' | 'current' | 'stale' {
-  if (!findings) return 'none'
-  if (
-    !findings.reviewedHead ||
-    findings.reviewedHead !== source?.head ||
-    // Edits made while the agent was reviewing weren't necessarily reviewed.
-    findings.editedSinceStart
-  )
-    return 'stale'
-  return 'current'
-}

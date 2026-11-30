@@ -8,11 +8,12 @@ vi.mock('./ipc', () => ({
   terminalStop: vi.fn(async () => {}),
 }))
 vi.mock('./providerAuth', () => ({ requireProviderAuth: vi.fn(async () => {}) }))
-vi.mock('./simpleReview', () => ({ retireReviewSlots: vi.fn(async () => {}) }))
-vi.mock('./reviewAgents', () => ({
-  reviewWorktreeBusy: vi.fn(() => false),
-  chatReviewBase: vi.fn(() => 'main'),
+vi.mock('./simpleReview', () => ({
+  retireReviewSlots: vi.fn(async () => {}),
+  adoptLaunchedGenerations: vi.fn(async () => {}),
 }))
+vi.mock('./reviewAgents', () => ({ reviewWorktreeBusy: vi.fn(() => false) }))
+vi.mock('./reviewGate', () => ({ reviewBase: vi.fn(() => 'main') }))
 vi.mock('./agentRoles', () => ({ roleDevices: vi.fn(() => []) }))
 vi.mock('./stageRecord', () => ({
   recordStageLaunch: vi.fn(async () => {}),
@@ -42,7 +43,7 @@ import {
 import { controlTeam, requireTeamPreset, type ChatTeam } from './chatTeams'
 import { gitBranches, gitWorktrees, reviewAgentStart, reviewRead, terminalSnapshot } from './ipc'
 import { requireProviderAuth } from './providerAuth'
-import { chatReviewBase } from './reviewAgents'
+import { reviewBase } from './reviewGate'
 import { reconcileFreshSessions } from './sessions'
 import { useStore } from '../store'
 import { roleDevices } from './agentRoles'
@@ -264,7 +265,7 @@ test('an explicit lead review base skips the saved base lookup', async () => {
   await driveCouncil(team, r)
   expect(gitWorktrees).toHaveBeenCalledOnce()
   expect(gitBranches).toHaveBeenCalledOnce()
-  expect(chatReviewBase).not.toHaveBeenCalled()
+  expect(reviewBase).not.toHaveBeenCalled()
 })
 test('a finished lead review reports its findings to the lead', async () => {
   const r = leadReview('running')

@@ -2740,12 +2740,14 @@ fn recorded_fix(
 }
 
 /// The task a fix for review `session_id` runs in; `None` for the project folder.
-/// Refuses everything the launch would, before the webview changes anything.
+/// Refuses everything the launch would, before the webview changes anything, and a
+/// clean review unless `clean_ok` (Auto fixing validation failures beside it).
 #[tauri::command]
 async fn review_fix_task(
     state: State<'_, AppState>,
     project_id: String,
     session_id: String,
+    clean_ok: Option<bool>,
 ) -> CmdResult<Option<String>> {
     let scoped = state.project(&project_id)?;
     let root = scoped
@@ -2756,7 +2758,7 @@ async fn review_fix_task(
     let bridge = state.service.clone();
     blocking(move || {
         let review = recorded_review(&bridge, &project_id, &session_id)?;
-        patchbay_core::reviews::fix_task(&root, &review).map_err(err)
+        patchbay_core::reviews::fix_task(&root, &review, clean_ok.unwrap_or(false)).map_err(err)
     })
     .await
 }

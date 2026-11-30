@@ -12,6 +12,7 @@ vi.mock('./ipc', () => ({
   gitBranches: vi.fn(async () => ['feature', 'main']),
   mergeSourceChanges: vi.fn(async () => []),
   mergeOutcome: vi.fn(async () => 'merged'),
+  reviewRead: vi.fn(async () => ({ text: 'Verdict: issues' })),
 }))
 vi.mock('./sessions', () => ({ startTerminal: vi.fn(async () => 'launch') }))
 vi.mock('./stageRecord', () => ({
@@ -26,10 +27,16 @@ vi.mock('./planHandoff', () => ({
 vi.mock('./reviewHandoff', () => ({
   fixReviewFindings: vi.fn(async () => ({ sessionId: 'fix', requestId: 'launch' })),
 }))
+vi.mock('./reviewGate', () => ({
+  MergeNotReady: class MergeNotReady extends Error {},
+  fixableFindings: vi.fn(() => true),
+  reviewRecordForFix: vi.fn(() => ({
+    id: 'reviewer',
+    metadata: { componentId: '__review__' },
+    spec: { cwd: '/p' },
+  })),
+}))
 vi.mock('./reviewAgents', () => ({
-  reviewAgentRecords: vi.fn(() => [
-    { id: 'reviewer', metadata: { componentId: '__review__' }, spec: { cwd: '/p' } },
-  ]),
   reviewWorktreeBusy: vi.fn(() => false),
   defaultMergeDestination: vi.fn(() => 'main'),
   mergeDestinationRunning: vi.fn(() => false),
@@ -43,7 +50,10 @@ vi.mock('./reviewAgents', () => ({
   }),
 }))
 vi.mock('./sessionList', () => ({ sessionTimeMs: vi.fn(() => 0) }))
-vi.mock('./launchStage', () => ({ taskOfWorktree: vi.fn(() => null) }))
+vi.mock('./launchStage', () => ({
+  taskOfWorktree: vi.fn(() => null),
+  requireMergeReadiness: vi.fn(async () => {}),
+}))
 vi.mock('../types', () => ({
   PLAN_SCOPE: '__plan__',
   REVIEW_SCOPE: '__review__',
@@ -65,6 +75,8 @@ import { controlTeam, type ChatTeam } from './chatTeams'
 import { roleDevice } from './agentRoles'
 import { gitWorktrees, mergeOutcome, mergeSourceChanges, planRead, terminalSnapshot } from './ipc'
 import { settleLeadStage, startLeadStage } from './leadStages'
+import { requireMergeReadiness } from './launchStage'
+import { MergeNotReady, fixableFindings, reviewRecordForFix } from './reviewGate'
 import { implementPlannerPlan } from './planHandoff'
 import { fixReviewFindings } from './reviewHandoff'
 import { mergeDestinationRunning, reviewWorktreeBusy, startMerge } from './reviewAgents'
@@ -251,6 +263,33 @@ test('a confirmed merge stays quiet and any other outcome wakes the lead', async
   await settleLeadStage(team, mergeRun)
   expect(lastControl()).toMatchObject({ state: 'failed' })
   expect(lastControl()).not.toHaveProperty('passive')
+})
+
+test('a merge the review holds back is refused unless the user asked to merge anyway', async () => {
+  vi.mocked(requireMergeReadiness).mockImplementationOnce(async (_p, _s, _d, force) => {
+    if (!force)
+      throw new MergeNotReady({
+        ready: false,
+        freshness: 'current',
+        verdict: 'issues',
+        reasons: ['2 issues.'],
+      })
+  })
+  await expect(startLeadStage(team, request('startMerge'))).rejects.toThrow(
+    'only if they ask to merge regardless',
+  )
+  expect(startMerge).not.toHaveBeenCalled()
+  await startLeadStage(team, request('startMerge', 'starting', null, { mergeAnyway: true }))
+  expect(vi.mocked(requireMergeReadiness).mock.calls.at(-1)?.[3]).toBe(true)
+  expect(startMerge).toHaveBeenCalledOnce()
+})
+
+test('a fix needs this branch reviewed here and something left to fix', async () => {
+  vi.mocked(reviewRecordForFix).mockReturnValueOnce(undefined)
+  await expect(startLeadStage(team, request('startFix'))).rejects.toThrow('Review this worktree')
+  vi.mocked(fixableFindings).mockReturnValueOnce(false)
+  await expect(startLeadStage(team, request('startFix'))).rejects.toThrow('nothing to fix')
+  expect(fixReviewFindings).not.toHaveBeenCalled()
 })
 
 test('a fix waits for a review that may still be writing', async () => {

@@ -1,6 +1,6 @@
 import WorkFeedback from './WorkFeedback'
 import { autoBlocker } from '../lib/workBlocker'
-import { availableReviewBase } from '../lib/reviewAgents'
+import { reviewBase } from '../lib/reviewAgents'
 import PanelStatus from './PanelStatus'
 import EmptyState from './EmptyState'
 import CommitDetails from './changes/CommitDetails'
@@ -21,6 +21,7 @@ import {
   mergeDestinations,
   reviewAgentRecords,
   reviewState,
+  reviewWorktreeBusy,
 } from '../lib/reviewAgents'
 import MergeAgentDialog from './MergeAgentDialog'
 import ReviewAgentDialog from './ReviewAgentDialog'
@@ -29,6 +30,7 @@ import { useClockTick } from '../lib/clock'
 import ReviewAgentPanel from './ReviewAgentPanel'
 import { useStore } from '../store'
 import { REVIEW_SCOPE, type Review, type Worktree } from '../types'
+import { fixableFindings, reviewRecordForFix, verdictLabel } from '../lib/reviewGate'
 import ChangeList from './changes/ChangeList'
 import ChangeGroupCard from './changes/ChangeGroupCard'
 import DiffStat from './changes/DiffStat'
@@ -137,10 +139,12 @@ export default function ReviewView() {
   })
   // What comes next for the worktree, as Chat and the Auto panel see it, picks the primary action.
   const stage = useStageModel()
-  const next = new Set(stage?.state.prompt?.actions.map((a) => a.action))
+  // Its first action is the one Chat and the stage strip lead with; later ones are alternatives,
+  // such as Merge after a fix, where the strip asks for a re-review first.
+  const next = stage?.state.prompt?.actions[0]?.action
   // The Auto panel handles approval for Auto's merge gate.
-  const nextMerge = next.has('checkMerge') || next.has('merge')
-  const nextFix = next.has('fix')
+  const nextMerge = next === 'checkMerge' || next === 'merge'
+  const nextFix = next === 'fix'
   // Hiding the dock sticks, also for the shown worktree's own agent when the hidden selection was
   // another worktree's; Show agents (or a launch here) brings it back.
   const agentsHidden = !!currentAgent && !!agentSelection?.hidden
@@ -173,7 +177,8 @@ export default function ReviewView() {
   const autoHold = blockedMessage ? autoBlocker(projectId, activeTask) : undefined
   const canMerge = !!source?.branch && mergeDestinations(source, worktrees, branches).length > 0
   const findings = useReviewFindings(projectId, source?.branch)
-  const base = availableReviewBase(source, tasks, worktrees, branches, findings?.findings?.base)
+  const base =
+    reviewBase(source, tasks, worktrees, branches, { saved: findings?.findings?.base }) || undefined
   const reviewScope = JSON.stringify([
     projectId,
     target,
@@ -186,15 +191,12 @@ export default function ReviewView() {
   const review = loaded?.scope === reviewScope ? loaded.review : null
   const error = failed?.scope === reviewScope ? failed.message : ''
   const reviewLanes = useRunningReviewLanes(source?.branch)
-  const status = reviewState(findings?.findings, source)
-  // The newest review session of the source branch, for the fix handoff beside its findings.
-  const reviewRecord = useStore((s) =>
-    source?.branch
-      ? reviewAgentRecords(s.sessionRecords, projectId).find(
-          (r) => r.metadata.componentId === REVIEW_SCOPE && r.metadata.branch === source.branch,
-        )
-      : undefined,
+  const reviewing = useStore(
+    (s) => !!source && reviewWorktreeBusy(s.sessionRecords, s.sessions, source.path),
   )
+  const status = reviewState(findings?.findings, source, reviewing)
+  // The review session a fix hands off, the same one Chat, the lead and Auto fix.
+  const reviewRecord = useStore((s) => reviewRecordForFix(s.sessionRecords, projectId, source))
   // Match validators to the worktree actually being reviewed. Until another worktree resolves,
   // the diff falls back to the project folder; only its current task can supply validators.
   const reviewTask = tasks.find(
@@ -568,7 +570,7 @@ export default function ReviewView() {
                       reviewRecord && (
                         <FixFindingsButton
                           record={reviewRecord}
-                          hasFindings={!!findings?.findings?.text.trim()}
+                          hasFindings={fixableFindings(findings?.findings)}
                           primary={nextFix}
                         />
                       )
@@ -659,11 +661,13 @@ function ReviewStatus({
           ? 'Not reviewed'
           : !findings
             ? 'Loading review status…'
-            : status === 'none'
-              ? 'Not reviewed'
-              : status === 'stale'
-                ? 'Changed since review'
-                : `Reviewed ${ago(findings.findings!.modifiedMs)}`}
+            : status === 'writing'
+              ? 'Reviewer still writing…'
+              : status === 'none' || !findings.findings
+                ? 'Not reviewed'
+                : status === 'stale'
+                  ? 'Changed since review'
+                  : `Reviewed ${ago(findings.findings.modifiedMs)} · ${verdictLabel(findings.findings.verdict)}`}
     </div>
   )
 }

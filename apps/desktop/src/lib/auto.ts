@@ -48,7 +48,6 @@ import {
   type Worktree,
   type SessionRecord,
   type SessionState,
-  SEVERITIES,
 } from '../types'
 import {
   agentProvider,
@@ -74,12 +73,18 @@ import { fixReviewFindings } from './reviewHandoff'
 import {
   DEFAULT_BRANCHES,
   defaultMergeDestination,
-  defaultReviewBase,
   reviewBaseInputs,
   reviewState,
   startMerge,
   startReviewAgents,
 } from './reviewAgents'
+import {
+  blockingCount as verdictBlocking,
+  mergeReadiness,
+  reviewBase,
+  reviewRecordForFix,
+  verdictKind,
+} from './reviewGate'
 import { reconcileFreshSessions, startTerminal } from './sessions'
 
 import {
@@ -103,12 +108,8 @@ export { EFFORT, STAGES, STAGE_LABELS } from './autoSettings'
 export function effortSettings(run: Pick<AutoRun, 'effort' | 'overrides'>): EffortSettings {
   return { ...EFFORT[run.effort], ...run.overrides }
 }
-export function blockingCount(findings: ReviewFindings | null, floor: Severity) {
-  return SEVERITIES.slice(0, SEVERITIES.indexOf(floor) + 1).reduce(
-    (sum, s) => sum + (findings?.verdict?.counts[s] ?? 0),
-    0,
-  )
-}
+export const blockingCount = (findings: ReviewFindings | null, floor: Severity) =>
+  verdictBlocking(findings?.verdict, floor)
 /** One finding per failed validation terminal, for the fix agent's briefing. */
 export function validationFailures(reports: ActionReport[], name: (sessionId: string) => string) {
   return reports
@@ -137,7 +138,7 @@ export interface AutoSnapshot {
   /** HEAD plus changed paths and modification stamps, including uncommitted work. */
   workMark?: string
   findings: ReviewFindings | null
-  freshness: 'none' | 'current' | 'stale'
+  freshness: import('./reviewGate').ReviewFreshness
   outcome: MergeOutcome
   agents: { sessionId: string; stage: AutoStage; state: string; sinceMs: number }[]
   reviewRecord?: SessionRecord
@@ -164,11 +165,8 @@ export type Decision = {
 }
 export function reviewDecision(run: AutoRun, findings: ReviewFindings | null): Decision {
   // Issues without a single counted finding can't be weighed against the severity floor.
-  if (
-    !findings?.verdict ||
-    findings.truncated ||
-    (!findings.verdict.clean && Object.values(findings.verdict.counts).every((n) => n === 0))
-  )
+  const verdict = verdictKind(findings?.verdict)
+  if (verdict === 'none' || verdict === 'unreadable' || findings?.truncated)
     return {
       stage: 'review',
       status: 'paused',
@@ -338,9 +336,16 @@ function needsValidation(snapshot: AutoSnapshot, run: AutoRun) {
   )
 }
 export function mergeableHead(snapshot: AutoSnapshot, run: AutoRun) {
+  // The same gate as every other merge, at this run's severity floor and against its base.
+  const gate = mergeReadiness({
+    findings: snapshot.findings,
+    source: snapshot.source,
+    destination: snapshot.base,
+    floor: effortSettings(run).severityFloor,
+  })
   return !needsValidation(snapshot, run) &&
     snapshot.freshness === 'current' &&
-    !snapshot.findings?.uncovered &&
+    gate.ready &&
     reviewDecision(run, snapshot.findings).stage === 'mergeGate'
     ? snapshot.source.head
     : undefined
@@ -482,7 +487,7 @@ async function resolveAutoMergeRequest(
   source: AutoSnapshot['source'],
   run: AutoRun,
 ): Promise<MergeRequest> {
-  const { destinationBranch, mode } = run.merge
+  const { destinationBranch } = run.merge
   let request: MergeRequest
   try {
     request = await mergeDestinationResolve(project, source.path, source.branch!, destinationBranch)
@@ -490,9 +495,9 @@ async function resolveAutoMergeRequest(
     // Publish a newly registered checkout, including when validation failed after creation.
     void refreshTasks(project.projectId).catch(() => {})
   }
-  return mode === 'auto' && run.reviewedHead
-    ? { ...request, expectedSourceHead: run.reviewedHead }
-    : request
+  // Pin the reviewed HEAD whenever Auto saw one, also after an ask-mode Merge now: a commit landing
+  // between approval and launch must not merge unreviewed.
+  return run.reviewedHead ? { ...request, expectedSourceHead: run.reviewedHead } : request
 }
 /** A setup problem that only an explicit user change can resolve. */
 class AutoConfigurationError extends Error {}
@@ -639,9 +644,7 @@ export async function autoSnapshot(
   const baseInputs = reviewBaseInputs(source, tasks, worktrees, branches)
   const branchBase = run.baseCommit
     ? ''
-    : validDestination(destination, source, branches)
-      ? destination
-      : defaultReviewBase(source, tasks, worktrees, branches)
+    : reviewBase(source, tasks, worktrees, branches, { destination })
   const inPlaceBase =
     run.baseCommit ||
     (!branchBase && !run.branch && worksInPlace(task, source, branches) ? source.head : '')
@@ -739,9 +742,8 @@ export async function autoSnapshot(
     freshness: findings && findings.base !== base ? 'stale' : reviewState(findings, source),
     outcome: 'notMerged',
     agents,
-    reviewRecord: records
-      .filter((r) => r.metadata.componentId === REVIEW_SCOPE && r.spec.cwd === path)
-      .sort((a, b) => (b.snapshot?.startedMs ?? 0) - (a.snapshot?.startedMs ?? 0))[0],
+    // The same review session every fix hands off: this branch's, reviewed in this worktree.
+    reviewRecord: reviewRecordForFix(records, projectId, source),
     inPlace: !!inPlaceBase,
     baseInputs,
   }
@@ -3085,7 +3087,7 @@ async function drive(projectId: string, task: string | null) {
       pause('Close the current agent before starting another in this slot')
       return
     }
-    if (run.stage === 'merge' && run.merge.mode === 'auto' && run.reviewedHead) {
+    if (run.stage === 'merge' && run.reviewedHead) {
       const currentSnapshot = await autoSnapshot(projectId, task, run, false, true)
       if (!live() || !useStore.getState().serviceConnected || !driveable(projectId, task)) return
       if (mergeableHead(currentSnapshot, run) !== run.reviewedHead) {

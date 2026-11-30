@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { statusTitle, terminalStatus } from '../lib/display'
 import { terminalStop } from '../lib/ipc'
 import { reviewAgentRecords, reviewWorktreeBusy } from '../lib/reviewAgents'
+import { fixableFindings } from '../lib/reviewGate'
 import { useStore } from '../store'
 import { REVIEW_SCOPE, type SessionRecord, type TerminalSpec } from '../types'
 import { useReviewFindings, type LoadedFindings } from '../lib/useReviewFindings'
@@ -83,7 +84,7 @@ export default function ReviewAgentPanel({
         <StatusLabel status={status} />
         <span className="spacer" />
         {isReview && branch && (
-          <FixFindingsButton record={selected} hasFindings={!!loaded?.findings?.text.trim()} />
+          <FixFindingsButton record={selected} hasFindings={fixableFindings(loaded?.findings)} />
         )}
         {isReview && shared && openFindings && (
           <button onClick={openFindings} title="Show these findings beside the changes">

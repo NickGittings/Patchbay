@@ -26,7 +26,8 @@ export async function fixReviewFindings(
   const projectId = target?.projectId ?? useStore.getState().project?.id
   if (!projectId) throw new Error('Open a project first')
   if (projectId !== record.metadata.projectId) throw new Error('Open the reviewed project first')
-  const task = await reviewFixTask(record.id, projectId)
+  // Auto may fix validation failures beside a clean review; anyone else needs findings to fix.
+  const task = await reviewFixTask(record.id, projectId, !!auto)
   if (target && task !== target.task) throw new Error('The reviewed worktree changed')
   // The task may come from the CLI or another window, or its worktree may have come back, since
   // the list was loaded; the backend just checked it exists.
