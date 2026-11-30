@@ -132,6 +132,7 @@ test('launch uses the captured project and whole branch request, subscribes firs
       command: 'codex',
       kind: 'agent',
       adapter: 'codex',
+      device: 'codex',
     },
     'request-id',
   )
@@ -324,7 +325,14 @@ test('review launch subscribes first and reconciles only successful starts', asy
   expect(reviewAgentStart).toHaveBeenCalledWith(
     project,
     request,
-    { id: 'claude', name: 'Claude', command: 'claude', adapter: 'claude', kind: 'agent' },
+    {
+      id: 'claude',
+      name: 'Claude',
+      command: 'claude',
+      adapter: 'claude',
+      kind: 'agent',
+      device: 'claude',
+    },
     'request',
   )
   expect(vi.mocked(listenForTerminals).mock.invocationCallOrder[0]).toBeLessThan(

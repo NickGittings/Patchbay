@@ -518,7 +518,12 @@ pub fn metadata(
     component: &str,
     terminal: &patchbay_core::TerminalSpec,
 ) -> Metadata {
+    // A linked preset's current command and adapter, as the launch builders use. When the
+    // config can't be read the builder reports it; the record keeps the stored terminal.
+    let terminal =
+        &patchbay_core::config::resolve_terminal(terminal).unwrap_or_else(|_| terminal.clone());
     Metadata {
+        device: terminal.device.clone(),
         project_id: project_id.into(),
         project_name: project.name.clone(),
         project_root: project.root.clone(),

@@ -93,6 +93,10 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 impl LaunchContext {
     /// Only a parsed provider invocation can opt out of the provider's account login.
     fn auth_not_required(&self) -> bool {
+        // A local model talks to its own server, never the provider's account.
+        if crate::local_models::marker(&self.command).is_some() {
+            return true;
+        }
         if self.provider != Adapter::Codex
             || context::command_provider(&self.command) != Some(Adapter::Codex)
         {
@@ -253,11 +257,7 @@ impl LaunchContext {
         }
         #[cfg(windows)]
         {
-            let prefix = if crate::profiles::from_command(&self.command)
-                .ok()
-                .flatten()
-                .is_some()
-            {
+            let prefix = if context::patchbay_prefixed(&self.command) {
                 ""
             } else {
                 &self.command[..range.start]
@@ -405,14 +405,10 @@ impl AuthManager {
         let mut cmd = crate::pty::shell_command(command);
         cmd.cwd(&context.cwd);
         cmd.env("TERM", "xterm-256color");
-        if cfg!(windows) && crate::profiles::from_command(&context.command)?.is_some() {
-            for word in context::launch_words(&context.command).unwrap_or_default() {
-                let Some((key, value)) = word.split_once('=') else {
-                    break;
-                };
-                if !key.starts_with("PATCHBAY_") {
-                    cmd.env(key, value);
-                }
+        crate::profiles::from_command(&context.command)?;
+        if cfg!(windows) && context::patchbay_prefixed(&context.command) {
+            for (key, value) in context::prefix_env(&context.command) {
+                cmd.env(key, value);
             }
         }
         for (key, value) in &context.env {
@@ -862,6 +858,28 @@ printf 'Logged in using Agent Identity\n'
             assert!(!context.auth_not_required(), "{command}");
         }
         assert!(manager.logins.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn local_model_commands_need_no_account_on_either_provider() {
+        let fixture = Fixture::new();
+        let model: crate::local_models::LocalModel = serde_json::from_value(serde_json::json!({
+            "id": "lm", "name": "LM", "adapter": "codex",
+            "baseUrl": "http://192.168.0.131:1234/v1", "model": "openai/gpt-oss-20b"
+        }))
+        .unwrap();
+        let mut context = fixture.context(Adapter::Codex, "exit 99");
+        context.command = model.command();
+        assert!(context.auth_not_required());
+        let claude = crate::local_models::LocalModel {
+            adapter: Adapter::Claude,
+            base_url: "http://192.168.0.131:1234".into(),
+            ..model
+        };
+        let mut context = fixture.context(Adapter::Claude, "exit 99");
+        context.command = claude.command();
+        assert!(context.auth_not_required());
+        context.command = "claude".into();
+        assert!(!context.auth_not_required());
     }
     #[test]
     fn signed_out_codex_can_explicitly_continue_with_file_configured_local_models() {

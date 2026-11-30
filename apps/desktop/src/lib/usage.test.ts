@@ -505,3 +505,11 @@ test('a reset is seen only in a newer reading of each waited window, under the l
   expect(clear(usage(20), [...five, { provider: 'codex', key: 'weekly' }])).toBe(false)
   expect(clear(usage(20), [])).toBe(false)
 })
+
+test('local models spend no subscription', () => {
+  const command =
+    'PATCHBAY_LOCAL_MODEL=lm ANTHROPIC_BASE_URL=http://localhost:1234 claude --model m'
+  expect(presetProvider({ command, adapter: 'claude' })).toBeNull()
+  expect(presetProvider({ command: 'claude', adapter: 'claude', source: 'local' })).toBeNull()
+  expect(presetProvider({ command: 'claude', adapter: 'claude', source: 'user' })).toBe('claude')
+})

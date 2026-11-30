@@ -119,6 +119,13 @@ export function useWorkspaceActions(): WorkspaceAction[] {
       run: setting('profiles'),
     },
     {
+      id: 'local-models',
+      title: 'Local models and presets…',
+      group: 'settings',
+      enabled: true,
+      run: setting('local-models'),
+    },
+    {
       id: 'roles',
       title: 'Agent roles',
       group: 'settings',

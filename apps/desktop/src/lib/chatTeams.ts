@@ -289,15 +289,18 @@ export async function controlTeam(team: ChatTeam, control: TeamControl) {
 export function leadPreset(record: SessionRecord): TerminalSpec {
   const state = useStore.getState()
   const command = record.metadata.command || record.spec.resume_command || record.spec.command
-  const preset = state.devices.find(
-    (d) => d.id === record.metadata.terminalId || d.command === command,
-  )
+  // The linked preset first, so an edited one is still found by its id.
+  const linked = record.metadata.device
+  const preset =
+    (linked ? state.devices.find((d) => d.id === linked) : undefined) ??
+    state.devices.find((d) => d.id === record.metadata.terminalId || d.command === command)
   return {
     id: preset?.id ?? 'lead',
     name: preset?.name ?? record.metadata.name,
     command: preset?.command ?? command,
     kind: 'agent',
     adapter: preset?.adapter ?? record.metadata.adapter ?? undefined,
+    ...(preset || linked ? { device: preset?.id ?? linked ?? undefined } : {}),
   }
 }
 export async function initializeTeam(

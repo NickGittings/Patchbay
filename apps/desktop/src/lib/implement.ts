@@ -24,15 +24,20 @@ export type TaskTerminalChoice =
   { kind: 'device'; device: DeviceManifest | null } | { kind: 'saved'; terminalId: string }
 
 /** A terminal already running this preset, so adding it again reuses that one. */
-function matching(
+export function matching(
   terminals: TerminalSpec[],
-  device: Pick<TerminalSpec, 'command' | 'kind' | 'adapter'>,
+  device: Pick<TerminalSpec, 'command' | 'kind' | 'adapter'> & { id?: string; device?: string },
 ) {
-  return terminals.find(
-    (t) =>
-      t.kind === device.kind &&
-      t.command.trim() === device.command.trim() &&
-      (t.adapter ?? null) === (device.adapter ?? null),
+  // A preset's id first: an edited preset no longer matches the command a terminal stored.
+  const id = device.device ?? device.id
+  return (
+    (id ? terminals.find((t) => t.device === id && t.kind === device.kind) : undefined) ??
+    terminals.find(
+      (t) =>
+        t.kind === device.kind &&
+        t.command.trim() === device.command.trim() &&
+        (t.adapter ?? null) === (device.adapter ?? null),
+    )
   )
 }
 

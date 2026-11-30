@@ -1,5 +1,5 @@
 //! Machine-local editor handoff and bounded, read-only path search.
-use crate::{files, model, workspace};
+use crate::{files, model};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -65,25 +65,21 @@ pub struct FileSearchResult {
     pub name: String,
 }
 
-/// Load preferences outside the saved component map.
+/// Load preferences outside the saved component map, from `config.json`.
 /// # Errors
-/// Fails on malformed preferences or inaccessible machine-local state.
+/// Fails on a malformed `config.json` or inaccessible machine-local state.
 pub fn preferences() -> Result<EditorPreferences> {
-    match std::fs::read(workspace::home()?.join("editor.json")) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(EditorPreferences::default()),
-        Err(e) => Err(e.into()),
-    }
+    Ok(crate::config::load()?.editor)
 }
-/// Save machine-local preferences atomically.
+/// Save machine-local preferences into `config.json`.
 /// # Errors
 /// Fails if a custom executable is empty or preferences cannot be saved.
 pub fn save_preferences(prefs: &EditorPreferences) -> Result<()> {
     validate_preferences(prefs)?;
-    workspace::atomic_write(
-        &workspace::home()?.join("editor.json"),
-        &serde_json::to_vec_pretty(prefs)?,
-    )
+    crate::config::update(|config| {
+        config.editor = prefs.clone();
+        Ok(())
+    })
 }
 /// # Errors
 /// Fails if a custom executable is empty or there are too many arguments.

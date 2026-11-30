@@ -55,6 +55,10 @@ export default function ChatLimitNotice({
     !!team?.reset ||
     chatAutoActive(autoOf(s, task)?.status)
   const command = recipient.metadata.command || recipient.spec.command
+  const linked = recipient.metadata.device
+  // The lead's own preset, by its link first: an edited preset's command has changed.
+  const own = (preset: { id: string; command: string }) =>
+    linked ? preset.id === linked : preset.command === command
   return (
     <div className="chat-limit-notice" role="status">
       <p>
@@ -66,7 +70,7 @@ export default function ChatLimitNotice({
       {isLead && (
         <div>
           {presets
-            .filter((preset) => preset.command !== command)
+            .filter((preset) => !own(preset))
             .map((preset) => {
               const blocked = presetExhausted(usage, preset, now).length > 0
               return (

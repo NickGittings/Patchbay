@@ -49,6 +49,7 @@ struct Candidate {
 
 fn task(id: &str, name: &str, command: String) -> TerminalSpec {
     TerminalSpec {
+        device: None,
         stop_command: String::new(),
         adapter: None,
         id: id.into(),
@@ -63,6 +64,7 @@ fn task(id: &str, name: &str, command: String) -> TerminalSpec {
 fn default_terminals() -> Vec<TerminalSpec> {
     vec![
         TerminalSpec {
+            device: None,
             stop_command: String::new(),
             adapter: None,
             id: "shell".into(),
@@ -73,6 +75,7 @@ fn default_terminals() -> Vec<TerminalSpec> {
             action: None,
         },
         TerminalSpec {
+            device: None,
             stop_command: String::new(),
             adapter: None,
             id: "claude".into(),

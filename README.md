@@ -178,7 +178,23 @@ fresh provider conversation with a concise work handoff.
 - **Component window**: click ⧉ on a node, use **Open in window** in the Inspector, or double-click its hierarchy item. Each native window shows all of the component’s terminals alongside a file tree. Sessions and output are shared with the main window; opening a window restores up to 512 KB of earlier output. Expand folders and double-click entries to open them in your preferred editor. **Open in editor** is also available in the Inspector, file tree, and review files; **Reveal in Finder/Explorer** remains a separate action. Closing the main window closes component windows while their terminals keep running; the arrangement restores next launch.
 - **Terminal**: a real PTY that opens in the component's folder. Kinds are `shell` (interactive, starts when first viewed), `task` (dev server, tests…) and `agent`.
 - **Link**: "depends on". Agent terminals get `PATCHBAY_CONTEXT_FILE`, a briefing with the component's notes and its related components. Claude and Codex additionally receive the briefing as native instructions and the related folders via `--add-dir`, on Unix and Windows. Other agents show a notice that the briefing was not injected automatically.
-- **Device**: a terminal preset (`*.device.json`). Add your own in `~/.patchbay/devices/`.
+- **Device**: a terminal preset. Add your own in **Settings → Local models and presets…**, which saves them in `~/.patchbay/config.json`. Custom presets apply to new terminals; a terminal made from a local model or agent profile uses its current settings each time it starts.
+
+### Local models
+
+**Settings → Local models and presets…** runs Claude Code or Codex against a model on your own
+server, such as LM Studio or Ollama. Enter the server URL (the server root for Claude, the `/v1`
+endpoint for Codex), the model id and, optionally, the context window. Patchbay builds the launch
+command each time an agent starts, so changing the context window reaches every terminal made from
+that model when it next starts; running sessions keep their command until restarted. Codex models
+define their provider on the command line, so `~/.codex/config.toml` needs no entry. Load the model
+on the server with at least the context length you set. Local models need no provider sign-in and
+spend no subscription usage.
+
+All of these settings live in `~/.patchbay/config.json` with editor preferences and agent profiles;
+**Show config.json** opens its folder. On first launch Patchbay builds it from the older
+`editor.json`, `agent-profiles.json` and `devices/*.device.json`, turning hand-written LM Studio
+Claude and Codex presets into local models. The older files are left as they were.
 
 Use **Settings → Agent roles…** to choose global presets for plan, implement, review, fix and
 merge across all projects. Individual runs can override these defaults. For optional compaction
@@ -344,7 +360,7 @@ plugging back in reacquires it if eligible work remains.
 Choose **Settings → Preferred editor…** to select VS Code (the default), Cursor, Zed, or a custom
 executable. Patchbay checks your login-shell PATH and standard installation locations. If a
 launcher is unavailable, editor actions open settings with setup guidance. Preferences live in
-`~/.patchbay/editor.json` (or `PATCHBAY_STATE_DIR`), outside the saved component map.
+`~/.patchbay/config.json` (or `PATCHBAY_STATE_DIR`), outside the saved component map.
 
 Custom configuration takes an executable path/name and a JSON argument array, for example
 `["--goto", "{file}:{line}:{column}"]`. Each argument stays literal, including spaces and shell
@@ -425,7 +441,8 @@ directory and provider history.
 ### Backing up settings
 
 **Settings → Export settings…** saves one JSON file with your agent roles, chat agent, Auto,
-review council, notification, usage and editor preferences, and agent profiles. The file is
+review council, notification, usage and editor preferences, agent profiles, local models and custom
+presets. The file is
 readable only by you. When profiles set environment variables, which may hold tokens, export asks
 whether to include their values. **Settings → Import settings…** replaces those settings from such
 a file after confirming. Imported profiles are added or updated by id, and other profiles are kept.
@@ -438,7 +455,8 @@ Some things aren't included:
 - the component map, since `patchbay.json` belongs in the repository
 - per-project layouts, recovery drafts and pending merge cleanups
 - tasks and stories, kept in each repository's `.git/patchbay/`
-- extensions and custom terminal presets in `~/.patchbay/devices/`
+- extensions
+- local model tokens
 - `~/.patchbay/sessiond/`, which is machine-local and should never be copied
 
 Agent terminals/devices accept `"adapter": "claude"` or `"adapter": "codex"`. Recognized direct

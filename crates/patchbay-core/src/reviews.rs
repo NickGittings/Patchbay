@@ -822,7 +822,8 @@ pub fn prepare(
     let folder = dir(root)?;
     let lane = request.lane.as_deref().filter(|l| !l.is_empty());
     let findings = in_lane(&folder, &request.branch, lane);
-    let mut terminal = terminal.clone();
+    // A linked preset launches its current command.
+    let mut terminal = crate::config::resolve_terminal(terminal)?;
     // One session slot per worktree and reviewer.
     let slot = lane.map_or_else(|| "review".into(), |lane| format!("review~{lane}"));
     terminal.id = crate::workspace::session_id(&request.worktree, REVIEW_SCOPE, &slot);

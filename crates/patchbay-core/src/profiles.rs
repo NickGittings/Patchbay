@@ -8,6 +8,10 @@ use std::{
 };
 
 const MARKER: &str = "PATCHBAY_AGENT_PROFILE=";
+/// A profile preset's id is this prefix and the profile's id.
+pub const PRESET_PREFIX: &str = "profile-";
+/// `DeviceManifest::source` of a profile preset.
+pub const PRESET_SOURCE: &str = "profile";
 const SERVICE: &str = "app.patchbay.agent-profiles";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,19 +34,23 @@ pub struct Profile {
     pub archived: bool,
 }
 
-fn path() -> Result<PathBuf> {
-    Ok(crate::workspace::home()?.join("agent-profiles.json"))
+/// The state folder holding `config.json`, where profiles are stored.
+fn state_dir() -> Result<PathBuf> {
+    Ok(crate::config::path()?
+        .parent()
+        .context("Missing state folder")?
+        .to_path_buf())
 }
 
+/// # Errors
+/// Fails if `config.json` can't be read.
 pub fn list() -> Result<Vec<Profile>> {
-    list_at(&path()?)
+    Ok(crate::config::load()?.agent_profiles)
 }
 
-fn list_at(path: &Path) -> Result<Vec<Profile>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    serde_json::from_slice(&std::fs::read(path)?).context("Cannot read agent profiles")
+#[cfg(test)]
+fn list_at(state: &Path) -> Result<Vec<Profile>> {
+    Ok(crate::config::load_at(state, None)?.agent_profiles)
 }
 
 fn expanded(value: &str) -> Result<PathBuf> {
@@ -77,22 +85,51 @@ fn entry(id: &str) -> Result<keyring::Entry> {
         .context("OS credential store unavailable; use an environment variable instead")
 }
 
+/// # Errors
+/// Fails if the profile is invalid, its key can't be stored, or `config.json` can't be written.
 pub fn save(profile: Profile, key: Option<String>, clear_key: bool) -> Result<Profile> {
-    save_at(&path()?, profile, key, clear_key)
+    let directory = state_dir()?;
+    crate::config::update(|config| save_checked(config, &directory, profile, key, clear_key))
 }
 
+#[cfg(test)]
 fn save_at(
-    path: &Path,
+    directory: &Path,
+    profile: Profile,
+    key: Option<String>,
+    clear_key: bool,
+) -> Result<Profile> {
+    crate::config::update_at(directory, None, |config| {
+        save_checked(config, directory, profile, key, clear_key)
+    })
+}
+
+/// The rest of the config is checked first: a save that couldn't be written must not have
+/// changed the OS credential store.
+fn save_checked(
+    config: &mut crate::config::Config,
+    directory: &Path,
+    profile: Profile,
+    key: Option<String>,
+    clear_key: bool,
+) -> Result<Profile> {
+    crate::config::validate(config)?;
+    save_in(
+        &mut config.agent_profiles,
+        directory,
+        profile,
+        key,
+        clear_key,
+    )
+}
+
+fn save_in(
+    profiles: &mut Vec<Profile>,
+    directory: &Path,
     mut profile: Profile,
     key: Option<String>,
     clear_key: bool,
 ) -> Result<Profile> {
-    let directory = path.parent().context("Missing profile store directory")?;
-    crate::workspace::private_dir(directory)?;
-    // Lock a stable sibling: atomic replacement changes the store file's identity.
-    let guard = crate::workspace::lock(&path.with_extension("lock"))?;
-    guard.lock()?;
-    let mut profiles = list_at(path)?;
     if profile.id.is_empty() {
         profile.id = uuid::Uuid::new_v4().to_string();
         // Duplicates never silently share saved keys.
@@ -144,9 +181,10 @@ fn save_at(
         profile.credential = Some(id);
         profile.credential_env = None;
     }
-    profiles.retain(|p| p.id != profile.id);
-    profiles.push(profile.clone());
-    crate::workspace::atomic_write(path, &serde_json::to_vec_pretty(&profiles)?)?;
+    match profiles.iter_mut().find(|p| p.id == profile.id) {
+        Some(existing) => *existing = profile.clone(),
+        None => profiles.push(profile.clone()),
+    }
     Ok(profile)
 }
 
@@ -200,19 +238,43 @@ pub struct ImportedProfiles {
 /// # Errors
 /// Fails if a profile is invalid or the store can't be written; nothing is written then.
 pub fn import(incoming: Vec<Profile>, keep_environments: bool) -> Result<ImportedProfiles> {
-    import_at(&path()?, incoming, keep_environments)
+    let directory = state_dir()?;
+    crate::config::update(|config| {
+        import_into(
+            &mut config.agent_profiles,
+            &directory,
+            incoming,
+            keep_environments,
+        )
+    })
 }
 
+#[cfg(test)]
 fn import_at(
-    path: &Path,
+    directory: &Path,
     incoming: Vec<Profile>,
     keep_environments: bool,
 ) -> Result<ImportedProfiles> {
-    let directory = path.parent().context("Missing profile store directory")?;
-    crate::workspace::private_dir(directory)?;
-    let guard = crate::workspace::lock(&path.with_extension("lock"))?;
-    guard.lock()?;
-    let mut profiles = list_at(path)?;
+    crate::config::update_at(directory, None, |config| {
+        import_into(
+            &mut config.agent_profiles,
+            directory,
+            incoming,
+            keep_environments,
+        )
+    })
+}
+
+/// Merge `incoming` into `profiles`, for a caller that writes them with the rest of the config.
+///
+/// # Errors
+/// Fails if a profile is invalid or a configuration folder can't be created.
+pub(crate) fn import_into(
+    profiles: &mut Vec<Profile>,
+    directory: &Path,
+    incoming: Vec<Profile>,
+    keep_environments: bool,
+) -> Result<ImportedProfiles> {
     let mut imported = Vec::with_capacity(incoming.len());
     for mut profile in incoming {
         anyhow::ensure!(
@@ -252,7 +314,6 @@ fn import_at(
     }
     profiles.retain(|p| imported.iter().all(|i| i.id != p.id));
     profiles.extend(imported.iter().cloned());
-    crate::workspace::atomic_write(path, &serde_json::to_vec_pretty(&profiles)?)?;
     Ok(ImportedProfiles {
         profiles: imported,
         relocated,
@@ -269,9 +330,8 @@ fn default_config_dir(directory: &Path, id: &str) -> String {
 #[must_use]
 pub fn portable(mut profile: Profile) -> Profile {
     profile.credential = None;
-    if let Ok(path) = path()
-        && let Some(directory) = path.parent()
-        && profile.config_dir == default_config_dir(directory, &profile.id)
+    if let Ok(directory) = state_dir()
+        && profile.config_dir == default_config_dir(&directory, &profile.id)
     {
         profile.config_dir.clear();
     }
@@ -392,7 +452,8 @@ pub fn launch_token(command: &str) -> Result<Option<String>> {
     let Some(snapshot) = from_command(command)?.filter(|p| p.open_router) else {
         return Ok(None);
     };
-    let profiles = list()?;
+    // A launch reads settings without migrating them.
+    let profiles = crate::config::peek()?.agent_profiles;
     token(credential_profile(&snapshot, &profiles))
         .map(Some)
         .map_err(|e| CredentialError(e).into())
@@ -407,13 +468,21 @@ fn credential_profile<'a>(snapshot: &'a Profile, profiles: &'a [Profile]) -> &'a
         .unwrap_or(snapshot)
 }
 
+/// # Errors
+/// Fails if `config.json` can't be read.
 pub fn devices() -> Result<Vec<crate::devices::DeviceManifest>> {
-    list()?
+    Ok(devices_from(&list()?))
+}
+
+/// Presets for the profiles that aren't archived.
+#[must_use]
+pub fn devices_from(profiles: &[Profile]) -> Vec<crate::devices::DeviceManifest> {
+    profiles
         .iter()
         .filter(|p| !p.archived)
-        .map(|p| {
-            Ok(crate::devices::DeviceManifest {
-                id: format!("profile-{}", p.id),
+        .filter_map(|p| {
+            Some(crate::devices::DeviceManifest {
+                id: format!("{PRESET_PREFIX}{}", p.id),
                 name: p.name.clone(),
                 category: "Agents".into(),
                 description: Some(
@@ -424,11 +493,11 @@ pub fn devices() -> Result<Vec<crate::devices::DeviceManifest>> {
                     }
                     .into(),
                 ),
-                command: command(p)?,
+                command: command(p).ok()?,
                 kind: crate::TerminalKind::Agent,
                 adapter: Some(crate::adapters::Adapter::Claude),
                 ready_when: String::new(),
-                source: "profile".into(),
+                source: PRESET_SOURCE.into(),
             })
         })
         .collect()
@@ -445,8 +514,19 @@ mod tests {
             Self(std::env::temp_dir().join(format!("patchbay-profiles-{}", uuid::Uuid::new_v4())))
         }
 
+        /// The state folder whose `config.json` holds the profiles.
         fn path(&self) -> PathBuf {
-            self.0.join("agent-profiles.json")
+            self.0.clone()
+        }
+    }
+
+    impl Store {
+        fn write(&self, profiles: &[Profile]) {
+            crate::config::update_at(&self.0, None, |config| {
+                config.agent_profiles = profiles.to_vec();
+                Ok(())
+            })
+            .unwrap();
         }
     }
 
@@ -481,12 +561,7 @@ mod tests {
             name: "Untouched".into(),
             ..local.clone()
         };
-        std::fs::create_dir_all(&store.0).unwrap();
-        std::fs::write(
-            store.path(),
-            serde_json::to_vec(&[local.clone(), untouched.clone()]).unwrap(),
-        )
-        .unwrap();
+        store.write(&[local.clone(), untouched.clone()]);
 
         let mut renamed = portable(local.clone());
         renamed.name = "Renamed".into();
@@ -550,8 +625,7 @@ mod tests {
         let mut local = fixture();
         local.config_dir = store.0.join("local").display().to_string();
         local.environment = BTreeMap::from([("GITHUB_TOKEN".into(), "ghp_x".into())]);
-        std::fs::create_dir_all(&store.0).unwrap();
-        std::fs::write(store.path(), serde_json::to_vec(&[local.clone()]).unwrap()).unwrap();
+        store.write(&[local.clone()]);
         let mut stripped = local.clone();
         stripped.environment.clear();
         let kept = import_at(&store.path(), vec![stripped.clone()], true).unwrap();

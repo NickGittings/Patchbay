@@ -573,7 +573,7 @@ fn limit_stopped(r: &Record) -> bool {
 /// limit clears by itself. A delivery that hits the limit again starts a new hold.
 const LIMIT_RETRY_MS: u64 = 15 * 60 * 1000;
 /// Held while a delivery would only fail again: just after the stop, or until a spent window of
-/// the subscription resets. OpenRouter profiles spend no subscription window.
+/// the subscription resets. OpenRouter profiles and local models spend no subscription window.
 fn limit_held(
     r: &Record,
     now_ms: u64,
@@ -585,12 +585,14 @@ fn limit_held(
     let Some(stopped_ms) = agent.limit_stopped_ms else {
         return false;
     };
-    let open_router = crate::profiles::from_command(&r.spec.command)
-        .ok()
-        .flatten()
-        .is_some_and(|profile| profile.open_router);
+    // OpenRouter profiles and local models spend no subscription window.
+    let own_billing = crate::local_models::marker(&r.spec.command).is_some()
+        || crate::profiles::from_command(&r.spec.command)
+            .ok()
+            .flatten()
+            .is_some_and(|profile| profile.open_router);
     now_ms.saturating_sub(stopped_ms) < LIMIT_RETRY_MS
-        || (!open_router && agent.provider.is_some_and(exhausted))
+        || (!own_billing && agent.provider.is_some_and(exhausted))
 }
 /// No turn is left to protect: the process ended, its turn finished, or a limit ended it.
 fn replaceable(r: &Record) -> bool {
@@ -2836,6 +2838,8 @@ pub fn reconcile(
                         }
                         t.lead.preset.name = r.metadata.name.clone();
                         t.lead.preset.adapter = r.metadata.adapter;
+                        // The new lead's link, so a recovery launches it and not the old one.
+                        t.lead.preset.device.clone_from(&r.metadata.device);
                         if reset.complete_task {
                             finish_task(&mut t, &s.runs, records);
                         }
@@ -3030,9 +3034,13 @@ fn prepare_lead(
                 body: recovery_text(s, &t)?,
             }],
         )?;
+        // Recorded as the regular flow's `service::metadata` records it: the linked preset's
+        // current command, and the link.
+        let launched = crate::config::resolve_terminal(&terminal)?;
         let metadata: crate::session::Metadata = serde_json::from_value(serde_json::json!({
             "projectId":project_id, "projectName":project.name, "projectRoot":project.root, "componentId":crate::model::TASK_ROOT_SCOPE,
-            "terminalId":terminal.id, "task":t.task, "name":terminal.name, "kind":"agent", "adapter":terminal.adapter, "command":terminal.command
+            "terminalId":launched.id, "task":t.task, "name":launched.name, "kind":"agent", "adapter":launched.adapter, "command":launched.command,
+            "device":launched.device
         }))?;
         let next_session = crate::model::task_session_id(
             project_id,
@@ -6497,6 +6505,25 @@ mod tests {
         serde_json::from_value(serde_json::json!({"id":"claude", "name":"Claude", "kind":"agent", "command":"claude", "adapter":"claude"})).unwrap()
     }
     #[test]
+    fn a_local_model_lead_waits_out_only_the_retry_hold() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        stop_at_limit(&mut lead);
+        let later = 20 + LIMIT_RETRY_MS + 1;
+        assert!(
+            limit_held(&lead, later, &mut |_| true),
+            "A spent subscription holds"
+        );
+        let model: crate::local_models::LocalModel = serde_json::from_value(serde_json::json!({
+            "id": "lm", "name": "LM", "adapter": "claude",
+            "baseUrl": "http://localhost:1234", "model": "m"
+        }))
+        .unwrap();
+        lead.spec.command = model.command();
+        assert!(limit_held(&lead, 21, &mut |_| true));
+        assert!(!limit_held(&lead, later, &mut |_| true));
+    }
+    #[test]
     fn a_limit_stopped_lead_gets_no_deliveries_but_can_be_replaced() {
         let f = Fixture::new();
         let mut lead = f.lead.clone();
@@ -6754,8 +6781,11 @@ mod tests {
         .unwrap();
         let mut next = session(&f.dir, &reset.next_session);
         next.request_ids = vec!["replacement".into()];
+        next.metadata.device = Some("codex".into());
         reconcile(&f.dir, "p", &[f.lead.clone(), next.clone()], false).unwrap();
         assert_eq!(f.state().lead.session_id, next.id);
+        // A later recovery launches the new lead's preset, not the one it replaced.
+        assert_eq!(f.state().lead.preset.device.as_deref(), Some("codex"));
         assert!(
             command(
                 &f.dir,

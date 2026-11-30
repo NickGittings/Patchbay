@@ -1,10 +1,13 @@
 //! A portable file of the user's machine-wide settings, for backups and moving machines.
 //!
 //! It holds the user's preferences from the workspace document's `settings` block (agent roles,
-//! notifications, usage and the like), editor preferences and agent profiles. Keychain keys,
+//! notifications, usage and the like), editor preferences, agent profiles, local models and
+//! custom presets. Keychain keys, local model tokens,
 //! runtime state such as pending merge cleanups, session history, project layouts and
 //! per-repository task stores never enter it.
-use crate::{navigation, profiles, workspace};
+use crate::{
+    config, devices::DeviceManifest, local_models::LocalModel, navigation, profiles, workspace,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -38,6 +41,11 @@ pub struct Bundle {
     pub editor: Option<navigation::EditorPreferences>,
     #[serde(default)]
     pub agent_profiles: Vec<profiles::Profile>,
+    /// Without their tokens.
+    #[serde(default)]
+    pub local_models: Vec<LocalModel>,
+    #[serde(default)]
+    pub devices: Vec<DeviceManifest>,
     /// The exporter left profile environment values out, so import keeps local ones.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub environments_omitted: bool,
@@ -54,6 +62,8 @@ pub struct Imported {
     pub profiles_missing_programs: Vec<String>,
     /// Names of imported profiles moved to this machine's default configuration folder.
     pub profiles_relocated: Vec<String>,
+    /// Names of imported Claude local models with no token on this machine.
+    pub local_models_without_tokens: Vec<String>,
 }
 
 fn portable_settings(mut settings: Map<String, Value>) -> Map<String, Value> {
@@ -78,15 +88,24 @@ pub fn has_environments(bundle: &Bundle) -> bool {
         .any(|p| !p.environment.is_empty())
 }
 
-/// A bundle of the given workspace settings and this machine's editor and profiles.
+/// A bundle of the given workspace settings and this machine's `config.json`.
 /// # Errors
-/// Fails if the editor preferences or profile store can't be read.
+/// Fails if `config.json` can't be read.
 pub fn export(settings: Map<String, Value>) -> Result<Bundle> {
-    Ok(bundle(
-        settings,
-        navigation::preferences()?,
-        profiles::list()?,
-    ))
+    let config = config::load()?;
+    let mut bundle = bundle(settings, config.editor, config.agent_profiles);
+    bundle.local_models = config
+        .local_models
+        .into_iter()
+        .map(|mut m| {
+            // The command a model was migrated from may hold its token too.
+            m.auth_token = None;
+            m.legacy_command = None;
+            m
+        })
+        .collect();
+    bundle.devices = config.devices;
+    Ok(bundle)
 }
 
 fn bundle(
@@ -95,6 +114,8 @@ fn bundle(
     agent_profiles: Vec<profiles::Profile>,
 ) -> Bundle {
     Bundle {
+        local_models: Vec::new(),
+        devices: Vec::new(),
         format: FORMAT.into(),
         version: VERSION,
         exported_at: chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
@@ -153,28 +174,56 @@ fn parse(bytes: &[u8]) -> Result<Bundle> {
     serde_json::from_value(value).context("Settings file is damaged")
 }
 
-/// Apply a bundle's editor preferences and profiles, and return its workspace settings for the
-/// frontend. Both are checked first; if saving profiles fails, the earlier editor preferences
-/// are put back, so a failed import changes neither.
+/// Apply a bundle's editor preferences, profiles, local models and custom presets in one write
+/// of `config.json`, and return its workspace settings for the frontend. Entries merge by id;
+/// a local model keeps this machine's token. A bundle that fails any check changes nothing.
 /// # Errors
-/// Fails if the bundle holds invalid preferences or profiles, or the stores can't be written.
+/// Fails if the bundle holds invalid entries or `config.json` can't be written.
 pub fn import(bundle: Bundle) -> Result<Imported> {
     // Make sure the state folder exists for the frontend's workspace save.
     workspace::private_dir(&workspace::home()?)?;
-    let previous = navigation::preferences()?;
     if let Some(editor) = &bundle.editor {
         navigation::validate_preferences(editor)?;
-        navigation::save_preferences(editor)?;
     }
-    let imported = match profiles::import(bundle.agent_profiles, bundle.environments_omitted) {
-        Ok(imported) => imported,
-        Err(e) => {
-            if bundle.editor.is_some() {
-                let _ = navigation::save_preferences(&previous);
-            }
-            return Err(e);
+    let directory = config::path()?
+        .parent()
+        .context("Missing state folder")?
+        .to_path_buf();
+    let Bundle {
+        editor,
+        agent_profiles,
+        local_models,
+        devices,
+        environments_omitted,
+        settings,
+        ..
+    } = bundle;
+    let (imported, local_models_without_tokens) = config::update(|config| {
+        if let Some(editor) = editor {
+            config.editor = editor;
         }
-    };
+        let imported = profiles::import_into(
+            &mut config.agent_profiles,
+            &directory,
+            agent_profiles,
+            environments_omitted,
+        )?;
+        // An id is a local model on one machine and a custom preset on another when only
+        // one of them could migrate it; the file's choice wins.
+        config
+            .devices
+            .retain(|d| local_models.iter().all(|m| m.id != d.id));
+        config
+            .local_models
+            .retain(|m| devices.iter().all(|d| d.id != m.id));
+        let without_tokens = merge_local_models(&mut config.local_models, local_models);
+        for mut device in devices {
+            device.source.clear();
+            config.devices.retain(|d| d.id != device.id);
+            config.devices.push(device);
+        }
+        Ok((imported, without_tokens))
+    })?;
     let profiles_missing_programs = imported
         .profiles
         .iter()
@@ -182,11 +231,35 @@ pub fn import(bundle: Bundle) -> Result<Imported> {
         .map(|p| p.name.clone())
         .collect();
     Ok(Imported {
-        settings: portable_settings(bundle.settings),
+        settings: portable_settings(settings),
         profiles_needing_keys: profiles_needing_keys(&imported.profiles),
         profiles_missing_programs,
         profiles_relocated: imported.relocated,
+        local_models_without_tokens,
     })
+}
+
+/// Merge by id, keeping a local token, and name the Claude models left without one.
+fn merge_local_models(local: &mut Vec<LocalModel>, incoming: Vec<LocalModel>) -> Vec<String> {
+    let mut without_tokens = Vec::new();
+    for mut model in incoming {
+        let existing = local.iter().find(|m| m.id == model.id);
+        model.auth_token = existing.and_then(|m| m.auth_token.clone());
+        // Terminals here still match the command this machine's model was migrated from.
+        model.legacy_command = existing.and_then(|m| m.legacy_command.clone());
+        if model.adapter == crate::adapters::Adapter::Claude
+            && !model.archived
+            && model.auth_token.is_none()
+            && model.credential_env.is_none()
+        {
+            without_tokens.push(model.name.clone());
+        }
+        match local.iter_mut().find(|m| m.id == model.id) {
+            Some(existing) => *existing = model,
+            None => local.push(model),
+        }
+    }
+    without_tokens
 }
 
 fn profiles_needing_keys(imported: &[profiles::Profile]) -> Vec<String> {
@@ -331,5 +404,51 @@ mod tests {
             profiles_needing_keys(&[keyed, from_env, missing, plain]),
             vec!["Missing".to_string()]
         );
+    }
+
+    #[test]
+    fn local_models_merge_by_id_and_keep_local_tokens() {
+        let model: LocalModel = serde_json::from_value(serde_json::json!({
+            "id": "lm", "name": "LM", "adapter": "claude",
+            "baseUrl": "http://localhost:1234", "model": "m", "authToken": "secret"
+        }))
+        .unwrap();
+        let mut local = vec![LocalModel {
+            legacy_command: Some("ANTHROPIC_AUTH_TOKEN=secret claude".into()),
+            ..model.clone()
+        }];
+        let mut arriving = model.clone();
+        arriving.auth_token = None;
+        arriving.legacy_command = None;
+        arriving.context_window = Some(128_000);
+        let mut fresh = arriving.clone();
+        fresh.id = "fresh".into();
+        fresh.name = "Fresh".into();
+        let without = merge_local_models(&mut local, vec![arriving, fresh]);
+        assert_eq!(without, vec!["Fresh".to_string()]);
+        assert_eq!(local[0].auth_token.as_deref(), Some("secret"));
+        assert!(
+            local[0].legacy_command.is_some(),
+            "This machine's terminals still match it"
+        );
+        assert_eq!(local[0].context_window, Some(128_000));
+        assert_eq!(local.len(), 2);
+    }
+
+    #[test]
+    fn older_bundles_without_local_models_still_parse() {
+        let old = parse(
+            br#"{"format":"patchbay-settings","version":1,"exportedAt":"","agentProfiles":[]}"#,
+        )
+        .unwrap();
+        assert!(old.local_models.is_empty() && old.devices.is_empty());
+        let mut with = bundle(Map::new(), navigation::EditorPreferences::default(), vec![]);
+        with.local_models = serde_json::from_value(serde_json::json!([{
+            "id": "lm", "name": "LM", "adapter": "codex",
+            "baseUrl": "http://localhost:1234/v1", "model": "m", "contextWindow": 128000
+        }]))
+        .unwrap();
+        let back = parse(serde_json::to_string(&with).unwrap().as_bytes()).unwrap();
+        assert_eq!(back.local_models[0].context_window, Some(128_000));
     }
 }

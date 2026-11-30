@@ -714,6 +714,7 @@ pub fn command_terminal(registry: &Registry, command_id: &str) -> Result<Termina
         .run
         .context("code command must be executed in the extension host")?;
     Ok(TerminalSpec {
+        device: None,
         stop_command: String::new(),
         adapter: None,
         id: format!("ext-{command_id}"),
@@ -738,6 +739,7 @@ pub fn run_terminal(extension_id: &str, command: String, key: &str) -> Result<Te
         bail!("invalid terminal request");
     }
     Ok(TerminalSpec {
+        device: None,
         stop_command: String::new(),
         adapter: None,
         id: format!("ext-{extension_id}-{key}"),
@@ -1094,6 +1096,7 @@ mod tests {
             briefing_backup: None,
             id: "session".into(),
             metadata: Metadata {
+                device: None,
                 project_id: "p".into(),
                 project_name: "P".into(),
                 project_root: allowed.display().to_string(),

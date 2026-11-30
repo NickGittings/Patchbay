@@ -342,7 +342,6 @@ export const taskActivate = (id: string | null, projectId = useStore.getState().
   invoke<void>('task_activate', { id, projectId })
 
 export const listDevices = () => invoke<DeviceManifest[]>('list_devices')
-export const saveDevice = (device: DeviceManifest) => invoke<string>('save_device', { device })
 
 /**
  * Only agent terminals get a briefing, so only they wait for extension context. With `task`, the

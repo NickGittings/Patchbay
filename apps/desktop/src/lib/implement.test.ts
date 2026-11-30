@@ -41,7 +41,7 @@ vi.mock('../store', () => ({
   },
 }))
 vi.mock('./sessions', () => ({ startTerminal }))
-const { addTaskTerminal, startTaskAgent } = await import('./implement')
+const { addTaskTerminal, matching, startTaskAgent } = await import('./implement')
 
 const claude: DeviceManifest = {
   id: 'claude',
@@ -124,4 +124,19 @@ test('provider setup blocks terminal creation, focus and launch', async () => {
   expect(addRootTerminal).not.toHaveBeenCalled()
   expect(setActiveSession).not.toHaveBeenCalled()
   expect(startTerminal).not.toHaveBeenCalled()
+})
+
+test('a preset finds its terminal by link before command', () => {
+  const linked: TerminalSpec = {
+    id: 'a',
+    name: 'Local',
+    kind: 'agent',
+    command: 'PATCHBAY_LOCAL_MODEL=lm claude --model old',
+    device: 'lm',
+  }
+  const copy: TerminalSpec = { id: 'b', name: 'Copy', kind: 'agent', command: 'claude --model new' }
+  const preset = { id: 'lm', kind: 'agent' as const, command: 'claude --model new' }
+  expect(matching([copy, linked], preset)?.id).toBe('a')
+  expect(matching([copy], preset)?.id).toBe('b')
+  expect(matching([linked], { kind: 'agent', command: 'codex' })).toBeUndefined()
 })

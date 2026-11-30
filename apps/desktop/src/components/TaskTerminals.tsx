@@ -11,6 +11,7 @@ import StatusLabel from './status/StatusLabel'
 import TerminalPane from './TerminalPane'
 import TerminalControl from './TerminalControl'
 import { confirmAction } from '../lib/confirm'
+import { editTerminal } from '../lib/presetLinks'
 
 export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) {
   const sessions = useStore((s) => s.sessions)
@@ -128,7 +129,7 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
                   if (componentId === TASK_ROOT_SCOPE)
                     useStore.setState({
                       rootTerminals: s.rootTerminals.map((t) =>
-                        t.id === terminal.id ? { ...t, command: e.target.value } : t,
+                        t.id === terminal.id ? editTerminal(t, { command: e.target.value }) : t,
                       ),
                     })
                   else s.updateTerminal(componentId, terminal.id, { command: e.target.value })

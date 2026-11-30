@@ -72,6 +72,7 @@ const terminal = (d: DeviceManifest): TerminalSpec => ({
   kind: 'agent',
   command: d.command,
   adapter: d.adapter,
+  device: d.id,
 })
 export const providerRuns = (projectId: string) =>
   invoke<ProviderRun[]>('provider_runs', { projectId })

@@ -49,6 +49,7 @@ import {
   cacheTeam,
   completeTeamTask,
   initializeTeam,
+  leadPreset,
   leadDeliveryPending,
   leadNotes,
   settleLeadNotes,
@@ -1011,4 +1012,46 @@ test('structured access failures keep the selected lead, transcript and pending 
     draft: 'Keep this draft',
     connection: undefined,
   })
+})
+
+test('the lead preset is found by its link, even after the preset changed', () => {
+  useStore.setState({
+    devices: [
+      {
+        id: 'claude',
+        name: 'Claude',
+        category: 'Agents',
+        command: 'claude',
+        kind: 'agent',
+        source: 'builtin',
+      },
+      {
+        id: 'lm',
+        name: 'Local',
+        category: 'Agents',
+        command: 'PATCHBAY_LOCAL_MODEL=lm claude --model new',
+        kind: 'agent',
+        adapter: 'claude',
+        source: 'local',
+      },
+    ],
+  })
+  const record = {
+    id: 'lead',
+    metadata: {
+      terminalId: 'chat',
+      name: 'Lead',
+      adapter: 'claude',
+      command: 'claude',
+      device: 'lm',
+    },
+    spec: { command: 'PATCHBAY_LOCAL_MODEL=lm claude --model old' },
+  } as unknown as Parameters<typeof leadPreset>[0]
+  expect(leadPreset(record)).toMatchObject({
+    id: 'lm',
+    device: 'lm',
+    command: expect.stringContaining('new'),
+  })
+  const unlinked = { ...record, metadata: { ...record.metadata, device: null } }
+  expect(leadPreset(unlinked as typeof record)).toMatchObject({ id: 'claude', device: 'claude' })
 })

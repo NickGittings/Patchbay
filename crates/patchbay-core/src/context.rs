@@ -1232,6 +1232,7 @@ pub fn job_agent_spec(
     extra_env: BTreeMap<String, String>,
     policy: &dyn Policy,
 ) -> Result<SessionSpec> {
+    let terminal = &crate::config::resolve_terminal(terminal)?;
     preflight_codex_network(
         terminal,
         Scope::Plan(&project.components.iter().collect::<Vec<_>>()),
@@ -1482,6 +1483,7 @@ fn build_job_agent_spec(
         ),
         "Invalid job scope"
     );
+    let terminal = &crate::config::resolve_terminal(terminal)?;
     anyhow::ensure!(
         terminal.kind == TerminalKind::Agent,
         "Choose an agent preset"
@@ -2150,6 +2152,7 @@ fn root_session_spec(
             return Err(anyhow!("unknown component {id}"));
         }
     }
+    let terminal = &crate::config::resolve_terminal(terminal)?;
     let components = plan_components(project, component_ids);
     preflight_codex_network(terminal, Scope::Plan(&components), policy)?;
     let mut env = BTreeMap::from([(
@@ -2358,6 +2361,7 @@ pub fn session_spec_with(
         .iter()
         .find(|t| t.id == terminal_id)
         .ok_or_else(|| anyhow!("unknown terminal {terminal_id}"))?;
+    let terminal = &crate::config::resolve_terminal(terminal)?;
 
     preflight_codex_network(terminal, Scope::Component(component), policy)?;
     let mut env = crate::tasks::instance_env(Path::new(&project.root), task);
@@ -2479,6 +2483,28 @@ fn launch_program_in(command: &str, shell: Shell) -> Option<(usize, std::ops::Ra
         }
     }
     None
+}
+/// Whether Patchbay generated `command` with leading `VAR=value` words (an agent profile or a
+/// local model). `cmd.exe` can't run those, so on Windows they are set as environment instead.
+pub(crate) fn patchbay_prefixed(command: &str) -> bool {
+    crate::profiles::from_command(command)
+        .ok()
+        .flatten()
+        .is_some()
+        || crate::local_models::marker(command).is_some()
+}
+/// The environment from a [`patchbay_prefixed`] command's leading words, without Patchbay's
+/// own markers.
+pub(crate) fn prefix_env(command: &str) -> Vec<(String, String)> {
+    launch_words(command)
+        .unwrap_or_default()
+        .into_iter()
+        .map_while(|word| {
+            word.split_once('=')
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        })
+        .filter(|(key, _)| !key.starts_with("PATCHBAY_"))
+        .collect()
 }
 pub(crate) fn quote_argument(value: &str) -> String {
     Shell::current().quote(value)
@@ -2959,6 +2985,7 @@ mod tests {
     #[test]
     fn extra_terminals_launch_in_the_component_and_replace_same_ids() {
         let terminal = TerminalSpec {
+            device: None,
             stop_command: String::new(),
             adapter: None,
             id: "agent".into(),
@@ -2977,6 +3004,7 @@ mod tests {
         assert_eq!(spec.cwd, PathBuf::from("/repo/services/api"));
         assert!(!spec.env.contains_key(CONTEXT_ENV));
         let missing = TerminalSpec {
+            device: None,
             stop_command: String::new(),
             adapter: None,
             id: "x".into(),
@@ -3014,6 +3042,7 @@ mod tests {
                     "api",
                     "services/api",
                     vec![TerminalSpec {
+                        device: None,
                         stop_command: String::new(),
                         adapter: None,
                         id: "agent".into(),
@@ -3181,6 +3210,7 @@ mod tests {
 
     fn planner() -> TerminalSpec {
         TerminalSpec {
+            device: None,
             stop_command: String::new(),
             adapter: None,
             id: "claude".into(),
@@ -3359,6 +3389,62 @@ mod tests {
         assert!(reverse.body.contains("it depends on this component"));
         assert!(peers_section(&p, "api", &["api".into()]).is_none());
         assert!(peers_section(&p, "api", &[]).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launches_take_the_linked_presets_current_command() {
+        let state =
+            std::env::temp_dir().join(format!("patchbay-context-config-{}", uuid::Uuid::new_v4()));
+        let _dirs = crate::config::use_test_dirs(&state, None);
+        let set_window = |n: u64| {
+            crate::config::update(|config| {
+                config.local_models = vec![serde_json::from_value(serde_json::json!({
+                    "id": "lm", "name": "LM", "adapter": "claude",
+                    "baseUrl": "http://localhost:1234", "model": "m", "contextWindow": n
+                }))?];
+                Ok(())
+            })
+            .unwrap();
+        };
+        set_window(64_000);
+        let linked = TerminalSpec {
+            device: Some("lm".into()),
+            stop_command: String::new(),
+            adapter: None,
+            id: "agent".into(),
+            name: "Local".into(),
+            command: "PATCHBAY_LOCAL_MODEL=lm claude --model stale".into(),
+            kind: TerminalKind::Agent,
+            ready_when: String::new(),
+            action: None,
+        };
+        let mut p = project();
+        p.components[0].terminals = vec![linked.clone()];
+        set_window(128_000);
+        let wanted = "CLAUDE_CODE_MAX_CONTEXT_TOKENS=128000";
+        let regular = session_spec_with(&p, "api", "agent", None, &AllowAll, &[], &[]).unwrap();
+        assert!(regular.command.contains(wanted), "{}", regular.command);
+        let root = task_root_session_spec(&p, &[], &linked, None, &AllowAll, &[], None).unwrap();
+        assert!(root.command.contains(wanted));
+        let chat = chat_session_spec(&p, &[], &linked, None, &AllowAll, &[]).unwrap();
+        assert!(chat.command.contains(wanted));
+        let job = job_agent_spec(
+            &p,
+            &linked,
+            "brief",
+            vec![],
+            crate::model::SCAN_SCOPE,
+            "go",
+            BTreeMap::new(),
+            &AllowAll,
+        )
+        .unwrap();
+        assert!(job.command.contains(wanted));
+        for spec in [regular, root, chat, job] {
+            let _ = std::fs::remove_file(spec.env.get(CONTEXT_ENV).unwrap());
+        }
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]

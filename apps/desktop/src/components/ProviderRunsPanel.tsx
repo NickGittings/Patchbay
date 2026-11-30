@@ -260,6 +260,7 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
               name: record.metadata.name,
               kind: 'agent',
               command: record.spec.command,
+              device: record.metadata.device ?? undefined,
             }}
             existingSessionId={record.id}
             task={record.metadata.task ?? null}

@@ -1,4 +1,5 @@
 import { commandProfile } from './agentProfiles'
+import { LOCAL_SOURCE, localModelId } from './localModels'
 import { create } from 'zustand'
 import { subscribeWithSelector } from 'zustand/middleware'
 import { useStore } from '../store'
@@ -31,7 +32,7 @@ export function exhaustedWindows(
   })
 }
 
-type UsagePreset = { command: string; adapter?: 'claude' | 'codex' | null }
+type UsagePreset = { command: string; adapter?: 'claude' | 'codex' | null; source?: string }
 
 /** The provider a plain command runs, as core's `context::command_provider` recognises it. */
 function commandProvider(command: string) {
@@ -49,8 +50,9 @@ function commandProvider(command: string) {
   return name === 'claude' || name === 'codex' ? name : null
 }
 
-/** The subscription a preset spends; OpenRouter profiles spend none. */
+/** The subscription a preset spends; OpenRouter profiles and local models spend none. */
 export function presetProvider(preset: UsagePreset): 'claude' | 'codex' | null {
+  if (preset.source === LOCAL_SOURCE || localModelId(preset.command)) return null
   const profile = commandProfile(preset.command)
   if (profile) return profile.openRouter ? null : 'claude'
   return preset.adapter ?? commandProvider(preset.command)

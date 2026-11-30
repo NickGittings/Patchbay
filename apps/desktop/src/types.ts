@@ -321,6 +321,11 @@ export interface TerminalSpec {
    */
   stopCommand?: string
   action?: TerminalAction
+  /**
+   * The preset this terminal was made from (`model::TerminalSpec::device`). A preset in
+   * config.json (local model, custom preset, agent profile) supplies the command at launch.
+   */
+  device?: string
 }
 
 export interface DetectionProvenance {
@@ -939,6 +944,8 @@ export interface SessionRecord {
     branch?: string | null
     /** A review job's reviewer lane when several reviewed at once. */
     lane?: string | null
+    /** The preset the terminal was linked to at launch (`TerminalSpec::device`). */
+    device?: string | null
     conversationId: string | null
     /** Set by the user, so captured resume hints don't replace it. */
     conversationPinned?: boolean

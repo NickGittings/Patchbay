@@ -1054,7 +1054,7 @@ for (const cached of [false, true]) {
     await restartTerminal(MAP_SCOPE, MAP_AGENT_TERMINAL, null)
     expect(ipc.mapAgentStart).toHaveBeenLastCalledWith(
       expect.anything(),
-      claude,
+      { ...claude, device: 'claude' },
       expect.any(String),
       true,
       true, // manual
@@ -1070,7 +1070,7 @@ test('a successful detection launch keeps the new preset for restart', async () 
   await restartTerminal(MAP_SCOPE, MAP_AGENT_TERMINAL, null)
   expect(ipc.mapAgentStart).toHaveBeenLastCalledWith(
     expect.anything(),
-    codex,
+    { ...codex, device: 'codex' },
     expect.any(String),
     true,
     true, // manual
@@ -1755,7 +1755,7 @@ test('explicit stack detection selects or clears the target while terminal resta
   expect(await startMapAgent('p', codex, STACK_AGENT_TERMINAL, { stackId: 'stack-id' })).toBe(true)
   expect(ipc.stackAgentStart).toHaveBeenLastCalledWith(
     expect.anything(),
-    codex,
+    expect.objectContaining(codex),
     expect.any(String),
     false,
     { stackId: 'stack-id' },
@@ -1764,7 +1764,7 @@ test('explicit stack detection selects or clears the target while terminal resta
   await restartTerminal(MAP_SCOPE, STACK_AGENT_TERMINAL, null)
   expect(ipc.stackAgentStart).toHaveBeenLastCalledWith(
     expect.anything(),
-    codex,
+    expect.objectContaining(codex),
     expect.any(String),
     true,
     undefined,
@@ -1773,7 +1773,7 @@ test('explicit stack detection selects or clears the target while terminal resta
   expect(await startMapAgent('p', codex, STACK_AGENT_TERMINAL)).toBe(true)
   expect(ipc.stackAgentStart).toHaveBeenLastCalledWith(
     expect.anything(),
-    codex,
+    expect.objectContaining(codex),
     expect.any(String),
     false,
     {},
@@ -1783,7 +1783,7 @@ test('explicit stack detection selects or clears the target while terminal resta
   await startTerminal(MAP_SCOPE, STACK_AGENT_TERMINAL, null)
   expect(ipc.stackAgentStart).toHaveBeenLastCalledWith(
     expect.anything(),
-    codex,
+    expect.objectContaining(codex),
     expect.any(String),
     false,
     undefined,

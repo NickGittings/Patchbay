@@ -23,6 +23,7 @@ export const agentTerminal = ({ id, name, command, adapter }: DeviceManifest): T
   command,
   adapter,
   kind: 'agent',
+  device: id,
 })
 
 /** Planner terminals are session UI state, never persisted on a component. */

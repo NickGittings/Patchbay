@@ -28,6 +28,8 @@ export interface ImportedSettings {
   profilesNeedingKeys: string[]
   profilesMissingPrograms: string[]
   profilesRelocated: string[]
+  /** Claude local models with no token on this machine (`Imported::local_models_without_tokens`). */
+  localModelsWithoutTokens?: string[]
 }
 
 const settingsExport = (settings: Record<string, unknown>) =>
@@ -71,6 +73,21 @@ export function missingPresets(state: SettingsState, devices: Pick<DeviceManifes
   return [...new Set(ids.filter((id) => !known.has(id)))]
 }
 
+/** What the user still has to do after an import. */
+export function importNotes(imported: ImportedSettings): string[] {
+  const without = imported.localModelsWithoutTokens ?? []
+  return [
+    imported.profilesNeedingKeys.length &&
+      `Add API keys in Agent profiles for: ${imported.profilesNeedingKeys.join(', ')}.`,
+    imported.profilesMissingPrograms.length &&
+      `Install or locate the executable for: ${imported.profilesMissingPrograms.join(', ')}.`,
+    imported.profilesRelocated.length &&
+      `These profiles now use Patchbay's default configuration folder: ${imported.profilesRelocated.join(', ')}.`,
+    without.length &&
+      `Set a token in Local models if the server needs one, for: ${without.join(', ')}.`,
+  ].filter((note): note is string => !!note)
+}
+
 export async function exportSettings() {
   const s = useStore.getState()
   const blocked = workspaceSaveBlocked()
@@ -96,14 +113,7 @@ export async function importSettings() {
   if (!imported) return
   // Profiles and editor preferences are saved by now; report them even if a step below fails.
   window.dispatchEvent(new Event(SETTINGS_IMPORTED_EVENT))
-  const notes = [
-    imported.profilesNeedingKeys.length &&
-      `Add API keys in Agent profiles for: ${imported.profilesNeedingKeys.join(', ')}.`,
-    imported.profilesMissingPrograms.length &&
-      `Install or locate the executable for: ${imported.profilesMissingPrograms.join(', ')}.`,
-    imported.profilesRelocated.length &&
-      `These profiles now use Patchbay's default configuration folder: ${imported.profilesRelocated.join(', ')}.`,
-  ].filter((note): note is string => !!note)
+  const notes = importNotes(imported)
   const settings = imported.settings
   try {
     useStore.setState((s) => importedSettingsState(settings, s))
@@ -117,7 +127,7 @@ export async function importSettings() {
   } catch (e) {
     s.setMessage(
       [
-        `Agent profiles and editor preferences were imported, but the other settings could not be saved: ${String(e)}`,
+        `Agent profiles, local models and editor preferences were imported, but the other settings could not be saved: ${String(e)}`,
         ...notes,
       ].join(' '),
       undefined,

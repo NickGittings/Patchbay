@@ -13,7 +13,14 @@ const device = (id: string, kind: DeviceManifest['kind']): DeviceManifest => ({
 
 test('planner terminals come from agent devices, else Claude', () => {
   expect(planTerminals([device('codex', 'agent'), device('dev', 'task')])).toEqual([
-    { id: 'codex', name: 'codex', command: 'codex', adapter: undefined, kind: 'agent' },
+    {
+      id: 'codex',
+      name: 'codex',
+      command: 'codex',
+      adapter: undefined,
+      kind: 'agent',
+      device: 'codex',
+    },
   ])
   expect(planTerminals([]).map((t) => t.id)).toEqual(['claude'])
 })

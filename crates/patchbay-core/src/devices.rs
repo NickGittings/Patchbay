@@ -1,10 +1,9 @@
 //! Devices are terminal presets you can add to any component. Built-ins use the
-//! same manifest format as user-defined devices in `~/.patchbay/devices/`.
+//! same manifest format as custom presets in `config.json`.
 
 use crate::model::{BUILTIN_SOURCE, TerminalKind};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,8 +24,8 @@ pub struct DeviceManifest {
     /// Copied to the terminal's `readyWhen`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ready_when: String,
-    /// "builtin", "extension:<id>" or "user"; filled in on load.
-    #[serde(default)]
+    /// "builtin", "extension:<id>", "user", "local" or "profile"; filled in on load.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
 }
 
@@ -41,87 +40,101 @@ const BUILTIN: &[&str] = &[
     include_str!("../../../devices/lazygit.device.json"),
 ];
 
-/// `devices` in Patchbay's state folder (`~/.patchbay`, or `$PATCHBAY_STATE_DIR` for a test run).
+/// Whether `id` names a built-in device.
 #[must_use]
-pub fn user_devices_dir() -> Option<PathBuf> {
-    crate::workspace::home().ok().map(|h| h.join("devices"))
+pub fn is_builtin(id: &str) -> bool {
+    builtins().iter().any(|d| d.id == id)
 }
 
-/// Built-in devices, enabled extension devices, then user device files.
-/// Later sources override earlier devices with the same id.
-#[must_use]
-pub fn load_devices(registry: &crate::extensions::Registry) -> Vec<DeviceManifest> {
-    load_from(registry, user_devices_dir().as_deref())
-}
-
-fn load_from(
-    registry: &crate::extensions::Registry,
-    user_dir: Option<&std::path::Path>,
-) -> Vec<DeviceManifest> {
-    let mut devices: Vec<DeviceManifest> = BUILTIN
+fn builtins() -> Vec<DeviceManifest> {
+    BUILTIN
         .iter()
         .filter_map(|s| serde_json::from_str::<DeviceManifest>(s).ok())
         .map(|mut d| {
             d.source = BUILTIN_SOURCE.into();
             d
         })
-        .collect();
+        .collect()
+}
 
-    for device in registry.devices() {
+/// Built-in devices, enabled extension devices, then the local models and custom presets in
+/// `config.json`. Later sources override earlier devices with the same id. A `config.json`
+/// that can't be read leaves out only its own presets.
+#[must_use]
+pub fn load_devices(registry: &crate::extensions::Registry) -> Vec<DeviceManifest> {
+    let config = crate::config::load()
+        .inspect_err(|e| eprintln!("patchbay: {e:#}"))
+        .ok();
+    load_from(registry, config.as_ref())
+}
+
+fn load_from(
+    registry: &crate::extensions::Registry,
+    config: Option<&crate::config::Config>,
+) -> Vec<DeviceManifest> {
+    let mut devices = builtins();
+    let configured = config.map_or_else(Vec::new, |c| {
+        let mut presets = crate::local_models::devices(&c.local_models);
+        presets.extend(c.user_devices());
+        presets
+    });
+    for device in registry.devices().into_iter().chain(configured) {
         devices.retain(|d| d.id != device.id);
         devices.push(device);
-    }
-    if let Some(dir) = user_dir
-        && let Ok(entries) = std::fs::read_dir(dir)
-    {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.to_string_lossy().ends_with(".device.json") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(mut d) = serde_json::from_str::<DeviceManifest>(&text) else {
-                continue;
-            };
-            d.source = "user".into();
-            devices.retain(|x| x.id != d.id);
-            devices.push(d);
-        }
     }
     devices
 }
 
+/// Add or replace a custom preset in `config.json`.
+///
 /// # Errors
-/// Fails if the user devices folder cannot be created or written.
-pub fn save_device(device: &DeviceManifest) -> Result<PathBuf> {
-    let dir = user_devices_dir().context("no home directory")?;
-    std::fs::create_dir_all(&dir)?;
-    let slug: String = device
-        .id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
+/// Fails if the id is invalid or taken by a local model, or the config can't be written.
+pub fn save_device(device: &DeviceManifest) -> Result<()> {
+    anyhow::ensure!(!device.name.trim().is_empty(), "Enter a preset name");
+    crate::config::update(|config| {
+        let mut device = device.clone();
+        device.source.clear();
+        match config.devices.iter_mut().find(|d| d.id == device.id) {
+            // Presets migrated from older files keep whatever id they had.
+            Some(existing) => *existing = device,
+            None => {
+                anyhow::ensure!(
+                    crate::local_models::valid_id(&device.id),
+                    "Preset ids use lowercase letters, digits and dashes"
+                );
+                anyhow::ensure!(
+                    !is_builtin(&device.id),
+                    "The id {} belongs to a built-in preset",
+                    device.id
+                );
+                config.devices.push(device);
             }
-        })
-        .collect();
-    let path = dir.join(format!("{slug}.device.json"));
-    let mut d = device.clone();
-    d.source = String::new();
-    std::fs::write(&path, serde_json::to_string_pretty(&d)?)?;
-    Ok(path)
+        }
+        Ok(())
+    })
+}
+
+/// Remove a custom preset from `config.json`. Terminals linked to it keep their stored command.
+///
+/// # Errors
+/// Fails if there is no such preset or the config can't be written.
+pub fn remove_device(id: &str) -> Result<()> {
+    crate::config::update(|config| {
+        let before = config.devices.len();
+        config.devices.retain(|d| d.id != id);
+        anyhow::ensure!(config.devices.len() < before, "No custom preset {id}");
+        Ok(())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn precedence_is_builtin_extension_user() {
-        let dir =
-            std::env::temp_dir().join(format!("patchbay-device-precedence-{}", std::process::id()));
+    fn precedence_is_builtin_extension_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "patchbay-device-precedence-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let device: super::DeviceManifest =
             serde_json::from_str(r#"{"id":"shell","name":"Extension shell","command":"ext"}"#)
@@ -144,45 +157,29 @@ mod tests {
             devices.iter().find(|d| d.id == "shell").unwrap().command,
             "ext"
         );
-        std::fs::write(
-            dir.join("shell.device.json"),
-            r#"{"id":"shell","name":"User shell","command":"user"}"#,
-        )
+        let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+            "devices": [{"id": "shell", "name": "User shell", "command": "user"}],
+            "localModels": [{"id": "lm", "name": "LM", "adapter": "claude",
+                "baseUrl": "http://localhost:1234", "model": "m"},
+                {"id": "old", "name": "Old", "adapter": "claude",
+                "baseUrl": "http://localhost:1234", "model": "m", "archived": true}],
+        }))
         .unwrap();
-        let devices = super::load_from(&registry, Some(&dir));
+        let devices = super::load_from(&registry, Some(&config));
         let shell = devices.iter().find(|d| d.id == "shell").unwrap();
         assert_eq!(shell.command, "user");
         assert_eq!(shell.source, "user");
+        assert_eq!(
+            devices.iter().find(|d| d.id == "lm").unwrap().source,
+            "local"
+        );
+        assert!(devices.iter().all(|d| d.id != "old"));
         assert!(
             devices
                 .iter()
                 .any(|d| d.id != "shell" && d.source == "builtin")
         );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn user_folder_skips_other_and_malformed_files() {
-        let dir =
-            std::env::temp_dir().join(format!("patchbay-device-skips-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
-        write("notes.json", r#"{"id":"notes","name":"Not a device"}"#);
-        write("broken.device.json", "{");
-        write("nameless.device.json", r#"{"id":"nameless"}"#);
-        write("deploy.device.json", r#"{"id":"deploy","name":"Deploy"}"#);
-        let registry = crate::extensions::Registry::default();
-        let devices = super::load_from(&registry, Some(&dir));
-        let user: Vec<_> = devices.iter().filter(|d| d.source == "user").collect();
-        assert_eq!(user.len(), 1);
-        assert_eq!(user[0].id, "deploy");
-        // Unset fields take their defaults.
-        assert_eq!(user[0].category, "Custom");
-        assert!(user[0].command.is_empty() && user[0].ready_when.is_empty());
-        assert_eq!(
-            devices.iter().filter(|d| d.source == "builtin").count(),
-            super::BUILTIN.len()
-        );
+        assert!(super::is_builtin("claude") && !super::is_builtin("lm"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

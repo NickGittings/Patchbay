@@ -27,6 +27,7 @@ import {
 import { liveDeclined } from './lib/validators'
 import { forgetAutoDrafts } from './lib/autoDrafts'
 import { unseenFinished } from './lib/taskActions'
+import { editTerminal } from './lib/presetLinks'
 import type {
   AgentRoles,
   Story,
@@ -670,6 +671,7 @@ const createState: StateCreator<State> = (set, get) => ({
       command: device?.command ?? '',
       kind: device?.kind ?? 'shell',
       ...(device?.adapter ? { adapter: device.adapter } : {}),
+      ...(device ? { device: device.id } : {}),
     }
     if (target) {
       const state = projectStateOf(target.projectId, get())
@@ -1118,6 +1120,7 @@ const createState: StateCreator<State> = (set, get) => ({
       kind: device?.kind ?? 'task',
       ...(device?.adapter ? { adapter: device.adapter } : {}),
       ...(device?.readyWhen ? { readyWhen: device.readyWhen } : {}),
+      ...(device ? { device: device.id } : {}),
     }
     set((s) => ({
       nodes: mapNode(s.nodes, componentId, (d) => ({
@@ -1134,7 +1137,7 @@ const createState: StateCreator<State> = (set, get) => ({
     set((s) => ({
       nodes: mapNode(s.nodes, componentId, (d) => ({
         ...d,
-        terminals: d.terminals.map((t) => (t.id === terminalId ? { ...t, ...patch } : t)),
+        terminals: d.terminals.map((t) => (t.id === terminalId ? editTerminal(t, patch) : t)),
       })),
       dirty: true,
     })),

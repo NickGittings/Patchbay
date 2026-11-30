@@ -1076,9 +1076,11 @@ impl PtyManager {
             .unwrap_or(DEFAULT_SIZE);
         let pair = native_pty_system().openpty(pty_size(size))?;
 
-        let profile = crate::profiles::from_command(&spec.command)?;
+        // Reject a damaged profile snapshot before launching.
+        crate::profiles::from_command(&spec.command)?;
+        let prefixed = crate::context::patchbay_prefixed(&spec.command);
         let mut runtime_command = spec.command.clone();
-        if cfg!(windows) && profile.is_some() {
+        if cfg!(windows) && prefixed {
             let (_, range) = crate::context::launch_program(&spec.command)
                 .ok_or_else(|| anyhow!("Invalid profile command"))?;
             runtime_command = spec.command[range.start..].to_owned();
@@ -1088,14 +1090,9 @@ impl PtyManager {
             runtime_command.push_str(&crate::context::chat_bootstrap_argument());
         }
         let mut cmd = shell_command(&runtime_command);
-        if cfg!(windows) && profile.is_some() {
-            for word in crate::context::launch_words(&spec.command).unwrap_or_default() {
-                let Some((key, value)) = word.split_once('=') else {
-                    break;
-                };
-                if !key.starts_with("PATCHBAY_") {
-                    cmd.env(key, value);
-                }
+        if cfg!(windows) && prefixed {
+            for (key, value) in crate::context::prefix_env(&spec.command) {
+                cmd.env(key, value);
             }
         }
         cmd.cwd(&spec.cwd);
@@ -1103,6 +1100,11 @@ impl PtyManager {
         if let Some(token) = crate::profiles::launch_token(&spec.command)? {
             cmd.env("ANTHROPIC_AUTH_TOKEN", &token);
             cmd.env("PATCHBAY_PROFILE_TOKEN", token);
+        }
+        for (key, value) in crate::local_models::launch_env(&spec.command)
+            .map_err(crate::profiles::CredentialError)?
+        {
+            cmd.env(key, value);
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");

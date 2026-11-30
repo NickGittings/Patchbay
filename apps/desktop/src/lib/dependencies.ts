@@ -318,6 +318,7 @@ export async function startDetectionAgent(
       name: `${tab} · ${preset.name}`,
       kind: 'agent',
       command: preset.command,
+      device: preset.device ?? preset.id,
     },
   })
   const ours = useStore.getState().runtimeTerminals[sid]

@@ -15,6 +15,7 @@ import { serveContextRequests, setContextCollector } from './context'
 import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
 import { promptSecret } from './secretPrompt'
 import { announceLaunch } from '../lib/launchNotice'
+import { linkWorkspaceTerminals } from '../lib/linkTerminals'
 
 const TIMEOUT = 10000
 /** Commands may legitimately wait on slow tools (docker, builds). */
@@ -940,6 +941,7 @@ export async function refreshExtensions(registry?: Awaited<ReturnType<typeof ipc
   const s = useStore.getState()
   s.setExtensions(extensions)
   s.setDevices(devices)
+  void linkWorkspaceTerminals()
 }
 export function selectedComponent(): Component | null {
   const s = useStore.getState()

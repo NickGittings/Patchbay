@@ -192,6 +192,11 @@ pub struct TerminalSpec {
     /// Task commands included in graph actions; absent means manual only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<TerminalAction>,
+    /// The preset this terminal was made from. A preset in `config.json` (a local model,
+    /// custom preset or agent profile) supplies the command at launch, so editing it reaches
+    /// this terminal; `command` is the copy used when the preset is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 /// `source` depends on `target`.

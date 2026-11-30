@@ -390,6 +390,9 @@ pub struct Metadata {
     pub lane: Option<String>,
     #[serde(default)]
     pub command: String,
+    /// The preset the terminal was linked to at launch (`TerminalSpec::device`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2746,6 +2749,7 @@ impl Terminals for ServiceTerminals<'_> {
         let id = spec.id.clone();
         let project = self.project.context("Nothing may be launched here")?;
         let metadata = Metadata {
+            device: terminal.device.clone(),
             project_id: self.project_id.into(),
             project_name: project.name.clone(),
             project_root: project.root.clone(),
@@ -4613,6 +4617,7 @@ mod tests {
         private_dir(&dir).unwrap();
         let service = Service::load(&dir).unwrap();
         let metadata = Metadata {
+            device: None,
             project_id: "p".into(),
             project_name: "P".into(),
             project_root: dir.display().to_string(),
@@ -5276,6 +5281,7 @@ mod tests {
         let start =
             |request: &str, terminal: &str, task: Option<&str>, project: &str, command: &str| {
                 let metadata = Metadata {
+                    device: None,
                     project_id: project.into(),
                     project_name: "P".into(),
                     project_root: dir.display().to_string(),
@@ -5367,6 +5373,7 @@ mod tests {
         private_dir(&dir).unwrap();
         let service = Service::load(&dir).unwrap();
         let metadata = Metadata {
+            device: None,
             project_id: "p".into(),
             project_name: "P".into(),
             project_root: dir.display().to_string(),
@@ -7338,6 +7345,7 @@ for line in sys.stdin:
             briefing_backup: None,
             id: "s".into(),
             metadata: Metadata {
+                device: None,
                 project_id: "p".into(),
                 project_name: "P".into(),
                 project_root: project.display().to_string(),

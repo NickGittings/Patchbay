@@ -17,6 +17,7 @@ use patchbay_core::session::{self, PreviewScan, Record, Request};
 use patchbay_core::stories;
 use patchbay_core::tasks::{self, Task, TaskDraft, TaskPatch};
 use patchbay_core::workspace::{self, Workspace};
+use patchbay_core::{config, local_models::LocalModel};
 use std::collections::HashMap;
 mod agent_commands;
 mod chat_teams;
@@ -1914,7 +1915,8 @@ async fn list_devices(state: State<'_, AppState>) -> CmdResult<Vec<DeviceManifes
     let extensions = state.extensions.clone();
     blocking(move || {
         let mut devices = devices::load_devices(&extensions.get());
-        devices.extend(patchbay_core::profiles::devices().map_err(err)?);
+        // A config.json that can't be read drops only its own presets; `load_devices` logged it.
+        devices.extend(patchbay_core::profiles::devices().unwrap_or_default());
         Ok(devices)
     })
     .await
@@ -2036,10 +2038,73 @@ async fn settings_import(
 }
 
 #[tauri::command]
-fn save_device(device: DeviceManifest) -> CmdResult<String> {
-    devices::save_device(&device)
-        .map(|p| p.display().to_string())
+async fn save_device(window: WebviewWindow, device: DeviceManifest) -> CmdResult<()> {
+    main_only(&window)?;
+    blocking(move || devices::save_device(&device).map_err(err)).await
+}
+
+#[tauri::command]
+async fn device_remove(window: WebviewWindow, id: String) -> CmdResult<()> {
+    main_only(&window)?;
+    blocking(move || devices::remove_device(&id).map_err(err)).await
+}
+
+#[tauri::command]
+async fn local_models_list() -> CmdResult<Vec<LocalModel>> {
+    blocking(|| {
+        config::load()
+            .map(|config| config.local_models)
+            .map_err(err)
+    })
+    .await
+}
+
+/// Add a local model, or replace the one with the same id.
+#[tauri::command]
+async fn local_model_save(window: WebviewWindow, model: LocalModel) -> CmdResult<Vec<LocalModel>> {
+    main_only(&window)?;
+    blocking(move || {
+        config::update(|config| {
+            match config.local_models.iter_mut().find(|m| m.id == model.id) {
+                Some(existing) => *existing = model,
+                None => config.local_models.push(model),
+            }
+            Ok(config.local_models.clone())
+        })
         .map_err(err)
+    })
+    .await
+}
+
+/// Remove a local model. Terminals linked to it keep their stored command.
+#[tauri::command]
+async fn local_model_remove(window: WebviewWindow, id: String) -> CmdResult<Vec<LocalModel>> {
+    main_only(&window)?;
+    blocking(move || {
+        config::update(|config| {
+            let before = config.local_models.len();
+            config.local_models.retain(|m| m.id != id);
+            anyhow::ensure!(config.local_models.len() < before, "No local model {id}");
+            Ok(config.local_models.clone())
+        })
+        .map_err(err)
+    })
+    .await
+}
+
+/// Show `config.json` in the file manager, creating it first if needed.
+#[tauri::command]
+async fn config_reveal(window: WebviewWindow) -> CmdResult<()> {
+    main_only(&window)?;
+    blocking(|| {
+        let path = config::path().map_err(err)?;
+        // Built only when missing: a file that doesn't parse is still shown, to be fixed.
+        if !path.exists() {
+            config::load().map_err(err)?;
+        }
+        tauri_plugin_opener::reveal_item_in_dir(path).map_err(err)
+    })
+    .await
 }
 
 // Tauri commands take their IPC arguments individually.
@@ -3699,6 +3764,11 @@ pub fn run() {
                 plan_write,
                 list_devices,
                 save_device,
+                device_remove,
+                local_models_list,
+                local_model_save,
+                local_model_remove,
+                config_reveal,
                 agent_profiles_list,
                 agent_profile_save,
                 settings_export,

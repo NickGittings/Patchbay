@@ -32,6 +32,7 @@ import AttentionMenu from './status/AttentionMenu'
 import AgentIntegrationsPanel from './AgentIntegrationsPanel'
 import { integrationsProvider, integrationsSetting } from '../lib/agentHooks'
 import AgentProfilesPanel from './AgentProfilesPanel'
+import LocalModelsPanel from './LocalModelsPanel'
 import AgentRolesPanel from './AgentRolesPanel'
 import NotificationsPanel from './NotificationsPanel'
 import PanelContent from './PanelContent'
@@ -427,6 +428,9 @@ export default function WorkspaceRail() {
       )}
       {settings === 'profiles' && (
         <AgentProfilesPanel onClose={() => useRail.setState({ settings: null })} />
+      )}
+      {settings === 'local-models' && (
+        <LocalModelsPanel onClose={() => useRail.setState({ settings: null })} />
       )}
       {settings === 'roles' && (
         <AgentRolesPanel onClose={() => useRail.setState({ settings: null })} />

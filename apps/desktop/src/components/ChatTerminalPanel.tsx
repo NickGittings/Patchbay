@@ -46,6 +46,7 @@ export default function ChatTerminalPanel({
           name: record.metadata.name,
           kind: 'agent',
           command: record.spec.command,
+          device: record.metadata.device ?? undefined,
         }}
         task={record.metadata.task ?? null}
         existingSessionId={record.id}

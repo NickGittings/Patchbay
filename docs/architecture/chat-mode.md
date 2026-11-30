@@ -140,7 +140,8 @@ The composer subscribes to provider usage and the shared clock. It shows every u
 turn's prompt) or Claude's `StopFailure` with `rate_limit` or `billing_error`. The next turn clears
 it. The agent reads Idle, and lead replacement stays allowed. Coordination is held
 (`chat::limit_held`) for 15 minutes and for as long as the subscription has a spent window, then
-retries, so a brief rate limit does not stall a team. Held messages never hold the user's prompt, which
+retries, so a brief rate limit does not stall a team. OpenRouter profiles and local models
+(`PATCHBAY_LOCAL_MODEL`) spend no subscription window, so only the 15-minute hold applies to them. Held messages never hold the user's prompt, which
 can start the next turn at any time. A queued prompt waits for **Send now** or Send. `ChatLimitNotice`
 names the reset and offers **Continue with** each other preset. It and **Retry with…** disable presets
 whose own subscription is exhausted. Nothing switches automatically. A limited sub-builder fails with that

@@ -1,7 +1,7 @@
 import ProviderAuthSection from './ProviderAuthSection'
 import type { AuthRequest } from '../lib/providerAuth'
 import { useStore } from '../store'
-import { decodeProfile } from '../lib/agentProfiles'
+import { decodeProfile, profilePreset } from '../lib/agentProfiles'
 import SettingsDialog, { SettingsFeedback, SettingsSection } from './SettingsDialog'
 import { useEffect, useRef, useState } from 'react'
 import { agentHooksCheck, agentHooksConfigure } from '../lib/ipc'
@@ -78,7 +78,7 @@ export default function AgentIntegrationsPanel({
   const authRequest: AuthRequest = {
     provider: provider.startsWith('claude') ? 'claude' : 'codex',
     terminal: provider.startsWith('claude:')
-      ? (useStore.getState().devices.find((d) => d.command.includes(provider.slice(7))) ?? {
+      ? (profilePreset(useStore.getState().devices, provider.slice(7)) ?? {
           command: `PATCHBAY_AGENT_PROFILE=${provider.slice(7)} claude`,
         })
       : undefined,

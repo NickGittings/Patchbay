@@ -20,6 +20,7 @@ const {
   SETTINGS_IMPORTED_EVENT,
   exportSettings,
   importSettings,
+  importNotes,
   importedSettingsState,
   missingPresets,
 } = await import('./settingsBackup')
@@ -173,7 +174,22 @@ test('a failed workspace save still says what was imported and shows the notes',
   await importSettings()
   expect(messages).toHaveLength(1)
   expect(messages[0].kind).toBe('error')
-  expect(messages[0].text).toContain('Agent profiles and editor preferences were imported')
+  expect(messages[0].text).toContain(
+    'Agent profiles, local models and editor preferences were imported',
+  )
   expect(messages[0].text).toContain('disk full')
   expect(messages[0].text).toContain('Router')
+})
+
+test('import notes name local models left without a token', () => {
+  const base = {
+    settings: {},
+    profilesNeedingKeys: [],
+    profilesMissingPrograms: [],
+    profilesRelocated: [],
+  }
+  expect(importNotes(base)).toEqual([])
+  expect(importNotes({ ...base, localModelsWithoutTokens: ['LM Studio'] })).toEqual([
+    'Set a token in Local models if the server needs one, for: LM Studio.',
+  ])
 })

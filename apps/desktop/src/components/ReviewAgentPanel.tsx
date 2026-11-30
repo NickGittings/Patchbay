@@ -58,6 +58,7 @@ export default function ReviewAgentPanel({
     name: selected.metadata.name,
     kind: 'agent',
     command: selected.spec.command,
+    device: selected.metadata.device ?? undefined,
   }
   return (
     <section
