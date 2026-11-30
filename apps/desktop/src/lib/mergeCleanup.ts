@@ -181,8 +181,17 @@ export async function deleteMergedWork(job: CleanupJob) {
   try {
     const project = projectOf(job.projectId)
     if (!project) throw new Error('Project is no longer open')
-    await mergeCleanup(project, job.request)
+    const cleared = await mergeCleanup(project, job.request)
     cleaned = true
+    if (cleared === false)
+      useStore
+        .getState()
+        .setMessage(
+          'Merged work cleaned up, but its sessions could not be cleared from Sessions.',
+          undefined,
+          undefined,
+          'warning',
+        )
     if (chat !== undefined) await forgetTeamChat(job.projectId, chat)
   } finally {
     refreshMainWorktree(job.projectId)

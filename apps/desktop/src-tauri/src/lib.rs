@@ -2510,7 +2510,9 @@ async fn merge_cleanup_preview(
     .await
 }
 
-/// Cleanup is restricted to the main window and registered repository.
+/// Cleanup is restricted to the main window and registered repository. Like
+/// [`task_remove`], returns whether the finished chat's sessions were cleared: a
+/// failure there never fails a cleanup that already removed the worktree.
 #[tauri::command]
 async fn merge_cleanup(
     window: WebviewWindow,
@@ -2518,7 +2520,7 @@ async fn merge_cleanup(
     project_id: String,
     mut project: Project,
     request: patchbay_core::merges::MergeRequest,
-) -> CmdResult<()> {
+) -> CmdResult<bool> {
     main_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
@@ -2616,7 +2618,7 @@ async fn merge_cleanup(
         // Even if branch deletion failed, retire sessions and task metadata once
         // the worktree is gone. Preserve the partial-failure message for the user.
         if removed.exists() {
-            return cleanup;
+            return cleanup.map(|()| true);
         }
         let finished_chat = source_chat
             .as_ref()
@@ -2638,14 +2640,17 @@ async fn merge_cleanup(
                 id: record.id,
             });
         }
+        let mut cleared = true;
         if let Some(task) = task {
-            tasks::remove_with_sessions(&root, &task.id, true, &*bridge).map_err(err)?;
-            retire_chat_team(&root, &project_id, Some(&task.id), &bridge)?;
+            let removed =
+                tasks::remove_with_sessions(&root, &task.id, true, &*bridge).map_err(err)?;
+            cleared &= removed.sessions_cleared;
+            cleared &= retire_chat_team(&root, &project_id, Some(&task.id), &bridge).is_ok();
         }
         if let Some(chat) = finished_chat {
-            retire_chat_team(&root, &project_id, chat.as_deref(), &bridge)?;
+            cleared &= retire_chat_team(&root, &project_id, chat.as_deref(), &bridge).is_ok();
         }
-        cleanup
+        cleanup.map(|()| cleared)
     })
     .await
 }

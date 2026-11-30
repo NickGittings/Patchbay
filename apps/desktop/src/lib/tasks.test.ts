@@ -41,6 +41,7 @@ const {
   planTransfer,
   planRead,
   planWrite,
+  taskActivate,
   taskAttach,
   taskCreate,
   taskUpdate,
@@ -164,6 +165,28 @@ test('cancelling the worktree dialog clears its pending follow-up', async () => 
   seedNewTask(then)
   await createTask({ title: 'T', branch: 't', components: [] })
   expect(then).toHaveBeenCalledExactlyOnceWith(task, 'p')
+})
+
+test('a worktree switch the backend failed to take is sent again on the next change', async () => {
+  useStore.setState(useStore.getInitialState())
+  useStore.getState().loadProject({
+    projectId: 'p',
+    name: 'P',
+    root: '/p',
+    schemaVersion: 4,
+    links: [],
+    components: [],
+  })
+  const task = { id: 't', title: 'T', worktree: '/t', branch: 't', components: [], notes: '' }
+  useStore.getState().setTasks([{ ...task, createdMs: 1, missing: false, current: false }])
+  vi.mocked(taskActivate).mockRejectedValueOnce(new Error('busy'))
+  stop = followActiveTask()
+  useStore.getState().setActiveTask('t')
+  await vi.waitFor(() => expect(taskActivate).toHaveBeenCalledTimes(1))
+  await Promise.resolve()
+  useStore.setState({ highlighted: [] })
+  await vi.waitFor(() => expect(taskActivate).toHaveBeenCalledTimes(2))
+  expect(taskActivate).toHaveBeenLastCalledWith('t', 'p')
 })
 
 test('rapid highlights write only the latest scope without listing worktrees again', async () => {

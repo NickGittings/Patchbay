@@ -189,6 +189,8 @@ export function followActiveTask() {
     scopeWrites.set(key, write)
   }
   const sent = new Map<string, string | null>()
+  // Never a task id: an activation that failed, which any later store change retries.
+  const UNSENT = '\0unsent'
   const activating = new Map<string, Promise<void>>()
   const activate = (projectId: string): Promise<void> => {
     const current = () => useStore.getState().captureProjects()[projectId]?.state?.activeTask
@@ -197,9 +199,18 @@ export function followActiveTask() {
       while (current() !== undefined && sent.get(projectId) !== current()) {
         const task = current() ?? null
         sent.set(projectId, task)
-        await taskActivate(task, projectId).catch((e) =>
-          useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+        const failed = await taskActivate(task, projectId).then(
+          () => false,
+          (e) => {
+            useStore.getState().setMessage(String(e), undefined, undefined, 'error')
+            return true
+          },
         )
+        // The backend never heard of this choice, so the next store change sends it again.
+        if (failed) {
+          if (sent.get(projectId) === task) sent.set(projectId, UNSENT)
+          break
+        }
       }
     })().finally(() => activating.delete(projectId))
     activating.set(projectId, running)

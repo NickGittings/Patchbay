@@ -74,7 +74,7 @@ test.each([false, true])(
     trackMergeCleanup(project, request, 'session', 'merge', 'ask', false)
     const failure = new Error('Original folder restored; branch deletion failed')
     if (partialFailure) vi.mocked(mergeCleanup).mockRejectedValueOnce(failure)
-    else vi.mocked(mergeCleanup).mockResolvedValueOnce(undefined)
+    else vi.mocked(mergeCleanup).mockResolvedValueOnce(true)
     const cleanup = deleteMergedWork(cleanupJobs()[0])
     if (partialFailure) await expect(cleanup).rejects.toThrow(failure.message)
     else await cleanup
@@ -166,7 +166,7 @@ test('deleting merged work starts its Chat over only once cleanup succeeds', asy
   vi.mocked(mergeCleanup).mockRejectedValueOnce(new Error('dirty'))
   await expect(deleteMergedWork(job)).rejects.toThrow('dirty')
   expect(forgetTeamChat).not.toHaveBeenCalled()
-  vi.mocked(mergeCleanup).mockResolvedValueOnce(undefined)
+  vi.mocked(mergeCleanup).mockResolvedValueOnce(true)
   await deleteMergedWork(job)
   expect(forgetTeamChat).toHaveBeenCalledWith('p', null)
 })
@@ -195,7 +195,7 @@ test('a cleanup that fails with the task intact keeps its Chat', async () => {
 test('deleting an unattached worktree has no Chat to start over', async () => {
   vi.mocked(forgetTeamChat).mockClear()
   vi.mocked(gitWorktrees).mockResolvedValue([])
-  vi.mocked(mergeCleanup).mockResolvedValueOnce(undefined)
+  vi.mocked(mergeCleanup).mockResolvedValueOnce(true)
   trackMergeCleanup(project, request, 'session', 'merge', 'delete', false)
   await deleteMergedWork(cleanupJobs()[0])
   expect(forgetTeamChat).not.toHaveBeenCalled()
