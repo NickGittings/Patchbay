@@ -531,6 +531,18 @@ export interface ActionReport {
     /** Why it failed without an exit code (a validator that timed out). */
     message?: string
   }[]
+  /** What a start stopped in other checkouts to run here, in words (`ActionReport::moved`). */
+  moved?: string
+  /** The container runtime started first, in words (`ActionReport::runtime`). */
+  runtime?: string
+}
+
+/** What a stack Stop did in the checkout it was asked for (`actions::GroupStop`). */
+export interface GroupStop {
+  /** Whether any of the stack's terminals were running there. */
+  stopped: boolean
+  /** The other checkouts the stack still runs in, by name ("main", a task's title). */
+  runningIn: string[]
 }
 
 /** Uncommitted changes per component, and the repo of components not in the project root's repo. */
@@ -1051,6 +1063,12 @@ export interface WorktreeSetup {
   status: 'preparing' | 'ready' | 'failed' | 'stopped' | 'skipped'
   session?: string | null
   attempt: number
+  /** How the last run exited, once it ended. */
+  exitCode?: number | null
+  /** The last non-empty line a failed run printed. */
+  reason?: string | null
+  /** The command came in through git and waits for approval (`worktree_setup::needs_approval`). */
+  needsApproval?: boolean
 }
 
 export interface Task {

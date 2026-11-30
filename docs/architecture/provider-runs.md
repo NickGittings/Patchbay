@@ -41,9 +41,9 @@ saved state retains scanner and sub-builder selections and the provider-run IDs.
 scheduling while retaining sessions; Stop cancels owned sessions and preserves artifacts. After app
 restart, unfinished runs restore paused and reconcile service records before launching anything.
 Launch request IDs are stored before spawn, and retries of uncertain launches reuse their IDs.
-Session samples taken before a launch cannot fail that launch. The session service protocol is 16,
-which retains briefings for the three new job roles and provides a dedicated operation to recover
-planner scan options on restart without exposing the launch environment.
+Session samples taken before a launch cannot fail that launch. Protocol 16 of the session service
+added briefings for the three new job roles and a dedicated operation to recover planner scan options
+on restart without exposing the launch environment (the current protocol is `session::PROTOCOL`).
 
 Core records live in `<git-common-dir>/patchbay/orchestration.json`, separately from review rounds
 and verdicts. The desktop exposes typed run creation, inspection, control and launch IPC. The agent

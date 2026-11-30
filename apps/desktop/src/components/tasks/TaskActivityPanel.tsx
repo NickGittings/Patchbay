@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { runGraphAction, stopGroup, stopValidation } from '../../lib/actions'
 import { revealTerminal } from '../../lib/attention'
+import { activityLabel } from '../../lib/taskActions'
 import {
   hasValidator,
   validatorKey,
@@ -221,12 +222,7 @@ export default function TaskActivityPanel() {
     <div key={activity.id} className={`task-action-result panel-section ${activity.state}`}>
       <div className="row">
         <strong>
-          {['validate', 'validateChanged', 'validateSelected'].includes(activity.action.kind)
-            ? 'Validation'
-            : activity.action.kind === 'environmentStop'
-              ? 'Stop stack'
-              : 'Start stack'}{' '}
-          · {activity.state}
+          {activityLabel(activity.action.kind)} · {activity.state}
         </strong>
         <span className="hint" title={activity.initiator}>
           {initiatorLabel(activity.initiator)}

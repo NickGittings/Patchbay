@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
 const ipc = vi.hoisted(() => ({
   stackProposalClear: vi.fn(async () => true),
   stackProposalRead: vi.fn(async () => null),
+  enableWorktreeSetup: vi.fn(async () => null),
 }))
 vi.mock('../store', () => ({
   useStore: { getState: () => state, setState: (patch: object) => Object.assign(state, patch) },

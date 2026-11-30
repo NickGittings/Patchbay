@@ -165,7 +165,7 @@ pub async fn provider_job_start(
                 if let Some(setup) = setup {
                     if setup.attempt == 0
                         && setup.status == patchbay_core::worktree_setup::Status::Preparing
-                        && patchbay_core::worktree_setup::enabled(&root, &setup.command)?
+                        && !setup.needs_approval
                     {
                         patchbay_core::worktree_setup::action(
                             &project,
@@ -175,9 +175,13 @@ pub async fn provider_job_start(
                             &mut call,
                         )?;
                     }
-                    if patchbay_core::worktree_setup::require_ready(&root, task, &mut call).is_err()
-                    {
-                        return Err(patchbay_core::worktree_setup::Pending.into());
+                    match patchbay_core::worktree_setup::require_ready(&root, task, &mut call) {
+                        Err(_) => return Err(patchbay_core::worktree_setup::Pending.into()),
+                        // A failed setup lets the agent start, told why.
+                        Ok(Some(warning)) => {
+                            patchbay_core::worktree_setup::warn_in_briefing(&launch.spec, &warning);
+                        }
+                        Ok(None) => {}
                     }
                 }
             }

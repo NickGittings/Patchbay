@@ -1719,6 +1719,14 @@ async fn story_complete_auto(
     blocking(move || stories::complete_auto(&root, &task, &run_id).map_err(err)).await
 }
 
+/// Tell an agent launched after a failed worktree setup, in its briefing.
+fn setup_warning(extra_context: &mut Option<Vec<ContextSection>>, warning: String) {
+    extra_context.get_or_insert_default().push(ContextSection {
+        title: "Worktree setup".into(),
+        body: warning,
+    });
+}
+
 #[tauri::command]
 async fn worktree_setup(
     project_id: String,
@@ -1730,7 +1738,11 @@ async fn worktree_setup(
     let bridge = state.service.clone();
     blocking(move || {
         let mut call = |request| bridge.call(request).map_err(anyhow::Error::msg);
+        // `read` is what the user sees; `gate` is what agent launches wait on.
         if action == "read" {
+            return patchbay_core::worktree_setup::show(&root, &task, &mut call).map_err(err);
+        }
+        if action == "gate" {
             return patchbay_core::worktree_setup::read(&root, &task, &mut call).map_err(err);
         }
         let project = Project::load(&root)
@@ -1771,7 +1783,7 @@ async fn task_create(
     blocking(move || {
         let task = tasks::create(&root, draft).map_err(err)?;
         if let Some(setup) = &task.setup
-            && patchbay_core::worktree_setup::enabled(&root, &setup.command).map_err(err)?
+            && !patchbay_core::worktree_setup::needs_approval(&root, &setup.command).map_err(err)?
             && let Some(project) = Project::load(&root).map_err(err)?
         {
             let _ = patchbay_core::worktree_setup::action(
@@ -2056,16 +2068,20 @@ async fn terminal_start(
     blocking(move || {
         let ids = std::slice::from_ref(&component_id);
         let project = access.restrict(project, ids).map_err(err)?;
+        let mut extra_context = extra_context;
         if let Some(id) = task.as_deref()
             && project
                 .component(&component_id)
                 .and_then(|c| c.terminals.iter().find(|t| t.id == terminal_id))
                 .is_some_and(|t| t.kind == model::TerminalKind::Agent)
+            && let Some(warning) = patchbay_core::worktree_setup::require_ready(
+                Path::new(&project.root),
+                id,
+                &mut |r| bridge.call(r).map_err(anyhow::Error::msg),
+            )
+            .map_err(err)?
         {
-            patchbay_core::worktree_setup::require_ready(Path::new(&project.root), id, &mut |r| {
-                bridge.call(r).map_err(anyhow::Error::msg)
-            })
-            .map_err(err)?;
+            setup_warning(&mut extra_context, warning);
         }
         let (project, roots, section) = for_task(project, task.as_deref(), ids, roots)?;
         let terminal = project
@@ -2140,13 +2156,17 @@ async fn task_root_start(
     let bridge = state.service.clone();
     let agent_server = state.agent_commands.lock().unwrap().clone();
     blocking(move || {
+        let mut extra_context = extra_context;
         if terminal.kind == model::TerminalKind::Agent
             && let Some(id) = task.as_deref()
+            && let Some(warning) = patchbay_core::worktree_setup::require_ready(
+                Path::new(&project.root),
+                id,
+                &mut |r| bridge.call(r).map_err(anyhow::Error::msg),
+            )
+            .map_err(err)?
         {
-            patchbay_core::worktree_setup::require_ready(Path::new(&project.root), id, &mut |r| {
-                bridge.call(r).map_err(anyhow::Error::msg)
-            })
-            .map_err(err)?;
+            setup_warning(&mut extra_context, warning);
         }
         let fix =
             match (kickoff, review_session) {
@@ -2513,6 +2533,7 @@ async fn merge_cleanup_preview(
 /// Cleanup is restricted to the main window and registered repository.
 #[tauri::command]
 async fn merge_cleanup(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     project_id: String,
@@ -2617,6 +2638,20 @@ async fn merge_cleanup(
         // the worktree is gone. Preserve the partial-failure message for the user.
         if removed.exists() {
             return cleanup;
+        }
+        // Stop watching the removed worktree if it was the active one, as `task_remove` does.
+        {
+            let mut active = scoped
+                .task_root
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if active.as_ref().is_some_and(|root| {
+                *root == removed || removed_canonical.as_ref().is_some_and(|c| root == c)
+            }) {
+                *active = None;
+                drop(active);
+                rewatch(&app, &project_id);
+            }
         }
         let finished_chat = source_chat
             .as_ref()
@@ -2836,7 +2871,7 @@ async fn graph_group_stop(
     state: State<'_, AppState>,
     group_id: String,
     task: Option<String>,
-) -> CmdResult<()> {
+) -> CmdResult<patchbay_core::actions::GroupStop> {
     main_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     blocking(move || {

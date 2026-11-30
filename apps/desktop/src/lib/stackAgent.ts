@@ -378,6 +378,12 @@ export async function applyStackProposal(
     after: { nodes: now.nodes, groups: now.groups },
     setup: setup?.command,
   }
+  // The user reviewed this worktree setup command, so it runs without asking again. An automatic
+  // apply approves it below, keeping the previous approval for Undo.
+  if (setup && !options.auto)
+    void enableWorktreeSetup(projectId, setup.command).catch((e) =>
+      useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+    )
   // Capture the updated map and worktree before any asynchronous clearing or project switch.
   const project = options.run ? now.toProject() : null
   if (options.auto || options.run) {

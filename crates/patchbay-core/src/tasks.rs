@@ -859,6 +859,9 @@ mod tests {
             command: "echo prepare".into(),
         });
         project.save().unwrap();
+        // Committed, so its command came in through git and waits for approval.
+        assert!(f.git("shop", &["add", "patchbay.json"]));
+        assert!(f.git("shop", &["commit", "-qm", "map"]));
         let task = create(
             &root,
             TaskDraft {
@@ -876,6 +879,10 @@ mod tests {
         project.save().unwrap();
         let attached = attach(&root, root.to_str().unwrap(), None, vec![]).unwrap();
         assert!(attached.setup.is_none());
+        project.worktree_setup = Some(crate::model::WorktreeSetup {
+            command: "echo prepare".into(),
+        });
+        project.save().unwrap();
         let calls = std::cell::Cell::new(0);
         let running = std::cell::Cell::new(true);
         let code = std::cell::Cell::new(0);
@@ -908,10 +915,12 @@ mod tests {
                 _ => panic!("unexpected request"),
             }
         };
+        assert!(setup::needs_approval(&root, "echo prepare").unwrap());
         assert!(setup::action(&project, "p", &task.id, "start", &mut call).is_err());
         setup::enable(&root, "different").unwrap();
         assert!(!setup::enabled(&root, "echo prepare").unwrap());
         setup::enable(&root, "echo prepare").unwrap();
+        assert!(!setup::needs_approval(&root, "echo prepare").unwrap());
         let first = setup::action(&project, "p", &task.id, "start", &mut call)
             .unwrap()
             .unwrap();
@@ -955,6 +964,220 @@ mod tests {
             Status::Ready
         );
         assert_eq!(calls.get(), 3);
+    }
+
+    /// A fake session service for worktree setup: every start runs until `running` is
+    /// cleared, then exits with `code` after printing `output`.
+    struct SetupService {
+        starts: std::cell::RefCell<Vec<String>>,
+        running: std::cell::Cell<bool>,
+        code: std::cell::Cell<i32>,
+        output: &'static str,
+    }
+    impl SetupService {
+        fn new(output: &'static str) -> Self {
+            Self {
+                starts: std::cell::RefCell::default(),
+                running: std::cell::Cell::new(true),
+                code: std::cell::Cell::new(0),
+                output,
+            }
+        }
+        fn call(&self, request: crate::session::Request) -> Result<serde_json::Value> {
+            use crate::session::Request;
+            use base64::Engine;
+            match request {
+                Request::Start { spec, .. } => {
+                    self.starts.borrow_mut().push(spec.command);
+                    self.running.set(true);
+                    Ok(serde_json::json!(spec.id))
+                }
+                Request::Snapshot { output_limit, .. } => {
+                    let data = if output_limit == Some(0) {
+                        ""
+                    } else {
+                        self.output
+                    };
+                    Ok(serde_json::json!({
+                        "data": base64::engine::general_purpose::STANDARD.encode(data),
+                        "end": 0, "generation": 1, "running": self.running.get(),
+                        "exitCode": if self.running.get() { None } else { Some(self.code.get()) },
+                        "startedMs": 0, "status": crate::status::SessionStatus::default(),
+                        "notice": null
+                    }))
+                }
+                Request::Stop { .. } => Ok(serde_json::Value::Null),
+                _ => panic!("unexpected request"),
+            }
+        }
+    }
+
+    /// A task in a repo whose (uncommitted) map has `command` as its worktree setup.
+    fn setup_task(f: &Fixture, command: &str) -> (PathBuf, Project, Task) {
+        let root = f.repo().unwrap();
+        let mut project = project(&root);
+        project.worktree_setup = Some(crate::model::WorktreeSetup {
+            command: command.into(),
+        });
+        project.save().unwrap();
+        let task = create(
+            &root,
+            TaskDraft {
+                title: "Setup".into(),
+                branch: "setup".into(),
+                base: None,
+                components: vec![],
+            },
+        )
+        .unwrap();
+        (root, project, task)
+    }
+
+    #[test]
+    fn an_untracked_setup_command_runs_without_approval() {
+        use crate::worktree_setup as setup;
+        let f = Fixture::new();
+        let (root, project, task) = setup_task(&f, "echo prepare");
+        assert!(!setup::needs_approval(&root, "echo prepare").unwrap());
+        let service = SetupService::new("");
+        setup::action(&project, "p", &task.id, "start", &mut |r| service.call(r)).unwrap();
+        assert_eq!(*service.starts.borrow(), ["echo prepare"]);
+    }
+
+    #[test]
+    fn a_failed_setup_records_its_exit_code_and_last_line() {
+        use crate::worktree_setup::{self as setup, Status};
+        let f = Fixture::new();
+        let (root, project, task) = setup_task(&f, "make bootstrap");
+        let service = SetupService::new(
+            "Installing\r\n\u{1b}[31mCannot connect to the Docker daemon\u{1b}[0m\r\n\r\n",
+        );
+        let mut call = |r| service.call(r);
+        setup::action(&project, "p", &task.id, "start", &mut call).unwrap();
+        service.running.set(false);
+        service.code.set(2);
+        let failed = setup::read(&root, &task.id, &mut call).unwrap().unwrap();
+        assert_eq!(failed.status, Status::Failed);
+        assert_eq!(failed.exit_code, Some(2));
+        assert_eq!(
+            failed.reason.as_deref(),
+            Some("Cannot connect to the Docker daemon")
+        );
+        // A failure never blocks agents: they launch with a warning.
+        let warning = setup::require_ready(&root, &task.id, &mut call)
+            .unwrap()
+            .unwrap();
+        assert!(
+            warning.contains("failed (exit 2): Cannot connect"),
+            "{warning}"
+        );
+        // Running again clears the last failure.
+        let again = setup::action(&project, "p", &task.id, "start", &mut call)
+            .unwrap()
+            .unwrap();
+        assert_eq!((again.exit_code, again.reason), (None, None));
+        assert!(setup::require_ready(&root, &task.id, &mut call).is_err());
+    }
+
+    #[test]
+    fn a_setup_that_has_not_succeeded_runs_the_edited_command() {
+        use crate::worktree_setup::{self as setup, Status};
+        let f = Fixture::new();
+        let (root, mut project, task) = setup_task(&f, "old setup");
+        let service = SetupService::new("boom");
+        let mut call = |r| service.call(r);
+        setup::action(&project, "p", &task.id, "start", &mut call).unwrap();
+        service.running.set(false);
+        service.code.set(1);
+        assert_eq!(
+            setup::read(&root, &task.id, &mut call)
+                .unwrap()
+                .unwrap()
+                .status,
+            Status::Failed
+        );
+        project.worktree_setup = Some(crate::model::WorktreeSetup {
+            command: "new setup".into(),
+        });
+        project.save().unwrap();
+        // The rail shows the command the next start runs.
+        let shown = setup::show(&root, &task.id, &mut call).unwrap().unwrap();
+        assert_eq!(shown.command, "new setup");
+        assert_eq!(shown.status, Status::Preparing);
+        assert_eq!(shown.session, None);
+        // Launches still go by what ran: nothing starts the command shown until asked.
+        assert_eq!(
+            setup::read(&root, &task.id, &mut call)
+                .unwrap()
+                .unwrap()
+                .status,
+            Status::Failed
+        );
+        assert!(
+            setup::require_ready(&root, &task.id, &mut call)
+                .unwrap()
+                .is_some()
+        );
+        setup::action(&project, "p", &task.id, "start", &mut call).unwrap();
+        assert_eq!(*service.starts.borrow(), ["old setup", "new setup"]);
+        service.code.set(0);
+        service.running.set(false);
+        assert_eq!(
+            setup::read(&root, &task.id, &mut call)
+                .unwrap()
+                .unwrap()
+                .status,
+            Status::Ready
+        );
+        // A setup that succeeded keeps its command.
+        project.worktree_setup = Some(crate::model::WorktreeSetup {
+            command: "newer setup".into(),
+        });
+        project.save().unwrap();
+        assert_eq!(
+            setup::show(&root, &task.id, &mut call)
+                .unwrap()
+                .unwrap()
+                .command,
+            "new setup"
+        );
+    }
+
+    #[test]
+    fn a_task_made_before_setup_was_configured_shows_the_command_to_run() {
+        use crate::worktree_setup::{self as setup, Status};
+        let f = Fixture::new();
+        let root = f.repo().unwrap();
+        let mut project = project(&root);
+        project.save().unwrap();
+        let task = create(
+            &root,
+            TaskDraft {
+                title: "Older".into(),
+                branch: "older".into(),
+                base: None,
+                components: vec![],
+            },
+        )
+        .unwrap();
+        project.worktree_setup = Some(crate::model::WorktreeSetup {
+            command: "make bootstrap".into(),
+        });
+        project.save().unwrap();
+        let service = SetupService::new("");
+        let mut call = |r| service.call(r);
+        let shown = setup::show(&root, &task.id, &mut call).unwrap().unwrap();
+        assert_eq!(shown.command, "make bootstrap");
+        assert_eq!((shown.status, shown.session), (Status::Preparing, None));
+        // Shown only: nothing is recorded or started, and launches aren't held.
+        assert!(setup::read(&root, &task.id, &mut call).unwrap().is_none());
+        assert_eq!(
+            setup::require_ready(&root, &task.id, &mut call).unwrap(),
+            None
+        );
+        assert!(service.starts.borrow().is_empty());
+        setup::action(&project, "p", &task.id, "start", &mut call).unwrap();
+        assert_eq!(*service.starts.borrow(), ["make bootstrap"]);
     }
 
     #[test]

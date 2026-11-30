@@ -2367,6 +2367,20 @@ button.review-name:hover:not(:disabled) {
   font-size: var(--text-sm);
   color: var(--muted);
 }
+button.stack-terminal {
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+button.stack-terminal:hover {
+  background: var(--hover);
+}
+button.stack-terminal:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .component-groups {
   display: flex;
   flex-direction: column;

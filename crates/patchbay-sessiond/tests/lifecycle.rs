@@ -445,7 +445,7 @@ fn detached_task_environments_preserve_other_projects_and_shared_owners() {
         std::fs::write(
             root.join("patchbay.json"),
             r#"{
-          "name":"Fixture","components":[{
+          "name":"Fixture","instances":{"parallelSafe":true},"components":[{
             "id":"shared","name":"Shared","path":".","terminals":[{
               "id":"dev","name":"Dev","kind":"task","action":"development",
               "command":"printf 'READY\\n'; sleep 120","readyWhen":"READY"
@@ -480,6 +480,7 @@ fn detached_task_environments_preserve_other_projects_and_shared_owners() {
             .call(Request::ActionRun {
                 project: Box::new(project.clone()),
                 plan: Box::new(plan),
+                starter: patchbay_core::actions::Starter::default(),
             })
             .unwrap();
         assert!(matches!(report.results[0].outcome, TaskOutcome::Started));
@@ -502,6 +503,7 @@ fn detached_task_environments_preserve_other_projects_and_shared_owners() {
         .call(Request::ActionRun {
             project: Box::new(scopes[1].2.clone()),
             plan: Box::new(plan),
+            starter: patchbay_core::actions::Starter::default(),
         })
         .unwrap();
     assert!(matches!(report.results[0].outcome, TaskOutcome::Reused));
@@ -517,10 +519,11 @@ fn detached_task_environments_preserve_other_projects_and_shared_owners() {
         assert!(record.snapshot.as_ref().unwrap().running);
     }
     client
-        .call::<()>(Request::ActionStopGroup {
+        .call::<patchbay_core::actions::GroupStop>(Request::ActionStopGroup {
             project_id: "one".into(),
             group_id: "first".into(),
             task: Some("same-task".into()),
+            folder: String::new(),
         })
         .unwrap();
     for id in &ids {
@@ -536,10 +539,11 @@ fn detached_task_environments_preserve_other_projects_and_shared_owners() {
         );
     }
     client
-        .call::<()>(Request::ActionStopGroup {
+        .call::<patchbay_core::actions::GroupStop>(Request::ActionStopGroup {
             project_id: "one".into(),
             group_id: "second".into(),
             task: Some("same-task".into()),
+            folder: String::new(),
         })
         .unwrap();
     for (index, id) in ids.iter().enumerate() {

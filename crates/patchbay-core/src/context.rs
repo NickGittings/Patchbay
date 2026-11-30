@@ -901,6 +901,15 @@ fn implementation_actions(shell: Shell, project: &Project) -> String {
              instances were found safe.",
         ),
     }
+    if !project.instances.as_ref().is_some_and(|i| i.parallel_safe) {
+        out.push_str(
+            " Checkouts share one copy of each stack: environment start here first stops the \
+             project's stacks running in another checkout, but refuses when the user or \
+             another agent that is still running started them; then ask the user rather than \
+             retrying. Environment stop only stops your checkout's stack, and says when it \
+             runs elsewhere instead.",
+        );
+    }
     if let Some(notes) = project
         .instances
         .as_ref()
@@ -2907,12 +2916,15 @@ mod tests {
         assert!(text.contains("runs at a time across this project's checkouts"));
         assert!(text.contains("fixed database name"));
         assert!(!text.contains("first use"));
+        assert!(text.contains("another agent that is still running started them"));
         p.instances = Some(crate::model::Instances {
             parallel_safe: true,
             notes: String::new(),
             detected: true,
         });
-        assert!(implementation_actions(Shell::Unix, &p).contains("at the same time as each other"));
+        let text = implementation_actions(Shell::Unix, &p);
+        assert!(text.contains("at the same time as each other"));
+        assert!(!text.contains("share one copy of each stack"));
         assert!(
             implementation_context(&p, &[], &[], None).contains("at the same time as each other")
         );

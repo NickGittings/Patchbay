@@ -233,7 +233,7 @@
     assert(review.textContent.includes('README.md:5'), 'preparation evidence missing')
     await checkRailLayout()
     assert(
-      !document.querySelector('[aria-label="Preparation needs attention"]'),
+      !document.querySelector('[aria-label="Worktree setup needs attention"]'),
       'unconfigured task shows a notice',
     )
     apply(review).click()
@@ -264,25 +264,28 @@
         stack.worktreeSetup.command,
       'preparation not persisted',
     )
+    const setupSection = await until('worktree setup in Stack', () =>
+      document.querySelector('.component-groups [aria-label="Worktree setup"]'),
+    )
+    setupSection.closest('details').open = true
     assert(
-      document.querySelector('[aria-label="Worktree preparation"]'),
-      'preparation editor not in Stack',
+      setupSection.textContent.includes(stack.worktreeSetup.command),
+      'worktree setup command not shown',
     )
-    const preparation = document.querySelector('[aria-label="Worktree preparation"]')
-    preparation.closest('details').open = true
-    assert(!preparation.querySelector('strong, pre'), 'preparation repeats its heading or command')
     await checkRailLayout()
-    button(preparation, 'Save').click()
-    await until('preparation save feedback', () =>
-      preparation.textContent.includes('Preparation saved'),
+    button(setupSection, 'Edit').click()
+    const setupField = await until('worktree setup editor', () =>
+      setupSection.querySelector('[aria-label="Worktree setup command"]'),
     )
-    button(preparation, 'Enable exact command locally').click()
-    await until('preparation enablement feedback', () =>
-      preparation.textContent.includes('Enabled locally'),
+    assert(setupField.value === stack.worktreeSetup.command, 'editor lost the command')
+    button(setupSection, 'Save').click()
+    await until(
+      'worktree setup saved',
+      () => !setupSection.querySelector('[aria-label="Worktree setup command"]'),
     )
     assert(
       !Object.values(state().sessions).some((s) => s.command === stack.worktreeSetup.command),
-      'applying ran preparation',
+      'applying ran the worktree setup',
     )
     smoke.stopTerminal(sid)
     await until('detection stopped', () => !state().sessions[sid]?.running)
@@ -493,7 +496,12 @@
     )
     assert(!panel.querySelector('.action-results'), 'successful action has an empty disclosure')
     state().setActiveTask(null)
-    button(await until('main card', () => card('Manual stack')), 'Start').click()
+    // Worktrees aren't parallel-safe here, so starting in main moves the stack from the task.
+    const moving = await until('main card offers the move', () => {
+      const c = card('Manual stack')
+      return c?.textContent.includes('Running in Stack checkout') && button(c, 'Move here') && c
+    })
+    button(moving, 'Move here').click()
     const mainSid = smoke.sessionId('api', custom.id, null)
     await until(
       'main worktree app ready',
@@ -506,8 +514,13 @@
         atob(snapshot.data).includes(`APP_READY:${state().project.root} instance:0`)
       )
     })
-    // Both checkouts' copies run at once, each with its own instance.
-    assert(state().sessions[taskSid]?.running, 'switching checkouts stopped the other app')
+    // One copy at a time: the task's stopped, and the report says so.
+    await until('task copy stopped by the move', () => !state().sessions[taskSid]?.running)
+    assert(
+      state().graphActionReport?.moved ===
+        'Stopped Manual stack in Stack checkout and started it here.',
+      `move not reported: ${state().graphActionReport?.moved}`,
+    )
     // Both stacks use the same shared terminal definition and release ownership independently.
     button(card('Repaired stack'), 'Start').click()
     await until(
@@ -519,11 +532,6 @@
     assert(state().sessions[mainSid]?.running, 'shared terminal stopped with another owner')
     button(card('Repaired stack'), 'Stop').click()
     await until('last owner stopped', () => !state().sessions[mainSid]?.running)
-    assert(state().sessions[taskSid]?.running, 'main Stop stopped task worktree')
-    state().setActiveTask(task.id)
-    button(await until('task card', () => card('Manual stack')), 'Stop').click()
-    await until('task stopped', () => !state().sessions[taskSid]?.running)
-    state().setActiveTask(null)
     // A failed build must prevent app launch.
     const lastReport = state().graphActionReport
     const mainCard = await until('main manual card', () => card('Manual stack'))
@@ -582,7 +590,7 @@
     smoke.store.setState({ graphActionReport: latest })
     await smoke.removeTask(task.id, true)
     await smoke.report(
-      'PASS stack: centralized detection, renamed/deleted targets, review locks, apply/discard, rail widths, preparation, action feedback, terminal navigation, manual configuration, persistence, worktree launch, repeated Start, shared terminals, Stop, failed build',
+      'PASS stack: centralized detection, renamed/deleted targets, review locks, apply/discard, rail widths, preparation, action feedback, terminal navigation, manual configuration, persistence, worktree launch, repeated Start, Move here between worktrees, shared terminals, Stop, failed build',
     )
   } catch (e) {
     const sid = smoke.sessionId('@map', 'stack', null)

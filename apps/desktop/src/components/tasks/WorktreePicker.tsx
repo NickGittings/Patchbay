@@ -24,7 +24,7 @@ import { refreshMainWorktree, useMainWorktree } from '../../lib/mainWorktree'
 import { useShallow } from 'zustand/react/shallow'
 import { planTerminals } from '../../lib/plan'
 import { selectPanel } from '../../lib/rail'
-import { unseenFinished } from '../../lib/taskActions'
+import { activityLabel, unseenFinished } from '../../lib/taskActions'
 import { useClockTick } from '../../lib/clock'
 import { refreshTasks, removeTask, seedNewTask } from '../../lib/tasks'
 import { useStore } from '../../store'
@@ -439,8 +439,7 @@ function WorktreeRow({
               {finished.map((activity) => (
                 <div key={activity.id} className="worktree-action-result">
                   <span>
-                    {activity.action.kind.startsWith('validate') ? 'Validation' : 'Stack'} ·{' '}
-                    {activity.state}
+                    {activityLabel(activity.action.kind)} · {activity.state}
                   </span>
                   {activity.error && <p className="file-tree-error">{activity.error}</p>}
                   {activity.report?.results.map((result, index) => (

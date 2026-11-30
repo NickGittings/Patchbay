@@ -1,5 +1,4 @@
 import PanelSection, { PanelDetails } from './PanelSection'
-import WorktreeSetupPanel from './WorktreeSetupPanel'
 import WorktreeSetupStatus from './tasks/WorktreeSetupStatus'
 import { taskPassed } from '../lib/autoSettings'
 import Menu, { MenuItem } from './Menu'
@@ -28,7 +27,13 @@ import { useGraphActionRunning } from '../lib/graphActivity'
 import type { PendingStack, ProposedStackTerminal } from '../types'
 import { mapEditsBlocked } from '../lib/mapSave'
 import { useStore, type FlowNode } from '../store'
-import { runGraphAction, stopGroup } from '../lib/actions'
+import {
+  checkoutName,
+  runGraphAction,
+  sameCheckout,
+  stackRunningIn,
+  stopGroup,
+} from '../lib/actions'
 import { statusTitle, terminalStatus } from '../lib/display'
 import { MAP_SCOPE, parseSessionId, sessionId, type ComponentGroup } from '../types'
 import { confirmAction } from '../lib/confirm'
@@ -73,21 +78,33 @@ function TimeoutField({ group }: { group: ComponentGroup }) {
 }
 
 /** The member's Development terminals in the active worktree: what a stack starts. */
-function DevelopmentStatus({ node }: { node: FlowNode }) {
+export function DevelopmentStatus({ node }: { node: FlowNode }) {
   const task = useStore((s) => s.activeTask)
   const sessions = useStore((s) => s.sessions)
   const terminals = node.data.terminals.filter((t) => t.action === 'development')
   if (!terminals.length) return null
   return terminals.map((t) => {
-    const status = terminalStatus(t.kind, sessions[sessionId(node.id, t.id, task)])
+    const sid = sessionId(node.id, t.id, task)
+    const status = terminalStatus(t.kind, sessions[sid])
+    const title = `${t.name}: ${statusTitle(status, t.command || 'interactive shell')}`
+    // A terminal that has run has output to show, even after it stopped.
+    if (!sessions[sid])
+      return (
+        <span key={t.id} className={`stack-terminal health-${status.health}`} title={title}>
+          <span className="status-dot" />
+        </span>
+      )
     return (
-      <span
+      <button
         key={t.id}
+        type="button"
         className={`stack-terminal health-${status.health}`}
-        title={`${t.name}: ${statusTitle(status, t.command || 'interactive shell')}`}
+        title={title}
+        aria-label={`Show ${node.data.name} › ${t.name} output`}
+        onClick={() => revealTerminal({ sid, componentId: node.id })}
       >
         <span className="status-dot" />
-      </span>
+      </button>
     )
   })
 }
@@ -170,6 +187,31 @@ function StackTerminals({ node }: { node: FlowNode }) {
 function GroupEditor({ group }: { group: ComponentGroup }) {
   const nodes = useStore((s) => s.nodes)
   const busy = useStore((s) => s.graphActionBusy)
+  const task = useStore((s) => s.activeTask)
+  const sessions = useStore((s) => s.sessions)
+  const tasks = useStore((s) => s.tasks)
+  const parallel = useStore((s) => !!s.project?.instances?.parallelSafe)
+  const groups = useStore((s) => s.groups)
+  const members = nodes.map((n) => ({ id: n.id, terminals: n.data.terminals }))
+  // The project folder is one checkout, whether it ran as main or as the task open there.
+  const runningInOf = (g: ComponentGroup) =>
+    stackRunningIn(g, members, sessions, [null, ...tasks.map((t) => t.id)]).filter(
+      (t, i, all) => all.findIndex((u) => sameCheckout(tasks, t, u)) === i,
+    )
+  const runningIn = runningInOf(group)
+  const named = (checkouts: (string | null)[]) =>
+    checkouts.map((t) => checkoutName(tasks, t)).join(', ')
+  // Worktrees share one copy of the stack unless detection found them parallel-safe.
+  const elsewhereOf = (g: ComponentGroup) =>
+    parallel ? [] : runningInOf(g).filter((t) => !sameCheckout(tasks, t, task))
+  const elsewhere = elsewhereOf(group)
+  // A start here stops every stack of the project in other checkouts, not just this one.
+  const othersStopped = groups
+    .filter((g) => g.id !== group.id)
+    .map((g) => ({ name: g.name, where: elsewhereOf(g) }))
+    .filter((o) => o.where.length)
+    .map((o) => `${o.name} in ${named(o.where)}`)
+    .join(' and ')
   const { updateGroup, removeGroup, toggleHighlight } = useStore.getState()
   const [stopping, setStopping] = useState(false)
   // Read after the delete confirmation, which can stay open while a stop starts or finishes.
@@ -282,7 +324,7 @@ function GroupEditor({ group }: { group: ComponentGroup }) {
             terminals to use changed commands or readiness settings.
           </p>
           <p className="hint">
-            Chain preparation, builds and app launch with &amp;&amp; so failures prevent launch.
+            Chain installs, builds and app launch with &amp;&amp; so failures prevent launch.
           </p>
           {nodes
             .filter((n) => group.componentIds.includes(n.id))
@@ -291,18 +333,33 @@ function GroupEditor({ group }: { group: ComponentGroup }) {
             ))}
         </fieldset>
       </details>
+      {runningIn.length > 0 && (
+        <p className="hint stack-running-in" role="status">
+          Running in {named(runningIn)}
+        </p>
+      )}
+      {othersStopped && (
+        <p className="hint stack-running-in" role="status">
+          Starting here also stops {othersStopped}.
+        </p>
+      )}
       <div className="row">
         <button
           className="primary"
-          title="Start stack in the selected worktree"
+          title={
+            (elsewhere.length
+              ? `Stop the stack in ${named(elsewhere)} and start it in the selected worktree`
+              : 'Start the stack in the selected worktree') +
+            (othersStopped ? `. Also stops ${othersStopped}.` : '')
+          }
           disabled={busy || stopping || !group.componentIds.length}
           onClick={() => void runGraphAction({ kind: 'startGroup', groupId: group.id })}
         >
-          Start
+          {elsewhere.length ? 'Move here' : 'Start'}
         </button>
         <button
           disabled={stopping}
-          title="Stop what this stack started in the current worktree; shared terminals keep running"
+          title="Stop what this stack started in the selected worktree; shared terminals keep running"
           onClick={async () => {
             setStopping(true)
             stoppingNow.current = true
@@ -574,12 +631,11 @@ export function StackReview({ pending, projectId }: { pending: PendingStack; pro
               onChange={(e) => setIncludeSetup(e.target.checked)}
             />
             <span className="validator-suggestion-details">
-              <span>Worktree preparation (for new worktrees)</span>
+              <span>Worktree setup (for new worktrees)</span>
               <code>{pending.worktreeSetup.command}</code>
               <span className="hint">{pending.worktreeSetup.reason}</span>
               <span className="hint">
-                Saves or replaces the preparation command. Enable the exact command locally to allow
-                execution.
+                Saves or replaces the worktree setup command. Applying approves it to run.
               </span>
             </span>
           </label>
@@ -861,6 +917,11 @@ export default function StackPanel() {
   const applied = useStackProposals((s) => (projectId ? s.applied[projectId] : undefined))
   const groups = useStore((s) => s.groups)
   const report = useStore((s) => s.graphActionReport)
+  // Open on a worktree whose setup hasn't finished, as the task list last recorded it.
+  const setupAttention = useStore((s) => {
+    const status = s.tasks.find((t) => t.id === s.activeTask)?.setup?.status
+    return !!status && status !== 'ready' && status !== 'skipped'
+  })
   return (
     <section className="component-groups" aria-label="Stacks">
       {!groups.length && (
@@ -874,7 +935,6 @@ export default function StackPanel() {
           <GroupEditor key={group.id} group={group} />
         ))}
       </PanelSection>
-      <WorktreeSetupStatus key={task ?? 'main'} />
       <PanelDetails title="Run & test detection" reveal={!!pending || !!applied}>
         {projectId && <StackAgent key={projectId} projectId={projectId} pending={pending} />}
         {projectId && pending && (
@@ -883,8 +943,8 @@ export default function StackPanel() {
         {applied && !pending && <AppliedReview applied={applied} />}
         <StackSuggestions />
       </PanelDetails>
-      <PanelDetails title="Worktree preparation">
-        <WorktreeSetupPanel />
+      <PanelDetails title="Worktree setup" reveal={setupAttention}>
+        <WorktreeSetupStatus key={task ?? 'main'} />
       </PanelDetails>
       {report && <StackActionResult />}
     </section>
@@ -900,6 +960,9 @@ function StackActionResult() {
   const skipped = report.plan.skipped.length
   return (
     <div className="stack-action-result">
+      {(report.runtime || report.moved) && (
+        <p className="hint">{[report.runtime, report.moved].filter(Boolean).join(' ')}</p>
+      )}
       <p className="hint" role="status">
         Last action ·{' '}
         {report.results.length

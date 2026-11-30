@@ -264,28 +264,26 @@ export default function StoryBoard() {
     return (
       <section className="story-column" aria-label={title}>
         <header>
-          <div className="story-column-heading">
-            <h3>
-              {title}{' '}
-              <span>
-                {items.length < everything ? `${items.length} of ${everything}` : items.length}
-              </span>
-            </h3>
-            <select
-              className="story-filter"
-              aria-label={`Filter ${title.toLowerCase()} by status`}
-              value={filters[kind]}
-              onChange={(e) =>
-                setFilters((current) => ({ ...current, [kind]: e.target.value as StoryFilter }))
-              }
-            >
-              {(kind === 'story' ? STORY_FILTERS : PARENT_FILTERS).map(({ value, label }) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <h3>
+            {title}{' '}
+            <span>
+              {items.length < everything ? `${items.length} of ${everything}` : items.length}
+            </span>
+          </h3>
+          <select
+            className="story-filter"
+            aria-label={`Filter ${title.toLowerCase()} by status`}
+            value={filters[kind]}
+            onChange={(e) =>
+              setFilters((current) => ({ ...current, [kind]: e.target.value as StoryFilter }))
+            }
+          >
+            {(kind === 'story' ? STORY_FILTERS : PARENT_FILTERS).map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
           <button
             onClick={() => add(kind)}
             disabled={kind === 'feature' && !hierarchy.epics.length}

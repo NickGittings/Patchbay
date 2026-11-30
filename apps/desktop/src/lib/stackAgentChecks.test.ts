@@ -76,6 +76,8 @@ test('applying version 2 writes the stack, checks, preparation and instances in 
   const p = pending()
   const applied = await applyStackProposal(p, p.terminals, 'p', true)
   expect(applied?.setup).toBe('npm ci')
+  // Reviewed, so approved to run.
+  expect(ipc.enableWorktreeSetup).toHaveBeenCalledWith('p', 'npm ci')
   expect(terminals('api').map((t) => [t.name, t.action])).toEqual([
     ['Dev', 'development'],
     ['Tests', 'validation'],

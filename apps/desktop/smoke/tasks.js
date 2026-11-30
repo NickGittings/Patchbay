@@ -133,18 +133,18 @@
     })
     assert(prepared.attempt === 1, 'setup ran more than once')
     await smoke.worktreeSetup(state().project.id, task.id, 'stop')
-    const notice = await until('preparation attention notice', () =>
-      document.querySelector('[aria-label="Preparation needs attention"]'),
+    const notice = await until('worktree setup attention notice', () =>
+      document.querySelector('[aria-label="Worktree setup needs attention"]'),
     )
     button(notice, 'Open Stack').click()
-    const taskPreparation = await until('task preparation in Stack', () =>
-      document.querySelector('.component-groups [aria-label="Task preparation"]'),
+    const taskSetup = await until('worktree setup in Stack', () =>
+      document.querySelector('.component-groups [aria-label="Worktree setup"]'),
     )
-    assert(taskPreparation.textContent.includes('Stopped'), 'stopped status missing in Stack')
-    button(taskPreparation, 'Continue without setup').click()
+    assert(taskSetup.textContent.includes('Stopped'), 'stopped status missing in Stack')
+    button(taskSetup, 'Skip').click()
     await until(
-      'preparation notice cleared',
-      () => !document.querySelector('[aria-label="Preparation needs attention"]'),
+      'worktree setup notice cleared',
+      () => !document.querySelector('[aria-label="Worktree setup needs attention"]'),
     )
 
     const setupSnapshot = await smoke.terminalSnapshot(prepared.session)

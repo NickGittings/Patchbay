@@ -48,3 +48,9 @@ export function unseenFinished(
     !seen.has(activity.id)
   )
 }
+
+/** What a graph action did, the same in every activity list: "Validation", "Start stack"… */
+export function activityLabel(kind: TaskActivity['action']['kind']): string {
+  if (kind.startsWith('validate')) return 'Validation'
+  return kind === 'environmentStop' ? 'Stop stack' : 'Start stack'
+}

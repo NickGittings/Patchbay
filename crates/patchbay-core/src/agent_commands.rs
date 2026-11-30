@@ -202,11 +202,30 @@ pub fn run_action(
                 Path::new(&project.root),
             )?;
         }
+        let user = initiator == "User";
+        let starter = crate::actions::Starter {
+            by: if user {
+                crate::actions::StartedBy::User
+            } else {
+                crate::actions::StartedBy::Agent
+            },
+            checkout: match task {
+                Some(task) => crate::tasks::stored(&store_root, task)?.title,
+                None => "main".into(),
+            },
+            agent: if user {
+                String::new()
+            } else {
+                initiator.into()
+            },
+            folder: checkout_folder(Path::new(&project.root)),
+        };
         call::<ActionReport>(
             state,
             Request::ActionRun {
                 project: Box::new(project),
                 plan: Box::new(plan),
+                starter,
             },
         )
     })();
@@ -235,11 +254,22 @@ pub fn run_action(
     result
 }
 
+/// A checkout's folder as environments record it ([`crate::actions::Starter::folder`]).
+fn checkout_folder(folder: &Path) -> String {
+    folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Stops by id rather than by the map, so an environment whose group was renamed or
-/// deleted can still be stopped.
+/// deleted can still be stopped. A task that no longer exists has nothing left running
+/// (removing it stopped its environments), so stopping there only reports that.
 ///
 /// # Errors
-/// Fails if the project, task or session service is unavailable.
+/// Fails if the project or session service is unavailable, or the stack doesn't finish
+/// stopping.
 pub fn stop_group(
     app: &impl Host,
     project_id: &str,
@@ -247,7 +277,7 @@ pub fn stop_group(
     group_id: &str,
     task: Option<&str>,
     initiator: &str,
-) -> Result<()> {
+) -> Result<crate::actions::GroupStop> {
     let mut activity = Activity {
         id: crate::agent_bridge::new_id(),
         project_id: project_id.into(),
@@ -265,21 +295,46 @@ pub fn stop_group(
     let state = app;
     let result = (|| {
         state.project(project_id)?;
-        if let Some(task) = task {
-            crate::tasks::stored(root, task)?;
-        }
-        call(
+        let folder = match task {
+            Some(task) => crate::tasks::stored(root, task)
+                .ok()
+                .map(|t| checkout_folder(Path::new(&t.worktree))),
+            None => Some(checkout_folder(root)),
+        };
+        call::<Option<crate::actions::GroupStop>>(
             state,
             Request::ActionStopGroup {
                 project_id: project_id.into(),
                 group_id: group_id.into(),
                 task: task.map(Into::into),
+                folder: folder.unwrap_or_default(),
             },
         )
+        .map(Option::unwrap_or_default)
     })();
     activity.state = if result.is_ok() { "finished" } else { "failed" }.into();
     activity.error = result.as_ref().err().map(ToString::to_string);
     emit(app, &activity);
+    result
+}
+
+/// `agent environment stop`'s answer: whether anything stopped in the agent's checkout, and
+/// where else the stack runs, which the agent can't stop from here.
+fn stop_result(group_id: &str, stop: &crate::actions::GroupStop) -> serde_json::Value {
+    let mut result = json!({"stopped":stop.stopped,"groupId":group_id});
+    if !stop.running_in.is_empty() {
+        result["runningIn"] = json!(stop.running_in);
+    }
+    if !stop.stopped {
+        result["note"] = json!(match stop.running_in.as_slice() {
+            [] => "Nothing from this stack was running in your checkout.".to_string(),
+            elsewhere => format!(
+                "Nothing from this stack was running in your checkout. It runs in {}; ask the user \
+                 before stopping it there.",
+                elsewhere.join(", ")
+            ),
+        });
+    }
     result
 }
 
@@ -670,7 +725,7 @@ pub fn dispatch(app: &impl Host, launch: &LaunchContext, action: Action) -> Resu
             Ok(json!({"submitted":true,"applied":false}))
         }
         Action::EnvironmentStop { group_id } => {
-            stop_group(
+            let stop = stop_group(
                 app,
                 &launch.project_id,
                 &scoped
@@ -681,7 +736,7 @@ pub fn dispatch(app: &impl Host, launch: &LaunchContext, action: Action) -> Resu
                 launch.task.as_deref(),
                 &launch.agent_session,
             )?;
-            Ok(json!({"stopped":true,"groupId":group_id}))
+            Ok(stop_result(&group_id, &stop))
         }
         action @ (Action::EnvironmentStart { .. }
         | Action::Validate { .. }
@@ -801,6 +856,32 @@ impl TryFrom<Action> for ActionRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_stop_says_when_nothing_ran_in_the_agents_checkout() {
+        let stopped = crate::actions::GroupStop {
+            stopped: true,
+            running_in: vec![],
+        };
+        assert_eq!(
+            stop_result("dev", &stopped),
+            json!({"stopped":true,"groupId":"dev"})
+        );
+        let elsewhere = crate::actions::GroupStop {
+            stopped: false,
+            running_in: vec!["Checkout".into()],
+        };
+        assert_eq!(
+            stop_result("dev", &elsewhere),
+            json!({
+                "stopped":false,
+                "groupId":"dev",
+                "runningIn":["Checkout"],
+                "note":"Nothing from this stack was running in your checkout. It runs in \
+                        Checkout; ask the user before stopping it there.",
+            })
+        );
+    }
 
     #[test]
     fn graph_commands_round_trip_with_their_payloads() {

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { TaskActivity } from '../types'
-import { taskActionState } from './taskActions'
+import { activityLabel, taskActionState } from './taskActions'
 const activity = (id: string, state: TaskActivity['state'], task = 'one'): TaskActivity => ({
   id,
   state,
@@ -42,4 +42,10 @@ test('environment stop activity does not replace a running validation', () => {
   })
   activities.validate.state = 'finished'
   expect(taskActionState(activities, 'p', 'one').graphActionBusy).toBe(false)
+})
+test('activity lists name stack and validation actions alike', () => {
+  expect(activityLabel('environmentStart')).toBe('Start stack')
+  expect(activityLabel('environmentStop')).toBe('Stop stack')
+  expect(activityLabel('validateChanged')).toBe('Validation')
+  expect(activityLabel('validate')).toBe('Validation')
 })

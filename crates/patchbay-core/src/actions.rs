@@ -46,6 +46,12 @@ pub trait Terminals {
     /// Adopt `spec`'s stop command for the running session a start reuses (see
     /// [`crate::pty::PtyManager::refresh_stop_command`]).
     fn refresh_stop_command(&self, _spec: &SessionSpec) {}
+    /// Get ready to run `commands` (start the container runtime they need), once a start
+    /// has passed its refusal and lane checks. Returns what it did or couldn't do, in words,
+    /// for the report; it never refuses the start.
+    fn prepare(&self, _commands: &[String]) -> Option<String> {
+        None
+    }
 }
 use std::time::{Duration, Instant};
 
@@ -193,6 +199,30 @@ impl ActionPlan {
         self.stages.iter().flatten().cloned().collect()
     }
 
+    /// The commands (and stop commands) of the terminals it runs.
+    #[must_use]
+    pub fn commands(&self, project: &Project) -> Vec<String> {
+        let selected: HashSet<_> = self.sessions.iter().collect();
+        let selected = &selected;
+        self.stages
+            .iter()
+            .flatten()
+            .filter_map(|id| project.component(id).map(|c| (id, c)))
+            .flat_map(|(id, component)| {
+                component.terminals.iter().filter(move |t| {
+                    selected.contains(&task_session_id(
+                        &self.project_id,
+                        id,
+                        &t.id,
+                        self.task.as_deref(),
+                    ))
+                })
+            })
+            .flat_map(|t| [t.command.clone(), t.stop_command.clone()])
+            .filter(|c| !c.trim().is_empty())
+            .collect()
+    }
+
     fn specs(&self, project: &Project) -> Result<Vec<Vec<Launch>>> {
         let selected: HashSet<_> = self.sessions.iter().collect();
         self.stages
@@ -284,6 +314,14 @@ fn startup_stages(project: &Project, ids: &[String]) -> Result<Vec<Vec<String>>>
 pub struct ActionReport {
     pub plan: ActionPlan,
     pub results: Vec<TaskResult>,
+    /// What an environment start stopped in other checkouts to run here, in words
+    /// ("Stopped Local stack in main and started it here.").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<String>,
+    /// The container runtime started before the terminals ran, or why it couldn't be, in words
+    /// (`container_runtime::ensure`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 impl ActionReport {
@@ -366,6 +404,62 @@ fn timed_out_message(timeout: Duration) -> String {
     )
 }
 
+/// Who asked for an environment start. The person (a view's Start, a desktop
+/// `graph_action_*` command) may move a stack from any checkout; an agent may move only
+/// a stack whose agent has ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StartedBy {
+    #[default]
+    User,
+    Agent,
+}
+
+/// Who started an environment, and the checkout it runs in as people know it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Starter {
+    #[serde(default)]
+    pub by: StartedBy,
+    /// "main", or the task's title; empty when the caller didn't name it.
+    #[serde(default)]
+    pub checkout: String,
+    /// The agent's session id, for an agent's start; empty for the person's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    /// The checkout's folder, so the project folder's environment is one stack whether it
+    /// was started as the main checkout or as the task open there (`Task.current`). Empty
+    /// when the caller didn't say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+}
+
+impl Starter {
+    /// The checkout's name for people: the recorded one, else "main" or the task id.
+    fn checkout_name(&self, task: Option<&str>) -> String {
+        if !self.checkout.trim().is_empty() {
+            return self.checkout.clone();
+        }
+        task.map_or_else(|| "main".into(), |t| format!("task {t}"))
+    }
+
+    /// Whether both name the same checkout folder.
+    fn same_folder(&self, other: &Self) -> bool {
+        !self.folder.is_empty() && self.folder == other.folder
+    }
+}
+
+/// What a stack Stop did in the checkout it was asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupStop {
+    /// Whether any of the stack's terminals were running there.
+    pub stopped: bool,
+    /// The other checkouts the stack still runs in, by name ("main", a task's title).
+    #[serde(default)]
+    pub running_in: Vec<String>,
+}
+
 /// Environments are per project and task: the same group runs separately in
 /// each open project and worktree.
 /// JSON, so free-text group ids can't make two environments share a key.
@@ -417,6 +511,9 @@ struct State {
     stopping: bool,
     environments: BTreeMap<String, Vec<Run>>,
     environment_components: BTreeMap<String, Vec<String>>,
+    /// Who started each environment ([`environment_key`]), so an agent's start elsewhere
+    /// doesn't move a stack the person is using.
+    starters: BTreeMap<String, Starter>,
 }
 
 impl State {
@@ -427,6 +524,7 @@ impl State {
         }
         self.environments.clear();
         self.environment_components.clear();
+        self.starters.clear();
     }
 }
 
@@ -510,6 +608,30 @@ impl GraphActions {
         epoch: u64,
         pty: &dyn Terminals,
     ) -> Result<ActionReport> {
+        self.execute_as(project, plan, epoch, pty, &Starter::default())
+    }
+
+    /// [`Self::execute`] for `starter`. Unless worktrees run in parallel
+    /// (`Project.instances.parallelSafe`), an environment start first stops every
+    /// environment of the project running in another checkout, since they share
+    /// containers and ports: the stack moves here. An agent's start refuses to move a
+    /// stack the person started.
+    ///
+    /// # Errors
+    /// As [`Self::execute`], and when an agent would move the person's stack or the
+    /// other checkout's environment doesn't finish stopping.
+    ///
+    /// # Panics
+    /// Panics if an internal lock is poisoned.
+    #[allow(clippy::too_many_lines)]
+    pub fn execute_as(
+        &self,
+        project: &Project,
+        plan: ActionPlan,
+        epoch: u64,
+        pty: &dyn Terminals,
+        starter: &Starter,
+    ) -> Result<ActionReport> {
         // Rebuild against the current map; callers may have edited it since previewing.
         let plan = ActionPlan::build(
             project,
@@ -550,7 +672,15 @@ impl GraphActions {
             _ => vec![],
         };
         let cancelled = Arc::new(AtomicBool::new(false));
-        {
+        let project_id = plan.project_id.clone();
+        let here = plan.task.clone();
+        // Another checkout's environment of this project, which a start here replaces. The
+        // project folder is one checkout, whether started as main or as the task open there.
+        let elsewhere = |key: &str, theirs: &Starter| {
+            environment_of(key).is_some_and(|(p, _, t)| p == project_id && t != here)
+                && !theirs.same_folder(starter)
+        };
+        let (others, moving) = {
             let mut state = self.0.lock().unwrap();
             ensure!(
                 state.epoch == epoch,
@@ -586,6 +716,39 @@ impl GraphActions {
                     );
                 }
             }
+            // Every environment registered elsewhere, which this start stops first (exited
+            // ones too, so their stop commands run), and those of them still running.
+            let others: HashSet<String> = if environment.is_some() && lane == Lane::Project {
+                state
+                    .environments
+                    .keys()
+                    .chain(state.environment_components.keys())
+                    .filter(|k| elsewhere(k, &state.starters.get(*k).cloned().unwrap_or_default()))
+                    .cloned()
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            let mut moving: Vec<(String, Starter)> = state
+                .environments
+                .iter()
+                .filter(|(k, runs)| {
+                    others.contains(*k) && runs.iter().any(|r| pty.is_running(&r.id))
+                })
+                .map(|(k, _)| {
+                    (
+                        k.clone(),
+                        state.starters.get(k).cloned().unwrap_or_default(),
+                    )
+                })
+                .collect();
+            moving.sort_by(|a, b| a.0.cmp(&b.0));
+            if starter.by == StartedBy::Agent
+                && let Some(refusal) = move_refusal(project, &moving, pty)
+            {
+                bail!(refusal);
+            }
+            // Registered before stopping the others, so no other start slips in between.
             state.active.push(Active {
                 key,
                 cancelled: cancelled.clone(),
@@ -593,11 +756,24 @@ impl GraphActions {
                 lane,
                 task: plan.task.clone(),
             });
-        }
+            (others, moving)
+        };
+        let moved = moved_message(project, &moving, &environment);
+        // Whether the start got as far as stopping the others, for its error.
+        let mut stopped_others = None;
         let mut launched = Vec::new();
         let mut acquired = Vec::new();
         let mut participating = Vec::new();
         let mut result = (|| {
+            // After the refusal and lane checks, and before the others' stop commands, which
+            // may need the runtime too.
+            let runtime = pty.prepare(&plan.commands(project));
+            if !others.is_empty() {
+                let deadline = Instant::now() + crate::pty::STOP_COMMAND_GRACE;
+                stopped_others = Some(false);
+                self.stop_environments(epoch, pty, deadline, |k, _| others.contains(k))?;
+                stopped_others = Some(true);
+            }
             let mut results = Vec::new();
             for stage in stages {
                 let mut waits = Vec::new();
@@ -758,7 +934,12 @@ impl GraphActions {
                 check_cancelled(&cancelled)?;
                 check_environment_running(pty, &participating)?;
             }
-            Ok(ActionReport { plan, results })
+            Ok(ActionReport {
+                plan,
+                results,
+                moved,
+                runtime,
+            })
         })();
         if result.is_err() {
             let rollback = {
@@ -827,12 +1008,35 @@ impl GraphActions {
                         scope.push(id);
                     }
                 }
+                // The person's start keeps the stack theirs, even when an agent reuses it.
+                let recorded = state
+                    .starters
+                    .entry(group.clone())
+                    .or_insert_with(|| starter.clone());
+                if starter.by == StartedBy::User {
+                    recorded.by = StartedBy::User;
+                    recorded.agent.clear();
+                }
+                recorded.checkout.clone_from(&starter.checkout);
+                if !starter.folder.is_empty() {
+                    recorded.folder.clone_from(&starter.folder);
+                }
             }
             state
                 .active
                 .retain(|a| !Arc::ptr_eq(&a.cancelled, &cancelled));
         }
-        result
+        // A failed move leaves the stack running nowhere; say what it stopped.
+        let list = moved_list(project, &moving);
+        match (stopped_others, list) {
+            (Some(true), Some(list)) => result.map_err(|e| {
+                anyhow!("{e}. Stopped {list} before starting here, so it isn't running there now.")
+            }),
+            (Some(false), Some(list)) => {
+                result.map_err(|e| anyhow!("{e}, while stopping {list} to move it here."))
+            }
+            _ => result,
+        }
     }
 
     /// Cancel startup before stopping a session, only if its
@@ -896,10 +1100,93 @@ impl GraphActions {
         task: Option<&str>,
         epoch: u64,
         pty: &dyn Terminals,
-    ) -> Result<()> {
+    ) -> Result<GroupStop> {
+        self.stop_group_in(project_id, group_id, task, "", epoch, pty)
+    }
+
+    /// [`Self::stop_group`] for the checkout in `folder` (empty when unknown): the project
+    /// folder's environment stops whether it was started as main or as the task open there.
+    /// Reports whether anything ran there and where else the stack still runs.
+    ///
+    /// # Errors
+    /// As [`Self::stop_group`].
+    ///
+    /// # Panics
+    /// Panics if the internal lock is poisoned.
+    pub fn stop_group_in(
+        &self,
+        project_id: &str,
+        group_id: &str,
+        task: Option<&str>,
+        folder: &str,
+        epoch: u64,
+        pty: &dyn Terminals,
+    ) -> Result<GroupStop> {
         let key = environment_key(project_id, group_id, task);
+        let this = Starter {
+            folder: folder.into(),
+            ..Starter::default()
+        };
+        let ours = |k: &str, theirs: &Starter| {
+            k == key
+                || (theirs.same_folder(&this)
+                    && environment_of(k).is_some_and(|(p, g, _)| p == project_id && g == group_id))
+        };
         let deadline = Instant::now() + crate::pty::STOP_COMMAND_GRACE;
-        self.stop_environments(epoch, pty, deadline, |k| k == key)
+        let stopped = self.stop_environments(epoch, pty, deadline, ours)?;
+        let state = self.0.lock().unwrap();
+        let mut running_in: Vec<String> = state
+            .environments
+            .iter()
+            .filter(|(_, runs)| runs.iter().any(|r| pty.is_running(&r.id)))
+            .filter_map(|(k, _)| {
+                let (p, g, t) = environment_of(k)?;
+                let theirs = state.starters.get(k).cloned().unwrap_or_default();
+                (p == project_id && g == group_id && !ours(k, &theirs))
+                    .then(|| theirs.checkout_name(t.as_deref()))
+            })
+            .collect();
+        running_in.sort();
+        running_in.dedup();
+        Ok(GroupStop {
+            stopped: !stopped.is_empty(),
+            running_in,
+        })
+    }
+
+    /// Release the environment ownership of `runs` of session `id` once the person stopped
+    /// that terminal directly (its stop command ran): an environment left with no runs no
+    /// longer holds its components, so their scope can change again.
+    ///
+    /// # Panics
+    /// Panics if the internal lock is poisoned.
+    pub fn release_stopped(&self, runs: &[(String, u64)]) {
+        let mut state = self.0.lock().unwrap();
+        let mut emptied = Vec::new();
+        for (key, owned) in &mut state.environments {
+            let before = owned.len();
+            owned.retain(|r| {
+                !runs
+                    .iter()
+                    .any(|(id, generation)| *id == r.id && *generation == r.generation)
+            });
+            if owned.is_empty() && before > 0 {
+                emptied.push(key.clone());
+            }
+        }
+        for key in emptied {
+            // A start still running for it settles its own scope.
+            if state
+                .active
+                .iter()
+                .any(|a| a.key.strip_prefix("group:") == Some(key.as_str()))
+            {
+                continue;
+            }
+            state.environments.remove(&key);
+            state.environment_components.remove(&key);
+            state.starters.remove(&key);
+        }
     }
 
     /// Stop every environment started in `task`'s worktree, including those of groups
@@ -919,28 +1206,33 @@ impl GraphActions {
         pty: &dyn Terminals,
         deadline: Instant,
     ) -> Result<()> {
-        self.stop_environments(epoch, pty, deadline, |key| {
+        self.stop_environments(epoch, pty, deadline, |key, _| {
             environment_of(key)
                 .is_some_and(|(p, _, t)| p == project_id && t.as_deref() == Some(task))
         })
+        .map(drop)
     }
 
+    /// Stop the environments `matches` picks (by key and starter). Returns those that had a
+    /// terminal running.
     fn stop_environments(
         &self,
         epoch: u64,
         pty: &dyn Terminals,
         deadline: Instant,
-        matches: impl Fn(&str) -> bool,
-    ) -> Result<()> {
-        let stopping = {
+        matches: impl Fn(&str, &Starter) -> bool,
+    ) -> Result<Vec<String>> {
+        let (stopping, running) = {
             let mut state = self.0.lock().unwrap();
             ensure!(state.epoch == epoch, "Project changed before stop started");
             ensure!(!state.stopping, "An environment is already stopping");
-            for active in state
-                .active
-                .iter()
-                .filter(|a| a.key.strip_prefix("group:").is_some_and(&matches))
-            {
+            let starter =
+                |state: &State, k: &str| state.starters.get(k).cloned().unwrap_or_default();
+            for active in state.active.iter().filter(|a| {
+                a.key
+                    .strip_prefix("group:")
+                    .is_some_and(|k| matches(k, &starter(&state, k)))
+            }) {
                 active.cancelled.store(true, Ordering::SeqCst);
             }
             state.stopping = true;
@@ -948,18 +1240,28 @@ impl GraphActions {
                 .environments
                 .keys()
                 .chain(state.environment_components.keys())
-                .filter(|k| matches(k))
+                .filter(|k| matches(k, &starter(&state, k)))
                 .cloned()
                 .collect();
             keys.sort();
             keys.dedup();
+            let running: Vec<String> = keys
+                .iter()
+                .filter(|k| {
+                    state
+                        .environments
+                        .get(*k)
+                        .is_some_and(|runs| runs.iter().any(|r| pty.is_running(&r.id)))
+                })
+                .cloned()
+                .collect();
             let mut stopping = Vec::new();
             for key in keys {
                 let mut runs = state.environments.remove(&key).unwrap_or_default();
                 runs.retain(|run| !state.environments.values().any(|other| other.contains(run)));
                 stopping.push((key, runs));
             }
-            stopping
+            (stopping, running)
         };
         let mut failures = Vec::new();
         let mut unfinished = Vec::new();
@@ -982,6 +1284,7 @@ impl GraphActions {
             for (key, left) in unfinished {
                 if left.is_empty() {
                     state.environment_components.remove(&key);
+                    state.starters.remove(&key);
                 } else {
                     state.environments.entry(key).or_default().extend(left);
                 }
@@ -993,12 +1296,97 @@ impl GraphActions {
             "Environment did not finish stopping: {}",
             failures.join("; ")
         );
-        Ok(())
+        Ok(running)
     }
 
     pub(crate) fn reset(&self) {
         self.0.lock().unwrap().reset();
     }
+}
+
+/// Why an agent's start may not move the environments it would stop elsewhere: the person
+/// started one, or another agent that is still running did. A stack whose agent has ended
+/// moves freely.
+fn move_refusal(
+    project: &Project,
+    moving: &[(String, Starter)],
+    pty: &dyn Terminals,
+) -> Option<String> {
+    // "Local stack is running in main": the stack moving may not be the one starting.
+    let stack = |key: &str, theirs: &Starter| {
+        let (_, group, task) = environment_of(key).unwrap_or_default();
+        format!(
+            "{} is running in {}",
+            group_name(project, &group),
+            theirs.checkout_name(task.as_deref())
+        )
+    };
+    if let Some((key, theirs)) = moving.iter().find(|(_, s)| s.by == StartedBy::User) {
+        return Some(format!(
+            "{} for the user. Ask them before moving it.",
+            stack(key, theirs)
+        ));
+    }
+    let (key, theirs) = moving
+        .iter()
+        .find(|(_, s)| s.agent.is_empty() || pty.is_running(&s.agent))?;
+    Some(format!(
+        "{} for another agent. Ask the user to stop it there or move it; agents don't stop \
+         each other's environments.",
+        stack(key, theirs)
+    ))
+}
+
+/// "Local stack in main and API in a", for the environments a start stops elsewhere.
+fn moved_list(project: &Project, moving: &[(String, Starter)]) -> Option<String> {
+    let mut stopped: Vec<String> = Vec::new();
+    for (key, starter) in moving {
+        let Some((_, group, task)) = environment_of(key) else {
+            continue;
+        };
+        let line = format!(
+            "{} in {}",
+            group_name(project, &group),
+            starter.checkout_name(task.as_deref())
+        );
+        if !stopped.contains(&line) {
+            stopped.push(line);
+        }
+    }
+    (!stopped.is_empty()).then(|| stopped.join(" and "))
+}
+
+fn group_name(project: &Project, group: &str) -> String {
+    project
+        .groups
+        .iter()
+        .find(|g| g.id == group)
+        .map_or_else(|| group.to_string(), |g| g.name.clone())
+}
+
+/// "Stopped Local stack in main and started it here.", for the environments a start
+/// stopped in other checkouts.
+fn moved_message(
+    project: &Project,
+    moving: &[(String, Starter)],
+    environment: &Option<String>,
+) -> Option<String> {
+    let stopped = moved_list(project, moving)?;
+    let this = environment
+        .as_deref()
+        .and_then(environment_of)
+        .map(|(_, group, _)| group)
+        .unwrap_or_default();
+    let started = if moving
+        .iter()
+        .filter_map(|(key, _)| environment_of(key))
+        .all(|(_, group, _)| group == this)
+    {
+        "it".to_string()
+    } else {
+        group_name(project, &this)
+    };
+    Some(format!("Stopped {stopped} and started {started} here."))
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
@@ -1687,6 +2075,46 @@ mod tests {
                     )
                 })
             }
+            /// Start the stack in `task`'s checkout (`None` for main) for `by`; an agent's
+            /// session is "agent-<checkout>".
+            fn start_in(&self, task: Option<&str>, by: StartedBy) -> Result<ActionReport> {
+                let checkout = task.unwrap_or("main");
+                self.start_as(
+                    task,
+                    &Starter {
+                        by,
+                        checkout: checkout.into(),
+                        agent: if by == StartedBy::Agent {
+                            format!("agent-{checkout}")
+                        } else {
+                            String::new()
+                        },
+                        folder: format!("/folders/{checkout}"),
+                    },
+                )
+            }
+            fn start_as(&self, task: Option<&str>, starter: &Starter) -> Result<ActionReport> {
+                let plan = ActionPlan::build(&self.project, "p", start(), task)?;
+                self.actions.execute_as(
+                    &self.project,
+                    plan,
+                    self.actions.epoch(),
+                    &Local(self.pty.clone()),
+                    starter,
+                )
+            }
+            /// Keep the agent of `checkout` running, as [`Self::start_in`] names it.
+            fn agent_running(&self, checkout: &str) {
+                let mut spec = self.manual("web", "check");
+                spec.id = format!("agent-{checkout}");
+                spec.command = "sleep 30".into();
+                self.pty.spawn(spec, Arc::new(Silent)).unwrap();
+            }
+            /// Whether the stack's web terminal runs in `task`'s checkout.
+            fn web_running(&self, task: Option<&str>) -> bool {
+                self.pty
+                    .is_running(&task_session_id("p", "web", "dev", task))
+            }
             /// A manually started terminal's spec, under the id the service gives it.
             fn manual(&self, component: &str, terminal: &str) -> SessionSpec {
                 let mut spec =
@@ -1709,6 +2137,204 @@ mod tests {
                 self.pty.reset();
                 let _ = std::fs::remove_dir_all(&self.project.root);
             }
+        }
+
+        #[test]
+        fn a_user_start_in_another_worktree_moves_the_stack_there() {
+            let f = Fixture::new();
+            f.start_in(None, StartedBy::User).unwrap();
+            assert!(f.web_running(None));
+            let report = f.start_in(Some("b"), StartedBy::User).unwrap();
+            assert!(!f.web_running(None));
+            assert!(!f.pty.is_running(&sid("api", "dev")));
+            assert!(f.web_running(Some("b")));
+            assert_eq!(
+                report.moved.as_deref(),
+                Some("Stopped Development in main and started it here.")
+            );
+            // Starting again where it runs moves nothing.
+            assert_eq!(f.start_in(Some("b"), StartedBy::User).unwrap().moved, None);
+        }
+
+        #[test]
+        fn an_agent_start_does_not_move_the_users_stack() {
+            let f = Fixture::new();
+            f.start_in(None, StartedBy::User).unwrap();
+            let error = f.start_in(Some("b"), StartedBy::Agent).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Development is running in main for the user. Ask them before moving it."
+            );
+            assert!(f.web_running(None));
+            assert!(!f.web_running(Some("b")));
+            // An agent reusing the person's stack where it runs keeps it theirs.
+            f.start_in(None, StartedBy::Agent).unwrap();
+            assert!(f.start_in(Some("b"), StartedBy::Agent).is_err());
+        }
+
+        #[test]
+        fn an_agent_start_does_not_stop_a_running_agents_stack_in_another_worktree() {
+            let f = Fixture::new();
+            f.agent_running("a");
+            f.start_in(Some("a"), StartedBy::Agent).unwrap();
+            let error = f.start_in(Some("b"), StartedBy::Agent).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Development is running in a for another agent. Ask the user to stop it there \
+                 or move it; agents don't stop each other's environments."
+            );
+            assert!(f.web_running(Some("a")));
+            assert!(!f.web_running(Some("b")));
+            // The person can still move it.
+            let report = f.start_in(Some("b"), StartedBy::User).unwrap();
+            assert!(!f.web_running(Some("a")));
+            assert_eq!(
+                report.moved.as_deref(),
+                Some("Stopped Development in a and started it here.")
+            );
+            f.pty.stop("agent-a");
+        }
+
+        #[test]
+        fn an_agent_start_moves_a_stack_whose_agent_has_ended() {
+            let f = Fixture::new();
+            f.start_in(Some("a"), StartedBy::Agent).unwrap();
+            let report = f.start_in(Some("b"), StartedBy::Agent).unwrap();
+            assert!(!f.web_running(Some("a")));
+            assert!(f.web_running(Some("b")));
+            assert_eq!(
+                report.moved.as_deref(),
+                Some("Stopped Development in a and started it here.")
+            );
+        }
+
+        #[test]
+        fn the_project_folder_is_one_checkout_as_main_or_as_its_current_task() {
+            let f = Fixture::new();
+            let folder = |by, checkout: &str| Starter {
+                by,
+                checkout: checkout.into(),
+                agent: String::new(),
+                folder: "/folders/main".into(),
+            };
+            f.start_as(None, &folder(StartedBy::User, "main")).unwrap();
+            // The task open in the project folder starts beside it rather than moving it.
+            let report = f
+                .start_as(Some("here"), &folder(StartedBy::User, "Here"))
+                .unwrap();
+            assert_eq!(report.moved, None);
+            assert!(f.web_running(None) && f.web_running(Some("here")));
+            // Stopping as main stops both; nothing runs anywhere else.
+            let epoch = f.actions.epoch();
+            let stop = f
+                .actions
+                .stop_group_in(
+                    "p",
+                    "dev",
+                    None,
+                    "/folders/main",
+                    epoch,
+                    &Local(f.pty.clone()),
+                )
+                .unwrap();
+            assert_eq!(
+                stop,
+                GroupStop {
+                    stopped: true,
+                    running_in: vec![],
+                }
+            );
+            assert!(!f.web_running(None) && !f.web_running(Some("here")));
+        }
+
+        #[test]
+        fn stopping_where_the_stack_does_not_run_says_where_it_does() {
+            let f = Fixture::new();
+            f.start_in(Some("a"), StartedBy::User).unwrap();
+            let stop = f
+                .actions
+                .stop_group("p", "dev", Some("b"), 0, &Local(f.pty.clone()))
+                .unwrap();
+            assert_eq!(
+                stop,
+                GroupStop {
+                    stopped: false,
+                    running_in: vec!["a".into()],
+                }
+            );
+            assert!(f.web_running(Some("a")));
+            let stop = f
+                .actions
+                .stop_group("p", "dev", Some("a"), 0, &Local(f.pty.clone()))
+                .unwrap();
+            assert!(stop.stopped && stop.running_in.is_empty());
+        }
+
+        #[test]
+        fn a_failed_start_after_a_move_says_what_it_stopped() {
+            let mut f = Fixture::new();
+            f.start_in(None, StartedBy::User).unwrap();
+            // The API never prints its ready text, so the start here times out.
+            f.project.groups[0].readiness_timeout_seconds = 1;
+            f.project.components[1].terminals[0].command = "sleep 30".into();
+            let error = f.start_in(Some("b"), StartedBy::User).unwrap_err();
+            assert!(
+                error.to_string().ends_with(
+                    ". Stopped Development in main before starting here, so it isn't running \
+                     there now."
+                ),
+                "{error}"
+            );
+            assert!(!f.web_running(None));
+            assert!(!f.web_running(Some("b")));
+        }
+
+        #[test]
+        fn stopping_a_terminal_directly_releases_its_stacks_scope() {
+            let f = Fixture::new();
+            f.run(start()).unwrap();
+            let runs: Vec<(String, u64)> = ["api", "web"]
+                .iter()
+                .map(|c| {
+                    let id = sid(c, "dev");
+                    let generation = f.pty.snapshot(&id).unwrap().generation;
+                    (id, generation)
+                })
+                .collect();
+            f.pty.stop(&runs[0].0);
+            f.actions.release_stopped(&runs[..1]);
+            // The web terminal still runs, so the stack keeps its scope.
+            assert!(
+                f.actions
+                    .with_maintenance_guard(&[], &["lib".into()], || Ok(()))
+                    .is_err()
+            );
+            f.pty.stop(&runs[1].0);
+            f.actions.release_stopped(&runs[1..]);
+            assert!(
+                f.actions
+                    .with_maintenance_guard(&[], &["lib".into()], || Ok(()))
+                    .is_ok()
+            );
+            let stop = f
+                .actions
+                .stop_group("p", "dev", None, 0, &Local(f.pty.clone()))
+                .unwrap();
+            assert!(!stop.stopped);
+        }
+
+        #[test]
+        fn a_parallel_safe_start_leaves_other_worktrees_running() {
+            let mut f = Fixture::new();
+            f.project.instances = Some(crate::model::Instances {
+                parallel_safe: true,
+                ..Default::default()
+            });
+            f.start_in(None, StartedBy::User).unwrap();
+            let report = f.start_in(Some("b"), StartedBy::Agent).unwrap();
+            assert!(f.web_running(None));
+            assert!(f.web_running(Some("b")));
+            assert_eq!(report.moved, None);
         }
 
         #[test]

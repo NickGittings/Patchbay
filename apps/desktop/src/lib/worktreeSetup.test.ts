@@ -10,12 +10,12 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
-it('keeps a launch waiting through failure and retry, then releases it once', async () => {
+it('keeps a launch waiting through a stop and retry, then releases it once', async () => {
   vi.useFakeTimers()
   state.mockReturnValue({ tasks: [{ id: 't', setup: { command: 'install' } }] })
   read
     .mockResolvedValueOnce({ status: 'preparing' })
-    .mockResolvedValueOnce({ status: 'failed' })
+    .mockResolvedValueOnce({ status: 'stopped' })
     .mockResolvedValueOnce({ status: 'stopped' })
     .mockResolvedValueOnce({ status: 'preparing' })
     .mockResolvedValue({ status: 'ready' })
@@ -26,7 +26,14 @@ it('keeps a launch waiting through failure and retry, then releases it once', as
   await vi.advanceTimersByTimeAsync(1000)
   await waiting
   expect(launch).toHaveBeenCalledTimes(1)
-  expect(read.mock.calls.every((args) => args.length === 2)).toBe(true)
+  expect(read.mock.calls.every((args) => args[2] === 'gate')).toBe(true)
+})
+
+it('releases a failed setup, which agents launch past with a warning', async () => {
+  state.mockReturnValue({ tasks: [{ id: 't', setup: {} }] })
+  read.mockResolvedValue({ status: 'failed', exitCode: 1 })
+  await waitForSetup('p', 't')
+  expect(read).toHaveBeenCalledTimes(1)
 })
 
 it('releases an explicit bypass and leaves existing checkouts alone', async () => {

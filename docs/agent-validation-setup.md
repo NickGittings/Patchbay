@@ -2,7 +2,7 @@
 
 One detection agent works out how to prepare, run and test a project in a worktree: the
 Development terminals a stack starts, the one-shot checks that validate each component, optional
-worktree preparation, and what two copies of the app running at once would share. It submits
+worktree setup, and what two copies of the app running at once would share. It submits
 everything as one version 2 proposal (`agent propose-stack --file -`), reviewed in the Stack panel.
 
 Start it from either place:
@@ -15,7 +15,7 @@ Start it from either place:
 The review lists Development changes, checks with their execution folder and evidence, why
 components have no checks, worktree setup, and the parallel-instance resources and blockers.
 **Apply** makes one ordinary map edit: Development startup, Validation terminals, worktree
-preparation and `Project.instances` (`parallelSafe`, notes). **Apply and run checks** also runs the
+setup (approved to run, since you reviewed it) and `Project.instances` (`parallelSafe`, notes). **Apply and run checks** also runs the
 applied components' validators in the active worktree, without traversing dependents. **Discard**
 changes nothing. Changed folders, removed terminals, changed commands and assigned roles are left
 unapplied with an explanation.
@@ -38,18 +38,24 @@ app on a simulator, get a Development terminal that builds, installs and launche
 
 ## Parallel instances
 
-Every component terminal and worktree preparation gets `PATCHBAY_INSTANCE` (0 in the main
+Every component terminal and worktree setup gets `PATCHBAY_INSTANCE` (0 in the main
 checkout, the lowest free number from 1 per task), `PATCHBAY_INSTANCE_ID` (`main` or the task id),
 `PATCHBAY_PROJECT_ROOT` and `PATCHBAY_WORKTREE_ROOT`. Detected commands derive ports, database and
 compose project names from them with shell defaults, so the main checkout behaves as before, for
 example `PORT=$((3000 + ${PATCHBAY_INSTANCE:-0}*10))`. Patchbay does no templating. The main
 checkout keeps its existing compose project name, ports and data; worktrees suffix the compose
-project (`COMPOSE_PROJECT_NAME` overrides a file's `name:`) in every compose command, including
-preparation builds, and replace fixed host ports through a generated `ports: !override` file
+project (`COMPOSE_PROJECT_NAME` overrides a file's `name:`) in every compose command, and replace fixed host ports through a generated `ports: !override` file
 selected with `COMPOSE_FILE`. Native app builds receive the worktree's backend address as a
 build-setting override and run on a per-worktree simulator. When
-`instances.parallelSafe` is set, environment starts and validations run per checkout at once;
-otherwise one at a time per project.
+`instances.parallelSafe` is set, environment starts and validations run per checkout at once.
+Otherwise worktrees take turns with one copy of the stack: **Start** in another worktree (shown as
+**Move here**, with a "Running in …" line on the stack) stops the copy running elsewhere and starts
+it from the selected worktree, and compose commands that build images pass `--build` so that
+worktree's code runs. An agent may move a stack an agent started, but not one you started: it is
+told to ask you first. Before a stack whose terminals use Docker starts, Patchbay starts the runtime
+`docker context show` names (`colima start`, or Docker Desktop) when `docker info` fails, and waits
+up to 2 minutes for it. When it can't (another runtime, a remote context, a start that fails), the
+stack starts anyway and its notice says why.
 
 ## Secret files
 
@@ -58,7 +64,7 @@ similar files; templates (`.env.example`, `.sample`, `.template`) may be read fo
 Detection sessions carry `PATCHBAY_SECRET_GUARD=1`, and the Claude/Codex `PreToolUse` hook denies
 file tools on matching paths or globs and shell commands that name them or search hidden or
 ignored files. Shell matching is best effort: quoting, variables and substitutions can hide a path.
-It relies on the provider hook integration being enabled. Worktree preparation may copy secret
+It relies on the provider hook integration being enabled. Worktree setup may copy secret
 files from `$PATCHBAY_PROJECT_ROOT` without reading them; per-instance overrides go in a generated
 file the app's loader reads after `.env`, never in edits to `.env`.
 
@@ -70,11 +76,11 @@ anywhere for a validation that covers components, or no stack at all), Patchbay 
 without review. Agents in other worktrees asking meanwhile join the same detection. The CLI prints
 progress lines and waits up to 15 minutes; on failure, timeout or a fallback to review it reports
 why and the original request runs with the current configuration. After applying, the detected
-worktree preparation is enabled and run in the asking worktree, and the request continues; a
-preparation that fails or outlives 10 minutes is marked skipped there, so it never blocks that
+worktree setup is approved and run in the asking worktree, and the request continues; a
+setup that fails or outlives 10 minutes is marked skipped there, so it never blocks that
 worktree's agents. A detection already running or waiting for review answers the agent at once,
 and a proposal whose save fails is taken back and left for review. A toast offers **Undo**
-(restores what is unchanged since, re-enables the preparation command enabled before or disables
+(restores what is unchanged since, restores the approval of the setup command approved before or withdraws
 it, and keeps the project marked detected) and **Review** (the applied proposal, read-only).
 Restarting the detection terminal by hand gives a reviewed proposal unless an agent still waits. Discarding an
 agent-triggered proposal that fell back to review also marks the project detected. The Stack
@@ -89,3 +95,16 @@ Verification: `smoke:stack` and `node scripts/smoke-all.mjs validation` cover de
 from the Run entry, retained selection on restart, Apply and run checks, and two checkouts running
 at once with distinct `PATCHBAY_INSTANCE` values. Detection with real providers, the secret guard
 and automatic setup need hands-on acceptance testing.
+
+## Worktree setup
+
+The Stack panel's **Worktree setup** section holds the project's command that prepares each new
+worktree (installs, copied secret files), with its state in the selected worktree: Not run yet,
+Running…, Done, Failed (exit code and the last line it printed), Stopped or Skipped. One button
+does what fits (**Approve and run**, **Run**, **Run again** or **Stop**), with **Skip** beside it.
+A command asks for approval only when it came in through git (`patchbay.json` is tracked) and
+isn't the one you approved; saving it in the editor or applying a reviewed proposal approves it, so
+a gitignored `patchbay.json` never asks. A worktree whose setup hasn't succeeded runs the
+project's current command on its next run. Agents in the worktree wait while setup runs or waits
+for you; a failed setup lets them start, with a warning in their briefing. A worktree made before
+the project had a setup command offers **Run** too, but its agents never wait for it.

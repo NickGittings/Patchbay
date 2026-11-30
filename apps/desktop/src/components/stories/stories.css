@@ -18,16 +18,8 @@
   flex-direction: column;
   background: var(--bg);
 }
-.story-column-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.story-column-heading h3 {
-  white-space: nowrap;
-}
 .story-filter {
+  grid-area: filter;
   min-width: 0;
   max-width: 95px;
   padding: 3px 6px;
@@ -61,14 +53,36 @@
   border-right: 1px solid var(--border);
   padding: 10px;
   gap: 8px;
+  /* The columns share one width, so every header changes layout at the same moment. */
+  container-type: inline-size;
 }
+/* Laid out by the column's width, never by its text, so the three filters share a row. */
 .story-column > header {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: 'title filter add';
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+}
+@container (max-width: 230px) {
+  .story-column > header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'title add'
+      'filter filter';
+    row-gap: 6px;
+  }
+  .story-column .story-filter {
+    max-width: none;
+  }
 }
 .story-column h3 {
+  grid-area: title;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin: 0;
   font-size: var(--text-sm);
   font-weight: 600;
@@ -78,6 +92,7 @@
   margin-left: 4px;
 }
 .story-column > header button {
+  grid-area: add;
   font-size: var(--text-sm);
   padding: 3px 6px;
 }
@@ -90,10 +105,6 @@
 }
 .story-all.active {
   color: var(--accent-text);
-}
-.story-column > header {
-  flex-wrap: wrap;
-  flex-shrink: 0;
 }
 .story-cards {
   display: flex;

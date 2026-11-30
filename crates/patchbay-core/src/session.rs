@@ -40,7 +40,9 @@ pub use briefing::with_pending_briefing;
 // Protocol 29 reports turns ended by usage limits, which an older service would leave busy.
 // Protocol 30 replaces ValidationSelection and StackSelection with DetectionLaunch.
 // Protocol 31 runs a terminal's stop command before stopping it; an older service drops it.
-pub const PROTOCOL: u32 = 31;
+// Protocol 32 carries who started a stack (`ActionRun.starter`), so a start in another
+// checkout moves it, and answers `ActionStopGroup` with what stopped (`GroupStop`).
+pub const PROTOCOL: u32 = 32;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -629,11 +631,21 @@ pub enum Request {
     ActionRun {
         project: Box<crate::Project>,
         plan: Box<ActionPlan>,
+        /// Who asked, and the checkout's name: whether an environment start may move a
+        /// stack running in another checkout (`GraphActions::execute_as`). The person when
+        /// absent.
+        #[serde(default)]
+        starter: crate::actions::Starter,
     },
+    /// Answers a [`crate::actions::GroupStop`] (protocol 32; `null` before).
     ActionStopGroup {
         project_id: String,
         group_id: String,
         task: Option<String>,
+        /// The checkout's folder, so the project folder's stack stops whether it was started
+        /// as main or as the task open there. Empty when unknown.
+        #[serde(default)]
+        folder: String,
     },
     /// Stop the project's running validation; returns whether one was running.
     ActionCancel {
@@ -2380,10 +2392,10 @@ impl Service {
                     .unwrap()
                     .get(&id)
                     .map(|r| r.metadata.project_id.clone());
+                let runs = self.pty.current_runs(std::slice::from_ref(&id), false);
                 let stop = || {
                     // A stop command can take a while; launches elsewhere needn't wait for it.
-                    self.pty
-                        .prepare_stop(&self.pty.current_runs(std::slice::from_ref(&id), false));
+                    self.pty.prepare_stop(&runs);
                     let _operation = self.operation.lock().unwrap();
                     self.pty.stop(&id);
                 };
@@ -2391,6 +2403,11 @@ impl Service {
                     project.and_then(|project| self.actions.lock().unwrap().get(&project).cloned());
                 if let Some(actions) = actions {
                     actions.with_session_stop_guard(&id, stop);
+                    // Its stop command ran, so the stack no longer holds it (or, once empty,
+                    // its components' scope).
+                    if !self.pty.is_running(&id) {
+                        actions.release_stopped(&runs);
+                    }
                 } else {
                     stop();
                 }
@@ -2613,7 +2630,11 @@ impl Service {
                 }
                 serde_json::Value::Null
             }
-            Request::ActionRun { project, plan } => {
+            Request::ActionRun {
+                project,
+                plan,
+                starter,
+            } => {
                 self.check_maintenance_block(&plan.project_id, &plan.component_ids())?;
                 let actions = self.actions_for(&plan.project_id);
                 let epoch = actions.epoch();
@@ -2624,12 +2645,14 @@ impl Service {
                     project: Some(&project),
                 };
                 // `execute` rebuilds the plan against `project`, as restricted.
-                serde_json::to_value(actions.execute(&project, *plan, epoch, &terminals)?)?
+                let report = actions.execute_as(&project, *plan, epoch, &terminals, &starter)?;
+                serde_json::to_value(report)?
             }
             Request::ActionStopGroup {
                 project_id,
                 group_id,
                 task,
+                folder,
             } => {
                 let terminals = ServiceTerminals {
                     service: self.clone(),
@@ -2638,8 +2661,14 @@ impl Service {
                 };
                 let actions = self.actions_for(&project_id);
                 let epoch = actions.epoch();
-                actions.stop_group(&project_id, &group_id, task.as_deref(), epoch, &terminals)?;
-                serde_json::Value::Null
+                serde_json::to_value(actions.stop_group_in(
+                    &project_id,
+                    &group_id,
+                    task.as_deref(),
+                    &folder,
+                    epoch,
+                    &terminals,
+                )?)?
             }
             Request::ActionCancel {
                 project_id,
@@ -2692,6 +2721,20 @@ impl Terminals for ServiceTerminals<'_> {
     }
     fn launch_matches(&self, spec: &SessionSpec) -> bool {
         self.service.pty.launch_matches(spec)
+    }
+    fn prepare(&self, commands: &[String]) -> Option<String> {
+        // Docker answers before any terminal that needs it starts.
+        (!cfg!(windows)
+            && commands
+                .iter()
+                .any(|c| crate::container_runtime::uses_docker(c)))
+        .then(|| {
+            crate::container_runtime::ensure(
+                &crate::container_runtime::Shell::login(),
+                crate::container_runtime::START_TIMEOUT,
+            )
+        })
+        .flatten()
     }
     fn launch(&self, launch: Launch) -> Result<()> {
         let Launch {
@@ -3949,6 +3992,7 @@ mod tests {
                     Request::ActionRun {
                         project: Box::new(project),
                         plan: Box::new(plan),
+                        starter: crate::actions::Starter::default(),
                     },
                 )
             });
@@ -4030,6 +4074,7 @@ mod tests {
                         Request::ActionRun {
                             project: Box::new(project),
                             plan: Box::new(plan),
+                            starter: crate::actions::Starter::default(),
                         },
                     )
                 })
@@ -4132,6 +4177,7 @@ mod tests {
                         project_id: "p".into(),
                         group_id: "dev".into(),
                         task: None,
+                        folder: String::new(),
                     },
                 )
                 .unwrap();

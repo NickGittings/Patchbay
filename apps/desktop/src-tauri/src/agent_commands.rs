@@ -202,7 +202,7 @@ pub fn stop_group(
     group_id: &str,
     task: Option<&str>,
     initiator: &str,
-) -> CmdResult<()> {
+) -> CmdResult<patchbay_core::actions::GroupStop> {
     patchbay_core::agent_commands::stop_group(
         &Desktop(app.clone()),
         project_id,

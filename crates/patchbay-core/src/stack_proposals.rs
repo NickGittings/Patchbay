@@ -218,7 +218,7 @@ impl StackProposal {
                 || !self.checks.is_empty()
                 || !self.missing_checks.is_empty()
                 || self.isolation.is_some(),
-            "The proposal needs terminals, checks or worktree preparation"
+            "The proposal needs terminals, checks or worktree setup"
         );
         if let Some(setup) = &self.worktree_setup {
             ensure!(
@@ -621,7 +621,7 @@ pub fn stack_context_for(
     }
     let _ = writeln!(
         out,
-        "\n## Current worktree preparation\n\n{}",
+        "\n## Current worktree setup\n\n{}",
         project
             .worktree_setup
             .as_ref()
@@ -674,7 +674,16 @@ pub fn stack_context_for(
          compose logs -f --since 1s <service>` with that echoed marker as `readyWhen`; \
          `--wait` uses the service's healthcheck when it has one. Set `orderedStartup` when \
          some members depend on others, so dependencies start first and each waits until \
-         ready.\n\n",
+         ready.\n\n\
+         Unless `isolation.parallelSafe` is true, worktrees take turns with one copy of the \
+         stack: Start in a worktree stops the copy running in another checkout and starts it \
+         from the selected worktree. Images are shared between checkouts, so a compose start \
+         command for a service built from the repository passes `--build` (`docker compose up \
+         -d --build --wait <service>`) to run the selected worktree's code; never rely on \
+         worktreeSetup to pre-build shared images. A terminal or worktreeSetup that needs a \
+         daemon or service that may not be running (a database server, a simulator service) \
+         starts it first when it isn't up, and its reason names that dependency. Patchbay \
+         starts Docker itself (Colima or Docker Desktop) before a stack that uses it.\n\n",
     );
     let _ = writeln!(
         out,
@@ -733,7 +742,7 @@ pub fn stack_context_for(
          file's top-level `name:` is overridden by `COMPOSE_PROJECT_NAME`, so keep the current \
          name for instance 0 and suffix it only in worktrees, for example \
          `COMPOSE_PROJECT_NAME=shop$( [ \"${PATCHBAY_INSTANCE:-0}\" = 0 ] || echo \"-$PATCHBAY_INSTANCE\")`. \
-         Use that same project name in every compose command, including worktreeSetup builds, \
+         Use that same project name in every compose command, including any in worktreeSetup, \
          or a worktree rebuilds the main checkout's images. Fixed host ports in a compose file \
          can be replaced only in worktrees by a generated override file with `ports: !override` \
          (Docker Compose 2.24 or later), written into the worktree (by worktreeSetup or the \
@@ -748,7 +757,7 @@ pub fn stack_context_for(
          (`xcrun simctl keychain <udid> add-root-cert`).\n",
     );
     out.push_str(
-        "\n## Worktree preparation\n\nCheck dependency installation, gitignored environment files \
+        "\n## Worktree setup\n\nCheck dependency installation, gitignored environment files \
          and generated assets a fresh worktree needs. Optionally propose worktreeSetup: \
          {command, reason}, with file:line evidence. The command runs once from the worktree root \
          before implementation; use PATCHBAY_PROJECT_ROOT and PATCHBAY_WORKTREE_ROOT for paths. \
@@ -758,8 +767,8 @@ pub fn stack_context_for(
          line, never in edits to .env. This is not a stack-start hook: starting a stack does not \
          rerun worktreeSetup. Keep services and native app launchers in terminals. Omit \
          worktreeSetup when no preparation change is needed. The user reviews the proposal; \
-         detection another agent triggered is applied at once, and its preparation is enabled \
-         and run in that agent's worktree.\n",
+         detection another agent triggered is applied at once, and its worktree setup is \
+         approved and run in that agent's worktree.\n",
     );
     out.push_str(
         "\n## Verify before submitting\n\nCheck each command you propose with read-only \
@@ -1169,6 +1178,9 @@ mod tests {
         assert!(text.contains("Xcode, Simulator, Android Studio, or an emulator"));
         assert!(text.contains("as Development terminals so Start stack opens them"));
         assert!(text.contains("do not put them in worktreeSetup"));
+        assert!(text.contains("passes `--build`"));
+        assert!(text.contains("never rely on worktreeSetup to pre-build shared images"));
+        assert!(text.contains("its reason names that dependency"));
         assert!(text.contains("DeviceHub.app versus Simulator.app"));
         assert!(text.contains("Verify installed native app bundle"));
         assert!(text.contains("Prefer verified bundle paths when name lookup may fail"));

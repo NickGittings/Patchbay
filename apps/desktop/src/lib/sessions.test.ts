@@ -157,7 +157,7 @@ test('close waits for a spawn without a started event, then stops it', async () 
   expect(await close).toBe(true)
   expect(ipc.terminalStop).toHaveBeenCalledWith(sessionId('web', 'dev', null, 'p'))
 })
-test.each(['preparing', 'failed', 'stopped'] as const)(
+test.each(['preparing', 'stopped'] as const)(
   'close cancels an agent waiting for %s setup',
   async (status) => {
     vi.useFakeTimers()

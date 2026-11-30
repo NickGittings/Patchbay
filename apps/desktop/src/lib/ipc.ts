@@ -24,6 +24,7 @@ import type {
   ActionReport,
   ActionRequest,
   ChangedFile,
+  GroupStop,
   DeviceManifest,
   DirEntry,
   EditorPreferences,
@@ -126,11 +127,12 @@ export const graphActionRun = (project: Project, request: ActionRequest, task?: 
     request,
     task,
   })
+/** What stopped in `task`'s checkout, and where else the stack runs (`actions::GroupStop`). */
 export const graphGroupStop = (
   groupId: string,
   task?: string,
   projectId = useStore.getState().project?.id,
-) => invoke<void>('graph_group_stop', { groupId, task, projectId })
+) => invoke<GroupStop>('graph_group_stop', { groupId, task, projectId })
 /**
  * Stop the running validation in `task`'s checkout (or a project-wide one); `false` if none was
  * running. Parallel validation in other worktrees keeps running.
@@ -981,6 +983,10 @@ export const onProviderLoginEvent = async (handler: (event: TerminalEvent) => vo
     providerLoginListeners.delete(handler)
   }
 }
+/**
+ * Read (`read`: as shown, offering the project's current command when it would run next;
+ * `gate`: what ran, which launches wait on) or start, stop or skip a task's worktree setup.
+ */
 export const worktreeSetup = (projectId: string, task: string, action = 'read') =>
   invoke<import('../types').WorktreeSetup | null>('worktree_setup', { projectId, task, action })
 /** Enable `command` locally; returns the command enabled before, for Undo. */
