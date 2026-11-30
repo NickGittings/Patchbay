@@ -17,6 +17,7 @@ import { quitPatchbay, workspaceLoad, workspaceSave } from './ipc'
 import { openComponentWindow } from './windows'
 import { reconcileSessions } from './sessions'
 import { flushMapSaves, initializeMapAutosave } from './mapSave'
+import { quitStopsSessions, STOP_SESSIONS_ON_QUIT } from './quitSettings'
 
 const RETIRED_IMPLEMENT_SETTING = 'implementSubagents'
 const QUIT_REQUEST_EVENT = 'patchbay://quit-request'
@@ -267,6 +268,7 @@ export function initializeWorkspace() {
     const initialNotifications = useStore.getState().notifications
     const initialChatAgent = useStore.getState().workspaceSettings.chatAgent
     const initialKeepAwake = useStore.getState().workspaceSettings.autoKeepAwake
+    const initialStopOnQuit = useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT]
     const initialHookSources = useStore.getState().workspaceSettings.hookSources
     const initialAgentRoles = useStore.getState().agentRoles
     let savedAgentRoles: unknown
@@ -274,13 +276,14 @@ export function initializeWorkspace() {
     let savedHookSources: unknown
     let savedChatAgent: unknown
     let savedKeepAwake: unknown
+    let savedStopOnQuit: unknown
     // Listen before restoring: the backend defers every quit to this listener, so a slow
     // restore must not swallow Cmd+Q. Flushing is a no-op until restore finishes.
     await listen(QUIT_REQUEST_EVENT, async () => {
       if (!(await guardAllEditorWindows())) return
       await flushMapSaves()
       await flushWorkspace()
-      await quitPatchbay()
+      await quitPatchbay(quitStopsSessions(initialStopOnQuit))
     })
     await getCurrentWindow().onCloseRequested(async (event) => {
       event.preventDefault()
@@ -304,6 +307,7 @@ export function initializeWorkspace() {
       restoredSettings = document.settings?.notifications
       savedHookSources = document.settings?.hookSources
       savedKeepAwake = document.settings?.autoKeepAwake
+      savedStopOnQuit = document.settings?.[STOP_SESSIONS_ON_QUIT]
       savedChatAgent = document.settings?.chatAgent
       savedAgentRoles = document.settings?.agentRoles
       const agentDefaults = restoredAgentDefaults(document)
@@ -329,6 +333,9 @@ export function initializeWorkspace() {
             ...(hookSources ? { hookSources } : {}),
             ...(s.workspaceSettings.autoKeepAwake !== initialKeepAwake
               ? { autoKeepAwake: s.workspaceSettings.autoKeepAwake }
+              : {}),
+            ...(s.workspaceSettings[STOP_SESSIONS_ON_QUIT] !== initialStopOnQuit
+              ? { [STOP_SESSIONS_ON_QUIT]: s.workspaceSettings[STOP_SESSIONS_ON_QUIT] }
               : {}),
           },
           notifications: mergeRestoredNotifications(
@@ -453,6 +460,8 @@ export function initializeWorkspace() {
       ) ||
       (useStore.getState().workspaceSettings.autoKeepAwake === true) !==
         (savedKeepAwake === true) ||
+      (useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT] === true) !==
+        (savedStopOnQuit === true) ||
       JSON.stringify(useStore.getState().workspaceSettings.hookSources) !==
         JSON.stringify(savedHookSources) ||
       useStore.getState().workspaceSettings.chatAgent !== savedChatAgent ||
