@@ -367,6 +367,7 @@ fn act(
         resume_command: None,
         rerun_on_resume: false,
         owns_briefing: false,
+        briefing_inlined: false,
         exclusive_cwd: false,
         manual: false,
         merge_source: None,

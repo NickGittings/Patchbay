@@ -1247,7 +1247,7 @@ pub fn job_agent_spec(
         extra_env,
         policy,
         |command, file, dirs, env| {
-            let notice = brief_network_agent(
+            let (notice, _) = brief_network_agent(
                 command,
                 &Briefing {
                     file,
@@ -1516,6 +1516,7 @@ fn build_job_agent_spec(
         resume_command: Some(resume_command),
         rerun_on_resume: false,
         owns_briefing: true,
+        briefing_inlined: false,
         exclusive_cwd: false,
         manual: false,
         merge_source: None,
@@ -1773,13 +1774,15 @@ fn launch_budget(shell: Shell) -> usize {
     }
 }
 
+/// Returns the launch notice and whether the briefing's full text was injected
+/// ([`SessionSpec::briefing_inlined`]).
 fn brief_network_agent(
     command: &mut String,
     briefing: &Briefing<'_>,
     cwd: &Path,
     shell: Shell,
     env: &mut BTreeMap<String, String>,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     let original_command = command.clone();
     let original_env = env.clone();
     let configured = interactive_codex(command, shell);
@@ -1808,14 +1811,21 @@ fn brief_network_agent(
         // values keeps rejected generated environment substitutions out of the launch.
         *command = original_command;
         *env = original_env;
-        return combine_notices(
-            brief_agent(command, briefing, shell, env),
-            Some(network_notice(&anyhow!(
-                "Network settings and briefing exceed the command launch limit"
-            ))),
+        let briefing_notice = brief_agent(command, briefing, shell, env);
+        let inlined = briefing_notice.is_none();
+        return (
+            combine_notices(
+                briefing_notice,
+                Some(network_notice(&anyhow!(
+                    "Network settings and briefing exceed the command launch limit"
+                ))),
+            ),
+            inlined,
         );
     }
-    combine_notices(briefing_notice, notice)
+    // brief_agent explains every briefing it couldn't inject in full.
+    let inlined = briefing_notice.is_none();
+    (combine_notices(briefing_notice, notice), inlined)
 }
 
 fn interactive_codex(command: &str, shell: Shell) -> bool {
@@ -2165,6 +2175,7 @@ fn root_session_spec(
     )]);
     let mut command = terminal.command.trim().to_string();
     let mut notice = None;
+    let mut briefing_inlined = false;
     let mut resume_command = None;
     let mut context_dirs: Vec<PathBuf> = Vec::new();
     if terminal.kind == TerminalKind::Agent {
@@ -2242,7 +2253,7 @@ fn root_session_spec(
             prompt,
             reserve,
         };
-        notice = brief_network_agent(
+        (notice, briefing_inlined) = brief_network_agent(
             &mut command,
             &briefing,
             Path::new(&project.root),
@@ -2273,6 +2284,7 @@ fn root_session_spec(
         resume_command,
         rerun_on_resume: false,
         owns_briefing: false,
+        briefing_inlined,
         exclusive_cwd: false,
         manual: false,
         merge_source: None,
@@ -2368,6 +2380,7 @@ pub fn session_spec_with(
     env.insert(COMPONENT_ENV.to_string(), component.name.clone());
     let mut command = terminal.command.trim().to_string();
     let mut notice = None;
+    let mut briefing_inlined = false;
     let mut context_dirs = Vec::new();
 
     if terminal.kind == TerminalKind::Agent {
@@ -2391,7 +2404,7 @@ pub fn session_spec_with(
             prompt: None,
             reserve: 0,
         };
-        notice = brief_network_agent(
+        (notice, briefing_inlined) = brief_network_agent(
             &mut command,
             &briefing,
             &project.component_dir(component),
@@ -2416,6 +2429,7 @@ pub fn session_spec_with(
         resume_command: None,
         rerun_on_resume: false,
         owns_briefing: false,
+        briefing_inlined,
         exclusive_cwd: false,
         manual: false,
         merge_source: None,
@@ -3135,6 +3149,7 @@ mod tests {
         assert!(!spec.command.contains("$(cat"));
         assert!(spec.env.contains_key(CONTEXT_ENV));
         assert!(spec.notice.is_none());
+        assert!(spec.briefing_inlined);
         assert!(!spec.service);
         assert!(!spec.command.contains("--settings"));
     }
@@ -4160,6 +4175,7 @@ mod tests {
             Shell::Windows,
             &mut env,
         )
+        .0
         .unwrap();
         assert!(notice.contains("command launch limit"), "{notice}");
         assert!(command.starts_with(&original));
@@ -4198,6 +4214,7 @@ mod tests {
             Shell::Windows,
             &mut env,
         )
+        .0
         .unwrap();
         assert!(notice.contains("command launch limit"));
         assert!(!command.contains("features.network_proxy="));
@@ -4330,6 +4347,7 @@ mod tests {
             let spec = session_spec(&p, "api", "agent", &AllowAll, &[]).unwrap();
             assert_eq!(spec.command, command);
             assert!(spec.env.contains_key(CONTEXT_ENV));
+            assert!(!spec.briefing_inlined, "{command}");
             let text = spec.notice.unwrap();
             assert!(text.starts_with("Briefing not injected automatically"));
             assert!(text.contains(notice), "{text}");
@@ -4908,6 +4926,7 @@ mod tests {
                 resume_command: None,
                 rerun_on_resume: false,
                 owns_briefing: false,
+                briefing_inlined: false,
                 exclusive_cwd: false,
                 manual: false,
                 merge_source: None,

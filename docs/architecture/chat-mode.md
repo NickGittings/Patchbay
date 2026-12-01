@@ -167,7 +167,16 @@ Ordinary implementation/planning launches keep their existing handoff behavior. 
 resumes and conversation resets retain the launch purpose.
 
 The briefing ends with `## Lead role` (`chat::LEAD_ROLE_HEADING`): `chat::lead_instructions`, the
-same structured coordination instructions every handoff repeats. The lead coordinates agents and
+structured coordination instructions. A handoff repeats them only for a lead whose standing
+instructions lack them. `chat::role_briefed` requires `SessionSpec::briefing_inlined`, which the
+launch sets only when it injected the briefing's full text. An adopted conversation, an older
+briefing, a Codex briefing too long to inline (Codex reads it once from a file), and a command
+Patchbay could not decorate (shell operators or `--`, a wrapper or local-model launcher, an
+unsupported Codex subcommand) all get the full role; a lead briefed with its role gets a one-line
+pointer instead. A replacement lead's briefing carries the role, a note and the checkpoint at
+launch, for input that reaches it first; its full handoff arrives with its first message, current
+when delivered. A lead delivery puts a pending handoff ahead of the messages that piled up during
+the replacement. The lead coordinates agents and
 talks to the user; agents do every task (`startPlan`, `startBuild`, `startReview`, `startFix`,
 `startMerge`, report and code sub-builders, `startAuto` for a whole pipeline). It never edits project
 files, and when delegation is impossible or an integration conflicts it explains the blocker to the
