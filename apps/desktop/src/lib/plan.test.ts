@@ -1,6 +1,13 @@
 import { expect, test } from 'vitest'
-import type { DeviceManifest } from '../types'
-import { affectedIds, agentDevices, nearbyIds, plannerDevice, planTerminals } from './plan'
+import type { DeviceManifest, SessionRecord } from '../types'
+import {
+  affectedIds,
+  agentDevices,
+  nearbyIds,
+  plannerDevice,
+  plannersElsewhere,
+  planTerminals,
+} from './plan'
 
 const device = (id: string, kind: DeviceManifest['kind']): DeviceManifest => ({
   id,
@@ -73,4 +80,22 @@ test('a removed planner preset falls back to the selected role provider', () => 
   const codex = device('codex', 'agent')
   expect(plannerDevice([claude, codex], 'removed-preset', codex)).toBe(codex)
   expect(plannerDevice([claude, codex], 'claude', codex)).toBe(claude)
+})
+
+test('plannersElsewhere lists running planners outside the shown scope, by worktree', () => {
+  const record = (id: string, task: string | null, componentId = '@plan') =>
+    ({ id, metadata: { projectId: 'p', componentId, task, name: 'Claude' } }) as SessionRecord
+  const records = [
+    record('shown', null),
+    record('lead-plan', '_worktree_main'),
+    record('story', 'story-1'),
+    record('draft', '_project_draft'),
+    record('stopped', 'story-2'),
+    record('builder', 'story-1', '@task'),
+  ]
+  const running = (id: string) => id !== 'stopped'
+  expect(plannersElsewhere(records, running, 'p', new Set(['shown']))).toEqual([
+    { id: 'lead-plan', name: 'Claude', task: null },
+    { id: 'story', name: 'Claude', task: 'story-1' },
+  ])
 })

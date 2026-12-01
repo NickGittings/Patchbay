@@ -1469,6 +1469,13 @@ input[type='radio'] {
   margin-top: 8px;
   gap: 6px;
 }
+.plan-elsewhere {
+  margin: 8px 0 0;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
 .plan-file textarea {
   width: 100%;
   margin-top: 6px;

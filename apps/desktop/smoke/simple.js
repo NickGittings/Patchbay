@@ -220,11 +220,16 @@
       home().log.some((e) => e.kind === 'prompt' && e.text === 'Command shortcut follow-up @'),
     )
     await until('planner reply', () => chatText().includes('I planned the fixture feature'))
-    await until(
-      'saved plan and stage strip',
-      () => chatText().includes('Simple fixture plan') && workflowText().includes('Build'),
+    await until('stage strip', () => workflowText().includes('Build'))
+    assert(
+      (await smoke.planRead(projectId, null)).text.includes('Simple fixture plan'),
+      'the planner wrote no plan',
     )
+    // The lead reports stages: Chat shows no plan, review, merge or next-step cards.
     assert(!document.querySelector('.simple-step'), 'workflow card remains in Chat')
+    assert(!document.querySelector('.simple-result'), 'stage result card remains in Chat')
+    assert(!document.querySelector('.chat-flow-prompt'), 'next-step card remains in Chat')
+    assert(!chatText().includes('Simple fixture plan'), 'plan card remains in Chat')
     assert(!button('Review options'), 'Review options remain in Chat')
     assert(!document.querySelector('.chat-stepper button'), 'stage strip still shows actions')
     inChat()
@@ -289,7 +294,6 @@
         document.querySelector('.simple-composer textarea').value === draft,
       'closing the terminal did not restore the composer and its draft',
     )
-    assert(document.querySelector('details.simple-section:not([open])'), 'earlier plan is expanded')
     const builder = state().simple.log.findLast((e) => e.action === 'implement').sessionId
     // A worktree with no stored layout must still reveal into the panel currently on screen.
     state().setActiveTask(null, true)
@@ -513,23 +517,12 @@
     await smoke.terminalWrite(builder, 'smoke-clean\n')
     await until('only committed change remains', () => button('Changes 1'))
     await requestStage('review')
-    await until('review findings', () => document.querySelector('.simple-result .finding-ref'))
-    inChat()
-    click(await until('Agents before finding', agentsTab))
-    click(
-      await until('finding file reference', () =>
-        document.querySelector('.simple-result .finding-ref'),
-      ),
-    )
-    await until('finding opens Changes', () => document.querySelector('.simple-diff'))
-    assert(!selection().agents, 'opening a finding kept Agents selected')
+    // Chat shows no findings card; Full Review below opens the finding.
     await until(
-      'committed finding diff and line focus',
-      () =>
-        document.querySelector('.simple-diff .diff-view')?.textContent.includes('simple changed') &&
-        document.querySelector('.simple-diff [data-new-line="1"]'),
+      'review findings',
+      async () => (await smoke.reviewRead(projectId, 'simple-chat-build'))?.verdict,
     )
-    click(button('Map', document.querySelector('.simple-diff')))
+    inChat()
     state().setView('review')
     await until(
       'Full review includes committed branch changes',
@@ -585,13 +578,8 @@
         (e) => e.action === 'merge' && e.origin === 'lead',
       ),
     )
-    // The timeline narrates the merge until the confirmed merge into main clears Chat.
-    await until(
-      'merged',
-      () =>
-        chatText().includes('Merged into main.') ||
-        (state().simple.clearBoundary && !state().simple.log.length),
-    )
+    // Chat shows no merge card; the confirmed merge into main clears the worktree's history.
+    await until('merged', () => state().simple.clearBoundary && !state().simple.log.length)
     inChat()
     // Release the merge agent's exclusive destination before starting another planner there.
     const merger = [...(state().simple.retainedWorkflow ?? []), ...state().simple.log].findLast(

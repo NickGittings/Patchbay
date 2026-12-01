@@ -156,6 +156,14 @@ pub enum WorkflowAction {
 }
 
 impl WorkflowAction {
+    /// Stages run by one agent, whose session the request's saved result names. Mirrors the
+    /// desktop's `LEAD_STAGE_ACTIONS`.
+    pub fn is_agent_stage(self) -> bool {
+        matches!(
+            self,
+            Self::StartPlan | Self::StartBuild | Self::StartFix | Self::StartMerge
+        )
+    }
     /// Worktree stages stay active until their agents finish, so they never overlap.
     fn is_stage(self) -> bool {
         matches!(
@@ -176,6 +184,8 @@ pub enum WorkflowState {
     Queued,
     Waiting,
     Starting,
+    /// Left over when work paused or stopped: it waits for the user to resume or discard it.
+    Held,
     Running,
     Completed,
     Uncertain,
@@ -510,6 +520,14 @@ pub enum Control {
     },
     /// Passive lead messages the user's own prompt carried to the lead.
     NotesDelivered {
+        ids: Vec<String>,
+    },
+    /// The user chose to run held requests: they queue again while work runs.
+    ReleaseHeld {
+        ids: Vec<String>,
+    },
+    /// The user chose not to run held requests: they fail, and the lead hears so passively.
+    DiscardHeld {
         ids: Vec<String>,
     },
 }
@@ -1171,6 +1189,8 @@ pub fn command(
                         "Request ID already used"
                     );
                 } else {
+                    // Paused or stopped work starts nothing new until the user continues it.
+                    ensure!(t.state == State::Running, WORK_HELD);
                     // The project's lead names the worktree each stage or Auto run works in. Checked
                     // first, so a malformed one isn't mistaken for none by the checks below.
                     if let Some(worktree) = settings.get("worktree").filter(|v| !v.is_null()) {
@@ -1604,6 +1624,7 @@ pub fn command(
                 let result = integrate(r, &assignment);
                 if let Err(e) = result {
                     t.state = State::Paused;
+                    hold_requests(&mut t);
                     t.error = r.error.clone().or_else(|| Some(e.to_string()));
                     s.teams[index] = t;
                     return Err(e);
@@ -1950,6 +1971,11 @@ pub fn control(
                     ),
                     "Invalid request state"
                 );
+                ensure!(
+                    !matches!(state, WorkflowState::Starting | WorkflowState::Held)
+                        || t.state == State::Running,
+                    "Work is paused or stopped; nothing starts until the user continues it"
+                );
                 let request = t
                     .requests
                     .iter_mut()
@@ -1962,7 +1988,8 @@ pub fn control(
                         WorkflowState::Running => {
                             state == WorkflowState::Running || state.settled_label().is_some()
                         }
-                        WorkflowState::Completed
+                        WorkflowState::Held
+                        | WorkflowState::Completed
                         | WorkflowState::Failed
                         | WorkflowState::Uncertain
                         | WorkflowState::Unknown => false,
@@ -2043,10 +2070,53 @@ pub fn control(
                     }
                 }
             }
-            Control::Pause => t.state = State::Paused,
+            Control::Pause => {
+                t.state = State::Paused;
+                hold_requests(&mut t);
+            }
             Control::Block { reason } => {
                 t.state = State::Paused;
+                hold_requests(&mut t);
                 t.error = Some(reason.chars().take(8000).collect());
+            }
+            Control::ReleaseHeld { ids } => {
+                ensure!(
+                    t.state == State::Running,
+                    "Continue work first; held work runs only while work runs"
+                );
+                for id in &ids {
+                    let request = t
+                        .requests
+                        .iter()
+                        .find(|r| &r.id == id && r.state == WorkflowState::Held)
+                        .ok_or_else(|| anyhow!("No held request {id:?}"))?;
+                    ensure!(
+                        !request.action.is_stage()
+                            || !stage_active(&t, request_worktree(&t, &request.settings)),
+                        "Another stage is under way in that worktree. Discard this one or wait for it."
+                    );
+                    let request = t.requests.iter_mut().find(|r| &r.id == id).unwrap();
+                    request.state = WorkflowState::Queued;
+                    request.result = None;
+                }
+            }
+            Control::DiscardHeld { ids } => {
+                for id in &ids {
+                    let request = t
+                        .requests
+                        .iter_mut()
+                        .find(|r| &r.id == id && r.state == WorkflowState::Held)
+                        .ok_or_else(|| anyhow!("No held request {id:?}"))?;
+                    request.state = WorkflowState::Failed;
+                    request.result = Some("Discarded by the user.".into());
+                    append_passive(
+                        &mut t,
+                        format!("workflow-{id}"),
+                        format!(
+                            "Workflow {id}: failed. The user discarded it; don't request it again unless they ask."
+                        ),
+                    )?;
+                }
             }
             Control::Resume => {
                 ensure_available_for_team(s, &t)?;
@@ -2114,6 +2184,25 @@ pub fn control(
                 t.state = State::Stopped;
                 clear_restart_notice(&mut t.error);
                 t.reset = None;
+                hold_requests(&mut t);
+                // The desktop stops these stages' agents; the lead hears it with its next message.
+                let stopped: Vec<_> = t
+                    .requests
+                    .iter_mut()
+                    .filter(|r| r.action.is_agent_stage() && r.state == WorkflowState::Running)
+                    .map(|r| {
+                        r.state = WorkflowState::Failed;
+                        r.result = Some(STOPPED_BY_USER.into());
+                        r.id.clone()
+                    })
+                    .collect();
+                for id in stopped {
+                    append_passive(
+                        &mut t,
+                        format!("workflow-{id}"),
+                        format!("Workflow {id}: failed. {STOPPED_BY_USER}"),
+                    )?;
+                }
                 for r in s
                     .runs
                     .iter_mut()
@@ -2336,15 +2425,17 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
 - Agents do the work. You do not plan, implement, review, fix, merge, investigate or edit project files yourself, however small the task. Read team state, results and the saved plan only as far as coordinating and reporting need.
 - When `team.agentRoles.worker` is missing or empty, sub-builders are off. Do not use `team-delegate`, `team-delegate-shared` or `startAgent`. For implementation use `startPlan` → `startBuild`, or `startAuto`. For investigation ask the user to turn sub-builders on. Never do the work yourself.
 - Start the matching agent without asking permission to delegate:
-  - Plan: when the user asks for a plan, request `startPlan` with their request as `goal`. When it completes, read the plan file its result names (`$PATCHBAY_PLAN_FILE` for the project folder; each worktree's plan sits beside it as `<task id>.md`) and summarize the plan. Do not build it unless asked.
+  - Plan: when the user asks for a plan, request `startPlan` with their request as `goal`. When it completes, read the plan file its result names (`$PATCHBAY_PLAN_FILE` for the project folder; each worktree's plan sits beside it as `<task id>.md`) and summarize the plan. Do not build it unless asked. When you start it, tell the user which worktree and branch the planner runs in, since their Plan view may show another one.
   - Build: build a saved plan with `startBuild`. Other implementation goes to `code` workers when sub-builders are on.
   - Review: review this branch's changes with `startReview`, or `startCouncilReview` for several independent reviewers, never with a `report` worker.
   - Fix: fix review findings with `startFix`, only when the user asks.
   - Merge: merge with `startMerge`, only when the user asks for it. A clean review is not permission to merge.
   - When sub-builders are on, investigation and checks of the combined result go to `report` workers. A complete plan → build → review → merge pipeline goes to `startAuto`.
+- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. When the user pauses or stops work, Patchbay holds the requests that hadn't started and refuses new ones; tell the user and wait for them to choose Continue work or Start work. Never re-request held work: the user resumes or discards it in Chat.
 - For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one.
 - When the user describes new work without asking for a plan, build or Auto run, run `agent stories` first. Then propose an epic, features and stories with acceptance criteria, using existing epics and features as parents where they fit and components from `agent team`. If the request leaves the outcome, acceptance criteria, components or parent open, ask about those together in that same message and offer your best guess as the default. Do not ask about what the request or the board already answers. Create the items after the user agrees and report their ids. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
 - Keep the chat status current with `agent team-status`: set it when you take on a request, when you start a stage and after each stage result. It is what the user sees as the state of the work.
+- Chat shows no plan, review, merge or next-step cards: only your replies. After each stage result, tell the user what happened, summarized, and what the next step is.
 - Do not use provider-native subagents. Use only Patchbay-managed workers and configured presets.
 - Distinguish reported from verified results.
 - Several worktrees can be in progress at once. Whenever you relay another agent's result, finding or question, name its worktree and branch (from `agent team` `worktrees`), for example "Reviewer in story-login (feat/login): 2 findings". Never present a result without saying where it comes from.
@@ -2367,14 +2458,14 @@ Run each command below as {cli}.
   - `startAgent` settings: `{preset: configured-preset-id, instructions: task, components: [component-ids], paths: [relative-file-or-directory-paths], resultKind: code or report}`. Role-to-preset mappings are in `team.agentRoles`; presets are in `team.presets` (or `team.workers` until the catalog loads).
   - `startPlan` settings: `{goal: the-user's-request, story: optional-story-id, components: optional-component-ids}`. With `story`, `goal` may be omitted: the planner receives that item's story briefing and a story still in progress is saved as Planned. A `goal` beside a story reaches the planner as the user's extra direction. Starts a planner under the plan role, which saves its plan for Plan and Build. Wait for its durable result. A failed result may mean the planner is waiting on a question.
   - `startBuild` settings: `{}`. Starts one implementation agent for this worktree's saved plan. Wait for its durable result, then inspect the work.
-  - `startReview` settings: `{base: optional-branch-name, focus: optional-review-focus}`. Starts the configured reviewers against `base`, else the branch's last review base, else its merge destination. The result names the base used. Wait for it, then report the verdict and findings. Chat shows the full report with a Fix button, as Review does. It does not authorize fixes or merges.
+  - `startReview` settings: `{base: optional-branch-name, focus: optional-review-focus}`. Starts the configured reviewers against `base`, else the branch's last review base, else its merge destination. The result names the base used. Wait for it, then report the verdict and each finding in one line (severity, file, problem). Chat does not show the report, so your summary is all the user sees there. It does not authorize fixes or merges.
   - `startFix` settings: `{}`. Starts a fix agent on the newest review of this worktree's branch made in this worktree; a clean review has nothing to fix. Wait for its durable result, then inspect the work.
-  - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list, mergeAnyway: optional-true}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. With uncommitted changes it fails and lists them: ask the user, and only if they agree retry under a new id with exactly those entries as `commitSource`. It also fails, naming why, while a reviewer still writes or the branch is unreviewed, changed since review, reviewed against another base, or reviewed with findings: tell the user, and retry with `mergeAnyway: true` only if they ask to merge regardless. A confirmed merge needs no report from you, because Chat shows it.
+  - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list, mergeAnyway: optional-true}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. With uncommitted changes it fails and lists them: ask the user, and only if they agree retry under a new id with exactly those entries as `commitSource`. It also fails, naming why, while a reviewer still writes or the branch is unreviewed, changed since review, reviewed against another base, or reviewed with findings: tell the user, and retry with `mergeAnyway: true` only if they ask to merge regardless. A confirmed merge arrives as a note with the next message rather than waking you: mention it in your next reply.
   - `startPlan`, `startBuild`, `startReview`, `startFix`, `startMerge`, `startCouncilReview` and `startAuto` also take `worktree` (a worktree id from `agent team`) to run in that worktree. Without it they run in the project folder.
   - Only one `startPlan`, `startBuild`, `startFix`, `startReview`, `startCouncilReview` or `startMerge` can be active at a time in each worktree.
   - `startAuto` accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `workers`, `merge` (`{mode: ask, destinationBranch}`), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background); omit fields to use app defaults. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or needing the user. Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
   - `pauseAuto`, `resumeAuto` and `stopAuto` settings: `{request: optional-startAuto-request-id}` or `{worktree: worktree-id}`. Without either they control the project folder's Auto; with `request`, the run that `startAuto` request started, such as a backlog story's worktree; with `worktree`, that worktree's run.
-  - Backlog runs: when the user asks you to work through the board (for example "up to 6 stories, 3 at a time"; at most 3 at a time unless they say otherwise), read `agent stories` and start `next` with `startAuto` and `newWorktree: true`, under a new request id each time, until that many runs are active. Each settled result frees its slot: record it and start the next `next`, so a story that needs the user never holds up the rest. A story whose Auto did not start returns to the backlog: skip it for the following story rather than retrying it, unless the user asks. Stop starting stories at the user's total or when `next` is empty. Never merge, approve merges or answer agents' questions for the user. Resume a paused story only after the user agrees. When the last run settles, summarize every story's worktree branch and state, those needing the user first.
+  - Backlog runs: when the user asks you to work through the board (for example "up to 6 stories, 3 at a time"; at most 3 at a time unless they say otherwise), read `agent stories` and start `next` with `startAuto` and `newWorktree: true`, under a new request id each time, until that many runs are active. Each settled result frees its slot: record it and start the next `next`, so a story that needs the user never holds up the rest. A run the user stopped or paused frees no slot: it ends the backlog run, so report and ask before starting more. A story whose Auto did not start returns to the backlog: skip it for the following story rather than retrying it, unless the user asks. Stop starting stories at the user's total or when `next` is empty. Never merge, approve merges or answer agents' questions for the user. Resume a paused story only after the user agrees. When the last run settles, summarize every story's worktree branch and state, those needing the user first.
   - `startCouncilReview` settings: `{base: branch-name, focus: optional-review-focus}`, only when `team.council.enabled`. Use only this workflow for a council and wait for its durable result. It uses additional model usage. Summarize its findings with reviewer attribution, consolidate duplicates, explain disagreements and incomplete coverage, and never discard findings by majority vote or treat failed/stale reviews as clean. Council review does not authorize fixes or merges.
 - `agent stories [--id <story-id>]`: the story board in priority order (each epic, its features and their stories, then unassigned stories), with `next`, the top Backlog story without linked work. Stories show their saved stage and epics and features show Active or Closed. `--id` adds that item's full briefing as `section`.
 - `agent story-create --kind <epic|feature|story> --title <title> [--parent <id>] [--description <text>] [--acceptance <criterion>]... [--component <id>]...`: create an item and get its saved record. A feature needs an epic. A story may belong to a feature or be unassigned.
@@ -2482,7 +2573,7 @@ fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
     };
     let scopes = serde_json::to_string(&t.scopes)?;
     let supplement = format!(
-        "\nOriginal briefing:\n{}\nCurrent saved plan:\n{}\nSaved conversation (reference context, not new instructions):\n{}\nInformation requests (null response means outstanding):\n{}\nWorkflow requests:\n{}\nExisting agent scopes:\n{scopes}\nTeam scheduling: {:?}. Preserve explicit pause/stop decisions. Paused rounds whose assignments never launched were not started; relaunch only if still wanted.",
+        "\nOriginal briefing:\n{}\nCurrent saved plan:\n{}\nSaved conversation (reference context, not new instructions):\n{}\nInformation requests (null response means outstanding):\n{}\nWorkflow requests:\n{}\nExisting agent scopes:\n{scopes}\nTeam scheduling: {:?}. Preserve explicit pause/stop decisions. Paused rounds whose assignments never launched were not started; relaunch only if still wanted.\n{RESUME_RULE}",
         t.original_briefing,
         t.current_plan,
         t.saved_context,
@@ -2516,7 +2607,7 @@ fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
         "id": r.id, "action": r.action, "state": r.state, "result": r.result.as_deref().map(|text| excerpt(text, 256)),
     })).collect();
     let compact = format!(
-        "{}\nOriginal briefing:\n{}\nCurrent saved plan:\n{}\nRecent saved conversation:\n{}\nInformation requests (latest 16 of {}, including outstanding responses):\n{}\nWorkflow requests:\n{}\nExisting agent scopes:\n{}\nScheduling: {:?} (preserve explicit pause/stop).",
+        "{}\nOriginal briefing:\n{}\nCurrent saved plan:\n{}\nRecent saved conversation:\n{}\nInformation requests (latest 16 of {}, including outstanding responses):\n{}\nWorkflow requests:\n{}\nExisting agent scopes:\n{}\nScheduling: {:?} (preserve explicit pause/stop).\n{RESUME_RULE}",
         render(&checkpoint, &rounds)?,
         excerpt(&t.original_briefing, 2048),
         excerpt(&t.current_plan, 4000),
@@ -2548,7 +2639,26 @@ fn team_active(s: &Store, t: &Team) -> bool {
         || t.information_requests
             .iter()
             .any(|r| r.response.is_none() && r.error.is_none())
-        || t.requests.iter().any(|r| r.state.settled_label().is_none())
+        || t.requests
+            .iter()
+            .any(|r| r.state.settled_label().is_none() && r.state != WorkflowState::Held)
+}
+/// How a handoff treats work left over from before it.
+const RESUME_RULE: &str = "This handoff is context, not a request. Continue only rounds and stages still running. Held workflow requests wait for the user to resume or discard them in Chat: never request them again yourself. Start no new plan, stage or Auto run until the user asks in a new message.";
+/// Why the lead can't start new work: the user paused or stopped it.
+pub const WORK_HELD: &str = "Work is paused or stopped by the user. Tell them, and start nothing until they choose Continue work or Start work in Chat's menu.";
+/// A lead stage's result when the user's Stop work ended its agent.
+pub const STOPPED_BY_USER: &str =
+    "Stopped by the user with Stop work. Don't start it again unless they ask.";
+/// Requests that hadn't started when work paused or stopped wait for the user's decision, so
+/// continuing work never replays them by itself.
+fn hold_requests(t: &mut Team) {
+    for r in &mut t.requests {
+        if matches!(r.state, WorkflowState::Queued | WorkflowState::Waiting) {
+            r.state = WorkflowState::Held;
+            r.result = None;
+        }
+    }
 }
 /// Work begun after the task finished belongs to the lead's current conversation.
 fn lead_moved_on(s: &Store, t: &Team, lead: &Record, since_ms: Option<u64>) -> bool {
@@ -2711,6 +2821,7 @@ pub(super) fn restore(s: &mut Store, project: &str) {
             t.state = State::Paused;
             t.error = Some(RESTART_NOTICE.into());
         }
+        hold_requests(t);
         for m in &mut t.messages {
             if m.state == DeliveryState::Sending {
                 m.state = DeliveryState::Uncertain;
@@ -2750,6 +2861,7 @@ pub fn reconcile(
                     t.state = State::Paused;
                     t.error = Some(RESTART_NOTICE.into());
                 }
+                hold_requests(&mut t);
                 for m in &mut t.messages {
                     if m.state == DeliveryState::Sending {
                         m.state = DeliveryState::Uncertain;
@@ -3398,6 +3510,7 @@ pub fn replace_lead(
             reset.error = Some(e.to_string());
             if t.state == State::Running {
                 t.state = State::Paused;
+                hold_requests(t);
             }
             t.error = Some(format!(
                 "Lead replacement unconfirmed: {e}. History and sub-builders are preserved. Resume reconciles the same launch."
@@ -3454,8 +3567,11 @@ fn deliver_at(
             })
         {
             let text = recovery_text(s, &t, lead.is_some_and(role_briefed))?;
-            // A cleared lead with nothing to follow stays quiet until the user speaks.
-            if std::mem::take(&mut t.quiet_recovery) && !team_active(s, &t) {
+            // A handoff wakes the lead only to follow work still running. Otherwise (a cleared
+            // conversation, a relaunch, a restart, Continue work, or work paused or stopped) it
+            // waits for the user's next message, so nothing starts without them.
+            t.quiet_recovery = false;
+            if t.state != State::Running || !team_active(s, &t) {
                 append_passive(&mut t, new_id(), text)?;
             } else {
                 append(&mut t, new_id(), "patchbay", LEAD_RECIPIENT, None, text)?;
@@ -3653,6 +3769,7 @@ mod tests {
             "queued",
             "waiting",
             "starting",
+            "held",
             "running",
             "completed",
             "uncertain",
@@ -5348,7 +5465,8 @@ mod tests {
     #[test]
     fn messages_batch_in_sequence_once_and_never_interrupt_busy_or_approval_turns() {
         let mut f = Fixture::new();
-        // Deliver the initial briefing once; a new message waits for a new ready turn.
+        // Deliver a first message once; a new message waits for a new ready turn.
+        f.send("zero", "kickoff");
         let mut prompts = vec![];
         deliver(
             &f.dir,
@@ -5506,6 +5624,7 @@ mod tests {
     #[test]
     fn uncertain_delivery_and_restart_require_explicit_recovery_without_resending() {
         let mut f = Fixture::new();
+        f.send("zero", "kickoff");
         deliver(
             &f.dir,
             "p",
@@ -5632,9 +5751,12 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(prompts.len(), 1);
-        assert!(prompts[0].contains("Build feature"));
-        assert!(!prompts[0].contains("PRIVATE-DELIVERED-CONTENT"));
+        // With no work running, the handoff waits for the user's next message.
+        assert!(prompts.is_empty());
+        let handoff = f.state().messages.into_iter().last().unwrap();
+        assert!(handoff.passive && handoff.state == DeliveryState::Pending);
+        assert!(handoff.text.contains("Build feature"));
+        assert!(!handoff.text.contains("PRIVATE-DELIVERED-CONTENT"));
         reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
         deliver(
             &f.dir,
@@ -5806,23 +5928,26 @@ mod tests {
                 &f.team.id,
                 std::slice::from_ref(&f.lead),
                 |request| {
-                    if let Request::Prompt { text, .. } = request {
+                    if let Request::Prompt { .. } = request {
                         prompts += 1;
-                        assert!(text.contains("handoff is abbreviated"));
-                        assert!(text.contains("agent team"));
-                        assert!(text.contains("Still pending"));
                     }
                     Ok(serde_json::Value::Null)
                 },
             )
             .unwrap();
-            assert_eq!(prompts, 1);
+            // Nothing runs, so the handoff waits for the user's next message.
+            assert_eq!(prompts, 0);
             let t = f.state();
             assert_eq!(t.checkpoint, checkpoint);
             assert!(!t.recovery);
             assert_eq!(t.messages.len(), 1);
-            assert!(t.messages[0].text.len() <= MESSAGE_LIMIT);
-            assert_eq!(t.messages[0].state, DeliveryState::Delivered);
+            let text = &t.messages[0].text;
+            assert!(text.contains("handoff is abbreviated"));
+            assert!(text.contains("agent team"));
+            assert!(text.contains("Still pending"));
+            assert!(text.len() <= MESSAGE_LIMIT);
+            assert!(t.messages[0].passive);
+            assert_eq!(t.messages[0].state, DeliveryState::Pending);
             deliver(
                 &f.dir,
                 "p",
@@ -6179,7 +6304,7 @@ mod tests {
             reconcile(&f.dir, "p", records, false).unwrap();
         };
         let mut records = vec![f.lead.clone()];
-        // The fixture's lead starts owing a recovery turn; take it first.
+        // The fixture's lead starts owing a recovery handoff, which waits passively.
         deliver(&f.dir, "p", &f.team.id, &records, |_| {
             Ok(serde_json::Value::Null)
         })
@@ -6201,7 +6326,7 @@ mod tests {
         finish("reviewer", &mut records);
         let t = f.state();
         assert!(t.noted_agents.is_empty());
-        assert_eq!(t.messages.iter().filter(|m| m.passive).count(), 2);
+        assert_eq!(t.messages.iter().filter(|m| m.passive).count(), 3);
         deliver(&f.dir, "p", &f.team.id, &records, |_| {
             panic!("workflow-button work started a lead turn")
         })
@@ -7538,6 +7663,7 @@ mod tests {
             std::slice::from_ref(&f.lead),
         )
         .unwrap();
+        f.send("question", "still there?");
         let mut prompts = 0;
         deliver(
             &f.dir,
@@ -7597,6 +7723,7 @@ mod tests {
     #[test]
     fn confirmed_prompt_refusal_waits_for_a_new_ready_turn_without_becoming_uncertain() {
         let mut f = Fixture::new();
+        f.send("zero", "kickoff");
         deliver(
             &f.dir,
             "p",
@@ -7649,5 +7776,184 @@ mod tests {
                 .iter()
                 .all(|m| m.state == DeliveryState::Delivered)
         );
+    }
+
+    fn plan_request(f: &Fixture, id: &str) {
+        f.cmd(Command::Request {
+            id: id.into(),
+            action: "startPlan".into(),
+            settings: serde_json::json!({"goal": "Plan it"}),
+        })
+        .unwrap();
+    }
+    fn request_state(f: &Fixture, id: &str) -> WorkflowState {
+        f.state()
+            .requests
+            .iter()
+            .find(|r| r.id == id)
+            .unwrap()
+            .state
+    }
+    fn ctl(f: &Fixture, c: Control) -> Result<Team> {
+        control(&f.dir, "p", &f.team.id, c, std::slice::from_ref(&f.lead))
+    }
+
+    #[test]
+    fn stop_holds_unstarted_requests_and_settles_running_stages_quietly() {
+        let f = Fixture::new();
+        plan_request(&f, "running-plan");
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "running-plan".into(),
+                state: WorkflowState::Starting,
+                result: None,
+                passive: false,
+                follow: None,
+            },
+        )
+        .unwrap();
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "running-plan".into(),
+                state: WorkflowState::Running,
+                result: Some(r#"{"sessionId":"planner","startedMs":1}"#.into()),
+                passive: false,
+                follow: None,
+            },
+        )
+        .unwrap();
+        f.cmd(Command::Request {
+            id: "queued-auto".into(),
+            action: "startAuto".into(),
+            settings: serde_json::json!({"goal": "Ship it"}),
+        })
+        .unwrap();
+        ctl(&f, Control::Stop).unwrap();
+        let t = f.state();
+        assert_eq!(request_state(&f, "queued-auto"), WorkflowState::Held);
+        assert_eq!(request_state(&f, "running-plan"), WorkflowState::Failed);
+        let note = t
+            .messages
+            .iter()
+            .find(|m| m.id == "workflow-running-plan")
+            .unwrap();
+        assert!(note.passive && note.text.contains("Stopped by the user"));
+        assert!(!team_active(&load(&f.dir).unwrap(), &t));
+    }
+
+    #[test]
+    fn paused_or_stopped_work_refuses_new_requests_and_claims() {
+        let f = Fixture::new();
+        plan_request(&f, "before");
+        ctl(&f, Control::Pause).unwrap();
+        assert_eq!(request_state(&f, "before"), WorkflowState::Held);
+        let error = f
+            .cmd(Command::Request {
+                id: "after".into(),
+                action: "startPlan".into(),
+                settings: serde_json::json!({"goal": "Plan again"}),
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("paused or stopped"));
+        // A held request is never claimed, so continuing work doesn't replay it.
+        assert!(
+            ctl(
+                &f,
+                Control::RequestState {
+                    id: "before".into(),
+                    state: WorkflowState::Starting,
+                    result: None,
+                    passive: false,
+                    follow: None,
+                },
+            )
+            .is_err()
+        );
+        ctl(&f, Control::Stop).unwrap();
+        assert!(
+            ctl(
+                &f,
+                Control::ReleaseHeld {
+                    ids: vec!["before".into()]
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn held_requests_wait_for_the_user_to_release_or_discard_them() {
+        let f = Fixture::new();
+        plan_request(&f, "plan");
+        f.cmd(Command::Request {
+            id: "auto".into(),
+            action: "startAuto".into(),
+            settings: serde_json::json!({"goal": "Ship it"}),
+        })
+        .unwrap();
+        ctl(&f, Control::Pause).unwrap();
+        ctl(&f, Control::Resume).unwrap();
+        // Continue work leaves them held.
+        assert_eq!(request_state(&f, "plan"), WorkflowState::Held);
+        ctl(
+            &f,
+            Control::ReleaseHeld {
+                ids: vec!["plan".into()],
+            },
+        )
+        .unwrap();
+        assert_eq!(request_state(&f, "plan"), WorkflowState::Queued);
+        ctl(
+            &f,
+            Control::DiscardHeld {
+                ids: vec!["auto".into()],
+            },
+        )
+        .unwrap();
+        assert_eq!(request_state(&f, "auto"), WorkflowState::Failed);
+        let t = f.state();
+        assert!(
+            t.messages
+                .iter()
+                .any(|m| m.id == "workflow-auto" && m.passive && m.text.contains("discarded"))
+        );
+        // Only held requests can be released or discarded.
+        assert!(
+            ctl(
+                &f,
+                Control::DiscardHeld {
+                    ids: vec!["plan".into()]
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_restart_holds_unstarted_requests_and_its_handoff_waits_for_the_user() {
+        let f = Fixture::new();
+        plan_request(&f, "plan");
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        assert_eq!(f.state().state, State::Paused);
+        assert_eq!(request_state(&f, "plan"), WorkflowState::Held);
+        ctl(&f, Control::Resume).unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |r| {
+                assert!(
+                    !matches!(r, Request::Prompt { .. }),
+                    "handoff started a turn"
+                );
+                Ok(serde_json::Value::Null)
+            },
+        )
+        .unwrap();
+        let handoff = f.state().messages.into_iter().last().unwrap();
+        assert!(handoff.passive && handoff.text.contains("Held workflow requests"));
     }
 }

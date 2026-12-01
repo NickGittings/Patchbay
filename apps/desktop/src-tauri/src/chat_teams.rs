@@ -170,9 +170,32 @@ pub async fn chat_team_control(
             stop_workers(Some(assignment))?;
         }
         let stopping = matches!(control, Control::Stop);
+        // Stop work ends the lead's running stages too: the agent its saved result names.
+        let stages: Vec<String> = before
+            .requests
+            .iter()
+            .filter(|r| {
+                stopping && r.action.is_agent_stage() && r.state == chat::WorkflowState::Running
+            })
+            .filter_map(|r| {
+                serde_json::from_str::<serde_json::Value>(r.result.as_deref()?)
+                    .ok()?
+                    .get("sessionId")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .collect();
         let result = chat::control(&root, &project_id, &id, control, &records).map_err(err)?;
         if stopping {
             stop_workers(None)?;
+            for session in stages {
+                if records
+                    .iter()
+                    .any(|r| r.id == session && r.snapshot.as_ref().is_some_and(|s| s.running))
+                {
+                    bridge.call::<()>(Request::Stop { id: session })?;
+                }
+            }
         }
         Ok(result)
     })

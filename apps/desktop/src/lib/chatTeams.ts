@@ -131,7 +131,7 @@ export type TeamControl =
   | {
       kind: 'requestState'
       id: string
-      state: Exclude<WorkflowState, 'queued' | 'uncertain'>
+      state: Exclude<WorkflowState, 'queued' | 'uncertain' | 'held'>
       result: string | null
       passive?: boolean
       /** Only with a settled `startAuto`: the run to keep following. */
@@ -147,6 +147,8 @@ export type TeamControl =
   | { kind: 'handoffApplied'; id: string }
   | { kind: 'note'; id: string; text: string; sessions: string[] }
   | { kind: 'notesDelivered'; ids: string[] }
+  /** Held requests the user resumes (queued again; work must be running) or discards. */
+  | { kind: 'releaseHeld' | 'discardHeld'; ids: string[] }
 
 /**
  * The team as seen from the worktree a lead request works in (its `worktree` setting, a task id),
@@ -324,8 +326,9 @@ export async function initializeTeam(
             ?.text?.slice(0, 8000) ?? '',
         constraints: '',
         decisions: '',
+        // A handoff is context: the lead resumes nothing until the user asks in a new message.
         remaining:
-          'Continue the user’s latest request. Inspect the worktree and durable team records.',
+          'Wait for the user’s next message before starting work. Inspect the worktree and durable team records when they ask.',
         validation: 'Not recorded',
       },
     },

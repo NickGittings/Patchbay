@@ -209,7 +209,7 @@
             sessionId: planner,
             generation,
             sequence: 1,
-            text: 'The Web app calls the API, which uses **Catalog** for search.\n\n- Normalize queries with `trim().toLowerCase()` and test the edge cases.\n- Add a search field to the **Web app**.\n\nThe implementation plan is saved below.',
+            text: 'The Web app calls the API, which uses **Catalog** for search.\n\n- Normalize queries with `trim().toLowerCase()` and test the edge cases.\n- Add a search field to the **Web app**.\n\nThe plan is saved; say the word and I’ll start the build.',
           },
         ],
       },
@@ -217,7 +217,9 @@
     state().setPanelLayout('App-simple', { 'App-pane-2': 52, 'App-simple-chat': 48 })
     click(viewButton('Chat mode'))
     await until('chat conversation', () =>
-      query('.simple-thread')?.textContent.includes('The implementation plan is saved below.'),
+      query('.simple-thread')?.textContent.includes(
+        'The plan is saved; say the word and I’ll start the build.',
+      ),
     )
     await fit()
     query('.simple-thread').scrollTop = 0

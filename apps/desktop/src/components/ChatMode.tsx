@@ -8,7 +8,6 @@ import { leadThread } from '../lib/leadThread'
 import { worktreeChip } from '../lib/worktreeLabel'
 import { chatIdentity } from '../lib/chatIdentity'
 import { thread } from '../lib/simple'
-import { changedFileRef } from '../lib/review'
 import { profileHookProvider } from '../lib/agentProfiles'
 import { autoSessions, leadLaunches, leadStageSessions } from '../lib/leadStageRun'
 import { useStageModel } from '../lib/useStageModel'
@@ -32,7 +31,8 @@ import {
 import { chatRecipient, chatAutoActive, chatInputRequests, withOfferedQuestions } from '../lib/chat'
 import { listenAgentQuestions, useAgentQuestions, watchQuestions } from '../lib/agentQuestions'
 import { teamJobs, workerSession, workerStatus } from '../lib/chatProgress'
-import { workSelection, unavailableWork, type WorkCommand } from '../lib/chatWork'
+import { availableWork, workSelection, type WorkCommand } from '../lib/chatWork'
+import { ChatLeftoverWork } from './ChatLeftoverWork'
 import { worktreeLabel } from '../lib/workBlocker'
 import WorkFeedback from './WorkFeedback'
 import { useChatModeWorkflow } from '../lib/useChatModeWorkflow'
@@ -42,7 +42,6 @@ import { reviewPrune } from '../lib/ipc'
 import { focusTerminal } from '../lib/terminals'
 import { useRail } from '../lib/rail'
 import ChatModeTimeline from './ChatModeTimeline'
-import ChatFlowPrompt from './ChatFlowPrompt'
 import StageStrip from './StageStrip'
 import { ChatCoordinationAlerts } from './ChatCoordination'
 import SimpleComposer from './SimpleComposer'
@@ -76,9 +75,9 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       revealed: s.revealed,
     })),
   )
-  const { data, source, files: changed, error, findings } = reader
+  const { source, files: changed, error } = reader
   const stage = useStageModel(reader)!
-  const { key, team, ui, model, launch, now } = stage
+  const { key, team, ui, model } = stage
   const [confirm, setConfirm] = useState<
     | { kind: 'fresh'; key: string }
     | {
@@ -137,7 +136,8 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const { pending, failure } = workflow
   const blockedHandoff = workflow.handoffBlock
   const workTarget = { projectId, task }
-  const stopSelection = workflow.selected('stop')
+  // Only the commands that apply now: no Stop once stopped, no Continue while running.
+  const workItems = availableWork(workTeam, s.auto)
   const workBlocked = !!pending || !!ui.pendingWorkflow || !!ui.pendingAction
   const recipient = chatRecipient(chatModel.records, chatSimple?.selectedAgent)
   const identity = useChatIdentity(recipient)
@@ -146,12 +146,6 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     stage.autoCurrent && s.auto?.stage === 'mergeGate' && s.auto.status === 'waitingOnYou'
       ? s.auto.gateError
       : undefined
-  const mergeStatus = stage.flow.step === 'merging' ? stage.flow.prompt : undefined
-  const retryMergeStatus = mergeStatus?.actions.some(
-    (action) => action.action === 'retryMergeStatus',
-  )
-    ? reader.retry
-    : undefined
   const runs = allRuns
   const offered = useAgentQuestions((q) => q.pending)
   // The lead, and the workers it is running: their approvals and questions are answered here too.
@@ -255,19 +249,8 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   if (!s.project) return null
   const openDiff = (diff: SimpleDiff) =>
     useSimpleUi.getState().patch(key, { changes: true, agents: false, diff })
-  const openFile = (path: string, line?: number) => {
-    const match = changedFileRef(changed, path, source?.path)
-    openDiff({ componentId: match?.componentId ?? '@project', path: match?.path ?? path, line })
-  }
-  // Until this launch's run reconciles (or its grace expires), an old slot's result is history.
-  const focusItems =
-    launch && now === undefined
-      ? model.items.filter((i) => i.kind !== 'result' || i.result !== launch.stage)
-      : model.items
   // The project folder is git's main worktree.
   const projectBranch = reader.worktrees.find((w) => w.main)?.branch
-  const conversationLabel = worktreeChip(s.tasks, chatTask, projectBranch).label
-  const focusLabel = worktreeChip(s.tasks, task, projectBranch).label
   // Every agent that has been this conversation's lead, so a Switch agent or a cleared context
   // keeps the history before it.
   const leads = new Set(
@@ -277,15 +260,8 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       ...(chatSimple?.agentRuns ?? []).map((r) => r.sessionId),
     ].filter((id): id is string => !!id),
   )
-  // Only the lead talks; stage results carry the worktree and branch they come from.
-  const { items, chips } = leadThread({
-    conversation: chatModel.items,
-    focus: focusItems,
-    leads,
-    focused,
-    conversationLabel,
-    focusLabel,
-  })
+  // Only the user and the lead talk; the lead reports each stage and its result.
+  const items = leadThread({ conversation: chatModel.items, leads })
   const questionLabel = (record: SessionRecord) =>
     leads.has(record.id)
       ? undefined
@@ -315,51 +291,27 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         <ChatAgentPicker key={chatKey} records={chatModel.records} task={chatTask} />
         <button onClick={workflow.openAuto}>Auto mode</button>
         <Menu label="•••" triggerLabel="Chat menu" caret={false} align="right" portal>
-          {(workTeam || s.auto) && (
+          {workItems.length > 0 && (
             <>
-              <MenuItem
-                disabled={workBlocked}
-                title={
-                  workflow.selected('pause').team || workflow.selected('pause').auto
-                    ? undefined
-                    : unavailableWork('pause', workTarget)
-                }
-                onClick={() => void workflow.work('pause')}
-              >
-                Pause work
-              </MenuItem>
-              <MenuItem
-                disabled={workBlocked}
-                title={
-                  workflow.selected('continue').team || workflow.selected('continue').auto
-                    ? undefined
-                    : unavailableWork('continue', workTarget)
-                }
-                onClick={() => void workflow.work('continue')}
-              >
-                Continue work
-              </MenuItem>
-              <MenuItem
-                disabled={workBlocked}
-                title={
-                  stopSelection.team || stopSelection.auto
-                    ? undefined
-                    : unavailableWork('stop', workTarget)
-                }
-                onClick={() => {
-                  if (!stopSelection.team && !stopSelection.auto) void workflow.work('stop')
-                  else
-                    setConfirm({
-                      kind: 'stop',
-                      key,
-                      selection: stopSelection,
-                      tree: workflow.tree,
-                      branch: source?.branch,
-                    })
-                }}
-              >
-                Stop work
-              </MenuItem>
+              {workItems.map(({ command, selection, label }) => (
+                <MenuItem
+                  key={command}
+                  disabled={workBlocked}
+                  onClick={() => {
+                    if (command !== 'stop') void workflow.work(command)
+                    else
+                      setConfirm({
+                        kind: 'stop',
+                        key,
+                        selection,
+                        tree: workflow.tree,
+                        branch: source?.branch,
+                      })
+                  }}
+                >
+                  {label}
+                </MenuItem>
+              ))}
               <MenuSeparator />
             </>
           )}
@@ -569,7 +521,6 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         scopeKey={chatKey}
         model={chatModel}
         items={items}
-        chips={chips}
         questionLabel={questionLabel}
         busyAgent={
           // The focused worktree's flow doesn't know the lead, which runs in the project folder.
@@ -586,26 +537,10 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         simple={chatSimple}
         revealed={s.revealed}
         terminal={chatUi.terminal}
-        data={data}
-        mergeStatus={mergeStatus?.text}
-        retryMergeStatus={retryMergeStatus}
-        source={source}
-        findings={findings}
         failure={workflow.autoPrompt ? undefined : failure}
-        openFile={openFile}
         openDiff={openDiff}
       />
-      {state.prompt && state.step !== 'merged' && state.step !== 'merging' && (
-        <ChatFlowPrompt
-          prompt={state.prompt}
-          reader={reader}
-          focusComposer={() =>
-            chatRef.current
-              ?.querySelector<HTMLTextAreaElement>('.simple-composer textarea')
-              ?.focus()
-          }
-        />
-      )}
+      {chatTeam && <ChatLeftoverWork team={chatTeam} projectBranch={projectBranch} />}
       {drawerShown && drawerRecord && (
         <ChatTerminalPanel
           record={drawerRecord}

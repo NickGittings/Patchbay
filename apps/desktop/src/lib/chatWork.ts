@@ -184,6 +184,49 @@ export async function controlWork(
   })
 }
 
+/** The menu label: a stopped team starts again, a paused one or a paused Auto run continues. */
+export function workLabel(command: WorkCommand, selection: Selection) {
+  if (command === 'pause') return 'Pause work'
+  if (command === 'stop') return 'Stop work'
+  return selection.team?.state === 'stopped' && !selection.auto ? 'Start work' : 'Continue work'
+}
+
+/** The work commands that apply now, in menu order. */
+export const availableWork = (team?: ChatTeam, auto?: AutoRun | null) =>
+  (['pause', 'continue', 'stop'] as const).flatMap((command) => {
+    const selection = workSelection(command, team, auto)
+    return selection.team || selection.auto
+      ? [{ command, selection, label: workLabel(command, selection) }]
+      : []
+  })
+
+/** Lead requests left over when work paused or stopped, waiting for the user. */
+export const heldRequests = (team?: ChatTeam) =>
+  (team?.requests ?? []).filter((request) => request.state === 'held')
+
+/**
+ * Run held requests the user chose. Work continues first if it isn't running (the same checks as
+ * Continue work), then the requests queue again.
+ */
+export async function resumeHeld(team: ChatTeam, ids: string[]) {
+  let live = (await readChatTeams(team.projectId)).find((t) => t.id === team.id)
+  if (!live) throw new Error('Chat coordination changed. Refresh lead state and try again.')
+  if (live.state !== 'running') {
+    const blocker = teamResumeBlocker(
+      live,
+      useChatTeams.getState().runs[team.projectId] ?? [],
+      useStore.getState().sessions[live.lead.sessionId],
+    )
+    if (blocker) throw blocker
+    live = await controlTeam(live, { kind: 'resume' })
+  }
+  await controlTeam(live, { kind: 'releaseHeld', ids })
+}
+
+/** Drop held requests the user doesn't want; the lead hears with its next message. */
+export const discardHeld = (team: ChatTeam, ids: string[]) =>
+  controlTeam(team, { kind: 'discardHeld', ids })
+
 export function unavailableWork(command: WorkCommand, target: WorkTarget) {
   const activity = { pause: 'is running', continue: 'can continue', stop: 'can be stopped' }
   return `No Chat coordination or Auto run ${activity[command]} in ${worktreeLabel(target)}.`

@@ -6,8 +6,11 @@ import { autoRun, pauseAuto, resumeAuto, stopAuto } from './auto'
 import { controlTeam, readChatTeams, teamFor, type ChatTeam } from './chatTeams'
 import {
   applyWorkSelection,
+  availableWork,
   controlWork,
+  heldRequests,
   leadAutoControl,
+  resumeHeld,
   teamResumeBlocker,
   workSelection,
 } from './chatWork'
@@ -177,4 +180,34 @@ test('Continue moves on any run continuable names, never one waiting on an agent
   // The user may retry a failed run, as the Auto panel's Resume does; the lead may not.
   expect(workSelection('continue', undefined, auto('failed')).auto).toBeDefined()
   expect(canContinueAuto(auto('failed'), 'lead')).toBe(false)
+})
+
+test('the menu offers only the work commands that apply, naming a stopped team Start work', () => {
+  const labels = (t?: ChatTeam, a?: AutoRun) => availableWork(t, a).map((w) => w.label)
+  expect(labels(team('running'))).toEqual(['Pause work', 'Stop work'])
+  expect(labels(team('paused'))).toEqual(['Continue work', 'Stop work'])
+  expect(labels(team('stopped'))).toEqual(['Start work'])
+  expect(labels(team('stopped'), auto('paused'))).toEqual(['Continue work', 'Stop work'])
+  expect(labels(undefined, auto('done'))).toEqual([])
+  expect(labels(team('complete'))).toEqual([])
+})
+
+test('held requests resume only after work continues, and only those chosen', async () => {
+  const stopped = {
+    ...team('stopped'),
+    requests: [
+      { id: 'plan', action: 'startPlan', settings: {}, state: 'held', result: null },
+      { id: 'done', action: 'startBuild', settings: {}, state: 'completed', result: null },
+    ],
+  } as ChatTeam
+  expect(heldRequests(stopped).map((r) => r.id)).toEqual(['plan'])
+  vi.mocked(readChatTeams).mockResolvedValue([stopped])
+  const running = { ...stopped, state: 'running' } as ChatTeam
+  vi.mocked(controlTeam).mockResolvedValueOnce(running)
+  useStore.setState({ sessions: { lead: { generation: 1 } as never } })
+  await resumeHeld(stopped, ['plan'])
+  expect(vi.mocked(controlTeam).mock.calls).toEqual([
+    [stopped, { kind: 'resume' }],
+    [running, { kind: 'releaseHeld', ids: ['plan'] }],
+  ])
 })

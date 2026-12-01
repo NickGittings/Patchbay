@@ -17,7 +17,8 @@ import {
   proposalApply,
 } from '../lib/ipc'
 import { roleDevice } from '../lib/agentRoles'
-import { nearbyIds, planTerminals } from '../lib/plan'
+import { nearbyIds, planTerminals, plannersElsewhere } from '../lib/plan'
+import { worktreeChip } from '../lib/worktreeLabel'
 import { restartTerminal } from '../lib/sessions'
 import { activeTaskOf, refreshTasks, seedNewTask, transferProjectDraft } from '../lib/tasks'
 import { useStore, emptyTaskWorkspace } from '../store'
@@ -130,6 +131,17 @@ export default function PlanView() {
     terminals[0]
   const sid = plannerSessionId(active.id, project?.id, task)
   const session = sessions[sid]
+  const records = useStore((s) => s.sessionRecords)
+  const tasks = useStore((s) => s.tasks)
+  // Planners this scope doesn't show, such as the Chat lead's in another worktree.
+  const elsewhere = project
+    ? plannersElsewhere(
+        records,
+        (id) => !!sessions[id]?.running,
+        project.id,
+        new Set(terminals.map((t) => plannerSessionId(t.id, project.id, task))),
+      )
+    : []
   const story = planStoryTerminal === active.id ? (planStory ?? undefined) : undefined
   const nearby = nearbyIds(highlighted, edges)
   const stale = session?.running && startedWith[sid] !== [...highlighted].sort().join(',')
@@ -381,6 +393,19 @@ export default function PlanView() {
                 ＋ New worktree
               </button>
             </div>
+            {elsewhere.map((planner) => (
+              <p className="row plan-elsewhere" role="status" key={planner.id}>
+                {planner.name} is planning in {worktreeChip(tasks, planner.task).label}
+                <button
+                  onClick={() => {
+                    selectDraft(false)
+                    useStore.getState().setActiveTask(planner.task)
+                  }}
+                >
+                  Show
+                </button>
+              </p>
+            ))}
             <div className="row plan-implement">
               {task === PROJECT_DRAFT ? (
                 retryTask ? (

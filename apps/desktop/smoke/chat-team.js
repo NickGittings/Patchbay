@@ -225,7 +225,12 @@
     button('Map', results).click()
     await until('Agents canvas closed', () => !document.querySelector('.agent-canvas'))
     assert(!button('Open side thread'), 'Side-thread controls remain in Chat')
-    ;(await chatMenu('Pause work')).click()
+    const pause = await chatMenu('Pause work')
+    assert(
+      !button('Continue work', document.querySelector('[role="menu"]')),
+      'Running work offered Continue work',
+    )
+    pause.click()
     await until('paused team', () => team().state === 'paused')
     const send = async (text) => {
       input(document.querySelector('[aria-label="Message agent"]'), text)
@@ -328,6 +333,14 @@
     assert(!stop.textContent.includes('Auto run'), 'Stop listed an ineligible Auto run')
     button('Stop work', stop).click()
     await until('stopped team', () => team().state === 'stopped')
+    // Stopped work offers only Start work.
+    await chatMenu('Start work')
+    const stoppedMenu = document.querySelector('[role="menu"]')
+    assert(
+      !button('Stop work', stoppedMenu) && !button('Pause work', stoppedMenu),
+      'Stopped work still offered Stop or Pause work',
+    )
+    document.querySelector('[aria-label="Chat menu"]')?.click()
     assert(
       jobs().every((j) => j.task && j.summary),
       'Stop discarded worktrees or completed results',

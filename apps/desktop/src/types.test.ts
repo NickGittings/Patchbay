@@ -29,7 +29,15 @@ test('chat workflows use the persisted wire values', () => {
     | 'unknown'
   >()
   expectTypeOf<Request['state']>().toEqualTypeOf<
-    'queued' | 'waiting' | 'starting' | 'running' | 'completed' | 'uncertain' | 'failed' | 'unknown'
+    | 'queued'
+    | 'waiting'
+    | 'starting'
+    | 'held'
+    | 'running'
+    | 'completed'
+    | 'uncertain'
+    | 'failed'
+    | 'unknown'
   >()
   expectTypeOf<OwnerKind>().toEqualTypeOf<'chat' | 'auto' | 'unknown'>()
   expect(LEAD_RECIPIENT).toBe('lead')

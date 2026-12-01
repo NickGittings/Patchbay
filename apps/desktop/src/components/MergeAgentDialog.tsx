@@ -21,7 +21,6 @@ export default function MergeAgentDialog({
   close,
   launched,
   onError,
-  origin = 'manual',
 }: {
   source: Worktree
   worktrees: Worktree[]
@@ -29,8 +28,6 @@ export default function MergeAgentDialog({
   close: () => void
   launched: (sid: string) => void
   onError?: (error: Error) => void
-  /** Where the merge was asked for, recorded with its launch. */
-  origin?: 'chat' | 'manual'
 }) {
   // Capture this dialog's project so switching tabs cannot redirect a pending launch.
   const [project] = useState(() => useStore.getState().toProject())
@@ -119,7 +116,7 @@ export default function MergeAgentDialog({
       launch={async ([device]) => {
         const requestId = crypto.randomUUID()
         try {
-          const started = await launchMerge(origin, sourceTask, {
+          const started = await launchMerge('manual', sourceTask, {
             project,
             source: source!,
             destinationBranch: target!.branch,

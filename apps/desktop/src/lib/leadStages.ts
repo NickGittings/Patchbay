@@ -282,7 +282,8 @@ async function settleMerge(team: ChatTeam, run: StageRun, finish: Finish) {
     return finish('failed', 'Merge agent stopped, but its merge can no longer be checked.')
   const outcome = await mergeOutcome(project, run.merge).catch(() => null)
   const into = run.merge.destinationBranch
-  // Chat already shows a finished merge, and a lead turn would count as new work after it.
+  // A lead turn would count as new work after the merge, so the lead hears of it with its next
+  // message; the stage strip shows it meanwhile.
   if (outcome === 'merged' || outcome === 'alreadyIntegrated')
     return finish('completed', `${run.merge.sourceBranch} is merged into ${into}.`, true)
   return finish(

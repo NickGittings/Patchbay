@@ -19,7 +19,16 @@ export type WorkflowAction =
   /** Saved by another Patchbay build (core's `#[serde(other)]` fallback); never run. */
   | 'unknown'
 export type WorkflowState =
-  'queued' | 'waiting' | 'starting' | 'running' | 'completed' | 'uncertain' | 'failed' | 'unknown'
+  | 'queued'
+  | 'waiting'
+  | 'starting'
+  /** Left over when work paused or stopped: waits for the user to resume or discard it. */
+  | 'held'
+  | 'running'
+  | 'completed'
+  | 'uncertain'
+  | 'failed'
+  | 'unknown'
 export type OwnerKind = 'chat' | 'auto' | 'unknown'
 
 export const SCAN_SCOPE = '@scan'

@@ -1,4 +1,12 @@
-import { BUILTIN_SOURCE, type DeviceManifest, type TerminalSpec } from '../types'
+import {
+  BUILTIN_SOURCE,
+  MAIN_PLANNING_TASK,
+  PLAN_SCOPE,
+  PROJECT_DRAFT,
+  type DeviceManifest,
+  type SessionRecord,
+  type TerminalSpec,
+} from '../types'
 
 /** The planner when no agent preset is installed. */
 const FALLBACK_AGENT: DeviceManifest = {
@@ -94,4 +102,24 @@ export function nearbyIds(highlighted: string[], edges: PlanEdge[]): Set<string>
   lastEdges = edges
   lastNearby = nearby
   return lastNearby
+}
+
+/**
+ * Planners running in this project outside the planning scope on screen, such as one the Chat
+ * lead started in the project folder or a story's worktree, with the worktree each runs in
+ * (`null` for the project folder). The Plan view links to them.
+ */
+export function plannersElsewhere(
+  records: readonly SessionRecord[],
+  running: (id: string) => boolean,
+  projectId: string,
+  shown: ReadonlySet<string>,
+) {
+  return records.flatMap((record) => {
+    const { metadata } = record
+    if (metadata.projectId !== projectId || metadata.componentId !== PLAN_SCOPE) return []
+    if (shown.has(record.id) || !running(record.id) || metadata.task === PROJECT_DRAFT) return []
+    const task = !metadata.task || metadata.task === MAIN_PLANNING_TASK ? null : metadata.task
+    return [{ id: record.id, name: metadata.name, task }]
+  })
 }

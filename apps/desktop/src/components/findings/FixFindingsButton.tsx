@@ -9,20 +9,18 @@ import { fixRefusal } from '../../lib/reviewGate'
 
 /**
  * Fix for a review session's findings, once no reviewer still writes: "Fix in Build →" in Review,
- * which follows the fix agent there, and "Fix" in Chat, which stays and shows it in the chat.
+ * which follows the fix agent there.
  */
 export default function FixFindingsButton({
   record,
   findings,
   primary = false,
-  origin = 'manual',
 }: {
   record: SessionRecord
   /** The reviewed branch's saved findings, which say whether anything is left to fix. */
   findings: ReviewFindings | null | undefined
   /** Fixing is the worktree's next step. */
   primary?: boolean
-  origin?: 'chat' | 'manual'
 }) {
   const refused = fixRefusal(findings)
   const [starting, setStarting] = useState(false)
@@ -53,12 +51,12 @@ export default function FixFindingsButton({
         onClick={() => {
           setStarting(true)
           setError(undefined)
-          void launchFix(origin, record, origin === 'chat' ? 'stay' : 'follow')
+          void launchFix('manual', record, 'follow')
             .catch((e) => setError({ id: record.id, error: workError(e) }))
             .finally(() => setStarting(false))
         }}
       >
-        {starting ? 'Starting…' : origin === 'chat' ? 'Fix' : 'Fix in Build →'}
+        {starting ? 'Starting…' : 'Fix in Build →'}
       </button>
       {problem && <WorkFeedback error={problem} />}
       {reviewing && !blocked && (

@@ -43,7 +43,7 @@
 }
 /* New replies settle in instead of popping; reduced motion keeps only the fade. */
 /* Only the open section and pending questions: opening a folded earlier stage stays still. */
-.simple-thread > div > :is(.simple-agent, .simple-result, .simple-narration),
+.simple-thread > div > :is(.simple-agent, .simple-narration),
 .simple-thread > .chat-question {
   animation: chat-entry-in var(--dur-base) var(--ease-out);
 }
@@ -54,7 +54,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .simple-thread > div > :is(.simple-agent, .simple-result, .simple-narration),
+  .simple-thread > div > :is(.simple-agent, .simple-narration),
   .simple-thread > .chat-question {
     animation-name: scrim-in;
   }
@@ -107,13 +107,6 @@
   border-radius: var(--radius);
   background: var(--hover);
 }
-.chat-flow-prompt p {
-  margin: 0 0 8px;
-}
-.chat-flow-prompt .row {
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .simple-prompt pre {
   white-space: pre-wrap;
   font: inherit;
@@ -123,8 +116,7 @@
   margin: 12px 0;
 }
 .simple-narration,
-.simple-working,
-.simple-earlier-plan {
+.simple-working {
   color: var(--muted);
   margin: 16px 0;
 }
@@ -162,24 +154,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.simple-result {
-  padding: 12px;
-  margin: 16px 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  overflow-wrap: anywhere;
-}
-.simple-result h3 {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  font-size: var(--text-sm);
-  margin: 0 0 10px;
-}
-.simple-result .findings-panel {
-  min-height: 80px;
-  max-height: 480px;
 }
 .chat-stepper {
   flex-shrink: 0;
@@ -402,13 +376,6 @@
     0 0 16px color-mix(in srgb, var(--running) 20%, transparent);
 }
 
-.simple-result .findings-toolbar {
-  display: none;
-}
-.simple-result .findings-title-row > .verdict-badge {
-  display: none;
-}
-
 .simple-diff-body .review-group-header {
   flex-wrap: wrap;
 }
@@ -502,12 +469,6 @@
   gap: 6px;
   margin-top: 8px;
 }
-.simple-result > time {
-  display: block;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
 .chat-agent-picker {
   position: relative;
   min-width: 0;
@@ -685,6 +646,27 @@
   overflow: auto;
   padding: 0 0.75rem;
   font-size: var(--text-xs);
+  color: var(--muted);
+}
+.chat-leftover ul {
+  margin: 0.25rem 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-leftover li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0;
+}
+.chat-leftover li > span {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.chat-leftover-where {
   color: var(--muted);
 }
 .chat-workers-flag {
@@ -965,7 +947,7 @@ p.simple-turn-time,
   color: var(--muted);
 }
 
-/* Which worktree and branch a stage result or another agent's question comes from. */
+/* Which role, worktree and branch another agent's question comes from. */
 .chat-worktree-chip {
   display: inline-block;
   margin-right: 6px;
@@ -978,7 +960,6 @@ p.simple-turn-time,
   white-space: nowrap;
   vertical-align: baseline;
 }
-.simple-result > .chat-worktree-chip,
 .simple-thread > div > div > .chat-worktree-chip {
   margin-bottom: 4px;
 }
