@@ -63,7 +63,8 @@ for line in sys.stdin:
         continue
     turn = str(uuid.uuid4())
     report('UserPromptSubmit')
-    if prompt == 'Merge the fixture branch':
+    # Passive notes waiting for the user's next message, such as a coordination handoff, follow it.
+    if prompt.startswith('Merge the fixture branch'):
         with tempfile.NamedTemporaryFile(mode='w') as settings:
             # The fixture review reports a finding, so the merge gate needs the user's go-ahead.
             json.dump({'mergeAnyway': True}, settings)
