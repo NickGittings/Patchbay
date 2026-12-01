@@ -144,7 +144,8 @@ pub async fn chat_team_control(
             .into_iter()
             .find(|t| t.id == id)
             .ok_or("Unknown chat team")?;
-        let stop_workers = |only: Option<&str>| -> CmdResult<()> {
+        // Every stop is tried; the failures are collected so one doesn't leave the rest running.
+        let stop_workers = |only: Option<&str>, failures: &mut Vec<String>| -> CmdResult<()> {
             let runs = orchestration::list(&root, &project_id).map_err(err)?;
             let records = bridge.list()?;
             for job in runs
@@ -158,48 +159,124 @@ pub async fn chat_team_control(
                 if let Some(record) = records.iter().find(|r| {
                     job.session_id.as_deref() == Some(&r.id)
                         && r.request_ids.last() == Some(&job.request_id)
+                }) && let Err(error) = bridge.call::<()>(Request::Stop {
+                    id: record.id.clone(),
                 }) {
-                    bridge.call::<()>(Request::Stop {
-                        id: record.id.clone(),
-                    })?;
+                    failures.push(error);
                 }
             }
             Ok(())
         };
         if let Control::Retry { assignment, .. } = &control {
-            stop_workers(Some(assignment))?;
+            let mut failures = Vec::new();
+            stop_workers(Some(assignment), &mut failures)?;
+            if let Some(error) = failures.into_iter().next() {
+                return Err(error);
+            }
         }
         let stopping = matches!(control, Control::Stop);
-        // Stop work ends the lead's running stages too: the agent its saved result names.
-        let stages: Vec<String> = before
-            .requests
-            .iter()
-            .filter(|r| {
-                stopping && r.action.is_agent_stage() && r.state == chat::WorkflowState::Running
-            })
-            .filter_map(|r| {
-                serde_json::from_str::<serde_json::Value>(r.result.as_deref()?)
-                    .ok()?
-                    .get("sessionId")?
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .collect();
+        // Stop work ends the lead's running stages too: each request with the agents it runs.
+        let stages: Vec<(String, StageAgents)> = if stopping {
+            before
+                .requests
+                .iter()
+                .filter(|r| r.state == chat::WorkflowState::Running)
+                .filter_map(|r| Some((r.id.clone(), stage_sessions(r)?)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let result = chat::control(&root, &project_id, &id, control, &records).map_err(err)?;
-        if stopping {
-            stop_workers(None)?;
-            for session in stages {
-                if records
+        if !stopping {
+            return Ok(result);
+        }
+        let mut failures = Vec::new();
+        stop_workers(None, &mut failures)?;
+        let mut stopped_any = false;
+        for (request, agents) in stages {
+            // A review with reviewers still to launch is cut short whether or not one runs.
+            let mut stopped = agents.unlaunched;
+            for session in agents.sessions {
+                if !records
                     .iter()
                     .any(|r| r.id == session && r.snapshot.as_ref().is_some_and(|s| s.running))
                 {
-                    bridge.call::<()>(Request::Stop { id: session })?;
+                    continue;
+                }
+                match bridge.call::<()>(Request::Stop { id: session }) {
+                    Ok(()) => stopped = true,
+                    Err(error) => failures.push(error),
                 }
             }
+            // A stage whose agents had already finished keeps running until it settles from its
+            // real outcome; only one whose work this Stop cut short fails.
+            if stopped {
+                stopped_any = true;
+                // It may have settled meanwhile, which is its outcome then.
+                let _ = chat::control(
+                    &root,
+                    &project_id,
+                    &id,
+                    Control::RequestState {
+                        id: request,
+                        state: chat::WorkflowState::Failed,
+                        result: Some(chat::STOPPED_BY_USER.into()),
+                        passive: true,
+                        follow: None,
+                    },
+                    &records,
+                );
+            }
         }
-        Ok(result)
+        if !failures.is_empty() {
+            return Err(format!(
+                "Work stopped, but some agents could not be stopped: {}",
+                failures.join("; ")
+            ));
+        }
+        if !stopped_any {
+            return Ok(result);
+        }
+        Ok(chat::list(&root, &project_id)
+            .map_err(err)?
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap_or(result))
     })
     .await
+}
+/// The agents a running lead stage works with.
+struct StageAgents {
+    sessions: Vec<String>,
+    /// A review or council with reviewers not yet launched, which a stopped team never launches.
+    unlaunched: bool,
+}
+fn member_state(m: &serde_json::Value) -> &str {
+    m.get("state")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+}
+/// A plan, build, fix or merge's one agent, which its saved result names, or a review's or
+/// council's reviewers (the desktop's `CouncilRun` members).
+fn stage_sessions(r: &chat::WorkflowRequest) -> Option<StageAgents> {
+    if r.action.is_agent_stage() {
+        let result: serde_json::Value = serde_json::from_str(r.result.as_deref()?).ok()?;
+        return Some(StageAgents {
+            sessions: vec![result.get("sessionId")?.as_str()?.to_owned()],
+            unlaunched: false,
+        });
+    }
+    let members = r.council_run.as_ref()?.get("members")?.as_array()?;
+    Some(StageAgents {
+        sessions: members
+            .iter()
+            .filter(|m| member_state(m) == "running")
+            .filter_map(|m| Some(m.get("sessionId")?.as_str()?.to_owned()))
+            .collect(),
+        unlaunched: members
+            .iter()
+            .any(|m| matches!(member_state(m), "queued" | "launching")),
+    })
 }
 #[tauri::command]
 pub async fn chat_team_message(

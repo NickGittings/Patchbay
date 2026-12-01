@@ -96,8 +96,6 @@ export interface ChatTeam {
     response: string | null
   }[]
   recovery?: boolean
-  /** The pending recovery waits for the user's next message unless work is active. */
-  quietRecovery?: boolean
   deliveries?: { recipient: string; generation: number; readySince: number }[]
   messages: TeamMessage[]
   reset: {
@@ -186,6 +184,8 @@ function workspaceTask(
 
 /** Lead request states that haven't started anything yet. */
 export const PENDING_REQUESTS: readonly WorkflowState[] = ['queued', 'waiting']
+/** Lead controls that only halt an Auto run, so they run while work is paused or stopped. Mirrors core `WorkflowAction::halts`. */
+export const HALTING_ACTIONS: readonly string[] = ['pauseAuto', 'stopAuto']
 /** Lead request states still under way: they keep the lead at work. */
 export const UNSETTLED_REQUESTS: readonly WorkflowState[] = [
   ...PENDING_REQUESTS,
@@ -880,12 +880,21 @@ export function autoOwnership(
 
 /** Claim durably before invoking existing workflow controls. Lost replies are never replayed. */
 async function driveLeadRequests(team: ChatTeam) {
-  if (team.state !== 'running' || team.reset) return
+  if (team.reset) return
+  // Paused or stopped work starts nothing, but work already under way still settles, and the
+  // lead's pauseAuto and stopAuto still run.
+  const running = team.state === 'running'
   // One listing from the service per pass, read only when the store doesn't know a worktree.
   let listing: Promise<Task[] | null> | undefined
   for (const request of team.requests ?? []) {
     // Another Patchbay build's action: leave it for that build instead of claiming it.
     if (request.action === 'unknown') continue
+    if (
+      !running &&
+      PENDING_REQUESTS.includes(request.state) &&
+      !HALTING_ACTIONS.includes(request.action)
+    )
+      continue
     // Its worktree may have been deleted since, such as by a merge's cleanup. A request that
     // hasn't started then fails, saying so; one already under way still settles from its saved
     // run, never from the project folder's state.
@@ -932,7 +941,8 @@ async function driveLeadRequests(team: ChatTeam) {
       await followLeadAuto(scoped, request).catch(() => {})
       continue
     }
-    if (reviewRound && ['running', 'starting'].includes(request.state)) {
+    // A review still being claimed waits for work to run, since driving it could launch one.
+    if (reviewRound && (request.state === 'running' || (running && request.state === 'starting'))) {
       try {
         await driveCouncil(scoped, request)
       } catch (error) {

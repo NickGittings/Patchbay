@@ -215,7 +215,7 @@ replacement that stops the current lead at once, even mid-turn (after an inline 
 while work is paused; a queued prompt for that lead returns as a draft. Without a team (coordination couldn't start, or waits for a project-folder Auto run) it starts a fresh agent of the chosen preset as the recipient instead, like a first start. The picker and composer call the conversation's partner the lead, and another agent picked to talk to an agent. **Clear lead context** confirms inline that provider context resets and visible
 history is replaced with a concise handoff. It uses the same durable replacement while retaining
 sub-builders, assignments, results, inbox messages and checkpoints. Unless rounds or requests are active,
-the replacement's handoff is passive (`Team.quiet_recovery`): it travels with the user's next message
+the replacement's handoff is passive, like every recovery handoff (`deliver_at`): it travels with the user's next message
 and starts no turn. The confirmation belongs to the
 conversation, so it survives focus changes; pending send/workflow actions and an existing reset
 disable confirmation. Failed replacement preserves history. Typing `/` at the
@@ -479,21 +479,29 @@ that have one: running work offers Pause and Stop, paused work Continue and Stop
 work only **Start work**, the label Continue takes for a stopped team with no paused Auto
 (`workLabel`). The stop dialog names only the selected targets.
 Stopping Chat coordination ends the team's scheduling, its owned Sub-builder processes and the
-agents of the lead's running plan, build, fix and merge stages (`chat_teams.rs`, from each
-request's saved `sessionId`); those requests fail with `STOPPED_BY_USER` as a passive note, so
-the lead hears of them with its next message rather than taking a turn. The lead terminal keeps
-running and has its own stop control.
+agents of the lead's running stages (`chat_teams.rs` `stage_sessions`: a plan, build, fix or
+merge's saved `sessionId`, a review's or council's running reviewers). Each stage whose agents
+Stop cut short, or whose reviewers hadn't all launched, fails with `STOPPED_BY_USER` as a passive
+note, so the lead hears of it with its next message rather than taking a turn; a stage whose agent
+had already finished settles from its real outcome. Every stop is tried, and any that failed are
+reported once the rest are done. The lead terminal keeps running and has its own stop control.
 
 Paused or stopped work starts nothing by itself. Whenever a team leaves Running (Pause, Stop, a
 setup block, a failed integration or lead replacement, or a restart's `restore`/`reconcile`),
-its `queued` and `waiting` requests become `held` (core `hold_requests`). `driveLeadRequests`
-never claims a held request, core refuses `starting` claims and new lead requests
-(`Command::Request`, `WORK_HELD`) unless the team is running, and the lead's briefing tells it to
-ask the user to choose Continue work or Start work. Continuing leaves held requests held: Chat
+its `queued` and `waiting` requests become `held` (core `hold_requests`), and a start under way
+then that comes back `waiting` is held too. `driveLeadRequests` never claims a held request, core
+refuses `starting` claims and new lead requests (`Command::Request`, `WORK_HELD`) unless the team
+is running, and the lead's briefing tells it to ask the user to choose Continue work or Start
+work. The lead's `pauseAuto` and `stopAuto` are exempt (`WorkflowAction::halts` ↔
+`HALTING_ACTIONS`): they are never held and run while work is paused or stopped. Requesting held
+work again under its id is refused (`REQUEST_HELD`). While work is paused or stopped
+`driveLeadRequests` still settles stages, reviews and Auto runs already under way, but launches
+nothing. Continuing leaves held requests held: Chat
 lists them above the composer as **Leftover work** (`ChatLeftoverWork.tsx`), each with Resume and
 Discard. Resume continues work first if needed (`chatWork.ts` `resumeHeld`, with Continue work's
 checks) and then queues them again (`Control::ReleaseHeld`; a stage is refused while another runs
-in its worktree). Discard fails them with a passive note (`Control::DiscardHeld`). A recovery
+in its worktree). `releasableHeld` applies that rule first, so Resume continues nothing when no
+chosen request can queue, and Resume all queues one stage per worktree and leaves the rest held. Discard fails them with a passive note (`Control::DiscardHeld`). A recovery
 handoff (after a relaunch, compaction, restart, Clear lead context or Continue work) starts a lead
 turn only while the team runs and has work to follow (`team_active`, which ignores held
 requests); otherwise it waits, passive, for the user's next message. Its text (`RESUME_RULE`) and

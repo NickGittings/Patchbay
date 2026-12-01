@@ -10,6 +10,7 @@ import {
   controlWork,
   heldRequests,
   leadAutoControl,
+  releasableHeld,
   resumeHeld,
   teamResumeBlocker,
   workSelection,
@@ -210,4 +211,41 @@ test('held requests resume only after work continues, and only those chosen', as
     [stopped, { kind: 'resume' }],
     [running, { kind: 'releaseHeld', ids: ['plan'] }],
   ])
+})
+
+test('Resume continues nothing when every chosen stage waits on another in its worktree', async () => {
+  const paused = {
+    ...team('paused'),
+    requests: [
+      { id: 'build', action: 'startBuild', settings: {}, state: 'running', result: null },
+      { id: 'plan', action: 'startPlan', settings: {}, state: 'held', result: null },
+    ],
+  } as ChatTeam
+  vi.mocked(controlTeam).mockClear()
+  vi.mocked(readChatTeams).mockResolvedValue([paused])
+  await expect(resumeHeld(paused, ['plan'])).rejects.toThrow('another stage is under way')
+  expect(vi.mocked(controlTeam)).not.toHaveBeenCalled()
+})
+
+test('Resume all queues one stage per worktree and keeps the rest held', () => {
+  const held = (id: string, worktree?: string) => ({
+    id,
+    action: 'startPlan',
+    settings: worktree ? { worktree } : {},
+    state: 'held',
+    result: null,
+  })
+  const paused = {
+    ...team('paused'),
+    requests: [
+      held('a'),
+      held('b'),
+      held('c', 'story-1'),
+      { id: 'auto', action: 'startAuto', settings: {}, state: 'held', result: null },
+    ],
+  } as ChatTeam
+  expect(releasableHeld(paused, ['a', 'b', 'c', 'auto'])).toEqual({
+    ready: ['a', 'c', 'auto'],
+    blocked: ['b'],
+  })
 })

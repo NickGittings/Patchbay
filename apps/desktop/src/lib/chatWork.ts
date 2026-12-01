@@ -204,13 +204,55 @@ export const availableWork = (team?: ChatTeam, auto?: AutoRun | null) =>
 export const heldRequests = (team?: ChatTeam) =>
   (team?.requests ?? []).filter((request) => request.state === 'held')
 
+const STAGE_ACTIONS: readonly string[] = [
+  'startPlan',
+  'startBuild',
+  'startReview',
+  'startFix',
+  'startMerge',
+  'startCouncilReview',
+]
+const STAGE_UNDER_WAY: readonly string[] = ['queued', 'waiting', 'starting', 'running']
+const STAGE_BLOCKED = 'another stage is under way in its worktree. Resume it once that finishes.'
+
 /**
- * Run held requests the user chose. Work continues first if it isn't running (the same checks as
- * Continue work), then the requests queue again.
+ * Which of the chosen held requests can queue now. Mirrors core `ReleaseHeld`: one stage at a time
+ * in each worktree, counting stages already under way and those released before it.
+ */
+export function releasableHeld(team: ChatTeam, ids: string[]) {
+  const where = (settings: Record<string, unknown>) =>
+    typeof settings.worktree === 'string' ? settings.worktree : team.task
+  const busy = new Set(
+    (team.requests ?? [])
+      .filter((r) => STAGE_ACTIONS.includes(r.action) && STAGE_UNDER_WAY.includes(r.state))
+      .map((r) => where(r.settings)),
+  )
+  const ready: string[] = []
+  const blocked: string[] = []
+  for (const request of heldRequests(team).filter((r) => ids.includes(r.id))) {
+    if (!STAGE_ACTIONS.includes(request.action)) ready.push(request.id)
+    else if (busy.has(where(request.settings))) blocked.push(request.id)
+    else {
+      busy.add(where(request.settings))
+      ready.push(request.id)
+    }
+  }
+  return { ready, blocked }
+}
+
+/**
+ * Run held requests the user chose. Those that can't queue yet (another stage in their worktree)
+ * stay held, and nothing continues when none can. Work continues first if it isn't running (the
+ * same checks as Continue work), then the requests queue again.
  */
 export async function resumeHeld(team: ChatTeam, ids: string[]) {
   let live = (await readChatTeams(team.projectId)).find((t) => t.id === team.id)
   if (!live) throw new Error('Chat coordination changed. Refresh lead state and try again.')
+  const { ready, blocked } = releasableHeld(live, ids)
+  if (!ready.length) {
+    if (blocked.length) throw new Error(`Not resumed: ${STAGE_BLOCKED}`)
+    throw new Error('That leftover work is no longer held.')
+  }
   if (live.state !== 'running') {
     const blocker = teamResumeBlocker(
       live,
@@ -220,7 +262,11 @@ export async function resumeHeld(team: ChatTeam, ids: string[]) {
     if (blocker) throw blocker
     live = await controlTeam(live, { kind: 'resume' })
   }
-  await controlTeam(live, { kind: 'releaseHeld', ids })
+  await controlTeam(live, { kind: 'releaseHeld', ids: ready })
+  if (blocked.length)
+    throw new Error(
+      `${blocked.length === 1 ? 'One request stays' : `${blocked.length} requests stay`} held: ${STAGE_BLOCKED}`,
+    )
 }
 
 /** Drop held requests the user doesn't want; the lead hears with its next message. */

@@ -164,6 +164,11 @@ impl WorkflowAction {
             Self::StartPlan | Self::StartBuild | Self::StartFix | Self::StartMerge
         )
     }
+    /// Controls that only halt an Auto run. They run while work is paused or stopped, so the lead
+    /// can still pause or stop a run when the user asks.
+    pub fn halts(self) -> bool {
+        matches!(self, Self::PauseAuto | Self::StopAuto)
+    }
     /// Worktree stages stay active until their agents finish, so they never overlap.
     fn is_stage(self) -> bool {
         matches!(
@@ -354,10 +359,6 @@ pub struct Team {
     pub handoff: Option<Handoff>,
     pub last_compaction_ms: Option<u64>,
     pub recovery: bool,
-    /// The pending recovery follows a cleared conversation: unless work is active, it waits for
-    /// the user's next message rather than starting a lead turn.
-    #[serde(default)]
-    pub quiet_recovery: bool,
     #[serde(default)]
     pub checkpoint_required: bool,
     #[serde(default)]
@@ -808,7 +809,6 @@ pub fn initialize(
             recovery: paused
                 || !checkpoint.goal.trim().is_empty()
                 || !briefing.contains(LEAD_ROLE_HEADING),
-            quiet_recovery: false,
             checkpoint,
             checkpoint_required: false,
             last_reset_id: None,
@@ -1188,9 +1188,11 @@ pub fn command(
                         previous.action == action && previous.settings == settings,
                         "Request ID already used"
                     );
+                    ensure!(previous.state != WorkflowState::Held, REQUEST_HELD);
                 } else {
-                    // Paused or stopped work starts nothing new until the user continues it.
-                    ensure!(t.state == State::Running, WORK_HELD);
+                    // Paused or stopped work starts nothing new until the user continues it; a
+                    // control that only halts an Auto run is still allowed.
+                    ensure!(t.state == State::Running || action.halts(), WORK_HELD);
                     // The project's lead names the worktree each stage or Auto run works in. Checked
                     // first, so a malformed one isn't mistaken for none by the checks below.
                     if let Some(worktree) = settings.get("worktree").filter(|v| !v.is_null()) {
@@ -1971,16 +1973,17 @@ pub fn control(
                     ),
                     "Invalid request state"
                 );
-                ensure!(
-                    !matches!(state, WorkflowState::Starting | WorkflowState::Held)
-                        || t.state == State::Running,
-                    "Work is paused or stopped; nothing starts until the user continues it"
-                );
+                let running = t.state == State::Running;
                 let request = t
                     .requests
                     .iter_mut()
                     .find(|r| r.id == id)
                     .ok_or_else(|| anyhow!("Unknown request"))?;
+                ensure!(
+                    state != WorkflowState::Held
+                        && (state != WorkflowState::Starting || running || request.action.halts()),
+                    "Work is paused or stopped; nothing starts until the user continues it"
+                );
                 ensure!(
                     match request.state {
                         WorkflowState::Queued | WorkflowState::Waiting => true,
@@ -2040,7 +2043,14 @@ pub fn control(
                         result.unwrap_or_default()
                     ));
                 }
-                request.state = state;
+                // A start that had begun when work paused waits again: held, like the requests
+                // the pause found queued, so continuing work doesn't start it by itself.
+                request.state =
+                    if state == WorkflowState::Waiting && !running && !request.action.halts() {
+                        WorkflowState::Held
+                    } else {
+                        state
+                    };
                 request.result = result.clone();
                 if follow.is_some() {
                     request.follow = follow;
@@ -2184,25 +2194,10 @@ pub fn control(
                 t.state = State::Stopped;
                 clear_restart_notice(&mut t.error);
                 t.reset = None;
+                // Running stages keep their state: the desktop fails each one whose agents it
+                // stops (`STOPPED_BY_USER`), and one that had already finished settles from its
+                // real outcome.
                 hold_requests(&mut t);
-                // The desktop stops these stages' agents; the lead hears it with its next message.
-                let stopped: Vec<_> = t
-                    .requests
-                    .iter_mut()
-                    .filter(|r| r.action.is_agent_stage() && r.state == WorkflowState::Running)
-                    .map(|r| {
-                        r.state = WorkflowState::Failed;
-                        r.result = Some(STOPPED_BY_USER.into());
-                        r.id.clone()
-                    })
-                    .collect();
-                for id in stopped {
-                    append_passive(
-                        &mut t,
-                        format!("workflow-{id}"),
-                        format!("Workflow {id}: failed. {STOPPED_BY_USER}"),
-                    )?;
-                }
                 for r in s
                     .runs
                     .iter_mut()
@@ -2431,7 +2426,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
   - Fix: fix review findings with `startFix`, only when the user asks.
   - Merge: merge with `startMerge`, only when the user asks for it. A clean review is not permission to merge.
   - When sub-builders are on, investigation and checks of the combined result go to `report` workers. A complete plan → build → review → merge pipeline goes to `startAuto`.
-- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. When the user pauses or stops work, Patchbay holds the requests that hadn't started and refuses new ones; tell the user and wait for them to choose Continue work or Start work. Never re-request held work: the user resumes or discards it in Chat.
+- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto and stopAuto; tell the user and wait for them to choose Continue work or Start work. Never re-request held work: the user resumes or discards it in Chat.
 - For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one.
 - When the user describes new work without asking for a plan, build or Auto run, run `agent stories` first. Then propose an epic, features and stories with acceptance criteria, using existing epics and features as parents where they fit and components from `agent team`. If the request leaves the outcome, acceptance criteria, components or parent open, ask about those together in that same message and offer your best guess as the default. Do not ask about what the request or the board already answers. Create the items after the user agrees and report their ids. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
 - Keep the chat status current with `agent team-status`: set it when you take on a request, when you start a stage and after each stage result. It is what the user sees as the state of the work.
@@ -2645,8 +2640,11 @@ fn team_active(s: &Store, t: &Team) -> bool {
 }
 /// How a handoff treats work left over from before it.
 const RESUME_RULE: &str = "This handoff is context, not a request. Continue only rounds and stages still running. Held workflow requests wait for the user to resume or discard them in Chat: never request them again yourself. Start no new plan, stage or Auto run until the user asks in a new message.";
-/// Why the lead can't start new work: the user paused or stopped it.
-pub const WORK_HELD: &str = "Work is paused or stopped by the user. Tell them, and start nothing until they choose Continue work or Start work in Chat's menu.";
+/// Why the lead can't start new work: work is paused (by the user, or by Patchbay after a restart)
+/// or stopped.
+pub const WORK_HELD: &str = "Work is paused or stopped, by the user or by Patchbay after a restart. Tell the user, and start nothing until they choose Continue work or Start work in Chat's menu. pauseAuto and stopAuto still work.";
+/// Why the lead can't request held work again under its id.
+pub const REQUEST_HELD: &str = "This request is held from when work paused or stopped. The user resumes or discards it in Chat's Leftover work: tell them, and don't request it again.";
 /// A lead stage's result when the user's Stop work ended its agent.
 pub const STOPPED_BY_USER: &str =
     "Stopped by the user with Stop work. Don't start it again unless they ask.";
@@ -2654,7 +2652,7 @@ pub const STOPPED_BY_USER: &str =
 /// continuing work never replays them by itself.
 fn hold_requests(t: &mut Team) {
     for r in &mut t.requests {
-        if matches!(r.state, WorkflowState::Queued | WorkflowState::Waiting) {
+        if matches!(r.state, WorkflowState::Queued | WorkflowState::Waiting) && !r.action.halts() {
             r.state = WorkflowState::Held;
             r.result = None;
         }
@@ -3008,7 +3006,6 @@ pub fn reconcile(
                         t.last_reset_id = Some(reset.id.clone());
                         t.reset = None;
                         t.recovery = true;
-                        t.quiet_recovery = reset.clear_history;
                         for run in s
                             .runs
                             .iter_mut()
@@ -3570,7 +3567,6 @@ fn deliver_at(
             // A handoff wakes the lead only to follow work still running. Otherwise (a cleared
             // conversation, a relaunch, a restart, Continue work, or work paused or stopped) it
             // waits for the user's next message, so nothing starts without them.
-            t.quiet_recovery = false;
             if t.state != State::Running || !team_active(s, &t) {
                 append_passive(&mut t, new_id(), text)?;
             } else {
@@ -6114,7 +6110,7 @@ mod tests {
         })
         .unwrap();
         let t = f.state();
-        assert!(!t.recovery && !t.quiet_recovery);
+        assert!(!t.recovery);
         let handoff = t.messages.last().unwrap();
         assert!(handoff.passive && handoff.state == DeliveryState::Pending);
         assert!(handoff.text.contains("Build feature"));
@@ -7798,30 +7794,29 @@ mod tests {
         control(&f.dir, "p", &f.team.id, c, std::slice::from_ref(&f.lead))
     }
 
-    #[test]
-    fn stop_holds_unstarted_requests_and_settles_running_stages_quietly() {
-        let f = Fixture::new();
-        plan_request(&f, "running-plan");
+    fn claim(f: &Fixture, id: &str, state: WorkflowState, result: Option<&str>) -> Result<Team> {
         ctl(
-            &f,
+            f,
             Control::RequestState {
-                id: "running-plan".into(),
-                state: WorkflowState::Starting,
-                result: None,
+                id: id.into(),
+                state,
+                result: result.map(Into::into),
                 passive: false,
                 follow: None,
             },
         )
-        .unwrap();
-        ctl(
+    }
+
+    #[test]
+    fn stop_holds_unstarted_requests_and_leaves_running_stages_to_settle() {
+        let f = Fixture::new();
+        plan_request(&f, "running-plan");
+        claim(&f, "running-plan", WorkflowState::Starting, None).unwrap();
+        claim(
             &f,
-            Control::RequestState {
-                id: "running-plan".into(),
-                state: WorkflowState::Running,
-                result: Some(r#"{"sessionId":"planner","startedMs":1}"#.into()),
-                passive: false,
-                follow: None,
-            },
+            "running-plan",
+            WorkflowState::Running,
+            Some(r#"{"sessionId":"planner","startedMs":1}"#),
         )
         .unwrap();
         f.cmd(Command::Request {
@@ -7831,9 +7826,21 @@ mod tests {
         })
         .unwrap();
         ctl(&f, Control::Stop).unwrap();
-        let t = f.state();
         assert_eq!(request_state(&f, "queued-auto"), WorkflowState::Held);
-        assert_eq!(request_state(&f, "running-plan"), WorkflowState::Failed);
+        // The desktop fails it only if it stops its agent; a finished one settles from its outcome.
+        assert_eq!(request_state(&f, "running-plan"), WorkflowState::Running);
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "running-plan".into(),
+                state: WorkflowState::Failed,
+                result: Some(STOPPED_BY_USER.into()),
+                passive: true,
+                follow: None,
+            },
+        )
+        .unwrap();
+        let t = f.state();
         let note = t
             .messages
             .iter()
@@ -7841,6 +7848,73 @@ mod tests {
             .unwrap();
         assert!(note.passive && note.text.contains("Stopped by the user"));
         assert!(!team_active(&load(&f.dir).unwrap(), &t));
+    }
+
+    #[test]
+    fn paused_work_still_lets_the_lead_halt_an_auto_run() {
+        let f = Fixture::new();
+        ctl(&f, Control::Pause).unwrap();
+        for (id, action) in [("pause", "pauseAuto"), ("stop", "stopAuto")] {
+            f.cmd(Command::Request {
+                id: id.into(),
+                action: action.into(),
+                settings: serde_json::json!({}),
+            })
+            .unwrap();
+            claim(&f, id, WorkflowState::Starting, None).unwrap();
+            claim(&f, id, WorkflowState::Completed, Some("Done")).unwrap();
+        }
+        let error = f
+            .cmd(Command::Request {
+                id: "resume".into(),
+                action: "resumeAuto".into(),
+                settings: serde_json::json!({}),
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("by Patchbay after a restart"));
+        // A halt queued before a pause still runs; it isn't held.
+        ctl(&f, Control::Resume).unwrap();
+        f.cmd(Command::Request {
+            id: "late-stop".into(),
+            action: "stopAuto".into(),
+            settings: serde_json::json!({}),
+        })
+        .unwrap();
+        ctl(&f, Control::Pause).unwrap();
+        assert_eq!(request_state(&f, "late-stop"), WorkflowState::Queued);
+    }
+
+    #[test]
+    fn a_start_under_way_when_work_paused_waits_held() {
+        let f = Fixture::new();
+        f.cmd(Command::Request {
+            id: "auto".into(),
+            action: "startAuto".into(),
+            settings: serde_json::json!({"goal": "Ship it"}),
+        })
+        .unwrap();
+        claim(&f, "auto", WorkflowState::Starting, None).unwrap();
+        ctl(&f, Control::Pause).unwrap();
+        claim(&f, "auto", WorkflowState::Waiting, Some("busy")).unwrap();
+        assert_eq!(request_state(&f, "auto"), WorkflowState::Held);
+        ctl(&f, Control::Resume).unwrap();
+        assert_eq!(request_state(&f, "auto"), WorkflowState::Held);
+    }
+
+    #[test]
+    fn requesting_held_work_again_says_it_is_held() {
+        let f = Fixture::new();
+        plan_request(&f, "plan");
+        ctl(&f, Control::Pause).unwrap();
+        ctl(&f, Control::Resume).unwrap();
+        let error = f
+            .cmd(Command::Request {
+                id: "plan".into(),
+                action: "startPlan".into(),
+                settings: serde_json::json!({"goal": "Plan it"}),
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("Leftover work"));
     }
 
     #[test]
