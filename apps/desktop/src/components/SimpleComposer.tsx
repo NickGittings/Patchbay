@@ -242,8 +242,19 @@ export default function SimpleComposer({
     (provider === 'claude' || !!provider?.startsWith('claude:'))
   const usage = useUsage((s) => s.usage)
   const usageNow = useClockNow(exhaustedWindows(usage, provider, 0).map((w) => w.window.resetsAtMs))
+  const spent = exhaustedWindows(usage, provider, usageNow)
+  // The provider a send was tried on while its usage was spent. The usage rail and notifications
+  // report a spent window; Chat names one only once the person actually sends to that agent.
+  const [limitTried, setLimitTried] = useState<string | null>(null)
+  const spentNow = spent.length > 0
+  const usageKnown = usage != null
+  useEffect(() => {
+    // A reset clears the attempt, so a later exhaustion waits for another send. Missing usage
+    // data is no reset.
+    if (usageKnown && !spentNow) setLimitTried(null)
+  }, [usageKnown, spentNow])
   // A limit-stopped recipient has its own notice with the reset time and recovery actions.
-  const exhausted = limitStopped(state) ? [] : exhaustedWindows(usage, provider, usageNow)
+  const exhausted = limitTried === provider && !limitStopped(state) ? spent : []
   const hooks = useAgentHooksInstalled(provider ? [provider] : [])
   // Installed hooks, not `authoritative`, which lapses on Esc and is unset until the first hook.
   const installed = provider ? hooks[provider] : undefined
@@ -456,6 +467,7 @@ export default function SimpleComposer({
       return
     }
     setError('')
+    if (provider && exhaustedWindows(usage, provider, Date.now()).length) setLimitTried(provider)
     if (
       recipient &&
       state?.generation !== undefined &&
