@@ -131,7 +131,7 @@ context, plan copy and retained briefing are cleared. Waiting lead messages from
 settled, and `Team.finished` keeps settled rounds and requests out of recovery text while durable
 records retain them. A failed replacement changes nothing.
 
-The composer subscribes to provider usage and the shared clock. It shows every unexpired window at or above 100% for its recipient’s provider (`chat.ts` `recipientProvider`, which the limit notice reads too); before the first agent starts there is no recipient and no warning. Each warning names the provider, window, reset time and countdown. Warnings expire at reset and do not depend on notification preferences or Auto thresholds, and do not disable Send or terminal access. Missing data stays unknown.
+The composer subscribes to provider usage and the shared clock. Only after the person sends to its recipient while that recipient’s provider (`chat.ts` `recipientProvider`, which the limit notice reads too) has a spent window does it show every unexpired window at or above 100% for that provider; until then, the usage rail and notifications are the only places a spent window appears. A reset of every spent window clears the attempt, so a later exhaustion waits for another send, and changing the recipient to another provider hides the warnings. Before the first agent starts there is no recipient and no warning. Each warning names the provider, window, reset time and countdown. Warnings expire at reset and do not depend on notification preferences or Auto thresholds, and do not disable Send or terminal access. Missing data stays unknown.
 
 ### Usage limits
 

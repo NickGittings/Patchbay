@@ -139,6 +139,16 @@
       if (s.usage !== usageSnapshot) smoke.usage.setState({ usage: usageSnapshot })
     })
     smoke.usage.setState({ usage: usageSnapshot })
+    // A spent window shows in Chat only once the person sends to that agent.
+    await sleep(500)
+    assert(!document.querySelector('.simple-usage-warning'), 'usage warning shown before any send')
+    input(document.querySelector('[aria-label="Message agent"]'), 'Usage check')
+    ;(
+      await until('Send ready while exhausted', () => {
+        const b = button('Send') ?? button('Queue')
+        return b && !b.disabled && b
+      })
+    ).click()
     await until(
       'all exhausted windows',
       () => document.querySelectorAll('.simple-usage-warning').length === 2,
