@@ -2324,6 +2324,10 @@ pub fn side_message(
 /// Heading of the lead's role in its launch briefing; a lead launched with it needs no
 /// startup handoff, and a retained briefing ends before it.
 pub(crate) const LEAD_ROLE_HEADING: &str = "## Lead role";
+/// A replacement lead's briefing section: its full handoff arrives with its first message.
+const REPLACEMENT_NOTE: &str = "Patchbay sends your full coordination handoff (team, rounds, outstanding requests and messages) with your first message. Read it before starting, relaunching or reporting on any work. Until it arrives, this checkpoint from your launch is your only coordination state; the handoff supersedes it.";
+/// Opens every coordination handoff; deliveries put a pending handoff ahead of other messages.
+const HANDOFF_HEADING: &str = "Patchbay coordination handoff";
 const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, the only agent in the user's Chat. You work from the project folder and run work in any of the project's worktrees. Remain available while agents and Auto run.
 
 ### How you work
@@ -2410,7 +2414,31 @@ fn retained_briefing(text: &str) -> String {
     let text = text.split(LEAD_ROLE_HEADING).next().unwrap_or_default();
     excerpt(text.trim_end(), 8000)
 }
-fn recovery_text(s: &Store, t: &Team) -> Result<String> {
+/// Points a lead at the role its standing instructions already hold.
+const ROLE_POINTER: &str = "Your lead role instructions are in your standing instructions under `## Lead role`; they still apply.";
+/// Whether the lead's standing instructions hold its role, so a handoff needn't repeat it: the
+/// launch injected the briefing's full text (a Claude system prompt or inline Codex developer
+/// instructions), never a file the agent read once or only found in its environment.
+fn role_briefed(r: &Record) -> bool {
+    r.spec.briefing_inlined
+        && r.briefing_backup
+            .as_deref()
+            .is_some_and(|b| b.contains(LEAD_ROLE_HEADING))
+}
+/// A replacement lead's briefing section: the note and the checkpoint at launch, so the lead is
+/// never without its state should input reach it before the handoff.
+fn replacement_note(t: &Team) -> String {
+    let c = &t.checkpoint;
+    format!(
+        "{REPLACEMENT_NOTE}\nGoal: {}\nConstraints: {}\nDecisions: {}\nRemaining: {}\nValidation: {}",
+        excerpt(&c.goal, 1000),
+        excerpt(&c.constraints, 1000),
+        excerpt(&c.decisions, 1000),
+        excerpt(&c.remaining, 1000),
+        excerpt(&c.validation, 1000),
+    )
+}
+fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
     let open_runs: Vec<_> = s
         .runs
         .iter()
@@ -2438,10 +2466,14 @@ fn recovery_text(s: &Store, t: &Team) -> Result<String> {
             .join(", "),
         2048,
     );
-    let instructions = lead_instructions();
+    let instructions = if role_briefed {
+        ROLE_POINTER.into()
+    } else {
+        lead_instructions()
+    };
     let render = |checkpoint: &Checkpoint, rounds: &[serde_json::Value]| -> Result<String> {
         Ok(format!(
-            "Patchbay coordination handoff\n{instructions}\nTeam: {}\nWorkers: {workers}\nConcurrency: {}\nCheckpoint:\n{}\nRounds:\n{}\nUnread messages are delivered separately once, in sequence. Do not replay delivered messages or full transcripts.",
+            "{HANDOFF_HEADING}\n{instructions}\nTeam: {}\nWorkers: {workers}\nConcurrency: {}\nCheckpoint:\n{}\nRounds:\n{}\nUnread messages are delivered separately once, in sequence. Do not replay delivered messages or full transcripts.",
             t.id,
             t.limit,
             serde_json::to_string_pretty(checkpoint)?,
@@ -3029,9 +3061,12 @@ fn prepare_lead(
             &terminal,
             t.task.as_deref(),
             &AllowAll,
+            // The role ends this briefing; the full handoff follows with the first message,
+            // current when delivered and free to be compacted away. The briefing keeps only the
+            // checkpoint, for input that reaches the lead first (a prompt typed in its terminal).
             &[ContextSection {
                 title: "Persistent chat lead".into(),
-                body: recovery_text(s, &t)?,
+                body: replacement_note(&t),
             }],
         )?;
         // Recorded as the regular flow's `service::metadata` records it: the linked preset's
@@ -3410,14 +3445,15 @@ fn deliver_at(
         if t.reset.is_some() {
             return Ok(());
         }
+        let lead = record(records, project, &t.lead.session_id).ok();
         if t.recovery
-            && record(records, project, &t.lead.session_id).is_ok_and(|r| {
+            && lead.is_some_and(|r| {
                 ready(r)
                     && !limit_held(r, now_ms, &mut exhausted)
                     && generation(r).ok() == Some(t.lead.generation)
             })
         {
-            let text = recovery_text(s, &t)?;
+            let text = recovery_text(s, &t, lead.is_some_and(role_briefed))?;
             // A cleared lead with nothing to follow stays quiet until the user speaks.
             if std::mem::take(&mut t.quiet_recovery) && !team_active(s, &t) {
                 append_passive(&mut t, new_id(), text)?;
@@ -3498,13 +3534,15 @@ fn deliver_at(
             }) {
                 continue;
             }
-            let messages: Vec<_> = t
+            let mut messages: Vec<_> = t
                 .messages
                 .iter()
                 .filter(|m| m.recipient == recipient && m.state == DeliveryState::Pending)
-                .take(32)
-                .cloned()
                 .collect();
+            // A lead reads its handoff before the messages that piled up while it was replaced.
+            messages
+                .sort_by_key(|m| !(m.sender == "patchbay" && m.text.starts_with(HANDOFF_HEADING)));
+            let messages: Vec<_> = messages.into_iter().take(32).cloned().collect();
             let ids: Vec<_> = messages.iter().map(|m| m.id.clone()).collect();
             let text = messages
                 .iter()
@@ -3689,7 +3727,7 @@ mod tests {
         Record {
             id: sid.into(),
             metadata: serde_json::from_value(serde_json::json!({"projectId":"p", "projectName":"P", "projectRoot":root, "componentId":"@task", "terminalId":sid, "name":"Codex", "kind":"agent", "adapter":"codex"})).unwrap(),
-            spec: SessionSpec { stop_command: String::new(), purpose: crate::pty::LaunchPurpose::Ordinary, id: sid.into(), command: "codex".into(), resume_command: None, rerun_on_resume: false, owns_briefing: false, exclusive_cwd: false, manual: false, merge_source: None, cwd: root.into(), env: BTreeMap::new(), ready_when: String::new(), service: false, notice: None, dirs: vec![] },
+            spec: SessionSpec { stop_command: String::new(), purpose: crate::pty::LaunchPurpose::Ordinary, briefing_inlined: false, id: sid.into(), command: "codex".into(), resume_command: None, rerun_on_resume: false, owns_briefing: false, exclusive_cwd: false, manual: false, merge_source: None, cwd: root.into(), env: BTreeMap::new(), ready_when: String::new(), service: false, notice: None, dirs: vec![] },
             snapshot: Some(Snapshot { chat_startup: None, launch_directory: None, truncated: false, data: vec![], end: 0, generation: 1, running: true, exit_code: None, started_ms: 1, exited_ms: None,
                 status: SessionStatus { agent: Some(AgentReport { state: AgentState::Idle, since_ms: 10, message: None, prompt: None, provider: Some(crate::adapters::Adapter::Codex), conversation_id: Some("c1".into()), turn_id: Some("turn1".into()), authoritative: true, approval_pending: false, questions: None, limit_stopped_ms: None }), ..Default::default() }, activity: vec![], replies: vec![], last_reply: None, notice: None }),
             history: vec![], launch_command: String::new(), restart_context: None, briefing_backup: None, interrupted: false, request_ids: vec!["lead-request".into()],
@@ -5256,6 +5294,58 @@ mod tests {
         );
     }
     #[test]
+    fn a_pending_handoff_is_delivered_ahead_of_messages_that_piled_up() {
+        let mut f = Fixture::new();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| Ok(serde_json::Value::Null),
+        )
+        .unwrap();
+        for i in 0..40 {
+            f.send(&format!("m{i}"), &format!("update {i}"));
+        }
+        modify(&f.dir, |s| {
+            team(s, "p", &f.team.id)?.recovery = true;
+            Ok(())
+        })
+        .unwrap();
+        f.lead
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .since_ms = 20;
+        let mut prompts = vec![];
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |r| {
+                if let Request::Prompt { text, .. } = r {
+                    prompts.push(text);
+                }
+                Ok(serde_json::Value::Null)
+            },
+        )
+        .unwrap();
+        assert_eq!(prompts.len(), 1);
+        let first = prompts[0].split("\n\n[Patchbay message").next().unwrap();
+        assert!(first.contains(HANDOFF_HEADING), "{first}");
+        assert!(prompts[0].contains("update 0"));
+        assert!(
+            !prompts[0].contains("update 31"),
+            "the handoff takes a batch slot"
+        );
+    }
+
+    #[test]
     fn messages_batch_in_sequence_once_and_never_interrupt_busy_or_approval_turns() {
         let mut f = Fixture::new();
         // Deliver the initial briefing once; a new message waits for a new ready turn.
@@ -5816,7 +5906,7 @@ mod tests {
         assert_eq!(t.checkpoint.constraints, "Keep public APIs");
         assert!(t.finished.rounds.contains(&run.id));
         assert!(t.rounds.contains(&run.id), "history stays stored");
-        let text = recovery_text(&load(&f.dir).unwrap(), &t).unwrap();
+        let text = recovery_text(&load(&f.dir).unwrap(), &t, false).unwrap();
         assert!(!text.contains("Ship the finished feature"));
         assert!(!text.contains(&run.id));
 
@@ -6230,9 +6320,45 @@ mod tests {
         assert!(start("adopted", Some(&briefing), true, "").recovery);
         assert!(start("goal", Some(&briefing), false, "Build feature").recovery);
         assert!(start("older", Some("# Context"), false, "").recovery);
-        let text = recovery_text(&load(&f.dir).unwrap(), &fresh).unwrap();
+        let text = recovery_text(&load(&f.dir).unwrap(), &fresh, false).unwrap();
         assert!(text.contains("Agents do the work"));
         assert!(!text.contains("{cli}"));
+    }
+
+    #[test]
+    fn a_briefed_leads_handoff_points_to_its_role_instead_of_repeating_it() {
+        let f = Fixture::new();
+        let state = load(&f.dir).unwrap();
+        let pointed = recovery_text(&state, &f.team, true).unwrap();
+        assert!(pointed.contains(ROLE_POINTER));
+        assert!(!pointed.contains("Agents do the work"));
+        assert!(pointed.contains("Patchbay coordination handoff"));
+        let full = recovery_text(&state, &f.team, false).unwrap();
+        assert!(full.contains("Agents do the work"));
+        assert!(!full.contains(ROLE_POINTER));
+        assert!(pointed.len() + 4000 < full.len());
+    }
+
+    #[test]
+    fn role_briefed_requires_an_inlined_role() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        lead.briefing_backup = Some(format!("# Context\n\n{LEAD_ROLE_HEADING}\n\nRole"));
+        lead.spec.briefing_inlined = true;
+        assert!(role_briefed(&lead));
+        let mut uninjected = lead.clone();
+        uninjected.spec.briefing_inlined = false;
+        assert!(
+            !role_briefed(&uninjected),
+            "a file pointer, a wrapper or a compound command left the role out of its instructions"
+        );
+        lead.briefing_backup = Some("# Context".into());
+        assert!(!role_briefed(&lead), "an older briefing has no role");
+        lead.briefing_backup = None;
+        assert!(
+            !role_briefed(&lead),
+            "an adopted conversation has no briefing"
+        );
     }
 
     #[test]
@@ -6751,6 +6877,17 @@ mod tests {
             crate::pty::LaunchPurpose::Chat
         );
         assert!(reset.launch.as_ref().unwrap().spec.chat_bootstrap());
+        // The replacement's system prompt holds its role once; the handoff comes as a message.
+        let briefing = crate::context::briefing_backup(&reset.launch.as_ref().unwrap().spec)
+            .expect("the replacement has a generated briefing");
+        assert_eq!(briefing.matches(LEAD_ROLE_HEADING).count(), 1);
+        assert!(briefing.contains(REPLACEMENT_NOTE));
+        assert!(
+            briefing.contains("Goal: Build feature"),
+            "the checkpoint covers input that arrives before the handoff"
+        );
+        assert!(!briefing.contains(HANDOFF_HEADING));
+        assert!(!briefing.contains("Current saved plan:"));
         let mut launches = 0;
         replace_lead(
             &f.dir,
@@ -7106,7 +7243,7 @@ mod tests {
         assert_eq!(t.information_requests.len(), 1);
         assert!(t.information_requests[0].response.is_none());
         assert!(
-            recovery_text(&load(&f.dir).unwrap(), &t)
+            recovery_text(&load(&f.dir).unwrap(), &t, false)
                 .unwrap()
                 .contains("Can we use your API?")
         );
@@ -7237,7 +7374,7 @@ mod tests {
         assert_eq!(launches, 1);
         assert_eq!(result.outcome, ContinuationOutcome::Reconstructed);
         assert!(!result.team.handoff.as_ref().unwrap().clear_history);
-        let text = recovery_text(&load(&f.dir).unwrap(), &result.team).unwrap();
+        let text = recovery_text(&load(&f.dir).unwrap(), &result.team, false).unwrap();
         assert!(text.contains("Current approved plan"));
         assert!(text.contains("Latest saved conversation"));
         assert_eq!(
@@ -7449,7 +7586,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let text = recovery_text(&load(&f.dir).unwrap(), &f.state()).unwrap();
+        let text = recovery_text(&load(&f.dir).unwrap(), &f.state(), false).unwrap();
         assert!(text.len() <= MESSAGE_LIMIT);
         assert!(text.contains("OUTSTANDING-DEPENDENCY"));
         assert!(text.contains("CURRENT-PLAN"));
