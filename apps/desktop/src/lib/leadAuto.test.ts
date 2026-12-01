@@ -330,6 +330,22 @@ test('a running request keeps its run through a resume, and adopts a run by its 
   })
 })
 
+test('paused work still adopts a run that started, but launches nothing', async () => {
+  const own = request({ result: JSON.stringify({ task: 'wt', story: 's1', branch: 'import' }) })
+  const paused = { ...team([own]), state: 'paused' } as ChatTeam
+  project([], run({ runId: 'run' }))
+  await settleLeadAuto(paused, own)
+  expect(vi.mocked(controlTeam).mock.calls[0]?.[1]).toMatchObject({
+    kind: 'requestState',
+    state: 'running',
+    result: JSON.stringify({ task: 'wt', story: 's1', branch: 'import', runId: 'run' }),
+  })
+  vi.mocked(controlTeam).mockReset()
+  project([])
+  await settleLeadAuto(paused, own)
+  expect(controlTeam).not.toHaveBeenCalled()
+})
+
 test('a started run is saved by its first runId, whatever runId it reached meanwhile', async () => {
   // A skip while the start settled already moved the run on to run2.
   project([], run({ runId: 'run2', ownershipId: 'run' }), 'lead')

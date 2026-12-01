@@ -2201,11 +2201,6 @@ pub fn control(
                 // real outcome. Any other request still starting (a stage, Auto run or sub-builder)
                 // fails now, so its launch can't claim it and the desktop stops what it started.
                 hold_requests(&mut t);
-                // Only the project's lead has Leftover work in Chat; a worktree's lead from an
-                // earlier build has nowhere to show it.
-                if t.task.is_some() {
-                    drop_held(&mut t);
-                }
                 let launching: Vec<_> = t
                     .requests
                     .iter_mut()
@@ -2674,15 +2669,24 @@ pub const REQUEST_HELD: &str = "This request is held from when work paused or st
 pub const STOPPED_BY_USER: &str =
     "Stopped by the user with Stop work. Don't start it again unless they ask.";
 /// Requests that hadn't started when work paused or stopped wait for the user's decision, so
-/// continuing work never replays them by itself.
+/// continuing work never replays them by itself. Only the project's lead has Leftover work in
+/// Chat: a worktree's lead from an earlier build has nowhere to show held work, so its requests
+/// fail quietly instead and it may request them again.
 fn hold_requests(t: &mut Team) {
+    let task = t.task.is_some();
     for r in &mut t.requests {
         if matches!(r.state, WorkflowState::Queued | WorkflowState::Waiting) && !r.action.halts() {
-            r.state = WorkflowState::Held;
-            r.result = None;
+            if task {
+                r.state = WorkflowState::Failed;
+                r.result = Some(TASK_HELD_DROPPED.into());
+            } else {
+                r.state = WorkflowState::Held;
+                r.result = None;
+            }
         }
     }
 }
+const TASK_HELD_DROPPED: &str = "Dropped: work paused or stopped before it started. Request it again only if the user still wants it.";
 /// Held requests left from a conversation the user cleared or a task that finished: they fail
 /// quietly, so Leftover work never offers them in the new conversation.
 fn drop_held(t: &mut Team) {
@@ -2695,17 +2699,18 @@ fn drop_held(t: &mut Team) {
 }
 const HELD_DROPPED: &str = "Dropped: it was held when the user cleared the conversation, finished the task or its lead retired.";
 /// The agent ended a turn since `started_ms` and waits at its prompt, so its stage is done and
-/// stopping it would only lose its result.
+/// stopping it would only lose its result. Mirrors the desktop's `agentTurnEnded`: only `review`
+/// counts, since a fresh agent can report `idle` before its first turn, and a self-reported end
+/// of turn no longer counts once output resumed.
 #[must_use]
 pub fn turn_ended_since(r: &Record, started_ms: u64) -> bool {
     r.snapshot.as_ref().is_some_and(|s| {
         s.status.agent.as_ref().is_some_and(|a| {
             !a.approval_pending
                 && a.since_ms >= started_ms
-                && matches!(
-                    a.state,
-                    crate::status::AgentState::Idle | crate::status::AgentState::Review
-                )
+                && a.state == crate::status::AgentState::Review
+                && (a.authoritative
+                    || s.status.last_output_ms.unwrap_or(0) <= a.since_ms.saturating_add(2000))
         })
     })
 }
@@ -7863,6 +7868,19 @@ mod tests {
     }
 
     #[test]
+    fn pausing_a_worktree_lead_drops_unstarted_requests_it_could_not_show() {
+        let f = Fixture::new();
+        plan_request(&f, "plan");
+        modify(&f.dir, |s| {
+            s.teams[0].task = Some("tree".into());
+            Ok(())
+        })
+        .unwrap();
+        ctl(&f, Control::Pause).unwrap();
+        assert_eq!(request_state(&f, "plan"), WorkflowState::Failed);
+    }
+
+    #[test]
     fn stop_holds_unstarted_requests_and_leaves_running_stages_to_settle() {
         let f = Fixture::new();
         plan_request(&f, "running-plan");
@@ -8021,6 +8039,26 @@ mod tests {
         agent.since_ms = 10;
         assert!(turn_ended_since(&lead, 5));
         assert!(!turn_ended_since(&lead, 20));
+    }
+
+    #[test]
+    fn an_idle_or_resumed_agent_has_not_ended_its_stage_turn() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        let snapshot = lead.snapshot.as_mut().unwrap();
+        let agent = snapshot.status.agent.as_mut().unwrap();
+        agent.state = crate::status::AgentState::Idle;
+        agent.since_ms = 10;
+        agent.authoritative = true;
+        assert!(!turn_ended_since(&lead, 5));
+        let snapshot = lead.snapshot.as_mut().unwrap();
+        let agent = snapshot.status.agent.as_mut().unwrap();
+        agent.state = crate::status::AgentState::Review;
+        agent.authoritative = false;
+        snapshot.status.last_output_ms = Some(5000);
+        assert!(!turn_ended_since(&lead, 5));
+        lead.snapshot.as_mut().unwrap().status.last_output_ms = Some(1000);
+        assert!(turn_ended_since(&lead, 5));
     }
 
     #[test]

@@ -240,6 +240,27 @@ const save = (team: ChatTeam, request: Workflow, run: LeadAutoRun) =>
     result: JSON.stringify(run),
   })
 
+/** The team's state now, read again; undefined when it can't be read. */
+const teamState = async (team: ChatTeam) =>
+  (await readChatTeams(team.projectId).catch(() => undefined))?.find((t) => t.id === team.id)?.state
+
+/**
+ * A save refused while Auto started: Stop work may have failed the request, and then the run it
+ * started stops too. Only a request seen running or completed keeps its run, so a failed read
+ * still stops it.
+ */
+async function stopRefusedRun(team: ChatTeam, request: Workflow, task: string | null) {
+  const fresh = (await readChatTeams(team.projectId).catch(() => []))
+    .find((t) => t.id === team.id)
+    ?.requests?.find((r) => r.id === request.id)
+  if (fresh?.state === 'running' || fresh?.state === 'completed') return
+  try {
+    ;(await import('./auto')).stopAuto(team.projectId, task)
+  } catch {
+    // Already stopped, or another actor holds it: nothing of this request's runs on.
+  }
+}
+
 /**
  * Start the lead's Auto request, optionally in a new worktree for its story. It stays running
  * until `settleLeadAuto` sees the run finish, reach the merge gate or need the user, and that
@@ -264,11 +285,7 @@ export async function startLeadAuto(team: ChatTeam, request: Workflow) {
         ...(branch ? { branch } : {}),
       })
     } catch (error) {
-      // Stop work failed the request while Auto started: the run it started stops too.
-      const fresh = (await readChatTeams(team.projectId).catch(() => []))
-        .find((t) => t.id === team.id)
-        ?.requests?.find((r) => r.id === request.id)
-      if (fresh?.state === 'failed') (await import('./auto')).stopAuto(team.projectId, team.task)
+      await stopRefusedRun(team, request, team.task)
       throw error
     }
     return
@@ -337,24 +354,42 @@ function launch(team: ChatTeam, request: Workflow, saved: LeadAutoRun) {
   void (async () => {
     let run = saved
     const stories = await import('./stories')
-    const fail = async (what: string, error: unknown) => {
+    const settle = async (result: string) => {
       // Back in the backlog, so the user can start it again once its cause is fixed.
       const story = projectStateOf(team.projectId)?.stories.find((s) => s.id === run.story)
       if (run.task && run.story && story?.task === run.task)
         await stories.updateStory(team.projectId, run.story, { task: '' }).catch(() => {})
-      const where = run.task
-        ? `Worktree branch ${run.branch} was created for story ${run.story}, but ${what}`
-        : `Story ${run.story}'s worktree could not be created`
       const after = run.task ? ' The worktree stays for the user to inspect or delete.' : ''
       await controlTeam(team, {
         kind: 'requestState',
         id: request.id,
         state: 'failed',
-        result: `${where}: ${String(error)}. The story is in the backlog again: don't start it again in this backlog run unless the user asks.${after}`,
+        result: `${result}${after}`,
       }).catch(() => {})
+    }
+    const fail = (what: string, error: unknown) =>
+      settle(
+        `${
+          run.task
+            ? `Worktree branch ${run.branch} was created for story ${run.story}, but ${what}`
+            : `Story ${run.story}'s worktree could not be created`
+        }: ${String(error)}. The story is in the backlog again: don't start it again in this backlog run unless the user asks.`,
+      )
+    /**
+     * Paused work waits to start until work continues; stopped work never starts it. Whether to
+     * go on, read again before each step that creates something.
+     */
+    const proceed = async () => {
+      const state = await teamState(team)
+      if (state === 'stopped')
+        await settle(
+          `Stopped by the user with Stop work before story ${run.story}'s Auto run started. The story is in the backlog again: don't start it again unless the user asks.`,
+        )
+      return state === 'running'
     }
     try {
       if (!run.task) {
+        if (!(await proceed())) return releaseBranch(team.projectId, run.branch)
         try {
           run = { ...run, task: await storyWorktree(team, request, run) }
         } catch (error) {
@@ -372,6 +407,7 @@ function launch(team: ChatTeam, request: Workflow, saved: LeadAutoRun) {
       } catch (error) {
         return await fail('the story could not be linked to it', error)
       }
+      if (!(await proceed())) return
       try {
         const { settings } = await prepare(team, request)
         const { startAuto } = await import('./auto')
@@ -379,11 +415,25 @@ function launch(team: ChatTeam, request: Workflow, saved: LeadAutoRun) {
       } catch (error) {
         return await fail('Auto did not start', error)
       }
+      // Stop work while Auto started: the run it started stops too.
+      if ((await teamState(team)) === 'stopped') {
+        try {
+          ;(await import('./auto')).stopAuto(team.projectId, run.task)
+        } catch {
+          // Already stopped, or another actor holds it.
+        }
+        return await settle(
+          `Stopped by the user with Stop work while story ${run.story}'s Auto run started; that run is stopped. The story is in the backlog again: don't start it again unless the user asks.`,
+        )
+      }
       if (run.story) await stories.linkAutoStory(team.projectId, run.task, run.story)
       const state = projectStateOf(team.projectId)
       const runId = state ? lineage(workspaceOf(state, run.task).auto) : undefined
       // A missed save leaves the runId out, and `settleLeadAuto` adopts the run later.
-      if (runId) await save(team, request, { ...run, runId }).catch(() => {})
+      if (runId)
+        await save(team, request, { ...run, runId }).catch(() =>
+          stopRefusedRun(team, request, run.task),
+        )
     } finally {
       // Only now, so no settle starts Auto again while this one still saves its run.
       launching.delete(key)
@@ -402,16 +452,16 @@ export async function settleLeadAuto(team: ChatTeam, request: Workflow) {
   if (!state) return
   if (!saved.runId) {
     if (launching.has(launchKey(team, request))) return
-    // Paused or stopped work launches nothing; an interrupted start waits for work to run.
-    if (team.state !== 'running') return
     const fresh = !!newWorktreeSettings(request.settings.newWorktree)
+    // Paused or stopped work launches nothing; an interrupted start waits for work to run.
+    const launches = team.state === 'running'
     // A restart interrupted creating the worktree: find or create it, then start Auto.
-    if (fresh && !saved.task) return launch(team, request, saved)
+    if (fresh && !saved.task) return launches ? launch(team, request, saved) : undefined
     const current = workspaceOf(state, saved.task).auto
-    // Auto started but its run was not saved: the worktree's run is this request's.
+    // Auto started but its run was not saved: the worktree's run is this request's, in any state.
     if (current?.runId) return save(team, request, { ...saved, runId: lineage(current) })
     // A restart interrupted the start in the worktree the request created: start it again.
-    if (fresh) return launch(team, request, saved)
+    if (fresh) return launches ? launch(team, request, saved) : undefined
     return finish('failed', 'The Auto run can no longer be tracked. Inspect the worktree.')
   }
   const run = workspaceOf(state, saved.task).auto

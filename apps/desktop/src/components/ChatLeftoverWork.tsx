@@ -79,8 +79,11 @@ export function ChatLeftoverWork({
   return (
     <div className="chat-coordination chat-leftover" aria-label="Leftover work">
       <p role="status">
-        <strong>Leftover work</strong> waiting from before work{' '}
-        {team.state === 'stopped' ? 'stopped' : 'paused'}. Nothing runs until you choose.
+        <strong>Leftover work</strong>{' '}
+        {team.state === 'running'
+          ? 'held from when work paused or stopped'
+          : `waiting from before work ${team.state === 'stopped' ? 'stopped' : 'paused'}`}
+        . Nothing runs until you choose.
       </p>
       <ul>
         {held.map((request) => {

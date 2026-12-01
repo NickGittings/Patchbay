@@ -484,18 +484,21 @@ merge's saved `sessionId`, a review's or council's running reviewers). Each stag
 Stop cut short, or whose reviewers hadn't all launched, fails with `STOPPED_BY_USER` as a passive
 note, so the lead hears of it with its next message rather than taking a turn; a stage whose agent
 had already finished settles from its real outcome: one whose turn ended since its launch
-(`turn_ended_since`) is left running at its prompt. The stages are read from the team as Stop left
+(`turn_ended_since`, mirroring `agentTurnEnded`: a `review` report, not `idle`, with no output
+since a self-reported one) is left running at its prompt. The stages are read from the team as Stop left
 it, and the sessions listed again, so a launch saved meanwhile is included. Any other request still
 launching (`starting`: a stage, Auto run or sub-builder; not `pauseAuto`/`stopAuto`) fails at once,
 and the launch that finishes afterwards stops what it started (`startLeadStage` unless it sees the
-request completed, the council's `save`, `startLeadAuto`'s `stopAuto`). A worktree's lead from an
-earlier build drops its held requests when it stops, since only the project's lead shows
-Leftover work. Every stop is tried, and any that failed are
+request running or completed, the council's `save` likewise, `startLeadAuto`'s `stopAuto`). A
+lead Auto start in a new worktree, which stays `running` without a `runId`, reads the team again
+before creating the worktree and before starting Auto: stopped work fails the request instead, and
+a Stop seen once Auto started stops that run. Every stop is tried, and any that failed are
 reported once the rest are done. The lead terminal keeps running and has its own stop control.
 
 Paused or stopped work starts nothing by itself. Whenever a team leaves Running (Pause, Stop, a
 setup block, a failed integration or lead replacement, or a restart's `restore`/`reconcile`),
-its `queued` and `waiting` requests become `held` (core `hold_requests`), and a start under way
+its `queued` and `waiting` requests become `held` (core `hold_requests`; a worktree's lead from an
+earlier build fails them quietly instead, since only the project's lead shows Leftover work), and a start under way
 then that comes back `waiting` is held too. `driveLeadRequests` never claims a held request, core
 refuses `starting` claims and new lead requests (`Command::Request`, `WORK_HELD`) unless the team
 is running, and the lead's briefing tells it to ask the user to choose Continue work or Start
@@ -503,7 +506,8 @@ work. The lead's `pauseAuto` and `stopAuto` are exempt (`WorkflowAction::halts` 
 `HALTING_ACTIONS`): they are never held and run while work is paused or stopped. Requesting held
 work again under its id is refused (`REQUEST_HELD`). While work is paused or stopped
 `driveLeadRequests` still settles stages, reviews and Auto runs already under way, but launches
-nothing: `settleLeadAuto` leaves an interrupted Auto start (no saved `runId`) until work runs. Continuing leaves held requests held: Chat
+nothing: `settleLeadAuto` leaves an interrupted Auto start (no saved `runId`) until work runs, but
+adopts a run that already started in any state. Continuing leaves held requests held: Chat
 lists them above the composer as **Leftover work** (`ChatLeftoverWork.tsx`), each with Resume and
 Discard. Resume continues work first if needed (`chatWork.ts` `resumeHeld`, with Continue work's
 checks) and then queues them again (`Control::ReleaseHeld`; a stage is refused while another runs

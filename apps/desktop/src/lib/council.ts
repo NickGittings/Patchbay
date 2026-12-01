@@ -126,11 +126,12 @@ async function save(team: ChatTeam, request: Workflow, run: CouncilRun) {
       result: JSON.stringify(run),
     })
   } catch (error) {
-    // Stop work failed the request while a reviewer launched: that reviewer stops too.
+    // Stop work failed the request while a reviewer launched: that reviewer stops too. Only a
+    // request seen running or completed keeps its reviewers, so a failed read still stops them.
     const fresh = (await readChatTeams(team.projectId).catch(() => []))
       .find((t) => t.id === team.id)
       ?.requests?.find((r) => r.id === request.id)
-    if (fresh?.state === 'failed')
+    if (fresh?.state !== 'running' && fresh?.state !== 'completed')
       for (const member of run.members)
         if (member.sessionId && member.state === 'running')
           await terminalStop(member.sessionId).catch(() => {})
