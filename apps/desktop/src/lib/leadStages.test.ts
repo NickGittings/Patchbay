@@ -13,13 +13,14 @@ vi.mock('./ipc', () => ({
   mergeSourceChanges: vi.fn(async () => []),
   mergeOutcome: vi.fn(async () => 'merged'),
   reviewRead: vi.fn(async () => ({ text: 'Verdict: issues' })),
+  terminalStop: vi.fn(async () => {}),
 }))
 vi.mock('./sessions', () => ({ startTerminal: vi.fn(async () => 'launch') }))
 vi.mock('./stageRecord', () => ({
   recordStageLaunch: vi.fn(async () => {}),
   refuseWhileAutoRuns: vi.fn(),
 }))
-vi.mock('./chatTeams', () => ({ controlTeam: vi.fn(async () => {}) }))
+vi.mock('./chatTeams', () => ({ controlTeam: vi.fn(async () => {}), readChatTeams: vi.fn() }))
 vi.mock('./agentRoles', () => ({ roleDevice: vi.fn(() => ({ id: 'planner' })) }))
 vi.mock('./planHandoff', () => ({
   implementPlannerPlan: vi.fn(async () => ({ sessionId: 'build', requestId: 'launch' })),
@@ -72,9 +73,16 @@ vi.mock('./stories', () => ({
   launchStoryPlanner: vi.fn(async () => 'story-launch'),
 }))
 import { useStore } from '../store'
-import { controlTeam, type ChatTeam } from './chatTeams'
+import { controlTeam, readChatTeams, type ChatTeam } from './chatTeams'
 import { roleDevice } from './agentRoles'
-import { gitWorktrees, mergeOutcome, mergeSourceChanges, planRead, terminalSnapshot } from './ipc'
+import {
+  gitWorktrees,
+  mergeOutcome,
+  mergeSourceChanges,
+  planRead,
+  terminalSnapshot,
+  terminalStop,
+} from './ipc'
 import { settleLeadStage, startLeadStage } from './leadStages'
 import { requireMergeReadiness } from './launchStage'
 import { MergeNotReady, fixRefusal, reviewRecordForFix } from './reviewGate'
@@ -236,10 +244,27 @@ test('a merge never joins one already running in its destination', async () => {
 })
 
 test('a merge that finished the task while launching is not an error', async () => {
+  vi.mocked(terminalStop).mockClear()
+  vi.mocked(readChatTeams).mockResolvedValueOnce([
+    { ...team, requests: [request('startMerge', 'completed')] },
+  ])
   vi.mocked(controlTeam)
     .mockResolvedValueOnce(team)
     .mockRejectedValueOnce(new Error('Request already claimed or finished'))
   await expect(startLeadStage(team, request('startMerge'))).resolves.toBeUndefined()
+  expect(terminalStop).not.toHaveBeenCalled()
+})
+
+test('a stage Stop work failed while it launched stops the agent it started', async () => {
+  vi.mocked(terminalStop).mockClear()
+  vi.mocked(readChatTeams).mockResolvedValueOnce([
+    { ...team, requests: [request('startBuild', 'failed')] },
+  ])
+  vi.mocked(controlTeam)
+    .mockResolvedValueOnce(team)
+    .mockRejectedValueOnce(new Error('Request already claimed or finished'))
+  await expect(startLeadStage(team, request('startBuild'))).resolves.toBeUndefined()
+  expect(terminalStop).toHaveBeenCalledWith('build')
 })
 
 test('a merge commits uncommitted changes only when they were approved', async () => {

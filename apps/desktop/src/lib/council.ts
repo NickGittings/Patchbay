@@ -8,7 +8,13 @@ import {
 } from './ipc'
 import { agentTurnEnded, reviewerBusy } from './review'
 import { useStore, projectOf, projectStateOf } from '../store'
-import { controlTeam, requireTeamPreset, useChatTeams, type ChatTeam } from './chatTeams'
+import {
+  controlTeam,
+  readChatTeams,
+  requireTeamPreset,
+  useChatTeams,
+  type ChatTeam,
+} from './chatTeams'
 import { roleDevices } from './agentRoles'
 import { agentTerminal } from './plan'
 import { requireProviderAuth } from './providerAuth'
@@ -112,12 +118,24 @@ export function savedCouncil(request: Workflow): CouncilRun | null {
   }
 }
 async function save(team: ChatTeam, request: Workflow, run: CouncilRun) {
-  await controlTeam(team, {
-    kind: 'requestState',
-    id: request.id,
-    state: 'running',
-    result: JSON.stringify(run),
-  })
+  try {
+    await controlTeam(team, {
+      kind: 'requestState',
+      id: request.id,
+      state: 'running',
+      result: JSON.stringify(run),
+    })
+  } catch (error) {
+    // Stop work failed the request while a reviewer launched: that reviewer stops too.
+    const fresh = (await readChatTeams(team.projectId).catch(() => []))
+      .find((t) => t.id === team.id)
+      ?.requests?.find((r) => r.id === request.id)
+    if (fresh?.state === 'failed')
+      for (const member of run.members)
+        if (member.sessionId && member.state === 'running')
+          await terminalStop(member.sessionId).catch(() => {})
+    throw error
+  }
 }
 export async function cancelCouncil(team: ChatTeam, request: Workflow) {
   await driving.get(request.id)

@@ -1,7 +1,7 @@
 import { projectOf, projectStateOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId, type MergeRequest } from '../types'
 import { roleDevice } from './agentRoles'
-import { controlTeam, type ChatTeam } from './chatTeams'
+import { controlTeam, readChatTeams, type ChatTeam } from './chatTeams'
 import {
   gitBranches,
   gitWorktrees,
@@ -9,6 +9,7 @@ import {
   planRead,
   reviewRead,
   terminalSnapshot,
+  terminalStop,
 } from './ipc'
 import { savedStage, type StageRun } from './leadStageRun'
 import { stageWhere } from './worktreeLabel'
@@ -247,9 +248,14 @@ export async function startLeadStage(team: ChatTeam, request: Workflow) {
     id: request.id,
     state: 'running',
     result: JSON.stringify(run),
-  }).catch((error) => {
+  }).catch(async (error) => {
     // A merge that finished the task while launching completes its request first.
     if (!String(error).includes('Request already claimed or finished')) throw error
+    // Stop work during the launch failed the request: the agent it started stops too.
+    const fresh = (await readChatTeams(team.projectId))
+      .find((t) => t.id === team.id)
+      ?.requests?.find((r) => r.id === request.id)
+    if (fresh?.state === 'failed') await terminalStop(launched.sessionId)
   })
 }
 

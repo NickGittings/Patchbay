@@ -2196,8 +2196,26 @@ pub fn control(
                 t.reset = None;
                 // Running stages keep their state: the desktop fails each one whose agents it
                 // stops (`STOPPED_BY_USER`), and one that had already finished settles from its
-                // real outcome.
+                // real outcome. A stage still launching fails now, so its launch can't claim it and
+                // the desktop stops the agent it started.
                 hold_requests(&mut t);
+                let launching: Vec<_> = t
+                    .requests
+                    .iter_mut()
+                    .filter(|r| r.action.is_stage() && r.state == WorkflowState::Starting)
+                    .map(|r| {
+                        r.state = WorkflowState::Failed;
+                        r.result = Some(STOPPED_BY_USER.into());
+                        r.id.clone()
+                    })
+                    .collect();
+                for id in launching {
+                    append_passive(
+                        &mut t,
+                        format!("workflow-{id}"),
+                        format!("Workflow {id}: failed. {STOPPED_BY_USER}"),
+                    )?;
+                }
                 for r in s
                     .runs
                     .iter_mut()
@@ -2658,6 +2676,32 @@ fn hold_requests(t: &mut Team) {
         }
     }
 }
+/// Held requests left from a conversation the user cleared or a task that finished: they fail
+/// quietly, so Leftover work never offers them in the new conversation.
+fn drop_held(t: &mut Team) {
+    for r in &mut t.requests {
+        if r.state == WorkflowState::Held {
+            r.state = WorkflowState::Failed;
+            r.result = Some(HELD_DROPPED.into());
+        }
+    }
+}
+const HELD_DROPPED: &str =
+    "Dropped: it was held when the user cleared the conversation or finished the task.";
+/// The agent ended a turn since `started_ms` and waits at its prompt, so its stage is done and
+/// stopping it would only lose its result.
+pub fn turn_ended_since(r: &Record, started_ms: u64) -> bool {
+    r.snapshot.as_ref().is_some_and(|s| {
+        s.status.agent.as_ref().is_some_and(|a| {
+            !a.approval_pending
+                && a.since_ms >= started_ms
+                && matches!(
+                    a.state,
+                    crate::status::AgentState::Idle | crate::status::AgentState::Review
+                )
+        })
+    })
+}
 /// Work begun after the task finished belongs to the lead's current conversation.
 fn lead_moved_on(s: &Store, t: &Team, lead: &Record, since_ms: Option<u64>) -> bool {
     let snapshot = lead.snapshot.as_ref();
@@ -2982,6 +3026,10 @@ pub fn reconcile(
                         t.lead.preset.adapter = r.metadata.adapter;
                         // The new lead's link, so a recovery launches it and not the old one.
                         t.lead.preset.device.clone_from(&r.metadata.device);
+                        // Leftover work belongs to the conversation it came from.
+                        if reset.clear_history || reset.complete_task {
+                            drop_held(&mut t);
+                        }
                         if reset.complete_task {
                             finish_task(&mut t, &s.runs, records);
                         }
@@ -7899,6 +7947,56 @@ mod tests {
         assert_eq!(request_state(&f, "auto"), WorkflowState::Held);
         ctl(&f, Control::Resume).unwrap();
         assert_eq!(request_state(&f, "auto"), WorkflowState::Held);
+    }
+
+    #[test]
+    fn stop_fails_a_stage_still_launching_so_its_launch_cannot_claim_it() {
+        let f = Fixture::new();
+        plan_request(&f, "plan");
+        claim(&f, "plan", WorkflowState::Starting, None).unwrap();
+        ctl(&f, Control::Stop).unwrap();
+        assert_eq!(request_state(&f, "plan"), WorkflowState::Failed);
+        let error = claim(
+            &f,
+            "plan",
+            WorkflowState::Running,
+            Some(r#"{"sessionId":"planner","startedMs":1}"#),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Request already claimed or finished")
+        );
+    }
+
+    #[test]
+    fn clearing_the_conversation_drops_its_held_requests() {
+        let f = Fixture::new();
+        plan_request(&f, "plan");
+        ctl(&f, Control::Pause).unwrap();
+        ctl(&f, Control::Resume).unwrap();
+        assert_eq!(request_state(&f, "plan"), WorkflowState::Held);
+        cleared_lead(&f, "fresh");
+        assert_eq!(request_state(&f, "plan"), WorkflowState::Failed);
+    }
+
+    #[test]
+    fn a_turn_ended_since_launch_counts_as_finished() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        let agent = lead
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap();
+        agent.state = crate::status::AgentState::Review;
+        agent.since_ms = 10;
+        assert!(turn_ended_since(&lead, 5));
+        assert!(!turn_ended_since(&lead, 20));
     }
 
     #[test]

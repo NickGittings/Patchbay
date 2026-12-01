@@ -196,11 +196,14 @@ pub async fn chat_team_control(
         for (request, agents) in stages {
             // A review with reviewers still to launch is cut short whether or not one runs.
             let mut stopped = agents.unlaunched;
-            for session in agents.sessions {
-                if !records
-                    .iter()
-                    .any(|r| r.id == session && r.snapshot.as_ref().is_some_and(|s| s.running))
-                {
+            for (session, started_ms) in agents.sessions {
+                // Agents stay at their prompt once done: one whose turn ended has finished its
+                // stage, which settles from its real outcome.
+                if !records.iter().any(|r| {
+                    r.id == session
+                        && r.snapshot.as_ref().is_some_and(|s| s.running)
+                        && !started_ms.is_some_and(|ms| chat::turn_ended_since(r, ms))
+                }) {
                     continue;
                 }
                 match bridge.call::<()>(Request::Stop { id: session }) {
@@ -247,7 +250,8 @@ pub async fn chat_team_control(
 }
 /// The agents a running lead stage works with.
 struct StageAgents {
-    sessions: Vec<String>,
+    /// Each agent's session and when its launch began, if saved.
+    sessions: Vec<(String, Option<u64>)>,
     /// A review or council with reviewers not yet launched, which a stopped team never launches.
     unlaunched: bool,
 }
@@ -262,7 +266,10 @@ fn stage_sessions(r: &chat::WorkflowRequest) -> Option<StageAgents> {
     if r.action.is_agent_stage() {
         let result: serde_json::Value = serde_json::from_str(r.result.as_deref()?).ok()?;
         return Some(StageAgents {
-            sessions: vec![result.get("sessionId")?.as_str()?.to_owned()],
+            sessions: vec![(
+                result.get("sessionId")?.as_str()?.to_owned(),
+                result.get("startedMs").and_then(serde_json::Value::as_u64),
+            )],
             unlaunched: false,
         });
     }
@@ -271,7 +278,12 @@ fn stage_sessions(r: &chat::WorkflowRequest) -> Option<StageAgents> {
         sessions: members
             .iter()
             .filter(|m| member_state(m) == "running")
-            .filter_map(|m| Some(m.get("sessionId")?.as_str()?.to_owned()))
+            .filter_map(|m| {
+                Some((
+                    m.get("sessionId")?.as_str()?.to_owned(),
+                    m.get("startedMs").and_then(serde_json::Value::as_u64),
+                ))
+            })
             .collect(),
         unlaunched: members
             .iter()

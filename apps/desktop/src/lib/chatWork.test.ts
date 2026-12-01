@@ -22,6 +22,7 @@ vi.mock('./chatTeams', () => ({
   controlTeam: vi.fn(),
   readChatTeams: vi.fn(),
   teamFor: vi.fn(),
+  UNSETTLED_REQUESTS: ['queued', 'waiting', 'starting', 'running'],
   useChatTeams: { getState: () => ({ runs: {} }) },
 }))
 vi.mock('./auto', () => ({
@@ -248,4 +249,21 @@ test('Resume all queues one stage per worktree and keeps the rest held', () => {
     ready: ['a', 'c', 'auto'],
     blocked: ['b'],
   })
+})
+
+test('Resume says so when work continued but the leftover work stays held', async () => {
+  const stopped = {
+    ...team('stopped'),
+    requests: [{ id: 'plan', action: 'startPlan', settings: {}, state: 'held', result: null }],
+  } as ChatTeam
+  const running = { ...stopped, state: 'running' } as ChatTeam
+  vi.mocked(controlTeam).mockReset()
+  vi.mocked(readChatTeams).mockResolvedValue([stopped])
+  vi.mocked(controlTeam)
+    .mockResolvedValueOnce(running)
+    .mockRejectedValueOnce(new Error('Another stage is under way'))
+  useStore.setState({ sessions: { lead: { generation: 1 } as never } })
+  await expect(resumeHeld(stopped, ['plan'])).rejects.toThrow(
+    'Work continued, but the leftover work stays held',
+  )
 })

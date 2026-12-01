@@ -3,7 +3,15 @@ import type { AutoRun, SessionState } from '../types'
 import { autoRun, pauseAuto, PAUSED_BY_LEAD, resumeAuto, stopAuto } from './auto'
 import { canContinueAuto, STATUS_LABELS } from './autoSettings'
 import { sameAutoRun } from './autoState'
-import { controlTeam, readChatTeams, teamFor, useChatTeams, type ChatTeam } from './chatTeams'
+import {
+  controlTeam,
+  readChatTeams,
+  teamFor,
+  UNSETTLED_REQUESTS,
+  useChatTeams,
+  type ChatTeam,
+} from './chatTeams'
+import { LEAD_STAGE_ACTIONS } from './leadStageRun'
 import type { ProviderRun } from './orchestration'
 import { recordAutoControl, type AutoControl } from './stageRecord'
 import {
@@ -133,32 +141,11 @@ export async function controlWork(
           projectId,
         })
       const live = (await readChatTeams(projectId)).find((team) => team.task === task)
-      const current = checkWorktree()
+      checkWorktree()
       if (!live || !sameTeam(expected, live) || !sameTeam(expected, teamFor(projectId, task)))
         throw changed()
-      if (command === 'continue') {
-        const blocker = teamResumeBlocker(
-          live,
-          useChatTeams.getState().runs[projectId] ?? [],
-          current.sessions[live.lead.sessionId],
-        )
-        if (blocker) throw blocker
-      }
-      try {
-        await controlTeam(live, { kind: command === 'continue' ? 'resume' : command })
-      } catch (error) {
-        if (command !== 'continue') throw error
-        const held = autoBlocker(projectId, task)
-        if (held)
-          throw new WorkBlocker(`${workError(error).message}\n${held.message}`, held.recovery)
-        throw new WorkBlocker(
-          `${workError(error).message} Refresh lead state and retry Continue work.`,
-          {
-            kind: 'refreshLead',
-            projectId,
-          },
-        )
-      }
+      if (command === 'continue') await continueTeam(live)
+      else await controlTeam(live, { kind: command })
     },
     auto: async (expected) => {
       checkWorktree()
@@ -200,19 +187,43 @@ export const availableWork = (team?: ChatTeam, auto?: AutoRun | null) =>
       : []
   })
 
+/**
+ * Continue a paused or stopped team as Continue work does: its checks first, and a refusal names
+ * what holds the worktree.
+ */
+async function continueTeam(live: ChatTeam) {
+  const { projectId, task } = live
+  const blocker = teamResumeBlocker(
+    live,
+    useChatTeams.getState().runs[projectId] ?? [],
+    useStore.getState().sessions[live.lead.sessionId],
+  )
+  if (blocker) throw blocker
+  try {
+    return await controlTeam(live, { kind: 'resume' })
+  } catch (error) {
+    const held = autoBlocker(projectId, task)
+    if (held) throw new WorkBlocker(`${workError(error).message}\n${held.message}`, held.recovery)
+    throw new WorkBlocker(
+      `${workError(error).message} Refresh lead state and retry Continue work.`,
+      {
+        kind: 'refreshLead',
+        projectId,
+      },
+    )
+  }
+}
+
 /** Lead requests left over when work paused or stopped, waiting for the user. */
 export const heldRequests = (team?: ChatTeam) =>
   (team?.requests ?? []).filter((request) => request.state === 'held')
 
+/** Mirrors core `WorkflowAction::is_stage`: one at a time in each worktree. */
 const STAGE_ACTIONS: readonly string[] = [
-  'startPlan',
-  'startBuild',
+  ...LEAD_STAGE_ACTIONS,
   'startReview',
-  'startFix',
-  'startMerge',
   'startCouncilReview',
 ]
-const STAGE_UNDER_WAY: readonly string[] = ['queued', 'waiting', 'starting', 'running']
 const STAGE_BLOCKED = 'another stage is under way in its worktree. Resume it once that finishes.'
 
 /**
@@ -224,7 +235,7 @@ export function releasableHeld(team: ChatTeam, ids: string[]) {
     typeof settings.worktree === 'string' ? settings.worktree : team.task
   const busy = new Set(
     (team.requests ?? [])
-      .filter((r) => STAGE_ACTIONS.includes(r.action) && STAGE_UNDER_WAY.includes(r.state))
+      .filter((r) => STAGE_ACTIONS.includes(r.action) && UNSETTLED_REQUESTS.includes(r.state))
       .map((r) => where(r.settings)),
   )
   const ready: string[] = []
@@ -254,15 +265,18 @@ export async function resumeHeld(team: ChatTeam, ids: string[]) {
     throw new Error('That leftover work is no longer held.')
   }
   if (live.state !== 'running') {
-    const blocker = teamResumeBlocker(
-      live,
-      useChatTeams.getState().runs[team.projectId] ?? [],
-      useStore.getState().sessions[live.lead.sessionId],
-    )
-    if (blocker) throw blocker
-    live = await controlTeam(live, { kind: 'resume' })
+    if (!sameTeam(team, live))
+      throw new WorkBlocker('Chat coordination changed. Refresh lead state and try again.', {
+        kind: 'refreshLead',
+        projectId: team.projectId,
+      })
+    live = await continueTeam(live)
   }
-  await controlTeam(live, { kind: 'releaseHeld', ids: ready })
+  try {
+    await controlTeam(live, { kind: 'releaseHeld', ids: ready })
+  } catch (error) {
+    throw new Error(`Work continued, but the leftover work stays held: ${workError(error).message}`)
+  }
   if (blocked.length)
     throw new Error(
       `${blocked.length === 1 ? 'One request stays' : `${blocked.length} requests stay`} held: ${STAGE_BLOCKED}`,

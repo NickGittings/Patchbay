@@ -59,7 +59,7 @@ A finished reply keeps its turn's steps folded beneath its timestamp (`activity.
 
 Pasting or dropping images into the composer saves each through `save_chat_attachment` (`attachments::save`: PNG, JPEG, GIF or WebP by their leading bytes, at most 10 MB, checked before the body is copied, written atomically under a fresh name in the plans folder's `attachments/`, where images older than 30 days are pruned on the next save) and inserts an `Image: <path>` line at the live caret, replacing any selection. A paste that also carries plain text (spreadsheets, documents) pastes the text instead. The main window turns off Tauri's native file drop (`dragDropEnabled: false`) so the page receives dropped files; `main.tsx` stops a file dropped elsewhere from replacing the app. Chat leads, planners and root agents are handed the plans folder and merge agents the repo's git directory, so they read the image by that path. Reviewers keep their minimal grants (their worktree and the reviews folder, which `resume_roots` re-derives), so a Claude reviewer or team sub-builder asks to read the image, which Chat shows as an approval; Codex's sandboxes allow reading it. Send and Send anyway wait while an image is saving; a failed save shows an error and leaves the draft alone. The path is ordinary draft text, so queueing, restore and persistence need nothing extra.
 
-Tool activity remains mirrored through `HookEvent.{tool,target,file_target}`, `status::Activity` and `types.ts::Activity`. Explicit file targets alone link to diffs or pulse map components; command previews and patch bodies are never paths. The newest 50 accepted tool events are retained per generation, merged by sequence in `activity.ts`, and scoped to the selected worktree. While its agent works, the latest block names the current step (`activity.ts` `activityLabel`: a verb and the command, file or query, files relative to the agent's folder) with a collapsed list of the turn's retained steps (`turnSteps`); Agents tab cards show each working agent's recent steps. Chat's Auto button keeps the existing Light settings, hook checks and ownership controls; Auto stages drive the flow. Chat offers no next-step buttons: the user asks the lead, while the stage strip, Review view and Auto panel keep theirs (`simpleFlow.ts` prompt).
+Tool activity remains mirrored through `HookEvent.{tool,target,file_target}`, `status::Activity` and `types.ts::Activity`. Explicit file targets alone link to diffs or pulse map components; command previews and patch bodies are never paths. The newest 50 accepted tool events are retained per generation, merged by sequence in `activity.ts`, and scoped to the selected worktree. While its agent works, the latest block names the current step (`activity.ts` `activityLabel`: a verb and the command, file or query, files relative to the agent's folder) with a collapsed list of the turn's retained steps (`turnSteps`); Agents tab cards show each working agent's recent steps. Chat's Auto button keeps the existing Light settings, hook checks and ownership controls; Auto stages drive the flow. Chat offers no next-step buttons: the user asks the lead, while the stage strip, Review view and Auto panel keep theirs (`simpleFlow.ts` prompt). This is a deliberate difference from the regular views: an Auto run waiting at its merge gate is approved from the Auto panel, since the lead never approves merges for the user.
 
 `npm run smoke:simple` runs disposable fake agents through prompt, reply, plan, new worktree, Build, Review, Fix, conflict check and Merge while Chat stays open. It also checks drawer following, input waits and saved replies. See [Simple verification](../simple-verification.md) for checks requiring a real interactive desktop and provider.
 
@@ -483,7 +483,10 @@ agents of the lead's running stages (`chat_teams.rs` `stage_sessions`: a plan, b
 merge's saved `sessionId`, a review's or council's running reviewers). Each stage whose agents
 Stop cut short, or whose reviewers hadn't all launched, fails with `STOPPED_BY_USER` as a passive
 note, so the lead hears of it with its next message rather than taking a turn; a stage whose agent
-had already finished settles from its real outcome. Every stop is tried, and any that failed are
+had already finished settles from its real outcome: one whose turn ended since its launch
+(`turn_ended_since`) is left running at its prompt. A stage still launching (`starting`) fails at
+once, and the launch that finishes afterwards stops the agent it started (`startLeadStage`, the
+council's `save`). Every stop is tried, and any that failed are
 reported once the rest are done. The lead terminal keeps running and has its own stop control.
 
 Paused or stopped work starts nothing by itself. Whenever a team leaves Running (Pause, Stop, a
@@ -501,7 +504,10 @@ lists them above the composer as **Leftover work** (`ChatLeftoverWork.tsx`), eac
 Discard. Resume continues work first if needed (`chatWork.ts` `resumeHeld`, with Continue work's
 checks) and then queues them again (`Control::ReleaseHeld`; a stage is refused while another runs
 in its worktree). `releasableHeld` applies that rule first, so Resume continues nothing when no
-chosen request can queue, and Resume all queues one stage per worktree and leaves the rest held. Discard fails them with a passive note (`Control::DiscardHeld`). A recovery
+chosen request can queue, and Resume all queues one stage per worktree and leaves the rest held. Discard fails them with a passive note (`Control::DiscardHeld`). Clearing the conversation or
+finishing the task drops them quietly (`drop_held`), so Leftover work never carries them into the
+new conversation. Resume continues work through Continue work's own path (`continueTeam`), and
+says so if the requests then stay held. A recovery
 handoff (after a relaunch, compaction, restart, Clear lead context or Continue work) starts a lead
 turn only while the team runs and has work to follow (`team_active`, which ignores held
 requests); otherwise it waits, passive, for the user's next message. Its text (`RESUME_RULE`) and
