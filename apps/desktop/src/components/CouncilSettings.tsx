@@ -4,6 +4,7 @@ import { councilSettings, cancelCouncil, savedCouncil } from '../lib/council'
 import { commandProfile } from '../lib/agentProfiles'
 import { agentDevices } from '../lib/plan'
 import { controlTeam, LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
+import ReviewerPicker from './ReviewerPicker'
 import { SettingsSection } from './SettingsDialog'
 
 export default function CouncilSettings() {
@@ -51,33 +52,26 @@ export default function CouncilSettings() {
         Choose at least two presets. You can mix models and providers. Changes apply to subsequent
         council runs.
       </p>
-      {[...new Set([...agents.map((a) => a.id), ...value.members])].map((id) => {
-        const agent = agents.find((a) => a.id === id)
-        const profile = agent && commandProfile(agent.command)
-        const model =
-          profile?.model ||
-          agent?.command.match(/(?:--model(?:=|\s+)|-m\s+)([^\s]+)/)?.[1] ||
-          'provider default'
-        return (
-          <label className="settings-field" key={id}>
-            <input
-              type="checkbox"
-              checked={value.members.includes(id)}
-              onChange={(e) =>
-                update({
-                  ...value,
-                  members: e.target.checked
-                    ? [...value.members, id]
-                    : value.members.filter((m) => m !== id),
-                })
-              }
-            />
-            {agent
-              ? `${agent.name} · ${profile?.openRouter ? 'OpenRouter' : (agent.adapter ?? 'profile')} · ${model}`
-              : `${id} (unavailable)`}
-          </label>
-        )
-      })}
+      <div className="settings-field">
+        <span>Members</span>
+        <ReviewerPicker
+          label="Council members"
+          agents={agents}
+          selected={value.members}
+          showMissing
+          dropdown
+          emptyLabel="None"
+          describe={(agent) => {
+            const profile = commandProfile(agent.command)
+            const model =
+              profile?.model ||
+              agent.command.match(/(?:--model(?:=|\s+)|-m\s+)([^\s]+)/)?.[1] ||
+              'provider default'
+            return `${agent.name} · ${profile?.openRouter ? 'OpenRouter' : (agent.adapter ?? 'profile')} · ${model}`
+          }}
+          onChange={(members) => update({ ...value, members })}
+        />
+      </div>
       <label className="settings-field">
         Concurrent reviewers
         <select

@@ -419,6 +419,43 @@ test('initializing a lead syncs the enabled sub-builder role before returning', 
   )
 })
 
+const claude = {
+  id: 'claude',
+  name: 'Claude',
+  category: 'Agents',
+  command: 'claude',
+  kind: 'agent' as const,
+  adapter: 'claude' as const,
+  source: 'builtin' as const,
+}
+const controls = () =>
+  vi
+    .mocked(invoke)
+    .mock.calls.filter(([command]) => command === 'chat_team_control')
+    .map(([, args]) => (args as { control: TeamControl }).control)
+
+test('the team’s sub-builder presets follow the Sub-builders role', async () => {
+  useStore.setState({ devices: [claude] })
+  useStore.getState().setAgentRoles({ worker: ['claude'] })
+  vi.mocked(invoke).mockResolvedValue(team())
+
+  await initializeTeam('p', null, record)
+  expect(controls()).toContainEqual({
+    kind: 'settings',
+    workers: [expect.objectContaining({ id: 'claude', command: 'claude' })],
+    limit: 2,
+  })
+})
+
+test('an empty Sub-builders role leaves the team’s presets alone', async () => {
+  useStore.setState({ devices: [claude] })
+  useStore.getState().setAgentRoles({})
+  vi.mocked(invoke).mockResolvedValue(team())
+
+  await initializeTeam('p', null, record)
+  expect(controls().map((c) => c.kind)).not.toContain('settings')
+})
+
 test('a reply from the replacement that arrives before handoff acknowledgement stays visible', async () => {
   const original = useStore.getState().simple!
   useStore.getState().patchTask('p', null, {

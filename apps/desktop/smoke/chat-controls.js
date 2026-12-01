@@ -373,9 +373,10 @@
     thread.scrollTop = 0
     thread.dispatchEvent(new Event('scroll'))
     await until('away before remount', () => document.querySelector('.simple-jump'))
-    click(document.querySelector('[aria-label="Hide chat"]'))
-    await until('hidden before remount', () => !document.querySelector('.simple-chat'))
-    click(button('Show chat'))
+    assert(!document.querySelector('[aria-label="Hide chat"]'), 'Chat can still be hidden')
+    state().setChatMode(false)
+    await until('unmounted before remount', () => !document.querySelector('.simple-chat'))
+    state().setChatMode(true)
     await until('remount follows latest', () => {
       const el = document.querySelector('.simple-thread')
       return (
@@ -425,33 +426,10 @@
     await dragChat(-160)
     await dragChat(70)
     const rootChatWidth = chatWidth()
-    click(document.querySelector('[aria-label="Hide chat"]'))
-    await until('chat hidden', () => !document.querySelector('.simple-chat') && chatWidth() === 0)
-    assert(
-      Math.abs(state().panels['App-simple']['App-pane-2'] - 100) < 0.1,
-      'canvas did not take chat width',
-    )
-    await sleep(100)
-    assert(!document.querySelector('.simple-chat'), 'hidden chat reopened')
-    click(button('Show chat'))
-    await until(
-      'chat restored at dragged size',
-      () => document.querySelector('.simple-chat') && Math.abs(chatWidth() - rootChatWidth) < 0.1,
-    )
+    // Chat can't be hidden: a layout that shuts it (a drag or a restored layout) opens it again.
     smoke.store.setState({ inspector: true })
     await until('Inspector beside chat', () => state().panels['Workspace-panels']['App-pane-5'] > 0)
     assert(Math.abs(chatWidth() - rootChatWidth) < 0.1, 'Inspector changed chat width')
-    click(document.querySelector('[aria-label="Hide chat"]'))
-    await until(
-      'chat hidden beside Inspector',
-      () => !document.querySelector('.simple-chat') && chatWidth() === 0,
-    )
-    assert(state().panels['Workspace-panels']['App-pane-5'] > 0, 'Hide chat closed Inspector')
-    click(button('Show chat'))
-    await until(
-      'chat restored beside Inspector',
-      () => document.querySelector('.simple-chat') && Math.abs(chatWidth() - rootChatWidth) < 0.1,
-    )
     const besideInspector = { ...state().panels['App-simple'] }
     const workspaceBesideInspector = { ...state().panels['Workspace-panels'] }
     state().setPanelLayout('Workspace-panels', {
@@ -463,10 +441,8 @@
       'App-pane-2': 100,
       'App-simple-chat': 0,
     })
-    await until('narrow canvas beside Inspector', () => button('Show chat') && chatWidth() === 0)
-    click(button('Show chat'))
     await until(
-      'chat opens above its minimum',
+      'shut chat reopens above its minimum',
       () => document.querySelector('.simple-chat') && chatWidth() >= 20,
     )
     state().setPanelLayout('App-simple', besideInspector)
@@ -478,11 +454,6 @@
     smoke.store.setState({ inspector: false })
     await until('Inspector hidden', () => state().panels['Workspace-panels']['App-pane-5'] === 0)
     for (const view of ['navigation', 'plan', 'implementation', 'review']) {
-      click(document.querySelector('[aria-label="Hide chat"]'))
-      await until(
-        'chat hidden before switching views',
-        () => !document.querySelector('.simple-chat'),
-      )
       state().setChatMode(false)
       state().setView(view)
       await until(`Full ${view}`, () => !document.querySelector('.simple-chat'))
@@ -491,7 +462,7 @@
       await until(`chat restored from ${view}`, () => document.querySelector('.simple-chat'))
       assert(Math.abs(chatWidth() - rootChatWidth) < 0.1, `${view} lost chat width`)
     }
-    // Project tabs restore hidden Chat from every Full view without replaying entry requests.
+    // Project tabs show each project's Chat from every Full view.
     const second = await smoke.openSecondProject()
     smoke.acceptOpened(second)
     state().setChatMode(true)
@@ -501,24 +472,6 @@
     await until('original project Chat', () => document.querySelector('.simple-chat'))
     state().activateProject(second.id)
     await until('second project Chat again', () => document.querySelector('.simple-chat'))
-    click(document.querySelector('[aria-label="Hide chat"]'))
-    await until('second project Chat hidden', () => !document.querySelector('.simple-chat'))
-    const hiddenLayout = { ...state().panels['App-simple'] }
-    for (const view of ['navigation', 'plan', 'implementation', 'review']) {
-      state().activateProject(projectId)
-      state().setChatMode(false)
-      state().setView(view)
-      await sleep(100)
-      state().activateProject(second.id)
-      await until('second project Show chat', () => button('Show chat'))
-      await sleep(150)
-      assert(!document.querySelector('.simple-chat'), `${view} reopened another project's Chat`)
-      for (const [id, size] of Object.entries(hiddenLayout))
-        assert(Math.abs(state().panels['App-simple'][id] - size) < 0.1, `${view} overwrote ${id}`)
-      state().setChatMode(true)
-      await sleep(100)
-      assert(!document.querySelector('.simple-chat'), 'idempotent Chat selection reopened Chat')
-    }
     state().activateProject(projectId)
     state().setView('navigation')
     state().setChatMode(true)

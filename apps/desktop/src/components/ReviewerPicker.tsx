@@ -11,6 +11,7 @@ export default function ReviewerPicker({
   dropdown = false,
   emptyLabel = 'Select reviewers',
   label = 'Review agents',
+  describe = (agent) => agent.name,
 }: {
   agents: DeviceManifest[]
   selected: string[]
@@ -20,11 +21,16 @@ export default function ReviewerPicker({
   dropdown?: boolean
   emptyLabel?: string
   label?: string
+  /** Option text; the closed dropdown still names a single pick by its preset name. */
+  describe?: (agent: DeviceManifest) => string
 }) {
-  const choices = agents.map((a) => ({ id: a.id, name: a.name }))
+  const choices = agents.map((a) => ({ id: a.id, name: a.name, text: describe(a) }))
   if (showMissing)
     for (const id of selected)
-      if (!agents.some((a) => a.id === id)) choices.push({ id, name: `${id} (not installed)` })
+      if (!agents.some((a) => a.id === id)) {
+        const name = `${id} (not installed)`
+        choices.push({ id, name, text: name })
+      }
   const options = choices.map((a) => (
     <label key={a.id}>
       <input
@@ -36,7 +42,7 @@ export default function ReviewerPicker({
           onChange(e.target.checked ? [...selected, a.id] : selected.filter((id) => id !== a.id))
         }
       />{' '}
-      <span>{a.name}</span>
+      <span>{a.text}</span>
     </label>
   ))
   if (!dropdown) return options

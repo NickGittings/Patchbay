@@ -1,42 +1,48 @@
 import { useState } from 'react'
-import { projectOf, useStore } from '../store'
-import {
-  controlTeam,
-  LEAD_HOME_TASK,
-  requireTeamPreset,
-  useChatTeams,
-  type ChatTeam,
-} from '../lib/chatTeams'
-import { roleDevices } from '../lib/agentRoles'
-import { planTerminals } from '../lib/plan'
+import { useStore } from '../store'
+import { controlTeam, LEAD_HOME_TASK, useChatTeams, type ChatTeam } from '../lib/chatTeams'
+import { agentDevices } from '../lib/plan'
+import ReviewerPicker from './ReviewerPicker'
 import { SettingsSection } from './SettingsDialog'
 
+/** The one place sub-builders are set: the global role picks the presets (and turns them on for
+ * Chat and the regular flow), and the project lead's team keeps only its concurrency. */
 export default function ChatWorkerSettings() {
+  const devices = useStore((s) => s.devices)
+  const roles = useStore((s) => s.agentRoles)
+  const setRoles = useStore((s) => s.setAgentRoles)
   const projectId = useStore((s) => s.project?.id)
   // The project's one lead owns the sub-builders, whichever worktree is in focus.
   const team = useChatTeams((s) => s.teams[projectId ?? '']?.find((t) => t.task === LEAD_HOME_TASK))
-  return team ? <WorkerSettings key={team.id} team={team} /> : null
+  return (
+    <SettingsSection title="Sub-builders">
+      <div className="settings-field">
+        <span title="Agents the lead and Build can start for parallel work. None turns sub-builders off.">
+          Agents
+        </span>
+        <ReviewerPicker
+          label="Sub-builders"
+          agents={agentDevices(devices)}
+          selected={roles.worker ?? []}
+          showMissing
+          dropdown
+          emptyLabel="Off"
+          onChange={(next) => {
+            const { worker: _, ...rest } = roles
+            setRoles(next.length ? { ...rest, worker: next } : rest)
+          }}
+        />
+      </div>
+      {team && <ConcurrencyField key={team.id} team={team} />}
+    </SettingsSection>
+  )
 }
 
-function WorkerSettings({ team }: { team: ChatTeam }) {
-  const devices = useStore((s) => s.devices)
-  const roles = useStore((s) => s.agentRoles)
-  const workersEnabled = roleDevices(devices, roles, 'worker').length > 0
-  const [limit, setLimit] = useState(team.limit)
-  const [presets, setPresets] = useState(team.workers.map((w) => w.id))
+function ConcurrencyField({ team }: { team: ChatTeam }) {
+  const [limit, setLimit] = useState(String(team.limit))
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const choices = [...team.workers, ...planTerminals(devices)].filter(
-    (p, i, all) => all.findIndex((other) => other.id === p.id) === i,
-  )
   return (
-    <SettingsSection title="Sub-builders for this worktree">
-      {!workersEnabled && (
-        <p className="hint">
-          Sub-builders are off. Choose agents under Role defaults → Sub-builders to let the lead
-          start them.
-        </p>
-      )}
+    <>
       <label className="settings-field">
         Concurrent sub-builders
         <input
@@ -45,45 +51,20 @@ function WorkerSettings({ team }: { team: ChatTeam }) {
           min={1}
           max={8}
           value={limit}
-          onChange={(e) => setLimit(Number(e.target.value))}
+          onChange={async (e) => {
+            setLimit(e.target.value)
+            setError('')
+            const next = Number(e.target.value)
+            if (!Number.isInteger(next) || next < 1 || next > 8 || next === team.limit) return
+            try {
+              await controlTeam(team, { kind: 'settings', workers: team.workers, limit: next })
+            } catch (err) {
+              setError(String(err))
+            }
+          }}
         />
       </label>
-      {choices.map((p) => (
-        <label className="settings-field" key={p.id}>
-          <input
-            type="checkbox"
-            checked={presets.includes(p.id)}
-            onChange={(e) =>
-              setPresets(
-                e.target.checked ? [...presets, p.id] : presets.filter((id) => id !== p.id),
-              )
-            }
-          />
-          {p.name}
-        </label>
-      ))}
-      <button
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true)
-          setError('')
-          try {
-            const project = projectOf(team.projectId)
-            if (!project) throw new Error('Open this project before changing sub-builders')
-            const workers = choices.filter((p) => presets.includes(p.id))
-            if (!workers.length) throw new Error('Choose at least one sub-builder preset')
-            for (const worker of workers) await requireTeamPreset(worker, project, team.task)
-            await controlTeam(team, { kind: 'settings', workers, limit })
-          } catch (e) {
-            setError(String(e))
-          } finally {
-            setBusy(false)
-          }
-        }}
-      >
-        Save sub-builder settings
-      </button>
       {error && <p role="alert">{error}</p>}
-    </SettingsSection>
+    </>
   )
 }

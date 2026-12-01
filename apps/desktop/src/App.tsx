@@ -196,26 +196,21 @@ function NavigationView() {
       : null,
   )
   const clearChatReveal = useStore((s) => s.clearChatReveal)
+  // Chat can't be hidden in Chat mode: it opens with the mode, and a drag (or a restored layout)
+  // that shuts it opens it again.
+  const reopenChat = useRef(() => {})
   const chatPanel = useCollapsed(
     CHAT_PANEL,
     simple,
     chatReveal,
-    undefined,
+    () => reopenChat.current(),
     CHAT_OPEN_SIZES,
     { group, panel: CANVAS_PANEL, defaultSize: CHAT_DEFAULT_SIZE, minSize: CHAT_MIN_SIZE },
-    { keepCollapsed: true, onReveal: clearChatReveal, glide: true },
+    { onReveal: clearChatReveal, glide: true },
   )
-  const showChatRef = useRef<HTMLButtonElement>(null)
-  // Show chat renders only once the panel reports itself collapsed; focus it then.
-  const focusShowChat = useRef(false)
-  const hideChat = () => {
-    focusShowChat.current = chatPanel.collapse()
-  }
   useEffect(() => {
-    // Any change of state resolves the request, so a hide that never collapsed can't focus later.
-    if (chatPanel.collapsed && focusShowChat.current) showChatRef.current?.focus()
-    focusShowChat.current = false
-  }, [chatPanel.collapsed])
+    reopenChat.current = chatPanel.expand
+  })
   // Chat, Changes and Agents need the shared reader while visible.
   const reading = simple && (!chatPanel.collapsed || changes || agents)
   useEffect(() => {
@@ -267,15 +262,6 @@ function NavigationView() {
                   </div>
                   {storyBoard && !changes && !agents && <StoryBoard />}
                   {agents && <AgentCanvas key={scopeKey} onOpenTerminal={openAgentTerminal} />}
-                  {simple && chatPanel.collapsed && (
-                    <button
-                      ref={showChatRef}
-                      className="simple-show-chat"
-                      onClick={chatPanel.expand}
-                    >
-                      Show chat
-                    </button>
-                  )}
                   {changes && <SimpleDiff scopeKey={scopeKey} selection={diff} reader={reader} />}
                 </div>
               </Panel>
@@ -297,9 +283,7 @@ function NavigationView() {
             minSize={`${CHAT_MIN_SIZE}%`}
             {...chatPanel.props}
           >
-            {simple && !chatPanel.collapsed && (
-              <ChatMode key={scopeKey} reader={reader} onHide={hideChat} />
-            )}
+            {simple && !chatPanel.collapsed && <ChatMode key={scopeKey} reader={reader} />}
           </Panel>
         </PersistedGroup>
       </SimpleWorktreeContext>

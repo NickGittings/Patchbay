@@ -60,13 +60,7 @@ const WORK_PENDING: Record<WorkCommand, string> = {
   stop: 'Stopping work',
 }
 
-export default function ChatMode({
-  reader,
-  onHide,
-}: {
-  reader: ReturnType<typeof useSimpleData>
-  onHide: () => void
-}) {
+export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimpleData> }) {
   const s = useStore(
     useShallow((s) => ({
       project: s.project,
@@ -393,14 +387,6 @@ export default function ChatMode({
             Agent settings
           </MenuItem>
         </Menu>
-        <button
-          className="inspector-close simple-hide-chat"
-          aria-label="Hide chat"
-          title="Hide chat"
-          onClick={onHide}
-        >
-          ×
-        </button>
       </header>
       {chatTeam && confirm?.kind === 'fresh' && (
         <Dialog

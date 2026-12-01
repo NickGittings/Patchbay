@@ -8,7 +8,7 @@ const store = vi.hoisted(() => ({
   }),
 }))
 vi.mock('../store', () => ({ useStore: { getState: () => store } }))
-const { closePanel, openPanel, shouldOpenPanel } = await import('./useCollapsed')
+const { closePanel, openPanel } = await import('./useCollapsed')
 import {
   CHAT_PANEL,
   CHAT_OPEN_SIZES,
@@ -66,32 +66,6 @@ test('closing falls back to the panel when its fill layout is unavailable', () =
     expect(store.panels['App-simple-open']).toEqual({ 'App-simple-chat': 42 })
     if (group) expect(group.setLayout).not.toHaveBeenCalled()
   }
-})
-
-test('keepCollapsed preserves restored and user-hidden panels through measurement', () => {
-  const current = { shown: true, reveal: null }
-  expect(shouldOpenPanel(current, undefined, true)).toBe(false)
-  expect(shouldOpenPanel(current, current, true)).toBe(false)
-})
-
-test('keepCollapsed opens only for an explicit reveal, including on mount', () => {
-  const current = { shown: true, reveal: { sid: 'session' } }
-  expect(shouldOpenPanel(current, undefined, true)).toBe(true)
-  expect(shouldOpenPanel({ shown: true, reveal: null }, { shown: false, reveal: null }, true)).toBe(
-    false,
-  )
-  expect(shouldOpenPanel(current, { shown: true, reveal: { sid: 'session' } }, true)).toBe(true)
-  expect(shouldOpenPanel(current, { shown: true, reveal: undefined }, true)).toBe(true)
-})
-
-test('hidden panels never open and keepCollapsed responds to option changes', () => {
-  expect(shouldOpenPanel({ shown: false, reveal: 'new' }, undefined, false)).toBe(false)
-  expect(
-    shouldOpenPanel({ shown: false, reveal: 'new' }, { shown: true, reveal: 'old' }, true),
-  ).toBe(false)
-  const current = { shown: true, reveal: undefined }
-  expect(shouldOpenPanel(current, undefined, false)).toBe(true)
-  expect(shouldOpenPanel(current, current, false)).toBe(true)
 })
 
 test('revealing uses the live layout even when the worktree has no saved Chat layout', () => {

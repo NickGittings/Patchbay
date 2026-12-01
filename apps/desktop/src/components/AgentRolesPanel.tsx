@@ -84,7 +84,9 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
       <SettingsSection title="Role defaults">
         {AGENT_ROLES.map((role) => {
           if (role === 'review') return reviewers
-          if (role === 'scan' || role === 'worker')
+          // Sub-builders have their own section above.
+          if (role === 'worker') return null
+          if (role === 'scan')
             return (
               <div key={role} className="settings-field">
                 <span>{ROLE_LABELS[role]}</span>
@@ -95,7 +97,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                   showMissing
                   dropdown
                   emptyLabel="Off"
-                  onChange={(next) => setRoles({ ...roles, [role]: next })}
+                  onChange={(next) => setRoles({ ...roles, scan: next })}
                 />
               </div>
             )

@@ -68,18 +68,6 @@ interface Visibility {
   reveal: unknown
 }
 
-/** A restored or user-collapsed panel stays shut until explicitly shown or revealed. */
-export function shouldOpenPanel(
-  current: Visibility,
-  previous: Visibility | undefined,
-  keepCollapsed: boolean,
-) {
-  return (
-    current.shown &&
-    (!keepCollapsed || (current.reveal != null && !Object.is(current.reveal, previous?.reveal)))
-  )
-}
-
 /**
  * Collapse panel `id` while it has nothing to show and expand it, at the size it had when it was
  * last collapsed, once it does or `reveal` changes. Returns the panel's props and whether it is
@@ -98,11 +86,9 @@ export function useCollapsed(
     minSize?: number
   },
   {
-    keepCollapsed = false,
     onReveal,
     glide: glides = false,
   }: {
-    keepCollapsed?: boolean
     onReveal?: () => void
     /** Opens and closes glide as a view transition; the panel needs a name in index.css. */
     glide?: boolean
@@ -137,7 +123,7 @@ export function useCollapsed(
     const settling = settlingRef.current
     settlingRef.current = false
     const previous = visibilityRef.current
-    const opening = shouldOpenPanel({ shown, reveal }, previous, keepCollapsed)
+    const opening = shown
     // Only a measured panel glides; restoring a layout at launch lands in place.
     const glide =
       glides &&
@@ -188,7 +174,6 @@ export function useCollapsed(
     fillGroup,
     fillPanel,
     defaultSize,
-    keepCollapsed,
     minSize,
     onReveal,
     glides,

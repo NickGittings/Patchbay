@@ -233,18 +233,10 @@
       home().log.some((e) => e.kind === 'reply' && e.sessionId === planner),
       'reply not persisted',
     )
-    click(document.querySelector('[aria-label="Hide chat"]'))
-    await until('chat hidden before planner reveal', () => !document.querySelector('.simple-chat'))
+    assert(!document.querySelector('[aria-label="Hide chat"]'), 'Chat can still be hidden')
     for (let request = 0; request < 2; request++) {
       smoke.revealTerminal({ sid: planner, componentId: '@plan' })
-      await until('planner reveal restores chat', () => document.querySelector('.simple-chat'))
-      if (request === 0) {
-        click(document.querySelector('[aria-label="Hide chat"]'))
-        await until(
-          'chat hidden before repeated reveal',
-          () => !document.querySelector('.simple-chat'),
-        )
-      }
+      await until('planner reveal keeps chat', () => document.querySelector('.simple-chat'))
     }
     // Scoped to the composer: message headers' pinning View buttons share this accessible name.
     click(button('View Lead terminal', document.querySelector('.simple-composer')))
@@ -303,11 +295,6 @@
     state().setActiveTask(null, true)
     await until('root chat before cross-worktree reveal', () =>
       document.querySelector('.simple-chat'),
-    )
-    click(document.querySelector('[aria-label="Hide chat"]'))
-    await until(
-      'root Chat hidden before cross-worktree reveal',
-      () => !document.querySelector('.simple-chat'),
     )
     const workspace = state().taskWorkspaces[task]
     smoke.store.setState({
@@ -466,12 +453,11 @@
       'a quick worktree round trip kept Changes selected',
     )
     state().setActiveTask(null, true)
-    // Root Chat stays hidden from the earlier cross-worktree reveal check; only the switch matters.
     await until(
       'root conversation',
       () =>
         state().activeTask === null &&
-        document.querySelector('.simple-chat, .simple-show-chat') &&
+        document.querySelector('.simple-chat') &&
         !document.querySelector('.simple-diff'),
     )
     state().setActiveTask(task)
@@ -680,11 +666,6 @@
       })
       await smoke.terminalWrite(external, `smoke-exit-${exitCode}\n`)
       await until('external planner exited', () => !state().sessions[external]?.running)
-      click(document.querySelector('[aria-label="Hide chat"]'))
-      await until(
-        'chat hidden before external reveal',
-        () => !document.querySelector('.simple-chat'),
-      )
       smoke.revealTerminal({ sid: external, componentId: '@plan' })
       const externalDrawer = () =>
         document.querySelector('.simple-terminal-drawer[aria-label$=" terminal"] .xterm')

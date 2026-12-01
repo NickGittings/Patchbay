@@ -675,14 +675,25 @@ async function syncTeamCatalog(team: ChatTeam) {
         ),
     )
   ) {
-    return controlTeam(team, {
+    team = await controlTeam(team, {
       kind: 'catalog',
       presets: available,
       roles,
       council,
     })
   }
-  return team
+  return syncTeamWorkers(team, available, roles.worker ?? [])
+}
+/** The Sub-builders role is the one preset list: isolated rounds draw on `team.workers`, so it
+ * follows the role. An empty role leaves it alone, since the role gate already stops delegation. */
+async function syncTeamWorkers(team: ChatTeam, available: TerminalSpec[], ids: string[]) {
+  const workers = ids.flatMap((id) => available.filter((p) => p.id === id))
+  if (
+    !workers.length ||
+    JSON.stringify(workers.map((w) => w.id)) === JSON.stringify(team.workers.map((w) => w.id))
+  )
+    return team
+  return controlTeam(team, { kind: 'settings', workers, limit: team.limit })
 }
 
 /** Migration adopts saved recipients paused and never launches workers. */
