@@ -144,7 +144,10 @@
     const panel = await until('Agent roles panel', () =>
       document.querySelector('[aria-label="Agent roles"]'),
     )
-    const roleTrigger = reviewerTrigger(panel)
+    // Sub-builders and the council have their own pickers in this panel; Review's is labelled.
+    const roleTrigger = panel.querySelector(
+      '.reviewer-picker > button[aria-label^="Review agents:"]',
+    )
     assert(
       roleTrigger.textContent.includes('2 agents selected'),
       'Saved reviewer summary is missing',

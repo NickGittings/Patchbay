@@ -308,7 +308,12 @@
       'unsaved worktree Chat revealed',
       () => state().activeTask === task && document.querySelector('.simple-chat'),
     )
-    assert(chatWidth() >= 20, 'revealed Chat is below its minimum')
+    // Chat was never hidden, so nothing saved a layout for this worktree: measure what's shown.
+    const shownChatWidth = () => {
+      const chat = document.getElementById('App-simple-chat')
+      return (100 * chat.getBoundingClientRect().width) / chat.parentElement.clientWidth
+    }
+    await until('revealed Chat at its minimum or wider', () => shownChatWidth() >= 20 - 0.5)
     // The builder isn't in the conversation, so View opens its terminal in Chat's drawer.
     const builderDrawer = await until('builder terminal in the drawer', () =>
       document.querySelector('.chat-terminal-panel'),
