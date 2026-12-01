@@ -80,18 +80,9 @@
       state().setView('navigation')
       state().setChatMode(true)
       await until('Chat mounted', () => visible('.simple-chat'))
-      const finding = await until('review finding file link', () => visible('.finding-ref'))
-      finding.click()
-      await until(
-        'finding opens the committed diff',
-        () =>
-          visible('.simple-diff .change-row[aria-selected="true"][data-path="shared.txt"]') &&
-          visible('.simple-diff [data-new-line="1"]'),
-      )
-      assert(
-        !visible('.simple-diff').textContent.includes('Diff unavailable'),
-        'finding did not resolve after the review comparison reloaded',
-      )
+      // The lead reports reviews: Chat shows no findings or workflow card.
+      assert(!visible('.finding-ref'), 'findings card remains in Chat')
+      assert(!visible('.simple-result'), 'stage result card remains in Chat')
       assert(!visible('.simple-step'), 'workflow card remains in Chat')
       await smoke.agentHooksConfigure('codex', true)
       smoke.store.setState({
