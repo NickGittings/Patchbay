@@ -47,6 +47,11 @@ pub struct SessionSpec {
     /// The session service owns the temporary context file's lifetime.
     #[serde(default)]
     pub owns_briefing: bool,
+    /// Patchbay injected the briefing's full text into the agent's standing instructions (a
+    /// Claude system prompt file or inline Codex developer instructions), not just a file path.
+    /// Recorded for component and task-root launches, including Chat leads; false when unknown.
+    #[serde(default)]
+    pub briefing_inlined: bool,
     /// Reserve this worktree against all other terminals while running.
     #[serde(default)]
     pub exclusive_cwd: bool,
@@ -2004,6 +2009,7 @@ mod tests {
                 resume_command: None,
                 rerun_on_resume: false,
                 owns_briefing: false,
+                briefing_inlined: false,
                 exclusive_cwd: false,
                 manual: false,
                 merge_source: None,
@@ -2058,6 +2064,7 @@ mod tests {
                 resume_command: None,
                 rerun_on_resume: false,
                 owns_briefing: false,
+                briefing_inlined: false,
                 exclusive_cwd: false,
                 manual: false,
                 merge_source: None,
@@ -2116,6 +2123,7 @@ mod tests {
             resume_command: None,
             rerun_on_resume: false,
             owns_briefing: false,
+            briefing_inlined: false,
             exclusive_cwd: false,
             manual: false,
             merge_source: None,
@@ -2144,6 +2152,7 @@ mod tests {
             resume_command: None,
             rerun_on_resume: false,
             owns_briefing: false,
+            briefing_inlined: false,
             exclusive_cwd: false,
             manual: false,
             merge_source: None,
@@ -2379,6 +2388,7 @@ mod tests {
                 resume_command: None,
                 rerun_on_resume: false,
                 owns_briefing: false,
+                briefing_inlined: false,
                 exclusive_cwd: false,
                 manual: false,
                 merge_source: None,
@@ -2439,6 +2449,7 @@ mod tests {
                 resume_command: None,
                 rerun_on_resume: false,
                 owns_briefing: false,
+                briefing_inlined: false,
                 exclusive_cwd: false,
                 manual: false,
                 merge_source: None,
@@ -2486,6 +2497,7 @@ mod tests {
             resume_command: None,
             rerun_on_resume: false,
             owns_briefing: false,
+            briefing_inlined: false,
             exclusive_cwd: false,
             manual: false,
             merge_source: None,
@@ -2525,6 +2537,7 @@ mod tests {
                 resume_command: None,
                 rerun_on_resume: false,
                 owns_briefing: false,
+                briefing_inlined: false,
                 exclusive_cwd: false,
                 manual: false,
                 merge_source: None,
@@ -2566,6 +2579,7 @@ mod tests {
                     resume_command: None,
                     rerun_on_resume: false,
                     owns_briefing: false,
+                    briefing_inlined: false,
                     exclusive_cwd: false,
                     manual: false,
                     merge_source: None,
@@ -2612,6 +2626,7 @@ mod tests {
                             resume_command: None,
                             rerun_on_resume: false,
                             owns_briefing: false,
+                            briefing_inlined: false,
                             exclusive_cwd: false,
                             manual: false,
                             merge_source: None,
@@ -2743,6 +2758,7 @@ printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence
                 resume_command: None,
                 rerun_on_resume: false,
                 owns_briefing: false,
+                briefing_inlined: false,
                 exclusive_cwd: false,
                 manual: false,
                 merge_source: None,
@@ -2856,6 +2872,7 @@ printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence
                 resume_command: None,
                 rerun_on_resume: false,
                 owns_briefing: false,
+                briefing_inlined: false,
                 exclusive_cwd: false,
                 manual: false,
                 merge_source: None,

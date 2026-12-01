@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Terminal } from '@xterm/xterm'
 
-const observed = vi.hoisted(() => ({ terminals: [] as Terminal[] }))
+const observed = vi.hoisted(() => ({
+  terminals: [] as Terminal[],
+  keyHandlers: [] as ((ev: KeyboardEvent) => boolean)[],
+}))
 vi.mock('@xterm/xterm', async (original) => {
   const actual = await original<typeof import('@xterm/xterm')>()
   return {
@@ -10,6 +13,10 @@ vi.mock('@xterm/xterm', async (original) => {
       constructor(options: import('@xterm/xterm').ITerminalOptions) {
         super(options)
         observed.terminals.push(this)
+      }
+      attachCustomKeyEventHandler(handler: (ev: KeyboardEvent) => boolean) {
+        observed.keyHandlers.push(handler)
+        super.attachCustomKeyEventHandler(handler)
       }
     },
   }
@@ -48,6 +55,7 @@ const {
   restoreModes,
   restoreOutput,
   setOnScreen,
+  terminalKeySequence,
   terminalRendererCounts,
   terminalText,
   writeNote,
@@ -59,6 +67,7 @@ const drain = () => new Promise<void>((resolve) => observed.terminals[0].write('
 
 beforeEach(() => {
   observed.terminals.length = 0
+  observed.keyHandlers.length = 0
   vi.clearAllMocks()
   vi.stubGlobal('document', {
     documentElement: {},
@@ -309,4 +318,59 @@ test('disposal settles a pending restore whose xterm write callback is cancelled
   disposeTerminal('session')
   await restoring
   expect(hasTerminal('session')).toBe(false)
+})
+
+test('macOS cursor shortcuts and Shift+Enter map to the sequences shells and agent CLIs read', () => {
+  const key = (
+    k: string,
+    mods: Partial<Record<'alt' | 'ctrl' | 'meta' | 'shift', boolean>> = {},
+  ) => ({
+    key: k,
+    altKey: !!mods.alt,
+    ctrlKey: !!mods.ctrl,
+    metaKey: !!mods.meta,
+    shiftKey: !!mods.shift,
+  })
+  expect(terminalKeySequence(key('ArrowLeft', { alt: true }), true)).toBe('\x1bb')
+  expect(terminalKeySequence(key('ArrowRight', { alt: true }), true)).toBe('\x1bf')
+  expect(terminalKeySequence(key('ArrowLeft', { meta: true }), true)).toBe('\x01')
+  expect(terminalKeySequence(key('ArrowRight', { meta: true }), true)).toBe('\x05')
+  expect(terminalKeySequence(key('Enter', { shift: true }), true)).toBe('\x1b\r')
+  expect(terminalKeySequence(key('Enter', { shift: true }), false)).toBe('\x1b\r')
+  // Elsewhere, and for other combinations, xterm keeps its own encoding.
+  expect(terminalKeySequence(key('ArrowLeft', { alt: true }), false)).toBeUndefined()
+  expect(terminalKeySequence(key('ArrowLeft', { meta: true }), false)).toBeUndefined()
+  expect(terminalKeySequence(key('ArrowLeft'), true)).toBeUndefined()
+  expect(terminalKeySequence(key('Enter'), true)).toBeUndefined()
+  expect(terminalKeySequence(key('ArrowLeft', { alt: true, shift: true }), true)).toBeUndefined()
+  expect(terminalKeySequence(key('ArrowRight', { meta: true, shift: true }), true)).toBeUndefined()
+  expect(terminalKeySequence(key('ArrowLeft', { alt: true, meta: true }), true)).toBeUndefined()
+  expect(terminalKeySequence(key('Enter', { shift: true, ctrl: true }), true)).toBeUndefined()
+})
+
+test('a mapped key is sent once on keydown and withheld from xterm on every event', () => {
+  seed()
+  const term = observed.terminals[0]
+  const handler = observed.keyHandlers.at(-1)
+  expect(handler).toBeTypeOf('function')
+  const input = vi.spyOn(term, 'input').mockImplementation(() => {})
+  const event = (type: string) =>
+    ({
+      type,
+      key: 'Enter',
+      shiftKey: true,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      preventDefault: vi.fn(),
+    }) as unknown as KeyboardEvent
+  expect(handler!(event('keydown'))).toBe(false)
+  expect(handler!(event('keypress'))).toBe(false)
+  expect(handler!(event('keyup'))).toBe(false)
+  expect(input).toHaveBeenCalledTimes(1)
+  expect(input).toHaveBeenCalledWith('\x1b\r', true)
+  // Keys an IME is composing with stay with the IME.
+  expect(handler!({ ...event('keydown'), isComposing: true } as KeyboardEvent)).toBe(true)
+  expect(input).toHaveBeenCalledTimes(1)
+  expect(handler!({ ...event('keydown'), shiftKey: false } as KeyboardEvent)).toBe(true)
 })

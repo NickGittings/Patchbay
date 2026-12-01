@@ -4,6 +4,7 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal, type IBufferLine, type ILink, type IMarker, type ITheme } from '@xterm/xterm'
 import { terminalResize, terminalWrite } from './ipc'
 import { useStore } from '../store'
+import { isMac } from './platform'
 
 interface Entry {
   term: Terminal
@@ -218,6 +219,23 @@ function terminalFileLinks(
     .filter((link) => link.range.start.y <= line && link.range.end.y >= line)
 }
 
+/**
+ * Keys xterm leaves unmapped or sends in a form shells and agent CLIs don't read, rewritten to the
+ * sequences Terminal.app and iTerm send: Option+arrows move by word, Cmd+arrows to the line's
+ * start or end, and Shift+Enter inserts a newline (Alt+Enter) rather than submitting.
+ */
+export function terminalKeySequence(
+  ev: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+  mac: boolean,
+): string | undefined {
+  const { key, altKey: alt, ctrlKey: ctrl, metaKey: meta, shiftKey: shift } = ev
+  if (key === 'Enter' && shift && !alt && !ctrl && !meta) return '\x1b\r'
+  if (!mac || ctrl || shift || alt === meta) return undefined
+  if (key === 'ArrowLeft') return alt ? '\x1bb' : '\x01'
+  if (key === 'ArrowRight') return alt ? '\x1bf' : '\x05'
+  return undefined
+}
+
 function entry(sessionId: string): Entry {
   let e = registry.get(sessionId)
   if (!e) {
@@ -243,6 +261,19 @@ function entry(sessionId: string): Entry {
     // Check at parse time so queued output that switches buffers is handled in order.
     term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
       return params.length === 1 && params[0] === 1049 && term.buffer.active.type === 'normal'
+    })
+    // A matched key is consumed on every event type so xterm never sends its own sequence;
+    // `input` goes through onData and so through the same authority checks as typing.
+    term.attachCustomKeyEventHandler((ev) => {
+      // An IME uses arrows and Enter to pick its candidates.
+      if (ev.isComposing || ev.keyCode === 229) return true
+      const sequence = terminalKeySequence(ev, isMac)
+      if (sequence === undefined) return true
+      if (ev.type === 'keydown') {
+        ev.preventDefault()
+        term.input(sequence, true)
+      }
+      return false
     })
     term.registerLinkProvider({
       provideLinks(line, callback) {
