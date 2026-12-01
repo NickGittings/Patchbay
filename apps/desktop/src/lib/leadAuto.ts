@@ -5,6 +5,7 @@ import {
   PATCHBAY_SENDER,
   controlTeam,
   noteMessageId,
+  readChatTeams,
   requestTeam,
   type ChatTeam,
 } from './chatTeams'
@@ -255,12 +256,21 @@ export async function startLeadAuto(team: ChatTeam, request: Workflow) {
     // A run in another worktree is named by its branch, so the lead can tell the user where.
     const branch = team.task ? state.tasks.find((t) => t.id === team.task)?.branch : undefined
     // Without a runId, `settleLeadAuto` adopts the worktree's run on its next look.
-    await save(team, request, {
-      task: team.task,
-      ...(runId ? { runId } : {}),
-      ...(story ? { story: story.id } : {}),
-      ...(branch ? { branch } : {}),
-    })
+    try {
+      await save(team, request, {
+        task: team.task,
+        ...(runId ? { runId } : {}),
+        ...(story ? { story: story.id } : {}),
+        ...(branch ? { branch } : {}),
+      })
+    } catch (error) {
+      // Stop work failed the request while Auto started: the run it started stops too.
+      const fresh = (await readChatTeams(team.projectId).catch(() => []))
+        .find((t) => t.id === team.id)
+        ?.requests?.find((r) => r.id === request.id)
+      if (fresh?.state === 'failed') (await import('./auto')).stopAuto(team.projectId, team.task)
+      throw error
+    }
     return
   }
   const { branchFor } = await import('./tasks')
@@ -392,6 +402,8 @@ export async function settleLeadAuto(team: ChatTeam, request: Workflow) {
   if (!state) return
   if (!saved.runId) {
     if (launching.has(launchKey(team, request))) return
+    // Paused or stopped work launches nothing; an interrupted start waits for work to run.
+    if (team.state !== 'running') return
     const fresh = !!newWorktreeSettings(request.settings.newWorktree)
     // A restart interrupted creating the worktree: find or create it, then start Auto.
     if (fresh && !saved.task) return launch(team, request, saved)

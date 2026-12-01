@@ -175,23 +175,22 @@ pub async fn chat_team_control(
             }
         }
         let stopping = matches!(control, Control::Stop);
-        // Stop work ends the lead's running stages too: each request with the agents it runs.
-        let stages: Vec<(String, StageAgents)> = if stopping {
-            before
-                .requests
-                .iter()
-                .filter(|r| r.state == chat::WorkflowState::Running)
-                .filter_map(|r| Some((r.id.clone(), stage_sessions(r)?)))
-                .collect()
-        } else {
-            Vec::new()
-        };
         let result = chat::control(&root, &project_id, &id, control, &records).map_err(err)?;
         if !stopping {
             return Ok(result);
         }
+        // Stop work ends the lead's running stages too: each request with the agents it runs.
+        // Read after the Stop, so a stage that saved its launch meanwhile is included.
+        let stages: Vec<(String, StageAgents)> = result
+            .requests
+            .iter()
+            .filter(|r| r.state == chat::WorkflowState::Running)
+            .filter_map(|r| Some((r.id.clone(), stage_sessions(r)?)))
+            .collect();
         let mut failures = Vec::new();
         stop_workers(None, &mut failures)?;
+        // Listed again, so an agent launched since the first listing is seen running.
+        let records: Vec<Record> = bridge.list()?;
         let mut stopped_any = false;
         for (request, agents) in stages {
             // A review with reviewers still to launch is cut short whether or not one runs.

@@ -251,11 +251,12 @@ export async function startLeadStage(team: ChatTeam, request: Workflow) {
   }).catch(async (error) => {
     // A merge that finished the task while launching completes its request first.
     if (!String(error).includes('Request already claimed or finished')) throw error
-    // Stop work during the launch failed the request: the agent it started stops too.
-    const fresh = (await readChatTeams(team.projectId))
+    // Stop work during the launch failed the request: the agent it started stops too. Only a
+    // request seen completed keeps its agent, so a failed read still stops it.
+    const fresh = (await readChatTeams(team.projectId).catch(() => []))
       .find((t) => t.id === team.id)
       ?.requests?.find((r) => r.id === request.id)
-    if (fresh?.state === 'failed') await terminalStop(launched.sessionId)
+    if (fresh?.state !== 'completed') await terminalStop(launched.sessionId)
   })
 }
 

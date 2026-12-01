@@ -484,9 +484,13 @@ merge's saved `sessionId`, a review's or council's running reviewers). Each stag
 Stop cut short, or whose reviewers hadn't all launched, fails with `STOPPED_BY_USER` as a passive
 note, so the lead hears of it with its next message rather than taking a turn; a stage whose agent
 had already finished settles from its real outcome: one whose turn ended since its launch
-(`turn_ended_since`) is left running at its prompt. A stage still launching (`starting`) fails at
-once, and the launch that finishes afterwards stops the agent it started (`startLeadStage`, the
-council's `save`). Every stop is tried, and any that failed are
+(`turn_ended_since`) is left running at its prompt. The stages are read from the team as Stop left
+it, and the sessions listed again, so a launch saved meanwhile is included. Any other request still
+launching (`starting`: a stage, Auto run or sub-builder; not `pauseAuto`/`stopAuto`) fails at once,
+and the launch that finishes afterwards stops what it started (`startLeadStage` unless it sees the
+request completed, the council's `save`, `startLeadAuto`'s `stopAuto`). A worktree's lead from an
+earlier build drops its held requests when it stops, since only the project's lead shows
+Leftover work. Every stop is tried, and any that failed are
 reported once the rest are done. The lead terminal keeps running and has its own stop control.
 
 Paused or stopped work starts nothing by itself. Whenever a team leaves Running (Pause, Stop, a
@@ -499,7 +503,7 @@ work. The lead's `pauseAuto` and `stopAuto` are exempt (`WorkflowAction::halts` 
 `HALTING_ACTIONS`): they are never held and run while work is paused or stopped. Requesting held
 work again under its id is refused (`REQUEST_HELD`). While work is paused or stopped
 `driveLeadRequests` still settles stages, reviews and Auto runs already under way, but launches
-nothing. Continuing leaves held requests held: Chat
+nothing: `settleLeadAuto` leaves an interrupted Auto start (no saved `runId`) until work runs. Continuing leaves held requests held: Chat
 lists them above the composer as **Leftover work** (`ChatLeftoverWork.tsx`), each with Resume and
 Discard. Resume continues work first if needed (`chatWork.ts` `resumeHeld`, with Continue work's
 checks) and then queues them again (`Control::ReleaseHeld`; a stage is refused while another runs

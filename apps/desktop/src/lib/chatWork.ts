@@ -264,7 +264,8 @@ export async function resumeHeld(team: ChatTeam, ids: string[]) {
     if (blocked.length) throw new Error(`Not resumed: ${STAGE_BLOCKED}`)
     throw new Error('That leftover work is no longer held.')
   }
-  if (live.state !== 'running') {
+  const continuing = live.state !== 'running'
+  if (continuing) {
     if (!sameTeam(team, live))
       throw new WorkBlocker('Chat coordination changed. Refresh lead state and try again.', {
         kind: 'refreshLead',
@@ -275,7 +276,8 @@ export async function resumeHeld(team: ChatTeam, ids: string[]) {
   try {
     await controlTeam(live, { kind: 'releaseHeld', ids: ready })
   } catch (error) {
-    throw new Error(`Work continued, but the leftover work stays held: ${workError(error).message}`)
+    const held = `the leftover work stays held: ${workError(error).message}`
+    throw new Error(continuing ? `Work continued, but ${held}` : `Not resumed: ${held}`)
   }
   if (blocked.length)
     throw new Error(

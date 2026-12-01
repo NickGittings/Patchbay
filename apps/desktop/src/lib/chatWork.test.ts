@@ -267,3 +267,19 @@ test('Resume says so when work continued but the leftover work stays held', asyn
     'Work continued, but the leftover work stays held',
   )
 })
+
+test('Resume on running work says nothing continued when the release is refused', async () => {
+  const running = {
+    ...team('running'),
+    requests: [{ id: 'plan', action: 'startPlan', settings: {}, state: 'held', result: null }],
+  } as ChatTeam
+  vi.mocked(controlTeam).mockReset()
+  vi.mocked(readChatTeams).mockResolvedValue([running])
+  vi.mocked(controlTeam).mockRejectedValueOnce(new Error('Another stage is under way'))
+  await expect(resumeHeld(running, ['plan'])).rejects.toThrow(
+    'Not resumed: the leftover work stays held',
+  )
+  expect(vi.mocked(controlTeam).mock.calls).toEqual([
+    [running, { kind: 'releaseHeld', ids: ['plan'] }],
+  ])
+})

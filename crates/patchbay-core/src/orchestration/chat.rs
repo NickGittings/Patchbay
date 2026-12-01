@@ -158,6 +158,7 @@ pub enum WorkflowAction {
 impl WorkflowAction {
     /// Stages run by one agent, whose session the request's saved result names. Mirrors the
     /// desktop's `LEAD_STAGE_ACTIONS`.
+    #[must_use]
     pub fn is_agent_stage(self) -> bool {
         matches!(
             self,
@@ -166,6 +167,7 @@ impl WorkflowAction {
     }
     /// Controls that only halt an Auto run. They run while work is paused or stopped, so the lead
     /// can still pause or stop a run when the user asks.
+    #[must_use]
     pub fn halts(self) -> bool {
         matches!(self, Self::PauseAuto | Self::StopAuto)
     }
@@ -2196,13 +2198,18 @@ pub fn control(
                 t.reset = None;
                 // Running stages keep their state: the desktop fails each one whose agents it
                 // stops (`STOPPED_BY_USER`), and one that had already finished settles from its
-                // real outcome. A stage still launching fails now, so its launch can't claim it and
-                // the desktop stops the agent it started.
+                // real outcome. Any other request still starting (a stage, Auto run or sub-builder)
+                // fails now, so its launch can't claim it and the desktop stops what it started.
                 hold_requests(&mut t);
+                // Only the project's lead has Leftover work in Chat; a worktree's lead from an
+                // earlier build has nowhere to show it.
+                if t.task.is_some() {
+                    drop_held(&mut t);
+                }
                 let launching: Vec<_> = t
                     .requests
                     .iter_mut()
-                    .filter(|r| r.action.is_stage() && r.state == WorkflowState::Starting)
+                    .filter(|r| !r.action.halts() && r.state == WorkflowState::Starting)
                     .map(|r| {
                         r.state = WorkflowState::Failed;
                         r.result = Some(STOPPED_BY_USER.into());
@@ -2686,10 +2693,10 @@ fn drop_held(t: &mut Team) {
         }
     }
 }
-const HELD_DROPPED: &str =
-    "Dropped: it was held when the user cleared the conversation or finished the task.";
+const HELD_DROPPED: &str = "Dropped: it was held when the user cleared the conversation, finished the task or its lead retired.";
 /// The agent ended a turn since `started_ms` and waits at its prompt, so its stage is done and
 /// stopping it would only lose its result.
+#[must_use]
 pub fn turn_ended_since(r: &Record, started_ms: u64) -> bool {
     r.snapshot.as_ref().is_some_and(|s| {
         s.status.agent.as_ref().is_some_and(|a| {
@@ -7968,6 +7975,23 @@ mod tests {
                 .to_string()
                 .contains("Request already claimed or finished")
         );
+    }
+
+    #[test]
+    fn stop_fails_an_auto_run_still_starting_but_not_a_halt() {
+        let f = Fixture::new();
+        for (id, action) in [("auto", "startAuto"), ("halt", "stopAuto")] {
+            f.cmd(Command::Request {
+                id: id.into(),
+                action: action.into(),
+                settings: serde_json::json!({"goal": "Ship it"}),
+            })
+            .unwrap();
+            claim(&f, id, WorkflowState::Starting, None).unwrap();
+        }
+        ctl(&f, Control::Stop).unwrap();
+        assert_eq!(request_state(&f, "auto"), WorkflowState::Failed);
+        assert_eq!(request_state(&f, "halt"), WorkflowState::Starting);
     }
 
     #[test]
