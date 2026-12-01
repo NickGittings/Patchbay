@@ -58,6 +58,7 @@ import {
   refreshChatTeams,
   resetLead,
   sendWorkerMessage,
+  updateTeamSettings,
   useChatTeams,
   type ChatTeam,
   type TeamControl,
@@ -445,6 +446,40 @@ test('the team’s sub-builder presets follow the Sub-builders role', async () =
     workers: [expect.objectContaining({ id: 'claude', command: 'claude' })],
     limit: 2,
   })
+})
+
+test('an edited Sub-builders preset is resent although its id is unchanged', async () => {
+  useStore.setState({ devices: [{ ...claude, command: 'claude --model new' }] })
+  useStore.getState().setAgentRoles({ worker: ['claude'] })
+  vi.mocked(invoke).mockResolvedValue(
+    team({ workers: [{ ...claude, command: 'claude --model old' }] }),
+  )
+
+  await initializeTeam('p', null, record)
+  expect(controls()).toContainEqual(
+    expect.objectContaining({
+      kind: 'settings',
+      workers: [expect.objectContaining({ command: 'claude --model new' })],
+    }),
+  )
+})
+
+test('settings updates keep the other field from the latest team', async () => {
+  const saved = team({ limit: 2 })
+  cacheTeam(saved)
+  vi.mocked(invoke).mockImplementation(async (_, args) => {
+    const { control } = args as { control: Extract<TeamControl, { kind: 'settings' }> }
+    return team({ workers: control.workers, limit: control.limit })
+  })
+
+  await Promise.all([
+    updateTeamSettings(saved, { limit: 4 }),
+    updateTeamSettings(saved, { workers: [claude] }),
+  ])
+  expect(controls()).toEqual([
+    { kind: 'settings', workers: [preset], limit: 4 },
+    { kind: 'settings', workers: [claude], limit: 4 },
+  ])
 })
 
 test('an empty Sub-builders role leaves the team’s presets alone', async () => {

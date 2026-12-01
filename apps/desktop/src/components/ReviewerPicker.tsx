@@ -12,6 +12,7 @@ export default function ReviewerPicker({
   emptyLabel = 'Select reviewers',
   label = 'Review agents',
   describe = (agent) => agent.name,
+  missingLabel = 'not installed',
 }: {
   agents: DeviceManifest[]
   selected: string[]
@@ -23,12 +24,14 @@ export default function ReviewerPicker({
   label?: string
   /** Option text; the closed dropdown still names a single pick by its preset name. */
   describe?: (agent: DeviceManifest) => string
+  /** How `showMissing` marks a selected id that isn't among `agents`. */
+  missingLabel?: string
 }) {
   const choices = agents.map((a) => ({ id: a.id, name: a.name, text: describe(a) }))
   if (showMissing)
     for (const id of selected)
       if (!agents.some((a) => a.id === id)) {
-        const name = `${id} (not installed)`
+        const name = `${id} (${missingLabel})`
         choices.push({ id, name, text: name })
       }
   const options = choices.map((a) => (

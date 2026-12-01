@@ -59,6 +59,7 @@ export default function CouncilSettings() {
           agents={agents}
           selected={value.members}
           showMissing
+          missingLabel="unavailable"
           dropdown
           emptyLabel="None"
           describe={(agent) => {

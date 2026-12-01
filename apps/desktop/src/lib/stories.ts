@@ -486,7 +486,7 @@ export async function planStory(projectId: string, story: Story): Promise<boolea
   s.clearHighlights()
   for (const id of new Set(items.flatMap((s) => s.components))) s.toggleHighlight(id)
   if (!s.chatMode) s.setView('plan')
-  // Chat follows the planner, so a hidden chat opens rather than starting it out of sight.
+  // Chat follows the planner into its worktree.
   else s.revealChat({ projectId, task })
   s.setPlanActive(device.id)
   const planningAtMs = Date.now()

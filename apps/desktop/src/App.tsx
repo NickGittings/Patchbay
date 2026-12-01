@@ -36,7 +36,7 @@ import { startMaintenanceChecks } from './lib/maintenance'
 import ExtensionsPanel from './components/ExtensionsPanel'
 import { startExtensionHost, refreshExtensions } from './extensions/host'
 import { ReactFlowProvider } from '@xyflow/react'
-import { useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useCollapsed } from './lib/useCollapsed'
 import {
   CHAT_LAYOUT,
@@ -208,8 +208,41 @@ function NavigationView() {
     { group, panel: CANVAS_PANEL, defaultSize: CHAT_DEFAULT_SIZE, minSize: CHAT_MIN_SIZE },
     { onReveal: clearChatReveal, glide: true },
   )
+  // A drag that shuts Chat reopens it once the pointer is released, so it never fights the drag,
+  // and Chat stays mounted meanwhile so its open dialogs and menus survive.
+  const pointerDown = useRef(false)
+  const awaitingRelease = useRef(false)
+  const [heldShut, setHeldShut] = useState(false)
   useEffect(() => {
-    reopenChat.current = chatPanel.expand
+    const down = () => (pointerDown.current = true)
+    const up = () => (pointerDown.current = false)
+    window.addEventListener('pointerdown', down, true)
+    window.addEventListener('pointerup', up, true)
+    window.addEventListener('pointercancel', up, true)
+    return () => {
+      window.removeEventListener('pointerdown', down, true)
+      window.removeEventListener('pointerup', up, true)
+      window.removeEventListener('pointercancel', up, true)
+    }
+  }, [])
+  useEffect(() => {
+    reopenChat.current = () => {
+      // Leaving Chat mode while the pointer was held shuts the panel for good.
+      if (!simple) return
+      if (!pointerDown.current) return chatPanel.expand()
+      if (awaitingRelease.current) return
+      awaitingRelease.current = true
+      setHeldShut(true)
+      const release = () => {
+        window.removeEventListener('pointerup', release)
+        window.removeEventListener('pointercancel', release)
+        awaitingRelease.current = false
+        setHeldShut(false)
+        reopenChat.current()
+      }
+      window.addEventListener('pointerup', release)
+      window.addEventListener('pointercancel', release)
+    }
   })
   // Chat, Changes and Agents need the shared reader while visible.
   const reading = simple && (!chatPanel.collapsed || changes || agents)
@@ -283,7 +316,9 @@ function NavigationView() {
             minSize={`${CHAT_MIN_SIZE}%`}
             {...chatPanel.props}
           >
-            {simple && !chatPanel.collapsed && <ChatMode key={scopeKey} reader={reader} />}
+            {simple && (!chatPanel.collapsed || heldShut) && (
+              <ChatMode key={scopeKey} reader={reader} />
+            )}
           </Panel>
         </PersistedGroup>
       </SimpleWorktreeContext>

@@ -685,15 +685,51 @@ async function syncTeamCatalog(team: ChatTeam) {
   return syncTeamWorkers(team, available, roles.worker ?? [])
 }
 /** The Sub-builders role is the one preset list: isolated rounds draw on `team.workers`, so it
- * follows the role. An empty role leaves it alone, since the role gate already stops delegation. */
+ * follows the role, edited presets included. An empty role leaves it alone, since the role gate
+ * already stops delegation. */
 async function syncTeamWorkers(team: ChatTeam, available: TerminalSpec[], ids: string[]) {
   const workers = ids.flatMap((id) => available.filter((p) => p.id === id))
-  if (
-    !workers.length ||
-    JSON.stringify(workers.map((w) => w.id)) === JSON.stringify(team.workers.map((w) => w.id))
+  if (!workers.length || sameSpecs(workers, team.workers)) return team
+  return updateTeamSettings(team, { workers })
+}
+const sameSpecs = (a: TerminalSpec[], b: TerminalSpec[]) =>
+  a.length === b.length &&
+  a.every(
+    (p, i) =>
+      p.id === b[i].id &&
+      p.name === b[i].name &&
+      p.command === b[i].command &&
+      p.adapter === b[i].adapter,
   )
-    return team
-  return controlTeam(team, { kind: 'settings', workers, limit: team.limit })
+const settingsQueue = new Map<string, Promise<unknown>>()
+/**
+ * Changes a team's sub-builder presets or limit, keeping the other from the latest cached team.
+ * Core's `settings` control takes both, so updates for one team go one at a time; otherwise the
+ * role sync and the concurrency field could each write back the other's stale value.
+ */
+export function updateTeamSettings(
+  team: ChatTeam,
+  patch: { workers?: TerminalSpec[]; limit?: number },
+): Promise<ChatTeam> {
+  const key = `${team.projectId}\u0000${team.id}`
+  const run = (settingsQueue.get(key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => {
+      const latest =
+        useChatTeams.getState().teams[team.projectId]?.find((t) => t.id === team.id) ?? team
+      return controlTeam(latest, {
+        kind: 'settings',
+        workers: patch.workers ?? latest.workers,
+        limit: patch.limit ?? latest.limit,
+      })
+    })
+  settingsQueue.set(key, run)
+  run
+    .finally(() => {
+      if (settingsQueue.get(key) === run) settingsQueue.delete(key)
+    })
+    .catch(() => {})
+  return run
 }
 
 /** Migration adopts saved recipients paused and never launches workers. */
