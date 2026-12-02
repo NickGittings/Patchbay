@@ -1,0 +1,9 @@
+{
+  "id": "antigravity",
+  "name": "Antigravity",
+  "category": "Agents",
+  "description": "Antigravity CLI scoped to this component, with related components as context.",
+  "command": "agy",
+  "kind": "agent",
+  "adapter": "antigravity"
+}

@@ -104,6 +104,16 @@ test('bootstrap timeout preserves the draft and reports that nothing was sent', 
       ready: false,
     }).label,
   ).toBe('Starting Lead · Codex…')
+  expect(
+    composerStatus({
+      pending: true,
+      connected: true,
+      provider: 'antigravity',
+      installed: true,
+      session: p.session(),
+      ready: false,
+    }).label,
+  ).toBe('Starting Lead · Antigravity…')
 })
 
 test('bootstrap process exit offers reconnect and service loss reports disconnection', () => {
@@ -420,7 +430,7 @@ test('a startup timeout of an agent that reports no prompt says chat cannot mess
       },
       provider: null,
     }),
-  ).rejects.toThrow('Chat can message only Claude and Codex agents')
+  ).rejects.toThrow('Chat can message only Claude, Codex and Antigravity agents')
 })
 
 test('a hook-confirmed ready prompt is sendable whatever the installed-hooks check says', () => {

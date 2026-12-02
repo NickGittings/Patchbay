@@ -12,7 +12,7 @@ import {
 } from '../types'
 import { agentProvider, providerAuthCheck, sessionsList } from './ipc'
 
-export type Provider = 'claude' | 'codex'
+export type Provider = import('../types').AgentProvider
 export type AuthState = 'signedIn' | 'notRequired' | 'signedOut' | 'cliMissing' | 'unknown'
 export interface AuthStatus {
   provider: Provider

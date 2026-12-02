@@ -37,6 +37,7 @@ const BUILTIN: &[&str] = &[
     include_str!("../../../devices/shell.device.json"),
     include_str!("../../../devices/claude.device.json"),
     include_str!("../../../devices/codex.device.json"),
+    include_str!("../../../devices/antigravity.device.json"),
     include_str!("../../../devices/lazygit.device.json"),
 ];
 

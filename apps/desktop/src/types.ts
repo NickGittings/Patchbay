@@ -200,13 +200,13 @@ export interface AutoRun {
   /** One persisted, one-time continuation; executed only while Patchbay is open. */
   resumeTrigger?: { kind: 'time' | 'usage'; atMs: number }
   usageWait?: {
-    providers: ('claude' | 'codex')[]
+    providers: UsageProvider[]
     atMs: number
     /** The windows that caused the wait; without them it never ends before `atMs`. */
     windows?: UsageWaitWindow[]
   }
   /** Providers whose agents stopped at a limit mid-turn, known even without a reset time. */
-  limitedProviders?: ('claude' | 'codex')[]
+  limitedProviders?: UsageProvider[]
   /** `lead`: the Chat lead paused it, like `user` a deliberate pause nothing resumes by itself. */
   pauseKind?:
     'user' | 'lead' | 'restored' | 'inactive' | 'interrupted' | 'needsUser' | 'usage' | 'scheduled'
@@ -339,7 +339,7 @@ export interface TerminalSpec {
   command: string
   kind: TerminalKind
   /** Output text that means a service is ready (`model::TerminalSpec::ready_when`). */
-  adapter?: 'claude' | 'codex'
+  adapter?: AgentProvider
   readyWhen?: string
   /**
    * Runs in the terminal's folder before it stops, for work that outlives its process such as
@@ -663,7 +663,7 @@ export interface DeviceManifest {
   description?: string | null
   command: string
   kind: TerminalKind
-  adapter?: 'claude' | 'codex'
+  adapter?: AgentProvider
   readyWhen?: string
   source: string
 }
@@ -723,7 +723,7 @@ export interface AgentReport {
   sinceMs: number
   message: string | null
   prompt: string | null
-  provider?: 'claude' | 'codex' | null
+  provider?: AgentProvider | null
   conversationId?: string | null
   turnId?: string | null
   authoritative?: boolean
@@ -961,7 +961,7 @@ export interface SessionRecord {
     taskTitle?: string | null
     name: string
     kind: TerminalKind
-    adapter: 'claude' | 'codex' | null
+    adapter: AgentProvider | null
     command?: string
     commandId?: string | null
     extensionId?: string | null
@@ -1226,8 +1226,13 @@ export interface UsageWindow {
   resetsAtMs: number
   windowMinutes: number
 }
+/** An agent CLI Patchbay integrates with. Mirrors core `adapters::Adapter`'s wire names. */
+export type AgentProvider = 'claude' | 'codex' | 'antigravity'
+/** The providers whose usage windows Patchbay reads. */
+export type UsageProvider = 'claude' | 'codex'
+
 export interface ProviderUsage {
-  provider: 'claude' | 'codex'
+  provider: UsageProvider
   fiveHour: UsageWindow | null
   weekly: UsageWindow | null
   observedMs: number
@@ -1237,7 +1242,7 @@ export interface StatusLineCapture {
   chained: string | null
   source: string
 }
-export type UsageWaitWindow = { provider: 'claude' | 'codex'; key: 'fiveHour' | 'weekly' }
+export type UsageWaitWindow = { provider: UsageProvider; key: 'fiveHour' | 'weekly' }
 
 export interface Usage {
   claude: ProviderUsage | null
@@ -1262,7 +1267,7 @@ export const DEFAULT_USAGE: UsageSettings = {
 /** Machine-local status-hook setup; installed does not mean provider trust or live reporting. */
 export interface AgentIntegration {
   defaultSource: string | null
-  provider: 'claude' | 'codex'
+  provider: AgentProvider
   source: string
   reporter: string
   installed: boolean

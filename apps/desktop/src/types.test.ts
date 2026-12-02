@@ -8,8 +8,20 @@ import {
   retask,
   sessionId,
   sessionTask,
+  type AgentProvider,
   type OwnerKind,
+  type TerminalSpec,
 } from './types'
+import { AGENT_PROVIDERS } from './lib/providers'
+
+// adapterWireNames: mirrors antigravity_resumes_by_conversation_with_its_database in adapters.rs.
+test('adapters use core wire names', () => {
+  expectTypeOf<NonNullable<TerminalSpec['adapter']>>().toEqualTypeOf<
+    'claude' | 'codex' | 'antigravity'
+  >()
+  expectTypeOf<(typeof AGENT_PROVIDERS)[number]>().toEqualTypeOf<AgentProvider>()
+  expect(AGENT_PROVIDERS).toEqual(['claude', 'codex', 'antigravity'])
+})
 
 // Mirrors persisted_chat_workflows_and_owners_round_trip_with_existing_wire_values in chat.rs.
 test('chat workflows use the persisted wire values', () => {

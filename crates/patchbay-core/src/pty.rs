@@ -82,14 +82,26 @@ pub struct SessionSpec {
 }
 
 impl SessionSpec {
-    pub(crate) fn chat_bootstrap(&self) -> bool {
-        self.purpose == LaunchPurpose::Chat
-            && (self
-                .env
+    /// The provider of a Chat launch that opens with the readiness exchange: Codex and
+    /// Antigravity report nothing until their first prompt, and a resumed Antigravity
+    /// conversation sends no `SessionStart` at all.
+    pub(crate) fn chat_bootstrap_provider(&self) -> Option<crate::adapters::Adapter> {
+        use crate::adapters::Adapter;
+        if self.purpose != LaunchPurpose::Chat {
+            return None;
+        }
+        [
+            self.env
                 .get(crate::agent_hooks::PROVIDER_ENV)
-                .is_some_and(|p| p == "codex")
-                || crate::context::command_provider(&self.command)
-                    == Some(crate::adapters::Adapter::Codex))
+                .and_then(|p| Adapter::from_name(p)),
+            crate::context::command_provider(&self.command),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|a| matches!(a, Adapter::Codex | Adapter::Antigravity))
+    }
+    pub(crate) fn chat_bootstrap(&self) -> bool {
+        self.chat_bootstrap_provider().is_some()
     }
 }
 
@@ -1090,9 +1102,8 @@ impl PtyManager {
                 .ok_or_else(|| anyhow!("Invalid profile command"))?;
             runtime_command = spec.command[range.start..].to_owned();
         }
-        if spec.chat_bootstrap() {
-            runtime_command.push(' ');
-            runtime_command.push_str(&crate::context::chat_bootstrap_argument());
+        if let Some(provider) = spec.chat_bootstrap_provider() {
+            runtime_command.push_str(&crate::context::chat_bootstrap_argument(provider));
         }
         let mut cmd = shell_command(&runtime_command);
         if cfg!(windows) && prefixed {
@@ -1135,12 +1146,7 @@ impl PtyManager {
             .env
             .get(crate::agent_hooks::PROVIDER_ENV)
             .cloned()
-            .or_else(|| {
-                crate::context::command_provider(&spec.command).map(|a| match a {
-                    crate::adapters::Adapter::Claude => "claude".into(),
-                    crate::adapters::Adapter::Codex => "codex".into(),
-                })
-            })
+            .or_else(|| crate::context::command_provider(&spec.command).map(|a| a.name().into()))
             .unwrap_or_default();
         // Only agents report, so only they get a journal. It lives in the private status
         // folder, whose permissions it inherits.

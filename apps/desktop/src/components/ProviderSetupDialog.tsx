@@ -1,6 +1,7 @@
 import { continueProviderSetup, useProviderSetup } from '../lib/providerAuth'
 import Dialog from './Dialog'
 import ProviderAuthSection from './ProviderAuthSection'
+import { providerProduct } from '../lib/providers'
 
 export default function ProviderSetupDialog() {
   const pending = useProviderSetup((s) => s.pending)
@@ -9,7 +10,7 @@ export default function ProviderSetupDialog() {
   return (
     <Dialog
       className="provider-setup-overlay"
-      title={`Set up ${pending.request.provider === 'claude' ? 'Claude Code' : 'Codex'}`}
+      title={`Set up ${providerProduct(pending.request.provider)}`}
       onClose={close}
     >
       <p>Your draft and selections are kept. After setup, click Start or Send again to continue.</p>

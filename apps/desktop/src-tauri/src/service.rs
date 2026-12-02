@@ -633,6 +633,8 @@ mod retirement_tests {
             ("env FOO=1 codex", None, Some(Adapter::Codex)),
             ("echo codex", None, None),
             ("my-agent", Some("codex"), Some(Adapter::Codex)),
+            ("agy --mode plan", None, Some(Adapter::Antigravity)),
+            ("my-agent", Some("antigravity"), Some(Adapter::Antigravity)),
         ] {
             let spec = terminal(command, adapter);
             let recorded = metadata("p", &project, "c", &spec).adapter;

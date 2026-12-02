@@ -3,7 +3,15 @@ import { LOCAL_SOURCE, localModelId } from './localModels'
 import { create } from 'zustand'
 import { subscribeWithSelector } from 'zustand/middleware'
 import { useStore } from '../store'
-import type { SessionState, Usage, UsageSettings, UsageWaitWindow, UsageWindow } from '../types'
+import type {
+  SessionState,
+  Usage,
+  UsageProvider,
+  UsageSettings,
+  UsageWaitWindow,
+  UsageWindow,
+} from '../types'
+import { baseProvider, providerLabel } from './providers'
 import { usageRead } from './ipc'
 import { sendUsageNotification } from './notifications'
 export { restoredUsage, mergeRestoredUsage, parseThreshold } from './usageSettings'
@@ -11,8 +19,12 @@ export { restoredUsage, mergeRestoredUsage, parseThreshold } from './usageSettin
 export type UsageLevel = 'ok' | 'warn' | 'limit'
 export const USAGE_PROVIDERS = ['claude', 'codex'] as const
 export const USAGE_WINDOWS = ['fiveHour', 'weekly'] as const
-export const providerName = (provider: 'claude' | 'codex') =>
-  provider === 'claude' ? 'Claude' : 'Codex'
+export const providerName = (provider: UsageProvider) => providerLabel(provider)
+/** The usage a provider spends, if Patchbay reads it: a `claude:<profile>` spends Claude's. */
+export function usageProvider(provider: string | null | undefined): UsageProvider | null {
+  const base = baseProvider(provider)
+  return base === 'claude' || base === 'codex' ? base : null
+}
 export const windowName = (window: 'fiveHour' | 'weekly') =>
   window === 'fiveHour' ? '5-hour' : 'weekly'
 
@@ -22,17 +34,21 @@ export function exhaustedWindows(
   provider: string | null | undefined,
   now: number,
 ) {
-  const key = provider?.startsWith('claude:') ? 'claude' : provider
-  if (key !== 'claude' && key !== 'codex') return []
+  const key = usageProvider(provider)
+  if (!key) return []
   return USAGE_WINDOWS.flatMap((window) => {
     const value = usage?.[key]?.[window]
     return value && value.usedPercent >= 100 && value.resetsAtMs > now
-      ? [{ provider: key as 'claude' | 'codex', key: window, window: value }]
+      ? [{ provider: key, key: window, window: value }]
       : []
   })
 }
 
-type UsagePreset = { command: string; adapter?: 'claude' | 'codex' | null; source?: string }
+type UsagePreset = {
+  command: string
+  adapter?: import('../types').AgentProvider | null
+  source?: string
+}
 
 /** The provider a plain command runs, as core's `context::command_provider` recognises it. */
 function commandProvider(command: string) {
@@ -51,11 +67,13 @@ function commandProvider(command: string) {
 }
 
 /** The subscription a preset spends; OpenRouter profiles and local models spend none. */
-export function presetProvider(preset: UsagePreset): 'claude' | 'codex' | null {
+export function presetProvider(preset: UsagePreset): UsageProvider | null {
   if (preset.source === LOCAL_SOURCE || localModelId(preset.command)) return null
   const profile = commandProfile(preset.command)
   if (profile) return profile.openRouter ? null : 'claude'
-  return preset.adapter ?? commandProvider(preset.command)
+  return preset.adapter !== undefined && preset.adapter !== null
+    ? usageProvider(preset.adapter)
+    : commandProvider(preset.command)
 }
 
 /** Exhausted windows of the subscription a preset would spend. */
@@ -95,7 +113,7 @@ export function resetLabel(resetsAtMs: number, now: number): string {
 }
 
 function limitMessage(
-  provider: 'claude' | 'codex',
+  provider: UsageProvider,
   key: 'fiveHour' | 'weekly',
   w: UsageWindow,
   now: number,
@@ -105,7 +123,7 @@ function limitMessage(
 
 export function usageBlock(
   usage: Usage | null,
-  provider: 'claude' | 'codex' | null,
+  provider: UsageProvider | null,
   settings: UsageSettings,
   now: number,
 ): string | null {
@@ -127,7 +145,7 @@ export function usageClearedSince(
   now: number,
 ) {
   const warnings = usageWarnings(usage, settings, now)
-  const blocked = (provider: 'claude' | 'codex') =>
+  const blocked = (provider: UsageProvider) =>
     exhaustedWindows(usage, provider, now).length > 0 ||
     (settings.gateAuto && warnings.some((w) => w.provider === provider && w.level === 'limit'))
   return (

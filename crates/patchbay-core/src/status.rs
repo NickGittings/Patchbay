@@ -627,6 +627,10 @@ impl Tracker {
             self.retired_conversations.remove(&event.conversation);
             if let Some(previous) = self.hook_conversation.replace(event.conversation.clone()) {
                 self.retired_conversations.insert(previous);
+                // The last conversation's report and prompt don't carry into this one, even
+                // when its start names no source (Antigravity's `/clear`).
+                self.report = None;
+                self.resolved = None;
             }
             if let Some(turn) = self.hook_turn.take() {
                 self.retired_turns.insert(turn);
@@ -803,14 +807,17 @@ impl Tracker {
             }
             self.pending_activity.push(activity);
         }
-        // Only the accepted, successful end of a Codex turn releases startup. Earlier
+        // Only the accepted, successful end of a Codex or Antigravity turn releases startup. Earlier
         // guards reject stale generations, nested conversations and retired turns.
         // Keep this internal exchange in the terminal, out of chat reply history.
         let bootstrap = self.chat_startup == Some(ChatStartup::Pending);
         if bootstrap
             && event.event == hook_event::STOP
             && state == AgentState::Review
-            && event.provider == crate::adapters::Adapter::Codex
+            && matches!(
+                event.provider,
+                crate::adapters::Adapter::Codex | crate::adapters::Adapter::Antigravity
+            )
             && event.turn.is_some()
         {
             self.chat_startup = Some(ChatStartup::Ready);
@@ -1816,6 +1823,49 @@ mod tests {
         stop.reply = Some("User's answer".into());
         tracker.on_hook(stop, 1200);
         assert_eq!(tracker.replies()[0].text, "User's answer");
+    }
+
+    #[test]
+    fn a_new_conversation_without_a_source_keeps_nothing_of_the_last_one() {
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        tracker.on_hook(hook("UserPromptSubmit", Some("old"), 1), 100);
+        tracker.on_hook(hook("Stop", Some("old"), 2), 200);
+        // Antigravity's `/clear` starts a new conversation with no source.
+        let mut start = hook("SessionStart", None, 3);
+        start.conversation = "87654321-conversation".into();
+        tracker.on_hook(start, 300);
+        let agent = tracker.status(300).agent.unwrap();
+        assert_eq!(agent.state, AgentState::Idle);
+        assert_eq!(agent.turn_id, None);
+        assert_eq!(agent.prompt, None);
+        assert_eq!(
+            agent.conversation_id.as_deref(),
+            Some("87654321-conversation")
+        );
+    }
+
+    #[test]
+    fn antigravity_chat_startup_ends_with_its_bootstrap_turn_but_claude_never_bootstraps() {
+        for (provider, ready) in [
+            (crate::adapters::Adapter::Antigravity, true),
+            (crate::adapters::Adapter::Claude, false),
+        ] {
+            let mut tracker = Tracker::new("", false)
+                .with_identity("session", 42)
+                .with_chat_startup(true);
+            // A resumed Antigravity conversation sends no SessionStart.
+            for (sequence, event) in [(1, "UserPromptSubmit"), (2, "Stop")] {
+                let mut event = hook(event, Some("bootstrap"), sequence);
+                event.provider = provider;
+                event.reply = Some("Ready".into());
+                tracker.on_hook(event, sequence * 100);
+            }
+            assert_eq!(
+                tracker.chat_startup() == Some(ChatStartup::Ready),
+                ready,
+                "{provider:?}"
+            );
+        }
     }
 
     #[test]

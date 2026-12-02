@@ -8,13 +8,15 @@ import {
   type SessionRecord,
 } from '../types'
 import { profileHookProvider } from './agentProfiles'
+import { baseProvider, providerLabel as label } from './providers'
 import { useChatTeams, type ChatTeam } from './chatTeams'
 import type { ProviderRun } from './orchestration'
 import { sessionRole } from './sessionList'
 
 /** A provider as shown to people. */
 export function providerLabel(provider: string | null | undefined) {
-  return provider === 'codex' ? 'Codex' : provider ? 'Claude' : undefined
+  const base = baseProvider(provider)
+  return base ? label(base) : undefined
 }
 
 /** The agent's provider as shown to people: its launch profile's, else its adapter's. */

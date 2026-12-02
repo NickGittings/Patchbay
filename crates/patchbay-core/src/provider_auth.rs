@@ -196,6 +196,8 @@ impl LaunchContext {
                             .iter()
                             .any(|short| arg.starts_with(short) && arg.len() > short.len()),
                 ),
+                // Session settings can choose how Antigravity authenticates.
+                Adapter::Antigravity => (flag == "--settings", arg.contains('=')),
             };
             if config {
                 options.push(' ');
@@ -212,6 +214,9 @@ impl LaunchContext {
             (Adapter::Claude, false) => " auth status",
             (Adapter::Codex, true) => " login",
             (Adapter::Codex, false) => " login status",
+            // Signed out, `agy usage` offers the sign-in URL and code entry, then exits.
+            (Adapter::Antigravity, true) => " usage",
+            (Adapter::Antigravity, false) => " usage --json",
         };
         let invocation = format!("{program}{options}{suffix}");
         #[cfg(unix)]
@@ -304,11 +309,17 @@ impl AuthManager {
             let failed = tx.clone();
             let output = Arc::new(Mutex::new(Vec::<u8>::new()));
             let buffer = output.clone();
+            let provider = context.provider;
             let sink = Arc::new(move |event| match event {
                 TerminalEvent::Output { data, .. } => {
                     let mut buffer = buffer.lock().unwrap();
                     let remaining = 65536_usize.saturating_sub(buffer.len());
                     buffer.extend(data.into_iter().take(remaining));
+                    // Signed out, Antigravity waits for sign-in instead of exiting: answer
+                    // now rather than at the deadline.
+                    if waiting_for_sign_in(provider, &buffer) {
+                        let _ = tx.send(Err(Failure::SignInRequired));
+                    }
                 }
                 TerminalEvent::Exited { exit_code, .. } => {
                     let _ = tx.send(Ok(exit_code));
@@ -324,7 +335,7 @@ impl AuthManager {
             let launch = context.clone();
             std::thread::spawn(move || {
                 if worker.spawn(&worker_id, &launch, &command, sink).is_err() {
-                    let _ = failed.send(Err(()));
+                    let _ = failed.send(Err(Failure::Start));
                 }
                 if worker_canceled.load(Ordering::Acquire) {
                     worker.cancel(&worker_id);
@@ -332,8 +343,13 @@ impl AuthManager {
             });
             let result = match rx.recv_timeout(timeout) {
                 Ok(Ok(code)) => classify(context.provider, code, &output.lock().unwrap()),
-                Ok(Err(())) => unknown(
+                Ok(Err(Failure::Start)) => unknown(
                     "The authentication check could not start. Retry or check the CLI in a terminal.",
+                ),
+                Ok(Err(Failure::SignInRequired)) => AuthStatus::new(
+                    context.provider,
+                    AuthState::SignedOut,
+                    "Sign in before starting this provider.",
                 ),
                 Err(_) => unknown(
                     "The authentication check timed out after 10 seconds. Retry or continue anyway.",
@@ -578,6 +594,25 @@ fn strip_terminal_escapes(text: &str) -> String {
     }
     out
 }
+/// Why an authentication check ended without an exit code.
+enum Failure {
+    Start,
+    SignInRequired,
+}
+/// The outermost `{…}` in `text`, parsed as JSON.
+fn json_object(text: &str) -> Option<serde_json::Value> {
+    let (a, b) = text.find('{').zip(text.rfind('}'))?;
+    (a < b)
+        .then(|| serde_json::from_str(&text[a..=b]).ok())
+        .flatten()
+}
+/// A signed-out Antigravity status check waits for sign-in instead of exiting.
+fn waiting_for_sign_in(provider: Adapter, bytes: &[u8]) -> bool {
+    provider == Adapter::Antigravity
+        && strip_terminal_escapes(&String::from_utf8_lossy(bytes))
+            .to_ascii_lowercase()
+            .contains("authentication required")
+}
 fn classify(provider: Adapter, code: i32, bytes: &[u8]) -> AuthStatus {
     let text = strip_terminal_escapes(&String::from_utf8_lossy(bytes));
     let lower = text.to_ascii_lowercase();
@@ -587,10 +622,7 @@ fn classify(provider: Adapter, code: i32, bytes: &[u8]) -> AuthStatus {
             "The provider CLI is missing from the launch environment. Install it, then check status again.",
         )
     } else if provider == Adapter::Claude
-        && let Some(value) = text
-            .find('{')
-            .zip(text.rfind('}'))
-            .and_then(|(a, b)| serde_json::from_str::<serde_json::Value>(&text[a..=b]).ok())
+        && let Some(value) = json_object(&text)
         && let Some(logged_in) = value.get("loggedIn").and_then(serde_json::Value::as_bool)
         && ((logged_in && code == 0) || (!logged_in && code == 1))
     {
@@ -602,6 +634,17 @@ fn classify(provider: Adapter, code: i32, bytes: &[u8]) -> AuthStatus {
                 "Sign in before starting this provider.",
             )
         }
+    } else if provider == Adapter::Antigravity && waiting_for_sign_in(provider, bytes) {
+        (
+            AuthState::SignedOut,
+            "Sign in before starting this provider.",
+        )
+    } else if provider == Adapter::Antigravity
+        && code == 0
+        && let Some(value) = json_object(&text)
+        && value.get("status").and_then(serde_json::Value::as_str) == Some("SUCCESS")
+    {
+        (AuthState::SignedIn, "Signed in through the provider CLI.")
     } else if provider == Adapter::Codex
         && code == 0
         && lower
@@ -662,6 +705,7 @@ mod tests {
             let exe = self.0.join(match provider {
                 Adapter::Claude => "claude",
                 Adapter::Codex => "codex",
+                Adapter::Antigravity => "agy",
             });
             std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -725,6 +769,59 @@ mod tests {
         assert_eq!(strip_terminal_escapes("\x1b7x\x1b8"), "x");
     }
     #[test]
+    fn antigravity_usage_reports_sign_in() {
+        let usage = br#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t100%"}"#;
+        assert_eq!(
+            classify(Adapter::Antigravity, 0, usage).state,
+            AuthState::SignedIn
+        );
+        let waiting = b"Authentication required. Please visit the URL to log in:\r\n  https://accounts.google.com/o/oauth2/auth?x=1\r\n";
+        assert!(waiting_for_sign_in(Adapter::Antigravity, waiting));
+        assert!(!waiting_for_sign_in(Adapter::Codex, waiting));
+        assert_eq!(
+            classify(Adapter::Antigravity, 1, waiting).state,
+            AuthState::SignedOut
+        );
+        assert_eq!(
+            classify(Adapter::Antigravity, 1, b"boom").state,
+            AuthState::Unknown
+        );
+        // A closing brace before the opening one is not JSON, and never a panic.
+        for provider in [Adapter::Claude, Adapter::Antigravity] {
+            assert_eq!(classify(provider, 0, b"} then {").state, AuthState::Unknown);
+        }
+        let context = LaunchContext {
+            provider: Adapter::Antigravity,
+            command: "agy --mode plan".into(),
+            cwd: PathBuf::from("/tmp"),
+            env: BTreeMap::new(),
+        };
+        assert!(
+            context
+                .auth_command_for_shell(false, "/bin/zsh")
+                .unwrap()
+                .contains("agy usage --json")
+        );
+        assert!(
+            !context
+                .auth_command_for_shell(true, "/bin/zsh")
+                .unwrap()
+                .contains("--mode")
+        );
+        // Session settings can choose the sign-in, so the check keeps them.
+        let context = LaunchContext {
+            command: r#"agy --mode plan --settings '{"a":1}'"#.into(),
+            ..context
+        };
+        let check = context.auth_command_for_shell(false, "/bin/zsh").unwrap();
+        assert!(
+            check.contains(r#"--settings '{"a":1}' usage --json"#),
+            "{check}"
+        );
+        assert!(!check.contains("--mode"));
+    }
+
+    #[test]
     fn terminal_rendered_json_is_classified() {
         // Claude Code 2.1 on a TTY positions JSON values with cursor escapes.
         let signed_in = b"\x1b7\x1b[r\x1b8\x1b[?25h{\r\r\n\x1b[3G\"loggedIn\":\x1b[15Gtrue,\r\r\n\x1b[3G\"authMethod\":\x1b[17G\"claude.ai\"\r\r\n}\x1b]0;title\x07\r\n";
@@ -785,6 +882,19 @@ mod tests {
         let result = manager.check(&context, true);
         assert_eq!(result.state, AuthState::Unknown);
         assert!(!result.login_supported);
+    }
+    #[test]
+    fn signed_out_antigravity_is_answered_without_waiting_for_the_deadline() {
+        let fixture = Fixture::new();
+        let manager = Arc::new(AuthManager::default());
+        let context = fixture.context(
+            Adapter::Antigravity,
+            "printf 'Authentication required. Please visit the URL to log in:\\n'; sleep 30",
+        );
+        let started = std::time::Instant::now();
+        let result = manager.check_with_timeout(&context, true, Duration::from_secs(20));
+        assert_eq!(result.state, AuthState::SignedOut, "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
     #[test]
     fn preserves_executable_cwd_environment_and_config_options() {

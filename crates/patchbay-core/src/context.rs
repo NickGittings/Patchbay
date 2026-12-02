@@ -182,6 +182,7 @@ pub(crate) fn sh_quote(s: &str) -> String {
 enum Agent {
     Claude,
     Codex,
+    Antigravity,
 }
 
 /// The shell that runs a terminal's command: the login shell, or `cmd.exe`.
@@ -421,6 +422,7 @@ fn agent_named(program: &str) -> Option<Agent> {
     match program {
         "claude" => Some(Agent::Claude),
         "codex" => Some(Agent::Codex),
+        "agy" | "antigravity" => Some(Agent::Antigravity),
         _ => None,
     }
 }
@@ -530,6 +532,7 @@ pub fn command_provider(command: &str) -> Option<crate::adapters::Adapter> {
     match agent_named(stem)? {
         Agent::Claude => Some(crate::adapters::Adapter::Claude),
         Agent::Codex => Some(crate::adapters::Adapter::Codex),
+        Agent::Antigravity => Some(crate::adapters::Adapter::Antigravity),
     }
 }
 
@@ -1114,9 +1117,15 @@ fn decorate_agent(
         let _ = write!(command, " --add-dir {}", quote_path(shell, dir, env));
     }
     // The prompt goes last, but counts against the budget alongside the instructions.
+    // Antigravity takes no positional prompt; `-i` runs it and stays interactive.
+    let flag = if agent == Agent::Antigravity {
+        " -i"
+    } else {
+        ""
+    };
     let prompt = briefing
         .prompt
-        .map(|prompt| format!(" {}", quote_path(shell, Path::new(prompt), env)))
+        .map(|prompt| format!("{flag} {}", quote_path(shell, Path::new(prompt), env)))
         .unwrap_or_default();
     let inlined = match agent {
         Agent::Claude => {
@@ -1163,6 +1172,15 @@ fn decorate_agent(
                 true
             }
         }
+        // Antigravity has no instructions flag: the status reporter injects the briefing
+        // as its `SessionStart` system message, so it arrives only with hooks installed.
+        Agent::Antigravity => {
+            crate::agent_hooks::inspect(crate::adapters::Adapter::Antigravity, None).is_ok_and(
+                |integration| {
+                    integration.installed && !integration.disabled && integration.reporter_available
+                },
+            )
+        }
     };
     command.push_str(&prompt);
     inlined
@@ -1174,9 +1192,18 @@ pub(crate) const REVIEW_PROMPT: &str = "Review the whole branch described in you
 
 /// Drop only the exact trailing kickoff Patchbay appended, preserving all provider options.
 fn job_resume_command(command: &str, prompt: &str, env: &BTreeMap<String, String>) -> String {
+    // Antigravity's kickoff follows `-i`, which goes with it. Codex's `-i` is an image.
+    let antigravity = command_provider(command) == Some(crate::adapters::Adapter::Antigravity);
+    let without_flag = |command: &str| {
+        antigravity
+            .then(|| command.strip_suffix(" -i"))
+            .flatten()
+            .unwrap_or(command)
+            .to_owned()
+    };
     let suffix = format!(" {}", Shell::current().quote(prompt));
     if let Some(command) = command.strip_suffix(&suffix) {
-        return command.to_owned();
+        return without_flag(command);
     }
     // A Windows prompt containing '%' is passed through a private environment
     // variable, just like generated paths. Drop that one-time argument too.
@@ -1185,7 +1212,7 @@ fn job_resume_command(command: &str, prompt: &str, env: &BTreeMap<String, String
         if key.starts_with("PATCHBAY_ARGUMENT_") && value == &quoted[1..quoted.len() - 1] {
             let suffix = format!(" {}", cmd_quote(&format!("%{key}%")));
             if let Some(command) = command.strip_suffix(&suffix) {
-                return command.to_owned();
+                return without_flag(command);
             }
         }
     }
@@ -1650,8 +1677,8 @@ fn brief_agent(
     let var = shell.context_var();
     let Some(tokens) = command_tokens(command, shell) else {
         return Some(format!(
-            "Briefing not injected automatically: Patchbay only adds it to a plain claude or \
-             codex command, without shell operators, substitutions or --. It's at {var}."
+            "Briefing not injected automatically: Patchbay only adds it to a plain claude, \
+             codex or agy command, without shell operators, substitutions or --. It's at {var}."
         ));
     };
     let invocation = program_index(&tokens).map(|i| (tokens[i].as_str(), &tokens[i + 1..]));
@@ -1682,9 +1709,15 @@ fn brief_agent(
             ));
         }
         Agent::Codex => codex_instructions(args, codex_config().as_ref()),
+        Agent::Antigravity => None,
     };
     if decorate_agent(command, agent, briefing, existing.as_deref(), shell, env) {
         None
+    } else if agent == Agent::Antigravity {
+        Some(format!(
+            "Antigravity receives its briefing through Patchbay's status hooks, which aren't \
+             installed. Install them in Settings → Agent providers; the briefing is at {var}."
+        ))
     } else {
         let launcher = match shell {
             Shell::Windows => "cmd.exe",
@@ -2053,8 +2086,15 @@ pub fn chat_session_spec(
 
 pub(crate) const CHAT_BOOTSTRAP: &str = "Reply ‘Ready’ and await the next message. Do not use tools, change files, commit, delegate, or begin previously described work.";
 
-pub(crate) fn chat_bootstrap_argument() -> String {
-    Shell::current().quote(CHAT_BOOTSTRAP)
+/// The bootstrap prompt as appended to `provider`'s launch, with its leading space.
+/// Antigravity takes no positional prompt; `-i` runs it and stays interactive.
+pub(crate) fn chat_bootstrap_argument(provider: crate::adapters::Adapter) -> String {
+    let flag = if provider == crate::adapters::Adapter::Antigravity {
+        " -i"
+    } else {
+        ""
+    };
+    format!("{flag} {}", Shell::current().quote(CHAT_BOOTSTRAP))
 }
 
 fn chat_context(project: &Project, ids: &[String], sections: &[ContextSection]) -> String {
@@ -2236,9 +2276,10 @@ fn root_session_spec(
         });
         // Implement's Restart has no kickoff, so a root start budgets for the longest one.
         let reserve = if purpose == crate::pty::LaunchPurpose::Chat {
+            // The longest form, Antigravity's.
             command_len(
                 Shell::current(),
-                &format!(" {}", chat_bootstrap_argument()),
+                &chat_bootstrap_argument(crate::adapters::Adapter::Antigravity),
                 &env,
             )
         } else if planning {
@@ -3238,13 +3279,13 @@ mod tests {
     }
 
     #[test]
-    fn chat_leads_receive_a_dedicated_briefing_and_only_codex_bootstraps() {
-        for provider in ["claude", "codex"] {
+    fn chat_leads_receive_a_dedicated_briefing_and_only_codex_and_antigravity_bootstrap() {
+        for provider in ["claude", "codex", "agy"] {
             let mut terminal = planner();
             terminal.command = provider.into();
             let spec = chat_session_spec(&project(), &[], &terminal, None, &AllowAll, &[]).unwrap();
             assert_eq!(spec.purpose, crate::pty::LaunchPurpose::Chat);
-            assert_eq!(spec.chat_bootstrap(), provider == "codex");
+            assert_eq!(spec.chat_bootstrap(), provider != "claude");
             let text = std::fs::read_to_string(&spec.env[CONTEXT_ENV]).unwrap();
             assert!(text.contains("persistent Lead"));
             assert!(text.contains("Await the user's next message"));
@@ -3261,6 +3302,14 @@ mod tests {
             let legacy: SessionSpec = serde_json::from_value(legacy).unwrap();
             assert_eq!(legacy.purpose, crate::pty::LaunchPurpose::Ordinary);
         }
+        assert_eq!(
+            chat_bootstrap_argument(crate::adapters::Adapter::Antigravity),
+            format!(" -i {}", Shell::current().quote(CHAT_BOOTSTRAP))
+        );
+        assert_eq!(
+            chat_bootstrap_argument(crate::adapters::Adapter::Codex),
+            format!(" {}", Shell::current().quote(CHAT_BOOTSTRAP))
+        );
         // Both supported shells preserve the full bootstrap as a single positional argument.
         for shell in [Shell::Unix, Shell::Windows] {
             let command = format!("codex resume conversation {}", shell.quote(CHAT_BOOTSTRAP));
@@ -4340,7 +4389,7 @@ mod tests {
     fn unknown_agent_and_compound_commands_keep_command_and_get_a_notice() {
         for (command, notice) in [
             ("aider", "for aider"),
-            ("codex && echo done", "plain claude or codex command"),
+            ("codex && echo done", "plain claude, codex or agy command"),
         ] {
             let mut p = project();
             p.components[0].terminals[0].command = command.into();
@@ -4407,6 +4456,47 @@ mod tests {
             );
             assert!(spec.notice.is_none());
         }
+    }
+
+    #[test]
+    fn antigravity_takes_its_kickoff_after_i_and_resumes_without_it() {
+        assert_eq!(
+            command_provider("agy --mode plan"),
+            Some(crate::adapters::Adapter::Antigravity)
+        );
+        assert_eq!(
+            command_provider("/opt/homebrew/bin/antigravity"),
+            Some(crate::adapters::Adapter::Antigravity)
+        );
+        let mut env = BTreeMap::new();
+        let mut command = "agy --mode plan".to_owned();
+        let prompt = "Start the work";
+        // Whether the briefing is delivered depends on the user's installed hooks.
+        decorate_agent(
+            &mut command,
+            Agent::Antigravity,
+            &Briefing {
+                file: Path::new("/tmp/brief.md"),
+                text: "Briefing",
+                dirs: &[PathBuf::from("/repo/lib")],
+                prompt: Some(prompt),
+                reserve: 0,
+            },
+            None,
+            Shell::Unix,
+            &mut env,
+        );
+        assert_eq!(
+            command,
+            "agy --mode plan --add-dir '/repo/lib' -i 'Start the work'"
+        );
+        assert_eq!(
+            job_resume_command(&command, prompt, &env),
+            "agy --mode plan --add-dir '/repo/lib'"
+        );
+        // Only Antigravity's kickoff flag goes: Codex's `-i` attaches an image.
+        let codex = format!("codex -i {}", Shell::current().quote(prompt));
+        assert_eq!(job_resume_command(&codex, prompt, &env), "codex -i");
     }
 
     #[test]

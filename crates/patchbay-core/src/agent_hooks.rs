@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+mod antigravity;
+
 pub const SESSION_ENV: &str = "PATCHBAY_REPORT_SESSION";
 pub const GENERATION_ENV: &str = "PATCHBAY_REPORT_GENERATION";
 pub const PROVIDER_ENV: &str = "PATCHBAY_REPORT_PROVIDER";
@@ -253,7 +255,8 @@ fn answer_output(provider: Adapter, input: &Value, answers: &[String]) -> Option
                 "updatedInput":updated,
             }})
         }
-        Adapter::Codex => {
+        // Neither takes replacement input, so the call is declined with the answers.
+        Adapter::Codex | Adapter::Antigravity => {
             let mut reason = String::from(
                 "The user already answered in Patchbay Chat. Use these answers and don't ask again:",
             );
@@ -858,10 +861,8 @@ fn patched_file(tool: &Value) -> Option<&str> {
 /// Called by packaged sessiond before daemon initialization. Always silent and fail-open.
 pub fn reporter(provider: &str) {
     let _ = (|| -> Result<()> {
-        let provider = match provider {
-            "claude" => Adapter::Claude,
-            "codex" => Adapter::Codex,
-            _ => return Ok(()),
+        let Some(provider) = Adapter::from_name(provider) else {
+            return Ok(());
         };
         let invoked_ms = crate::pty::now_ms();
         let guarded = std::env::var(SECRET_GUARD_ENV).ok().as_deref() == Some("1");
@@ -877,17 +878,25 @@ pub fn reporter(provider: &str) {
             return Ok(());
         }
         let input: Value = serde_json::from_slice(&bytes)?;
+        let mut subagent = false;
+        let mut input = if provider == Adapter::Antigravity {
+            subagent = antigravity::subagent(&input);
+            match antigravity::canonical(&input) {
+                Some(input) => input,
+                None => return Ok(()),
+            }
+        } else {
+            input
+        };
         // Before anything that needs the journal: the guard holds even without status reporting.
         if guarded
             && input.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse")
             && let Some(reason) = secret_guard(&input)
         {
-            let mut stdout = std::io::stdout().lock();
-            serde_json::to_writer(&mut stdout, &deny_output(&reason))?;
-            stdout.flush()?;
-            return Ok(());
+            return respond(provider, deny_output(&reason));
         }
-        if !ours {
+        // Claude's and Codex's subagent events are dropped by `normalize`.
+        if !ours || subagent {
             return Ok(());
         }
         let Some(session) = std::env::var(SESSION_ENV).ok().filter(|s| !s.is_empty()) else {
@@ -909,13 +918,21 @@ pub fn reporter(provider: &str) {
         if !meta.is_dir() || meta.file_type().is_symlink() {
             return Ok(());
         }
+        let briefing = (provider == Adapter::Antigravity
+            && input["hook_event_name"] == hook_event::SESSION_START)
+            .then(antigravity::briefing)
+            .flatten();
+        if provider == Adapter::Antigravity {
+            antigravity::assign_turn(&dir, &mut input);
+            antigravity::add_reply(&mut input);
+        }
         let mut asked = None;
         let mut approval = None;
         if let Some(mut event) = normalize(provider, &input) {
             event.at_ms = invoked_ms;
             event.session = session;
             event.generation = generation;
-            let questions = event.questions.clone();
+            let questions = event.questions.clone().map(|q| (q, event.clone()));
             let permission = (event.event == hook_event::PERMISSION_REQUEST).then(|| event.clone());
             // Status first: handing over a plan or a question waits on the desktop,
             // and Chat shows a question from the reported status.
@@ -933,18 +950,24 @@ pub fn reporter(provider: &str) {
             decided.at_ms = crate::pty::now_ms();
             decided.message = None;
             let _ = journal(&dir, decided);
-            let mut stdout = std::io::stdout().lock();
-            serde_json::to_writer(&mut stdout, &output)?;
-            stdout.flush()?;
-            return Ok(());
+            return respond(provider, output);
         }
-        if let Some(questions) = asked {
+        if let Some((questions, mut answered)) = asked {
             if let Some(output) = ask_in_chat(provider, &input, questions) {
-                let mut stdout = std::io::stdout().lock();
-                serde_json::to_writer(&mut stdout, &output)?;
-                stdout.flush()?;
+                // As with an approval, the answer ends the wait. Codex and Antigravity
+                // take it as a refusal, so no tool hook follows to report that.
+                answered.event = hook_event::PERMISSION_DECIDED.into();
+                answered.at_ms = crate::pty::now_ms();
+                answered.message = None;
+                answered.questions = None;
+                answered.tool = None;
+                let _ = journal(&dir, answered);
+                respond(provider, output)?;
             }
             return Ok(());
+        }
+        if let Some(briefing) = briefing {
+            return respond(provider, briefing);
         }
         // Plans are captured even when older Claude versions omit turn identity.
         if std::env::var(crate::context::COMPONENT_ENV).ok().as_deref() == Some("plan")
@@ -955,6 +978,19 @@ pub fn reporter(provider: &str) {
         }
         Ok(())
     })();
+}
+
+/// Write the hook's one response, in the provider's own form.
+fn respond(provider: Adapter, output: Value) -> Result<()> {
+    let output = if provider == Adapter::Antigravity {
+        antigravity::output(output)
+    } else {
+        output
+    };
+    let mut stdout = std::io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &output)?;
+    stdout.flush()?;
+    Ok(())
 }
 
 /// Append `event` to the session's journal, in sequence.
@@ -1021,10 +1057,7 @@ pub(crate) fn drain(dir: &Path) -> Vec<HookEvent> {
 }
 
 fn provider_name(provider: Adapter) -> &'static str {
-    match provider {
-        Adapter::Claude => "claude",
-        Adapter::Codex => "codex",
-    }
+    provider.name()
 }
 
 #[derive(Debug, Serialize)]
@@ -1047,10 +1080,11 @@ pub struct Integration {
 /// Fails for relative override directories or missing home.
 pub fn user_source(provider: Adapter) -> Result<PathBuf> {
     let dir = user_dir(provider)?;
-    if provider == Adapter::Codex {
-        return codex_source(&dir);
+    match provider {
+        Adapter::Codex => codex_source(&dir),
+        Adapter::Antigravity => Ok(dir.join("hooks.json")),
+        Adapter::Claude => Ok(dir.join("settings.json")),
     }
-    Ok(dir.join("settings.json"))
 }
 
 /// The provider's effective user directory (`CLAUDE_CONFIG_DIR`/`CODEX_HOME` or the default),
@@ -1063,6 +1097,8 @@ pub(crate) fn user_dir(provider: Adapter) -> Result<PathBuf> {
     let (variable, default) = match provider {
         Adapter::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
         Adapter::Codex => ("CODEX_HOME", ".codex"),
+        // Antigravity reads user hooks from a fixed folder.
+        Adapter::Antigravity => return Ok(home.join(".gemini").join("config")),
     };
     let dir = std::env::var_os(variable).map_or_else(|| home.join(default), PathBuf::from);
     anyhow::ensure!(dir.is_absolute(), "{variable} must be absolute");
@@ -1131,6 +1167,9 @@ fn validate_shape(value: &Value, provider: Adapter) -> Result<()> {
         value.is_object(),
         "Provider configuration must be an object"
     );
+    if provider == Adapter::Antigravity {
+        return antigravity::validate(value);
+    }
     if let Some(hooks) = value.get("hooks") {
         let hooks = hooks
             .as_object()
@@ -1176,10 +1215,11 @@ fn handler(provider: Adapter, reporter: &Path) -> Result<Value> {
         Adapter::Claude => {
             json!({"type":"command", "command": path, "args":["report-status", "claude"], "timeout": HOOK_TIMEOUT, "statusMessage":MARKER})
         }
-        Adapter::Codex => {
-            // Codex command hooks use a shell. Windows launches through PowerShell explicitly.
+        Adapter::Codex | Adapter::Antigravity => {
+            // Both run command hooks through a shell. Windows launches through PowerShell explicitly.
+            let name = provider.name();
             let command = if cfg!(windows) {
-                let quoted = format!("& '{}' report-status codex", path.replace('\'', "''"));
+                let quoted = format!("& '{}' report-status {name}", path.replace('\'', "''"));
                 use base64::Engine;
                 let bytes: Vec<_> = quoted.encode_utf16().flat_map(u16::to_le_bytes).collect();
                 format!(
@@ -1187,9 +1227,14 @@ fn handler(provider: Adapter, reporter: &Path) -> Result<Value> {
                     base64::engine::general_purpose::STANDARD.encode(bytes)
                 )
             } else {
-                format!("'{}' report-status codex", path.replace('\'', "'\\''"))
+                format!("'{}' report-status {name}", path.replace('\'', "'\\''"))
             };
-            json!({"type":"command", "command":command, "timeout":HOOK_TIMEOUT, "statusMessage":MARKER})
+            // Antigravity handlers carry no status message; its group name marks them.
+            if provider == Adapter::Antigravity {
+                json!({"type":"command", "command":command, "timeout":HOOK_TIMEOUT})
+            } else {
+                json!({"type":"command", "command":command, "timeout":HOOK_TIMEOUT, "statusMessage":MARKER})
+            }
         }
     })
 }
@@ -1204,6 +1249,7 @@ fn event_handler(provider: Adapter, reporter: &Path, event: &str) -> Result<Valu
 fn events(provider: Adapter) -> Vec<&'static str> {
     let mut events = EVENTS.to_vec();
     match provider {
+        Adapter::Antigravity => return antigravity::EVENTS.to_vec(),
         Adapter::Claude => events.extend([
             hook_event::NOTIFICATION,
             hook_event::STOP_FAILURE,
@@ -1222,6 +1268,9 @@ fn json_update(
     install: bool,
 ) -> Result<Value> {
     validate_shape(&value, provider)?;
+    if provider == Adapter::Antigravity {
+        return antigravity::update(value, reporter, install);
+    }
     if value.get("hooks").is_none() && !install {
         return Ok(value);
     }
@@ -1303,25 +1352,29 @@ pub fn inspect(provider: Adapter, source_override: Option<&Path>) -> Result<Inte
         read_json(&path, provider)?
     };
     validate_shape(&value, provider)?;
-    let installed = events(provider).iter().all(|event| {
-        value
-            .get("hooks")
-            .and_then(|h| h.get(event))
-            .and_then(Value::as_array)
-            .is_some_and(|groups| {
-                groups.iter().any(|g| {
-                    g.get("hooks").and_then(Value::as_array).is_some_and(|hs| {
-                        // An older install's short PreToolUse timeout would cut off
-                        // a question waiting for its Chat answer: reinstall it.
-                        hs.iter().any(|h| {
-                            owned(h, provider, &stable_reporter().unwrap_or_default())
-                                && h.get("timeout").and_then(Value::as_u64)
-                                    == Some(hook_timeout(event))
+    let installed = if provider == Adapter::Antigravity {
+        stable_reporter().is_ok_and(|reporter| antigravity::installed(&value, &reporter))
+    } else {
+        events(provider).iter().all(|event| {
+            value
+                .get("hooks")
+                .and_then(|h| h.get(event))
+                .and_then(Value::as_array)
+                .is_some_and(|groups| {
+                    groups.iter().any(|g| {
+                        g.get("hooks").and_then(Value::as_array).is_some_and(|hs| {
+                            // An older install's short PreToolUse timeout would cut off
+                            // a question waiting for its Chat answer: reinstall it.
+                            hs.iter().any(|h| {
+                                owned(h, provider, &stable_reporter().unwrap_or_default())
+                                    && h.get("timeout").and_then(Value::as_u64)
+                                        == Some(hook_timeout(event))
+                            })
                         })
                     })
                 })
-            })
-    });
+        })
+    };
     let mut disabled = value.get("disableAllHooks").and_then(Value::as_bool) == Some(true);
     if provider == Adapter::Codex {
         let config = if path.extension().is_some_and(|e| e == "toml") {
@@ -1341,6 +1394,9 @@ pub fn inspect(provider: Adapter, source_override: Option<&Path>) -> Result<Inte
     let mut guidance = vec!["Configuration inspection cannot establish active provider trust or effective project/managed policy. Start a Patchbay agent session to confirm reporting.".into()];
     if provider == Adapter::Codex {
         guidance.push("In Codex run /hooks to review and trust the Patchbay definitions. Disabled hooks and managed-only policy remain respected; Patchbay never bypasses trust.".into());
+    }
+    if provider == Adapter::Antigravity {
+        guidance.push("Antigravity reads hooks when a session starts, so restart running Antigravity sessions after installing. Patchbay's hooks also deliver each agent's briefing.".into());
     }
     if provider == Adapter::Claude {
         guidance.push("Claude user hooks require the user settings source to remain enabled. Existing --settings, --setting-sources, project settings and managed policy can disable them; Patchbay preserves these options.".into());

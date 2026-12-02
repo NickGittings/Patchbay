@@ -188,8 +188,11 @@ replacement still receive the handoff. The team's retained `originalBriefing` en
 Session protocol 24 bootstraps each Codex chat process with one internal CLI prompt requesting
 only “Ready”, without tools, edits, commits or delegation. The stored launch and resume commands
 exclude that prompt; the PTY appends it once per process, including resumed and reset conversations.
-Claude chat leads need no bootstrap. Codex starts with generation-bound `chatStartup: pending`;
-only an accepted successful Codex `Stop` with a current turn identity changes it to `ready`.
+Antigravity chat processes take the same prompt after `-i`, since Antigravity reports nothing until
+its first prompt and a resumed conversation sends no `SessionStart`.
+Claude chat leads need no bootstrap. Codex and Antigravity start with generation-bound
+`chatStartup: pending`; only an accepted successful `Stop` from either with a current turn identity
+changes it to `ready`.
 Stale hooks, status files, interrupts and process exit cannot establish readiness. The bootstrap
 reply stays in the terminal and is suppressed from Chat reply history. Snapshots and started/status
 events carry readiness to the UI. Composer readiness, forced sends, coordinator delivery and the
@@ -325,7 +328,7 @@ team's `workers`, which isolated rounds draw on, to the role's installed presets
 alone while the role is empty. The same section's **Concurrent sub-builders** (1–8) is the only
 per-team setting and saves as it changes. Both go through `updateTeamSettings`, one at a time per
 team, each keeping the other field from the latest cached team. A hint names chosen presets Chat's
-lead can't start (no Claude or Codex adapter or hook profile). Pause work, Continue work (Start work once stopped) and Stop work live in the chat
+lead can't start (no provider adapter or hook profile). Pause work, Continue work (Start work once stopped) and Stop work live in the chat
 menu, which lists only the ones that apply.
 Lead messaging and its inbox remain available while sub-builder scheduling is paused or stopped.
 

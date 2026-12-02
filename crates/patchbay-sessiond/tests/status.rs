@@ -113,6 +113,83 @@ fn reporter_is_silent_inert_outside_patchbay_and_orders_all_reports() {
     assert_eq!(event.provider, Adapter::Claude);
 }
 
+#[test]
+fn antigravity_reporter_gives_turns_and_delivers_the_briefing() {
+    let fixture = Fixture::new();
+    let journal = fixture.0.join("journal");
+    std::fs::create_dir(&journal).unwrap();
+    let briefing = fixture.0.join("briefing.md");
+    std::fs::write(&briefing, "Work only on lib.").unwrap();
+    let env = vec![
+        (SESSION_ENV.into(), "agy-session".into()),
+        (GENERATION_ENV.into(), "3".into()),
+        (PROVIDER_ENV.into(), "antigravity".into()),
+        (JOURNAL_ENV.into(), journal.display().to_string()),
+        (
+            "PATCHBAY_CONTEXT_FILE".into(),
+            briefing.display().to_string(),
+        ),
+    ];
+    let payload = |event: &str, extra: &str| {
+        format!(
+            r#"{{"hookEventName":"{event}","conversationId":"cb59d959-b037-42ed-9422-d8cb874b1262","lastUserInput":"hello"{extra}}}"#
+        )
+    };
+    // Codex's session can't take Antigravity's reports, or the reverse.
+    let mut codex = env.clone();
+    codex[2].1 = "codex".into();
+    assert_silent(&run(
+        "antigravity",
+        &payload("PreInvocation", r#","invocationNum":0"#),
+        &codex,
+    ));
+    assert_silent(&run(
+        "codex",
+        &payload("PreInvocation", r#","invocationNum":0"#),
+        &env,
+    ));
+    assert_eq!(std::fs::read_dir(&journal).unwrap().count(), 0);
+
+    let start = run("antigravity", &payload("SessionStart", ""), &env);
+    assert!(start.status.success());
+    let injected: serde_json::Value = serde_json::from_slice(&start.stdout).unwrap();
+    assert_eq!(
+        injected["injectSteps"][0]["systemMessage"]["systemMessage"],
+        "Work only on lib."
+    );
+    assert_silent(&run(
+        "antigravity",
+        &payload("PreInvocation", r#","invocationNum":0"#),
+        &env,
+    ));
+    // Later model calls in the turn report nothing.
+    assert_silent(&run(
+        "antigravity",
+        &payload("PreInvocation", r#","invocationNum":1"#),
+        &env,
+    ));
+    assert_silent(&run(
+        "antigravity",
+        &payload("Stop", r#","fullyIdle":true"#),
+        &env,
+    ));
+    let read = |sequence: u64| -> HookEvent {
+        serde_json::from_slice(
+            &std::fs::read(journal.join(format!("{sequence:020}.json"))).unwrap(),
+        )
+        .unwrap()
+    };
+    let (start, prompt, stop) = (read(1), read(2), read(3));
+    assert_eq!(start.event, "SessionStart");
+    assert_eq!(prompt.event, "UserPromptSubmit");
+    assert_eq!(prompt.prompt.as_deref(), Some("hello"));
+    assert_eq!(prompt.provider, Adapter::Antigravity);
+    assert_eq!(stop.event, "Stop");
+    assert!(prompt.turn.is_some());
+    assert_eq!(stop.turn, prompt.turn);
+    assert!(!journal.join("00000000000000000004.json").exists());
+}
+
 #[derive(Default)]
 struct Sink(Mutex<Vec<TerminalEvent>>);
 impl EventSink for Sink {

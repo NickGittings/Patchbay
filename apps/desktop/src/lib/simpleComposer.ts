@@ -16,6 +16,7 @@ import { persistReplies } from './simpleReplies'
 import type { SimpleStage } from './simple'
 import { simpleKey, useSimpleUi, type Mention, type SimpleUi } from './simpleUi'
 import { sessionReportedHooks, type HooksCheck } from './agentHooks'
+import { providerLabel } from './providers'
 
 /** Opens the lead's context reset confirmation; it never reaches a terminal. */
 export const CLEAR_COMMAND = '/clear'
@@ -372,8 +373,8 @@ export function composerStatus({
 }: {
   pending: boolean
   connected: boolean
-  /** The agent's provider; `null` for neither Claude nor Codex, `undefined` while unknown. */
-  provider: 'claude' | 'codex' | null | undefined
+  /** The agent's provider; `null` for none Chat can message, `undefined` while unknown. */
+  provider: import('../types').AgentProvider | null | undefined
   installed: HooksCheck | undefined
   session: SessionState | undefined
   /** `promptReady` for the session. */
@@ -382,7 +383,11 @@ export function composerStatus({
   if (!connected || (session?.running && (session.disconnected || session.interrupted)))
     return { label: 'Session service disconnected', sendable: false, action: 'none' }
   if (session?.running && session.chatStartup === 'pending')
-    return { label: 'Starting Lead · Codex…', sendable: false, action: 'none' }
+    return {
+      label: `Starting Lead · ${providerLabel(provider ?? 'codex')}…`,
+      sendable: false,
+      action: 'none',
+    }
   if (pending) return { label: 'Waiting for ready prompt…', sendable: false, action: 'none' }
   const running = !!session?.running
   if (running && ready) return { label: 'Ready', sendable: true, action: 'send' }
@@ -520,8 +525,8 @@ export async function waitForPrompt(
   context: SendContext,
   port: Pick<SendPort, 'current' | 'session' | 'now'> & {
     wait?: (ms: number) => Promise<void>
-    /** The agent's provider; `null` for neither Claude nor Codex, which never report a prompt. */
-    provider?: 'claude' | 'codex' | null
+    /** The agent's provider; `null` for none Chat can message, which never report a prompt. */
+    provider?: import('../types').AgentProvider | null
     /** Startup coordination may consume the first ready turn before the user's draft. */
     allowWorking?: boolean
   },
@@ -556,7 +561,7 @@ export async function waitForPrompt(
         session.chatStartup === 'pending'
           ? 'Couldn’t confirm Lead readiness. Your message hasn’t been sent.'
           : port.provider === null
-            ? 'No ready prompt after 30 seconds. Chat can message only Claude and Codex agents; open the terminal to continue.'
+            ? 'No ready prompt after 30 seconds. Chat can message only Claude, Codex and Antigravity agents; open the terminal to continue.'
             : 'No ready prompt after 30 seconds. Retry, or restart the agent.',
       )
     await (port.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(

@@ -1,6 +1,6 @@
 # Antigravity CLI and Muse Code validation
 
-Phase 0 is in progress. The captures were made on macOS Apple Silicon with
+Patchbay supports Antigravity CLI as a provider. Muse Code isn't supported yet. The captures were made on macOS Apple Silicon with
 Antigravity CLI 1.5.15 and Muse Code 1.4.25 (1.4.25-R9361.1).
 
 ## Reproduce the hook captures
@@ -123,17 +123,65 @@ and the distinction between Muse root and child session IDs.
   positional prompt for briefing until startup hook injection is demonstrated.
   [Muse Code changelog](https://dev.meta.ai/docs/muse-code/changelog)
 
-## Remaining account checks
+## Antigravity signed-in validation
 
-Both providers still need an authenticated interactive session with a prompt,
-question, permission decision, planning, interrupt, exit, and exact-ID resume.
-Capture the exit hint, authenticated usage or sign-in output, and any limit errors.
-Verify Antigravity's plan artifact and Muse's tool names, permission output, and
-reporter identity mechanism before relying on them in Patchbay. Treat quota
-telemetry as unknown where the authenticated CLI cannot expose it reliably.
+Checked on 2026-12-02 with Antigravity CLI 1.5.22, signed in with a Google AI Pro
+account, in disposable workspaces with hooks in `.agents/hooks.json` and, once,
+in the user source `~/.gemini/config/hooks.json`. Patchbay's adapter is built
+on these results.
+
+- **Hook environment.** Hook commands inherit the session environment,
+  including `PATCHBAY_REPORT_*` and `PATCHBAY_CONTEXT_FILE`. An empty hook
+  stdout lets the call proceed.
+- **Briefing.** A `SessionStart` result of
+  `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` reaches the model.
+  The CLI has no instructions flag, so Patchbay's reporter injects the briefing
+  file this way, and an agent receives it only while the hooks are installed.
+- **Events.** `SessionStart` fires lazily with the first prompt, and again in a
+  new conversation after `/clear`. It has no `source` field. No
+  `UserPromptSubmit`, `SessionEnd`, `PermissionRequest` or `Notification`
+  fired. `PreInvocation` with `invocationNum` 0 starts each user turn, and later
+  model calls in the turn count up from 1. `executionNum` stayed 0 across
+  turns. A resumed conversation fires no `SessionStart`.
+- **Turn end.** `Stop` fires with `fullyIdle: true` once the turn ends. It has
+  no final message. The reply is the last `PLANNER_RESPONSE` step after the
+  last `USER_INPUT` in
+  `brain/<id>/.system_generated/logs/transcript_full.jsonl`.
+- **Interrupts.** Esc prints "Interrupted · What should Antigravity CLI do
+  instead?" and fires no hook. Ctrl+C at an idle prompt exits.
+- **Exit and resume.** Exiting prints `agy --conversation=<uuid>`.
+  `agy --conversation=<uuid>` resumes it. Each conversation has
+  `~/.gemini/antigravity-cli/conversations/<uuid>.db`. An unknown id fails with
+  `conversation "<id>" not found`. `agy --conversation=<uuid> -i <prompt>` resumes
+  and runs the prompt: `PreInvocation` and `Stop` fire, with no `SessionStart`,
+  so Chat leads take their readiness prompt this way.
+- **Questions.** `ask_question` takes `questions` with string `options` and
+  `is_multi_select`. A `PreToolUse` result of `{"decision":"deny","reason":…}`
+  returns the reason to the model, which uses it as the answer.
+- **Approvals.** In `accept-edits` mode, `run_command` showed "Run this
+  command?" in the terminal after `PreToolUse` returned. No hook reports that
+  prompt, so Chat can't show or answer it. The default `auto` mode runs safe
+  commands without asking.
+- **Folder trust.** A new workspace first asks "Do you trust the contents of
+  this project?". The first prompt waits until it's answered.
+- **Sign-in.** `agy usage --json` exits 0 with `"status":"SUCCESS"` and the
+  quota groups, each with weekly and five-hour buckets that have
+  `remaining_fraction` and `reset_time`. Signed out, `agy` prints
+  "Authentication required", a sign-in URL and a code prompt, then waits 60
+  seconds.
+
+## Remaining checks
+
+- Quota telemetry. `agy usage --json` reports it, but Patchbay doesn't read it
+  yet, so Antigravity never holds Auto or Chat for usage.
+- Approval prompts in Chat. Antigravity sends no hook for them.
+- A nested `agy -p` run started from an Antigravity terminal looks like
+  `/clear` and takes over that terminal's status.
+- Muse still needs an authenticated interactive session with a prompt,
+  question, permission decision, planning, interrupt, exit and exact-ID resume.
 
 The fixtures under `crates/patchbay-core/tests/fixtures/hooks` are payloads from
 the installed CLIs. The Antigravity model was a loopback stub and Muse used the
 built-in echo provider. Fixture coverage includes Antigravity lifecycle,
 invocation, read and question payloads, and Muse lifecycle, model and subagent
-payloads. Signed-in behavior and quota telemetry still need account validation.
+payloads.

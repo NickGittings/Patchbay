@@ -6,7 +6,7 @@ import type { AgentIntegration, TerminalSpec } from '../types'
 import { agentHooksCheck, agentProvider } from './ipc'
 import { useRail } from './rail'
 
-export type HookProvider = 'claude' | 'codex' | `claude:${string}`
+export type HookProvider = import('../types').AgentProvider | `claude:${string}`
 
 /** Installed, enabled and with their reporter present: the only hooks that report status. */
 export const hooksUsable = (
@@ -22,6 +22,8 @@ export function hookSource(provider: HookProvider): string | undefined {
   if (provider.startsWith('claude:')) {
     return decodeProfile(provider.slice(7)).configDir.replace(/[\\/]$/, '') + '/settings.json'
   }
+  // Antigravity reads user hooks from one fixed file, which launches also check.
+  if (provider === 'antigravity') return undefined
   const sources = useStore.getState().workspaceSettings.hookSources
   const source =
     sources && typeof sources === 'object'
@@ -100,7 +102,7 @@ export type HooksCheck = boolean | 'failed'
 export const useAgentHooks = create<Partial<Record<HookProvider, HooksCheck>>>(() => ({}))
 /** How long a check answers later mounts before they ask again. */
 export const HOOKS_FRESH_MS = 30_000
-const requests: Partial<Record<HookProvider, number>> = { claude: 0, codex: 0 }
+const requests: Partial<Record<HookProvider, number>> = { claude: 0, codex: 0, antigravity: 0 }
 const inflight = new Map<HookProvider, { key: string; promise: Promise<void> }>()
 const checked: Partial<Record<HookProvider, { key: string; atMs: number }>> = {}
 /**
@@ -203,7 +205,7 @@ export const integrationsSetting = (provider?: HookProvider) =>
  */
 export function integrationsProvider(setting: string | null): HookProvider | null | undefined {
   if (setting === 'integrations') return null
-  const provider = setting?.match(/^integrations:(claude(?::[\w-]+)?|codex)$/)?.[1]
+  const provider = setting?.match(/^integrations:(claude(?::[\w-]+)?|codex|antigravity)$/)?.[1]
   return provider ? (provider as HookProvider) : undefined
 }
 export function openIntegrations(provider?: HookProvider) {

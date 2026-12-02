@@ -1,0 +1,554 @@
+//! Antigravity CLI hooks. Payloads are camelCase and carry no turn identity, so the
+//! reporter first reads them as the snake_case input the other providers send. The hook
+//! file holds named groups, and Patchbay owns exactly one of them.
+//! Captured behavior is recorded in `docs/provider-validation.md`.
+use super::{Adapter, atomic_replace, event_handler, hook_event};
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::io::Read;
+use std::path::Path;
+
+/// The hook group Patchbay installs and removes as a whole.
+pub(super) const GROUP: &str = "patchbay-status";
+/// Fires before each model call. The first call of a turn (`invocationNum` 0) stands in
+/// for the `UserPromptSubmit` event Antigravity doesn't send.
+pub(super) const PRE_INVOCATION: &str = "PreInvocation";
+pub(super) const EVENTS: &[&str] = &[
+    hook_event::SESSION_START,
+    PRE_INVOCATION,
+    hook_event::PRE_TOOL_USE,
+    hook_event::POST_TOOL_USE,
+    hook_event::STOP,
+];
+/// Tool events take matcher groups; lifecycle events take handlers directly.
+const TOOL_EVENTS: &[&str] = &[hook_event::PRE_TOOL_USE, hook_event::POST_TOOL_USE];
+/// The current turn's id, in the session's journal folder.
+const TURN_FILE: &str = "antigravity-turn";
+const BRIEFING_LIMIT: u64 = 256 * 1024;
+
+/// The payload as `normalize` reads it, or `None` for events Patchbay ignores. A
+/// subagent's events are kept, so the secret guard still sees its tools; [`subagent`]
+/// tells the reporter not to report them.
+pub(super) fn canonical(input: &Value) -> Option<Value> {
+    let event = match input.get("hookEventName")?.as_str()? {
+        PRE_INVOCATION => {
+            // Later calls in a turn follow tool results; only the first starts the turn.
+            if input.get("invocationNum").and_then(Value::as_u64) != Some(0) {
+                return None;
+            }
+            hook_event::USER_PROMPT_SUBMIT
+        }
+        // A turn that continues on its own isn't finished yet.
+        hook_event::STOP if input.get("fullyIdle").and_then(Value::as_bool) == Some(false) => {
+            return None;
+        }
+        hook_event::STOP => hook_event::STOP,
+        hook_event::SESSION_START => hook_event::SESSION_START,
+        hook_event::SESSION_END => hook_event::SESSION_END,
+        hook_event::PRE_TOOL_USE => hook_event::PRE_TOOL_USE,
+        hook_event::POST_TOOL_USE => hook_event::POST_TOOL_USE,
+        _ => return None,
+    };
+    let conversation = input.get("conversationId")?.as_str()?;
+    // `SessionStart` carries no source. `/clear` starts a new conversation with one, so it
+    // switches conversations as a Claude `clear` does; a nested `agy -p` run from the
+    // terminal can't be told apart from that.
+    let mut out = json!({
+        "hook_event_name": event,
+        "session_id": conversation,
+    });
+    if event == hook_event::USER_PROMPT_SUBMIT
+        && let Some(prompt) = input.get("lastUserInput").and_then(Value::as_str)
+    {
+        out["prompt"] = json!(prompt);
+    }
+    if let Some(call) = input.get("toolCall").filter(|call| !call.is_null()) {
+        out["tool_name"] = json!(tool_name(call.get("name")?.as_str()?));
+        out["tool_input"] = tool_input(call.get("args").cloned().unwrap_or_else(|| json!({})));
+    }
+    Some(out)
+}
+
+/// Whether the raw payload comes from a subagent, which runs in its own conversation
+/// under the session's root one.
+pub(super) fn subagent(input: &Value) -> bool {
+    let conversation = input.get("conversationId").and_then(Value::as_str);
+    input
+        .get("rootConversationId")
+        .and_then(Value::as_str)
+        .is_some_and(|root| !root.is_empty() && Some(root) != conversation)
+}
+
+/// Add a `Stop`'s final reply, which Antigravity leaves out, from its transcript.
+pub(super) fn add_reply(input: &mut Value) {
+    if input["hook_event_name"] == hook_event::STOP
+        && let Some(home) = crate::adapters::antigravity_home()
+        && let Some(reply) = input["session_id"]
+            .as_str()
+            .and_then(|id| last_reply(&home, id))
+    {
+        input["last_assistant_message"] = json!(reply);
+    }
+}
+
+/// Bytes read from the end of a transcript for the final reply.
+const TRANSCRIPT_TAIL: u64 = 1024 * 1024;
+
+/// The turn's final model message, from the transcript Antigravity keeps for conversation
+/// `id` under `home`. The path is built from the id, never taken from the payload.
+fn last_reply(home: &Path, id: &str) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    if !crate::adapters::valid_id(id) {
+        return None;
+    }
+    let logs = home
+        .join("brain")
+        .join(id)
+        .join(".system_generated")
+        .join("logs");
+    let mut file = ["transcript_full.jsonl", "transcript.jsonl"]
+        .iter()
+        .find_map(|name| std::fs::File::open(logs.join(name)).ok())?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.take(TRANSCRIPT_TAIL).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // Only the current turn's steps: those after its user input.
+    let mut reply = None;
+    for step in text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        match step.get("type").and_then(Value::as_str) {
+            Some("USER_INPUT") => reply = None,
+            Some("PLANNER_RESPONSE") => {
+                if let Some(content) = step
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .filter(|c| !c.trim().is_empty())
+                {
+                    reply = Some(content.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    reply
+}
+
+fn tool_name(name: &str) -> &str {
+    match name {
+        "run_command" => "Bash",
+        "read_file" | "view_file" => "Read",
+        "write_to_file" => "Write",
+        "replace_file_content" | "multi_replace_file_content" => "Edit",
+        "ask_question" => "AskUserQuestion",
+        other => other,
+    }
+}
+
+/// Rename the argument fields Patchbay reads; everything else passes through.
+fn tool_input(mut args: Value) -> Value {
+    let Some(fields) = args.as_object_mut() else {
+        return args;
+    };
+    for (from, to) in [
+        ("CommandLine", "command"),
+        ("Path", "file_path"),
+        ("AbsolutePath", "file_path"),
+        ("TargetFile", "file_path"),
+        // Searches and listings name the file or folder they read.
+        ("SearchPath", "path"),
+        ("SearchDirectory", "path"),
+        ("DirectoryPath", "path"),
+    ] {
+        if !fields.contains_key(to)
+            && let Some(value) = fields.remove(from)
+        {
+            fields.insert(to.into(), value);
+        }
+    }
+    if let Some(questions) = fields.get_mut("questions").and_then(Value::as_array_mut) {
+        for question in questions.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(multi) = question.remove("is_multi_select") {
+                question.insert("multi_select".into(), multi);
+            }
+        }
+    }
+    args
+}
+
+/// Give the event its turn: a turn's first model call starts a new one, and the events
+/// after it belong to it until the next. A conversation's start or end belongs to no
+/// turn, and the start forgets the last one: after `/clear` it would be the previous
+/// conversation's.
+pub(super) fn assign_turn(dir: &Path, input: &mut Value) {
+    let file = dir.join(TURN_FILE);
+    if input["hook_event_name"] == hook_event::SESSION_START {
+        let _ = std::fs::remove_file(&file);
+        return;
+    }
+    if input["hook_event_name"] == hook_event::SESSION_END {
+        return;
+    }
+    let turn = if input["hook_event_name"] == hook_event::USER_PROMPT_SUBMIT {
+        let id = uuid::Uuid::new_v4().to_string();
+        atomic_replace(&file, id.as_bytes(), false)
+            .ok()
+            .map(|()| id)
+    } else {
+        std::fs::read_to_string(&file)
+            .ok()
+            .map(|id| id.trim().to_owned())
+    };
+    if let Some(turn) = turn.filter(|id| crate::adapters::valid_id(id)) {
+        input["turn_id"] = json!(turn);
+    }
+}
+
+/// A `PreToolUse` decision in Antigravity's own form: `deny` with its reason returns that
+/// reason to the model, which is how Chat answers reach `ask_question`.
+pub(super) fn output(value: Value) -> Value {
+    let specific = &value["hookSpecificOutput"];
+    match specific["permissionDecision"].as_str() {
+        Some("deny") => json!({
+            "decision": "deny",
+            "reason": specific["permissionDecisionReason"],
+        }),
+        Some("allow") => json!({"decision": "allow"}),
+        _ => value,
+    }
+}
+
+/// The session's Patchbay briefing as a system message for `SessionStart`. Antigravity
+/// has no flag for instructions, so this is how a briefed agent receives its briefing.
+pub(super) fn briefing() -> Option<Value> {
+    let path = std::path::PathBuf::from(std::env::var_os(crate::context::CONTEXT_ENV)?);
+    if !path.is_absolute() {
+        return None;
+    }
+    briefing_message(&path)
+}
+
+fn briefing_message(path: &Path) -> Option<Value> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(BRIEFING_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let truncated = bytes.len() > usize::try_from(BRIEFING_LIMIT).ok()?;
+    if truncated {
+        bytes.truncate(usize::try_from(BRIEFING_LIMIT).ok()?);
+    }
+    // The limit can cut a character in two; keep the text before it.
+    let mut text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) if e.utf8_error().error_len().is_none() => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).ok()?
+        }
+        Err(_) => return None,
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    if truncated {
+        text.push_str(&format!(
+            "\n\n[Briefing truncated. Read the rest at {}.]",
+            path.display()
+        ));
+    }
+    Some(json!({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}))
+}
+
+/// Groups of events, each listing handlers or (for tool events) matcher groups.
+pub(super) fn validate(value: &Value) -> Result<()> {
+    let groups = value
+        .as_object()
+        .context("Antigravity hooks must be an object of named groups")?;
+    for (name, events) in groups {
+        let events = events
+            .as_object()
+            .with_context(|| format!("Malformed Antigravity hook group {name}"))?;
+        for (event, handlers) in events {
+            anyhow::ensure!(
+                handlers
+                    .as_array()
+                    .is_some_and(|h| h.iter().all(Value::is_object)),
+                "Malformed Antigravity {event} hooks in group {name}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn group(reporter: &Path) -> Result<Value> {
+    let mut group = serde_json::Map::new();
+    for &event in EVENTS {
+        let handler = event_handler(Adapter::Antigravity, reporter, event)?;
+        let entry = if TOOL_EVENTS.contains(&event) {
+            json!([{"matcher": ".*", "hooks": [handler]}])
+        } else {
+            json!([handler])
+        };
+        group.insert(event.into(), entry);
+    }
+    Ok(Value::Object(group))
+}
+
+/// Replace or remove Patchbay's group, leaving every other group as it was.
+pub(super) fn update(mut value: Value, reporter: &Path, install: bool) -> Result<Value> {
+    validate(&value)?;
+    let groups = value.as_object_mut().context("Expected an object")?;
+    groups.remove(GROUP);
+    if install {
+        groups.insert(GROUP.into(), group(reporter)?);
+    }
+    Ok(value)
+}
+
+/// Whether Patchbay's group is installed exactly as this version writes it.
+pub(super) fn installed(value: &Value, reporter: &Path) -> bool {
+    group(reporter).is_ok_and(|group| value.get(GROUP) == Some(&group))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn capture(name: &str) -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/hooks/antigravity")
+            .join(format!("{name}.json"));
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+    }
+
+    fn temp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("patchbay-agy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn captured_payloads_report_turns_tools_and_questions() {
+        let journal = temp_dir();
+        let event = |name: &str| {
+            let mut input = canonical(&capture(name))?;
+            assign_turn(&journal, &mut input);
+            super::super::normalize(Adapter::Antigravity, &input)
+        };
+        let start = event("session-start").unwrap();
+        assert_eq!(start.event, hook_event::SESSION_START);
+        assert!(start.turn.is_none());
+
+        let prompt = event("pre-invocation").unwrap();
+        assert_eq!(prompt.event, hook_event::USER_PROMPT_SUBMIT);
+        assert_eq!(
+            prompt.prompt.as_deref(),
+            Some("Read validation.txt and report its exact contents.")
+        );
+        let turn = prompt.turn.clone().unwrap();
+        // A later model call in the same turn is not a new prompt.
+        assert!(event("post-invocation").is_none());
+        let mut later = capture("pre-invocation");
+        later["invocationNum"] = json!(1);
+        assert!(canonical(&later).is_none());
+
+        let tool = event("pre-tool-use").unwrap();
+        assert_eq!(tool.event, hook_event::PRE_TOOL_USE);
+        assert_eq!(tool.tool.as_deref(), Some("Read"));
+        assert!(tool.file_target);
+        assert_eq!(tool.turn.as_deref(), Some(turn.as_str()));
+        assert_eq!(tool.conversation, prompt.conversation);
+
+        let stop = event("stop").unwrap();
+        assert_eq!(stop.event, hook_event::STOP);
+        assert_eq!(stop.turn.as_deref(), Some(turn.as_str()));
+        let mut continuing = capture("stop");
+        continuing["fullyIdle"] = json!(false);
+        assert!(canonical(&continuing).is_none());
+
+        let asked = event("ask-question").unwrap();
+        assert_eq!(asked.tool.as_deref(), Some("AskUserQuestion"));
+        let questions = asked.questions.unwrap();
+        assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0].question, "Pick a color");
+        assert!(!questions[0].multi_select);
+        let labels: Vec<_> = questions[0]
+            .options
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Blue", "Red"]);
+
+        // A new prompt starts a new turn.
+        let next = event("pre-invocation").unwrap();
+        assert_ne!(next.turn.unwrap(), turn);
+        // `/clear` starts a new conversation that keeps none of the last one's turns.
+        let mut cleared = capture("session-start");
+        cleared["conversationId"] = json!("33333333-2222-3333-4444-555555555555");
+        let mut cleared = canonical(&cleared).unwrap();
+        assign_turn(&journal, &mut cleared);
+        assert!(cleared.get("turn_id").is_none());
+        let mut stop = canonical(&capture("stop")).unwrap();
+        assign_turn(&journal, &mut stop);
+        assert!(stop.get("turn_id").is_none());
+        std::fs::remove_dir_all(journal).unwrap();
+    }
+
+    #[test]
+    fn long_briefings_are_cut_at_a_character_and_say_so() {
+        let dir = temp_dir();
+        let path = dir.join("brief.md");
+        // A two-byte character straddles the limit.
+        let limit = usize::try_from(BRIEFING_LIMIT).unwrap();
+        let text = format!("{}é tail", "a".repeat(limit - 1));
+        std::fs::write(&path, &text).unwrap();
+        let message = briefing_message(&path).unwrap();
+        let body = message["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap();
+        assert!(body.starts_with(&"a".repeat(limit - 1)));
+        assert!(!body.contains('é'));
+        assert!(body.contains("Briefing truncated"));
+        std::fs::write(&path, "Short").unwrap();
+        let message = briefing_message(&path).unwrap();
+        assert_eq!(
+            message["injectSteps"][0]["systemMessage"]["systemMessage"],
+            "Short"
+        );
+        std::fs::write(&path, "  ").unwrap();
+        assert!(briefing_message(&path).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chat_answers_decline_the_question_with_the_answer_as_reason() {
+        let input = canonical(&capture("ask-question")).unwrap();
+        let answer =
+            super::super::answer_output(Adapter::Antigravity, &input, &["Blue".into()]).unwrap();
+        let answered = output(answer);
+        assert_eq!(answered["decision"], "deny");
+        let reason = answered["reason"].as_str().unwrap();
+        assert!(reason.contains("Pick a color") && reason.contains("Answer: Blue"));
+        assert_eq!(
+            super::super::answer_output(Adapter::Antigravity, &input, &[]),
+            None
+        );
+        // The secret guard's refusal takes the same form.
+        let denied = output(super::super::deny_output("no"));
+        assert_eq!(denied, json!({"decision": "deny", "reason": "no"}));
+        assert_eq!(output(json!({"other": 1})), json!({"other": 1}));
+    }
+
+    #[test]
+    fn tool_arguments_use_the_fields_patchbay_reads() {
+        let input = canonical(&json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env"}},
+        }))
+        .unwrap();
+        assert_eq!(input["tool_name"], "Bash");
+        assert_eq!(input["tool_input"]["command"], "cat .env");
+        assert!(super::super::secret_guard(&input).is_some());
+        let view = tool_input(json!({"AbsolutePath": "/a/.env", "file_path": "/b"}));
+        assert_eq!(view["file_path"], "/b");
+        assert!(canonical(&json!({"hookEventName": "Stop"})).is_none());
+        // A subagent's events are read, so the secret guard still applies to them.
+        let child = json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "22222222-2222-3333-4444-555555555555",
+            "rootConversationId": "11111111-2222-3333-4444-555555555555",
+            "toolCall": {"name": "view_file", "args": {"AbsolutePath": "/repo/.env"}},
+        });
+        assert!(subagent(&child));
+        assert!(super::super::secret_guard(&canonical(&child).unwrap()).is_some());
+        let root = json!({"conversationId": "1", "rootConversationId": "1"});
+        assert!(!subagent(&root));
+        assert!(!subagent(&json!({"conversationId": "1"})));
+        let search = canonical(&json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "toolCall": {"name": "grep_search", "args": {"SearchPath": "/repo/.env", "Query": "KEY"}},
+        }))
+        .unwrap();
+        assert!(super::super::secret_guard(&search).is_some());
+        // A null tool call is a lifecycle event, not a broken one.
+        let idle = canonical(&json!({
+            "hookEventName": "Stop",
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "toolCall": null,
+        }))
+        .unwrap();
+        assert!(idle.get("tool_name").is_none());
+        assert!(canonical(&json!({"hookEventName": "Unknown", "conversationId": "x"})).is_none());
+    }
+
+    #[test]
+    fn hook_group_installs_and_removes_only_patchbays_group() {
+        let reporter = Path::new("/opt/patchbay/patchbay-status-v1");
+        let original = json!({"mine": {"Stop": [{"type": "command", "command": "true"}]}});
+        let value = update(original.clone(), reporter, true).unwrap();
+        assert!(installed(&value, reporter));
+        assert_eq!(value["mine"], original["mine"]);
+        let group = &value[GROUP];
+        assert_eq!(
+            group["PreToolUse"][0]["hooks"][0]["timeout"],
+            json!(super::super::QUESTION_HOOK_TIMEOUT)
+        );
+        assert_eq!(group["PreToolUse"][0]["matcher"], ".*");
+        assert_eq!(
+            group["Stop"][0]["command"],
+            "'/opt/patchbay/patchbay-status-v1' report-status antigravity"
+        );
+        assert_eq!(update(value.clone(), reporter, true).unwrap(), value);
+        assert!(!installed(&value, Path::new("/elsewhere")));
+        let removed = update(value, reporter, false).unwrap();
+        assert_eq!(removed, original);
+        assert!(!installed(&removed, reporter));
+        assert!(validate(&json!({"g": []})).is_err());
+        assert!(validate(&json!({"g": {"Stop": {}}})).is_err());
+        assert!(validate(&json!([])).is_err());
+    }
+
+    #[test]
+    fn final_reply_comes_from_the_current_turn_of_the_transcript() {
+        let home = temp_dir();
+        let id = "11111111-2222-3333-4444-555555555555";
+        let logs = home.join("brain").join(id).join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let step = |kind: &str, content: &str| {
+            json!({"type": kind, "content": content}).to_string() + "\n"
+        };
+        let transcript = logs.join("transcript_full.jsonl");
+        std::fs::write(
+            &transcript,
+            [
+                step("USER_INPUT", "first"),
+                step("PLANNER_RESPONSE", "old reply"),
+                step("USER_INPUT", "second"),
+                step("PLANNER_RESPONSE", "working on it"),
+                step("GENERIC", "tool output"),
+                step("PLANNER_RESPONSE", "Blue"),
+                step("PLANNER_RESPONSE", "  "),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        assert_eq!(last_reply(&home, id).as_deref(), Some("Blue"));
+        std::fs::write(&transcript, step("USER_INPUT", "third")).unwrap();
+        assert_eq!(last_reply(&home, id), None);
+        assert_eq!(last_reply(&home, "../escape"), None);
+        assert_eq!(
+            last_reply(&home, "22222222-2222-3333-4444-555555555555"),
+            None
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}

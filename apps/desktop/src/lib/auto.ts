@@ -13,6 +13,7 @@ import {
   exhaustedWindows,
   presetProvider,
   providerName,
+  usageProvider,
   refreshUsage,
   usageBlock,
   usageClearedSince,
@@ -105,6 +106,7 @@ import { recordStageLaunch, refuseWhileAutoRuns, type StageAction } from './stag
 import { taskOfWorktree } from './launchStage'
 import { completeAutoStories, relinkAutoStories } from './stories'
 import { withTerminalAuthority } from './simpleComposer'
+import type { AgentProvider } from '../types'
 export { EFFORT, STAGES, STAGE_LABELS } from './autoSettings'
 
 export function effortSettings(run: Pick<AutoRun, 'effort' | 'overrides'>): EffortSettings {
@@ -826,7 +828,7 @@ export async function checkAutoHooks(deviceId: string): Promise<HookProvider> {
     : null
   if (!provider)
     throw new AutoConfigurationError(
-      'Choose an agent preset with Claude or Codex status integration',
+      'Choose an agent preset with Claude, Codex or Antigravity status integration',
     )
   let usable = false
   try {
@@ -1077,9 +1079,9 @@ async function pauseAtUsageLimit(
   projectId: string,
   task: string | null,
   run: AutoRun,
-  agents: { sessionId?: string | null; provider?: 'claude' | 'codex' | null }[],
+  agents: { sessionId?: string | null; provider?: AgentProvider | null }[],
 ) {
-  const providers = [...new Set(agents.flatMap((a) => a.provider ?? []))]
+  const providers = [...new Set(agents.flatMap((a) => usageProvider(a.provider) ?? []))]
   const who = providers.map(providerName).join(' and ') || 'The agent'
   pauseAuto(
     projectId,
@@ -3098,7 +3100,7 @@ async function drive(projectId: string, task: string | null) {
         ? commandProfile(reviewers[i].command)?.openRouter
           ? null
           : 'claude'
-        : (provider as 'claude' | 'codex' | null),
+        : usageProvider(provider),
     )
     if (!live() || !useStore.getState().serviceConnected || !driveable(projectId, task)) return
     if (reading && useStore.getState().usageSettings.gateAuto) {

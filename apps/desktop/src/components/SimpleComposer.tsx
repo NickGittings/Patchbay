@@ -79,6 +79,7 @@ import { openIntegrations, useAgentHooksInstalled } from '../lib/agentHooks'
 import { boardOrder } from '../lib/stories'
 import { warnAfterResume } from '../lib/reservedWorktree'
 import type { StoryKind } from '../types'
+import { baseProvider } from '../lib/providers'
 
 /**
  * An autocomplete option: a map component, a story board item when `story` names its kind, or a
@@ -261,9 +262,7 @@ export default function SimpleComposer({
   const deliveryStatus = composerStatus({
     pending,
     connected: s.serviceConnected,
-    provider: provider?.startsWith('claude:')
-      ? 'claude'
-      : (provider as 'claude' | 'codex' | null | undefined),
+    provider: provider === undefined ? undefined : baseProvider(provider),
     installed,
     session: state,
     ready,

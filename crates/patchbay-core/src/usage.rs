@@ -80,6 +80,8 @@ impl Usage {
         let usage = match provider {
             Adapter::Claude => &self.claude,
             Adapter::Codex => &self.codex,
+            // Antigravity quota isn't read yet, so it never holds work back.
+            Adapter::Antigravity => return false,
         };
         usage.as_ref().is_some_and(|usage| {
             [&usage.five_hour, &usage.weekly]

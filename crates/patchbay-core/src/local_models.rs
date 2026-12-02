@@ -68,6 +68,7 @@ impl LocalModel {
             "" => match self.adapter {
                 Adapter::Claude => "claude",
                 Adapter::Codex => "codex",
+                Adapter::Antigravity => "agy",
             },
             executable => executable,
         }
@@ -86,6 +87,10 @@ impl LocalModel {
         ensure!(
             !self.id.starts_with(crate::profiles::PRESET_PREFIX),
             "Local model ids can't start with profile-"
+        );
+        ensure!(
+            self.adapter != Adapter::Antigravity,
+            "Local models run through Claude Code or Codex"
         );
         ensure!(!self.name.trim().is_empty(), "Enter a name");
         ensure!(!self.model.trim().is_empty(), "Enter a model");
@@ -173,6 +178,11 @@ impl LocalModel {
                 }
                 parts.push(format!("-m {model}"));
             }
+            // Rejected by `validate`; never generated for a launch.
+            Adapter::Antigravity => {
+                parts.push(word(self.program()));
+                parts.push(format!("--model {model}"));
+            }
         }
         parts.join(" ")
     }
@@ -189,6 +199,7 @@ impl LocalModel {
                 match self.adapter {
                     Adapter::Claude => "Claude Code",
                     Adapter::Codex => "Codex",
+                    Adapter::Antigravity => "Antigravity",
                 },
                 self.model,
                 self.base_url

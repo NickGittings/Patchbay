@@ -19,8 +19,29 @@ impl std::error::Error for HistoryUnavailable {}
 pub enum Adapter {
     Claude,
     Codex,
+    Antigravity,
+}
+/// Antigravity CLI's state folder; its tested environment variables don't move it.
+pub(crate) fn antigravity_home() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|home| home.join(".gemini").join("antigravity-cli"))
 }
 impl Adapter {
+    /// The wire name, as in `PATCHBAY_REPORT_PROVIDER` and `report-status <name>`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+        }
+    }
+    /// The provider named `name`, as [`Adapter::name`] spells it.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Claude, Self::Codex, Self::Antigravity]
+            .into_iter()
+            .find(|adapter| adapter.name() == name)
+    }
     /// The provider implied by a launch command, including env/assignment prefixes and wrappers.
     #[must_use]
     pub fn default_for(command: &str) -> Option<Self> {
@@ -35,6 +56,7 @@ impl Adapter {
         let prefix = match self {
             Self::Claude => "claude --resume ",
             Self::Codex => "codex resume ",
+            Self::Antigravity => "agy --conversation=",
         };
         let (_, suffix) = text.rsplit_once(prefix)?;
         let id = suffix
@@ -68,6 +90,9 @@ impl Adapter {
                 .unwrap_or_else(|| home.join(".claude"))
                 .join("projects"),
             Self::Codex => codex_home(command, cwd, env)?.join("sessions"),
+            Self::Antigravity => antigravity_home()
+                .context("No home directory")?
+                .join("conversations"),
         };
         self.resume_with_history(command, id, cwd, &history)
     }
@@ -105,14 +130,33 @@ impl Adapter {
             "--print",
             "--session-id",
         ];
+        // Antigravity's own resume and prompt options; Codex's `-i` attaches an image.
+        let antigravity = ["--conversation", "--prompt", "--prompt-interactive", "-i"];
         // Codex -c is configuration and -p selects a profile; both are launch options.
         for word in words.iter().skip(program_index + 1) {
             let flag = word.split('=').next().unwrap_or(word);
-            if forbidden.contains(&flag) && !(self == Self::Codex && ["-c", "-p"].contains(&flag)) {
+            let resumes = if self == Self::Antigravity {
+                antigravity.contains(&flag)
+                    // A short option can carry its value attached, as in `-phello`.
+                    || ["-r", "-c", "-p", "-i"]
+                        .iter()
+                        .any(|short| flag.starts_with(short) && !flag.starts_with("--"))
+            } else {
+                false
+            };
+            if resumes
+                || (forbidden.contains(&flag)
+                    && !(self == Self::Codex && ["-c", "-p"].contains(&flag)))
+            {
                 bail!("Remove existing resume/continue/print options before resuming");
             }
         }
-        if !Self::has_history(history, id)? {
+        let found = match self {
+            // Antigravity keeps one database per conversation, named by its id.
+            Self::Antigravity => Self::has_file(history, &format!("{id}.db"))?,
+            Self::Claude | Self::Codex => Self::has_history(history, id)?,
+        };
+        if !found {
             return Err(HistoryUnavailable(format!("Provider history for {id} is missing")).into());
         }
         let (program, options) = command.split_at(program_range.end);
@@ -120,11 +164,26 @@ impl Adapter {
         result.push_str(match self {
             Self::Claude => " --resume ",
             Self::Codex => " resume ",
+            Self::Antigravity => " --conversation=",
         });
         result.push_str(&crate::context::quote_argument(id));
         // Preserve the original shell syntax, including quoted environment variables.
         result.push_str(options);
         Ok(result)
+    }
+    fn has_file(root: &Path, name: &str) -> Result<bool> {
+        let path = root.join(name);
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                // Inaccessible history is an access error, never missing history.
+                std::fs::File::open(&path)?;
+                Ok(true)
+            }
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            // Inaccessible history is an access error, never missing history.
+            Err(e) => Err(e.into()),
+        }
     }
     fn has_history(root: &Path, id: &str) -> Result<bool> {
         fn contains(dir: &Path, id: &str, depth: usize) -> Result<bool> {
@@ -376,6 +435,83 @@ mod tests {
         );
         // Each provider reads only its own hint.
         assert!(Adapter::Codex.capture(&output).is_none());
+    }
+
+    #[test]
+    fn antigravity_resumes_by_conversation_with_its_database() {
+        // Mirrors `adapterWireNames` in apps/desktop/src/types.test.ts.
+        assert_eq!(
+            serde_json::to_value([Adapter::Claude, Adapter::Codex, Adapter::Antigravity]).unwrap(),
+            serde_json::json!(["claude", "codex", "antigravity"])
+        );
+        for adapter in [Adapter::Claude, Adapter::Codex, Adapter::Antigravity] {
+            assert_eq!(Adapter::from_name(adapter.name()), Some(adapter));
+        }
+        let id = "cb59d959-b037-42ed-9422-d8cb874b1262";
+        let hint = format!("Resume with -c (or command below):\r\nagy --conversation={id}\r\n");
+        assert_eq!(Adapter::Antigravity.capture(&hint), Some(id.into()));
+        assert!(Adapter::Claude.capture(&hint).is_none());
+        assert_eq!(Adapter::default_for("agy"), Some(Adapter::Antigravity));
+
+        let fixture = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&fixture).unwrap();
+        let command = "agy --mode plan";
+        assert!(
+            Adapter::Antigravity
+                .resume_with_history(command, id, &fixture, &fixture)
+                .unwrap_err()
+                .is::<HistoryUnavailable>()
+        );
+        std::fs::write(fixture.join(format!("{id}.db")), "").unwrap();
+        assert_eq!(
+            Adapter::Antigravity
+                .resume_with_history(command, id, &fixture, &fixture)
+                .unwrap(),
+            format!(
+                "agy --conversation={} --mode plan",
+                crate::context::quote_argument(id)
+            )
+        );
+        for existing in [
+            "agy -c",
+            "agy --conversation=x",
+            "agy -r x",
+            "agy -i go",
+            "agy -p go",
+            "agy -phello",
+            "agy -igo",
+        ] {
+            assert!(
+                Adapter::Antigravity
+                    .resume_with_history(existing, id, &fixture, &fixture)
+                    .is_err(),
+                "{existing}"
+            );
+        }
+        // A folder with the database's name is not its history.
+        let other = "22222222-2222-3333-4444-555555555555";
+        std::fs::create_dir(fixture.join(format!("{other}.db"))).unwrap();
+        assert!(
+            Adapter::Antigravity
+                .resume_with_history(command, other, &fixture, &fixture)
+                .unwrap_err()
+                .is::<HistoryUnavailable>()
+        );
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn codex_resumes_with_its_image_option() {
+        let fixture = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let sessions = fixture.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let id = "cb59d959-b037-42ed-9422-d8cb874b1262";
+        std::fs::write(sessions.join(format!("rollout-{id}.jsonl")), "{}\n").unwrap();
+        let resumed = Adapter::Codex
+            .resume_with_history("codex -i shot.png", id, &fixture, &sessions)
+            .unwrap();
+        assert!(resumed.starts_with("codex resume ") && resumed.ends_with(" -i shot.png"));
+        std::fs::remove_dir_all(fixture).unwrap();
     }
 
     #[test]

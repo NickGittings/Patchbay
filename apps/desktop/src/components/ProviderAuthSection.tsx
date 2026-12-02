@@ -15,6 +15,7 @@ import {
   type AuthStatus,
 } from '../lib/providerAuth'
 import { terminalTheme } from '../lib/terminals'
+import { providerInstallGuide, providerProduct } from '../lib/providers'
 
 const labels = {
   signedIn: 'Signed in',
@@ -86,16 +87,8 @@ export default function ProviderAuthSection({
       </p>
       {result?.state === 'cliMissing' && (
         <p>
-          Install {request.provider === 'claude' ? 'Claude Code' : 'Codex'} from{' '}
-          <a
-            href={
-              request.provider === 'claude'
-                ? 'https://code.claude.com/docs/en/setup'
-                : 'https://developers.openai.com/codex/cli/'
-            }
-            target="_blank"
-            rel="noreferrer"
-          >
+          Install {providerProduct(request.provider)} from{' '}
+          <a href={providerInstallGuide(request.provider)} target="_blank" rel="noreferrer">
             the provider’s installation guide
           </a>
           , then check status.

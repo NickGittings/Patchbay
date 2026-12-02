@@ -1,0 +1,29 @@
+import { expect, test } from 'vitest'
+import { baseProvider, providerInstallGuide, providerLabel, providerProduct } from './providers'
+import { providerLabel as chatProviderLabel } from './chatIdentity'
+import { exhaustedWindows, presetProvider, usageProvider } from './usage'
+
+test('profiles count as Claude and unknown providers as none', () => {
+  expect(baseProvider('claude:router')).toBe('claude')
+  expect(baseProvider('antigravity')).toBe('antigravity')
+  expect(baseProvider('aider')).toBeNull()
+  expect(baseProvider(null)).toBeNull()
+  expect(chatProviderLabel('antigravity')).toBe('Antigravity')
+  expect(chatProviderLabel('claude:router')).toBe('Claude')
+  expect(chatProviderLabel(undefined)).toBeUndefined()
+})
+
+test('each provider has its own names and install guide', () => {
+  expect(providerLabel('codex')).toBe('Codex')
+  expect(providerProduct('antigravity')).toBe('Antigravity CLI')
+  expect(providerInstallGuide('antigravity')).toContain('antigravity.google')
+})
+
+test('Antigravity spends no usage Patchbay reads', () => {
+  expect(usageProvider('antigravity')).toBeNull()
+  expect(usageProvider('claude:router')).toBe('claude')
+  expect(presetProvider({ command: 'agy', adapter: 'antigravity' })).toBeNull()
+  expect(presetProvider({ command: 'agy' })).toBeNull()
+  expect(presetProvider({ command: 'codex', adapter: null })).toBe('codex')
+  expect(exhaustedWindows(null, 'antigravity', 0)).toEqual([])
+})

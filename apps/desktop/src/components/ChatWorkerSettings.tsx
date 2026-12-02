@@ -15,7 +15,7 @@ export default function ChatWorkerSettings() {
   const projectId = useStore((s) => s.project?.id)
   // The project's one lead owns the sub-builders, whichever worktree is in focus.
   const team = useChatTeams((s) => s.teams[projectId ?? '']?.find((t) => t.task === LEAD_HOME_TASK))
-  // Chat's lead can start only presets with a Claude or Codex adapter or hook profile, as
+  // Chat's lead can start only presets with a provider adapter or hook profile, as
   // `syncTeamCatalog` offers them; the regular flow can use the rest.
   const chatUsable = new Set(
     planTerminals(devices)
@@ -49,8 +49,8 @@ export default function ChatWorkerSettings() {
           {unusable.length === (roles.worker ?? []).length
             ? 'Chat’s lead can’t start any of these agents, so its sub-builders stay off.'
             : 'Chat’s lead can’t start some of these agents.'}{' '}
-          Chat sub-builders need an installed Claude or Codex preset ({unusable.join(', ')} can’t be
-          used).
+          Chat sub-builders need an installed Claude, Codex or Antigravity preset (
+          {unusable.join(', ')} can’t be used).
         </p>
       )}
       {team && <ConcurrencyField key={team.id} team={team} />}

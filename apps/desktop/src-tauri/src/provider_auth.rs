@@ -67,6 +67,7 @@ fn resolve(state: &AppState, request: AuthRequest) -> CmdResult<LaunchContext> {
                     || match request.provider {
                         Adapter::Claude => "claude".into(),
                         Adapter::Codex => "codex".into(),
+                        Adapter::Antigravity => "agy".into(),
                     },
                     |t| t.command,
                 ),
@@ -101,6 +102,7 @@ fn resolve(state: &AppState, request: AuthRequest) -> CmdResult<LaunchContext> {
         || match request.provider {
             Adapter::Claude => "claude".into(),
             Adapter::Codex => "codex".into(),
+            Adapter::Antigravity => "agy".into(),
         },
         |t| t.command,
     );

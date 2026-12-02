@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { agentHooksCheck, agentHooksConfigure } from '../lib/ipc'
 import { hookSource, rememberAgentHooks, setHookSource, type HookProvider } from '../lib/agentHooks'
 import type { AgentIntegration } from '../types'
+import { baseProvider } from '../lib/providers'
 
 export default function AgentIntegrationsPanel({
   initialProvider,
@@ -76,7 +77,7 @@ export default function AgentIntegrationsPanel({
     }
   }
   const authRequest: AuthRequest = {
-    provider: provider.startsWith('claude') ? 'claude' : 'codex',
+    provider: baseProvider(provider) ?? 'claude',
     terminal: provider.startsWith('claude:')
       ? (profilePreset(useStore.getState().devices, provider.slice(7)) ?? {
           command: `PATCHBAY_AGENT_PROFILE=${provider.slice(7)} claude`,
@@ -108,6 +109,7 @@ export default function AgentIntegrationsPanel({
           )}
           <option value="claude">Claude Code</option>
           <option value="codex">Codex</option>
+          <option value="antigravity">Antigravity CLI</option>
         </select>
       </label>
       <SettingsSection title="CLI sign-in">
@@ -119,10 +121,14 @@ export default function AgentIntegrationsPanel({
           <label className="settings-field">
             User hook source
             <input
-              title="Match the provider’s active user configuration, including CLAUDE_CONFIG_DIR or CODEX_HOME overrides."
+              title={
+                provider === 'antigravity'
+                  ? 'Antigravity reads user hooks only from ~/.gemini/config/hooks.json.'
+                  : 'Match the provider’s active user configuration, including CLAUDE_CONFIG_DIR or CODEX_HOME overrides.'
+              }
               aria-label="User hook source"
               value={source}
-              disabled={busy || provider.startsWith('claude:')}
+              disabled={busy || provider.startsWith('claude:') || provider === 'antigravity'}
               onChange={(e) => {
                 setSource(e.target.value)
                 setResult(undefined)

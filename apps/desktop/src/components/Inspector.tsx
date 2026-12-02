@@ -28,6 +28,7 @@ import {
   type TerminalAction,
   type TerminalSpec,
 } from '../types'
+import type { AgentProvider } from '../types'
 
 const TERMINAL_KINDS: TerminalKind[] = ['shell', 'task', 'agent']
 
@@ -270,13 +271,14 @@ function InspectorTerminal({
               value={t.adapter ?? ''}
               onChange={(e) =>
                 update({
-                  adapter: (e.target.value || undefined) as 'claude' | 'codex' | undefined,
+                  adapter: (e.target.value || undefined) as AgentProvider | undefined,
                 })
               }
             >
               <option value="">Auto (recognized commands)</option>
               <option value="claude">Claude</option>
               <option value="codex">Codex</option>
+              <option value="antigravity">Antigravity</option>
             </select>
           </label>
         )}

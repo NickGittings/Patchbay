@@ -8,14 +8,8 @@ import { useChatTeams } from '../lib/chatTeams'
 import { autoOf, simpleOf } from '../lib/chatHome'
 import { useClockNow } from '../lib/clock'
 import { EMPTY_SIMPLE_UI, simpleKey, useSimpleUi } from '../lib/simpleUi'
-import {
-  exhaustedWindows,
-  presetExhausted,
-  providerName,
-  resetLabel,
-  resetsIn,
-  useUsage,
-} from '../lib/usage'
+import { exhaustedWindows, presetExhausted, resetLabel, resetsIn, useUsage } from '../lib/usage'
+import { baseProvider, providerLabel } from '../lib/providers'
 
 /** A recipient stopped by its usage limit, with one click to continue on another agent. */
 export default function ChatLimitNotice({
@@ -43,9 +37,8 @@ export default function ChatLimitNotice({
     ].map((w) => w.window.resetsAtMs),
   )
   if (!recipient || !limitStopped(session)) return null
-  const name = provider
-    ? providerName(provider.startsWith('claude') ? 'claude' : 'codex')
-    : recipient.metadata.name
+  const base = baseProvider(provider)
+  const name = base ? providerLabel(base) : recipient.metadata.name
   const resetsAt = Math.max(
     0,
     ...exhaustedWindows(usage, provider, now).map((w) => w.window.resetsAtMs),

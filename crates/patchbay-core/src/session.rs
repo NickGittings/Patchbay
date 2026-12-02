@@ -1630,11 +1630,7 @@ impl Service {
         if let Some(adapter) = metadata.adapter {
             spec.env.insert(
                 crate::agent_hooks::PROVIDER_ENV.into(),
-                match adapter {
-                    Adapter::Claude => "claude",
-                    Adapter::Codex => "codex",
-                }
-                .into(),
+                adapter.name().into(),
             );
         }
         let _operation = self.operation.lock().unwrap();
@@ -2854,11 +2850,13 @@ fn validate_fresh_command(command: &str) -> Result<()> {
                     | "exec"
                     | "review"
             ) && !flag.starts_with("--resume-")
-                && !(adapter == Some(Adapter::Claude)
+                && !(matches!(adapter, Some(Adapter::Claude | Adapter::Antigravity))
                     && (matches!(flag, "--print")
                         || ["-r", "-c", "-p"]
                             .iter()
-                            .any(|short| flag.starts_with(short) && !flag.starts_with("--")))),
+                            .any(|short| flag.starts_with(short) && !flag.starts_with("--"))))
+                && !(adapter == Some(Adapter::Antigravity)
+                    && matches!(flag, "--conversation" | "--prompt")),
             "Remove resume/continue or non-interactive options from this terminal's command before starting a New conversation"
         );
         // A profile, model, directory or briefing can itself be named "resume". Only
@@ -2897,7 +2895,17 @@ fn validate_fresh_command(command: &str) -> Result<()> {
                 | "--disable"
                 | "--local-provider"
         ) || (adapter == Some(Adapter::Codex)
-            && matches!(flag, "-c" | "-p" | "-s" | "-a" | "-C" | "-i" | "-m"));
+            && matches!(flag, "-c" | "-p" | "-s" | "-a" | "-C" | "-i" | "-m"))
+            || (adapter == Some(Adapter::Antigravity)
+                && matches!(
+                    flag,
+                    "-i" | "--prompt-interactive"
+                        | "--mode"
+                        | "--project"
+                        | "--log-file"
+                        | "--json-schema"
+                        | "--print-timeout"
+                ));
         if takes_value
             && !word.contains('=')
             && arguments
@@ -5874,6 +5882,7 @@ mod tests {
             "claude --model review --add-dir resume --permission-mode plan",
             "python3 provider.py --model custom",
             "bash -l provider.sh",
+            "agy --mode plan -i 'resume' --add-dir resume",
         ] {
             validate_fresh_command(command).unwrap();
         }
@@ -5890,6 +5899,11 @@ mod tests {
             "fish --command='codex resume --last'",
             "python3 -c 'launch_resume()'",
             "python3 -ic 'launch_resume()'",
+            "agy --conversation=11111111-2222-3333-4444-555555555555",
+            "agy --conversation 11111111-2222-3333-4444-555555555555",
+            "agy -c",
+            "agy -p hello",
+            "agy --prompt hello",
         ] {
             assert!(validate_fresh_command(command).is_err(), "{command}");
         }
