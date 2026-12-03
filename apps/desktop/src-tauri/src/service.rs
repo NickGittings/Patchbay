@@ -584,8 +584,8 @@ pub fn metadata(
         task_title: None,
         name: terminal.name.clone(),
         kind: terminal.kind,
-        // The rule Chat and Auto use to tell a preset's provider, so one they count as Claude or
-        // Codex is also launched with that provider's reporter.
+        // The rule Chat and Auto use to tell a preset's provider, so one they recognize as a
+        // supported provider is also launched with that provider's reporter.
         adapter: patchbay_core::context::agent_provider(terminal),
         conversation_id: None,
         conversation_pinned: false,

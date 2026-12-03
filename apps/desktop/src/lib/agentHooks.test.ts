@@ -1,6 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { create } from 'zustand'
-import type { AgentIntegration } from '../types'
+import type { AgentIntegration, AgentProvider } from '../types'
+import type { HookProvider } from './agentHooks'
 
 const store = create<{ project: null; workspaceSettings: Record<string, unknown> }>(() => ({
   project: null,
@@ -8,10 +9,10 @@ const store = create<{ project: null; workspaceSettings: Record<string, unknown>
 }))
 vi.mock('../store', () => ({ useStore: store }))
 const check =
-  vi.fn<(provider: 'claude' | 'codex', source?: string) => Promise<Partial<AgentIntegration>>>()
-const provider = vi.fn<(terminal: { command: string }) => Promise<'claude' | 'codex' | null>>()
+  vi.fn<(provider: HookProvider, source?: string) => Promise<Partial<AgentIntegration>>>()
+const provider = vi.fn<(terminal: { command: string }) => Promise<AgentProvider | null>>()
 vi.mock('./ipc', () => ({
-  agentHooksCheck: (p: 'claude' | 'codex', source?: string) => check(p, source),
+  agentHooksCheck: (p: HookProvider, source?: string) => check(p, source),
   agentProvider: (terminal: { command: string }) => provider(terminal),
 }))
 const {
@@ -143,13 +144,19 @@ test('checks read the hook source the dialog chose for each provider', async () 
   setHookSource('codex', undefined)
   expect(hookSource('codex')).toBeUndefined()
   expect(store.getState().workspaceSettings.hookSources).toEqual({})
-  store.setState({ workspaceSettings: { hookSources: { claude: 3 } } })
+  store.setState({
+    workspaceSettings: { hookSources: { claude: 3, antigravity: '/ignored/hooks.json' } },
+  })
   expect(hookSource('claude')).toBeUndefined()
+  expect(hookSource('antigravity')).toBeUndefined()
+  await refreshAgentHooks('antigravity')
+  expect(check).toHaveBeenLastCalledWith('antigravity', undefined)
 })
 test('integration settings name the provider the dialog opens on', () => {
   expect(integrationsProvider(integrationsSetting())).toBeNull()
   expect(integrationsProvider(integrationsSetting('codex'))).toBe('codex')
   expect(integrationsProvider(integrationsSetting('claude'))).toBe('claude')
+  expect(integrationsProvider(integrationsSetting('antigravity'))).toBe('antigravity')
   expect(integrationsProvider('roles')).toBeUndefined()
   expect(integrationsProvider('integrations:other')).toBeUndefined()
   expect(integrationsProvider(null)).toBeUndefined()

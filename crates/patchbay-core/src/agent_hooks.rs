@@ -705,6 +705,7 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
     }
     let supported = EVENTS.contains(&event)
         || (provider == Adapter::Codex && event == hook_event::INTERRUPT)
+        || (provider == Adapter::Antigravity && event == hook_event::STOP_FAILURE)
         || (provider == Adapter::Claude
             && matches!(
                 event,

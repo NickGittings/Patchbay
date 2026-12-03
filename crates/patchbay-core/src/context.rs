@@ -513,7 +513,7 @@ pub fn agent_provider(terminal: &TerminalSpec) -> Option<crate::adapters::Adapte
 /// The provider `command` runs, recognised as briefings recognise it (quoted paths, Windows
 /// extensions, leading `env`/assignments; never a compound command). Session records take
 /// their adapter, and with it `PATCHBAY_REPORT_PROVIDER`, from this, so a preset Chat or Auto
-/// counts as Claude or Codex also reports as one.
+/// counts as Claude, Codex or Antigravity also reports as one.
 #[must_use]
 pub fn command_provider(command: &str) -> Option<crate::adapters::Adapter> {
     if crate::profiles::from_command(command)
@@ -2351,8 +2351,8 @@ fn task_stop_command(terminal: &TerminalSpec) -> String {
 
 /// Build the session for one of a component's terminals.
 ///
-/// Agent terminals get `PATCHBAY_CONTEXT_FILE`; Claude and Codex additionally get
-/// native instructions and neighbour folders via `--add-dir` on every platform.
+/// Agent terminals get `PATCHBAY_CONTEXT_FILE`; Claude, Codex and Antigravity additionally get
+/// native briefing delivery and neighbour folders via `--add-dir` on every platform.
 ///
 /// # Errors
 /// Fails if the component or terminal does not exist, or the policy rejects it.

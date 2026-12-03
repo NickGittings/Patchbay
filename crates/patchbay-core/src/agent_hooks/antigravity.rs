@@ -22,7 +22,7 @@ pub(super) const EVENTS: &[&str] = &[
 ];
 /// Tool events take matcher groups; lifecycle events take handlers directly.
 const TOOL_EVENTS: &[&str] = &[hook_event::PRE_TOOL_USE, hook_event::POST_TOOL_USE];
-/// The current turn's id, in the session's journal folder.
+/// Prefix of each conversation's current turn id, in the session's journal folder.
 const TURN_FILE: &str = "antigravity-turn";
 const BRIEFING_LIMIT: u64 = 256 * 1024;
 
@@ -41,6 +41,15 @@ pub(super) fn canonical(input: &Value) -> Option<Value> {
         // A turn that continues on its own isn't finished yet.
         hook_event::STOP if input.get("fullyIdle").and_then(Value::as_bool) == Some(false) => {
             return None;
+        }
+        // A Stop carrying an error failed the turn rather than completing it cleanly.
+        hook_event::STOP
+            if input
+                .get("error")
+                .and_then(Value::as_str)
+                .is_some_and(|error| !error.trim().is_empty()) =>
+        {
+            hook_event::STOP_FAILURE
         }
         hook_event::STOP => hook_event::STOP,
         hook_event::SESSION_START => hook_event::SESSION_START,
@@ -61,6 +70,15 @@ pub(super) fn canonical(input: &Value) -> Option<Value> {
         && let Some(prompt) = input.get("lastUserInput").and_then(Value::as_str)
     {
         out["prompt"] = json!(prompt);
+    }
+    if event == hook_event::STOP_FAILURE
+        && let Some(error) = input
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|error| !error.is_empty())
+    {
+        out["message"] = json!(error);
     }
     if let Some(call) = input.get("toolCall").filter(|call| !call.is_null()) {
         out["tool_name"] = json!(tool_name(call.get("name")?.as_str()?));
@@ -110,17 +128,19 @@ fn last_reply(home: &Path, id: &str) -> Option<String> {
         .iter()
         .find_map(|name| std::fs::File::open(logs.join(name)).ok())?;
     let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL)))
-        .ok()?;
+    let start = len.saturating_sub(TRANSCRIPT_TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
     file.take(TRANSCRIPT_TAIL).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
+    let mut lines = text.lines();
+    if start > 0 {
+        // Sought mid-file; discard the likely-partial first line.
+        lines.next();
+    }
     // Only the current turn's steps: those after its user input.
     let mut reply = None;
-    for step in text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    {
+    for step in lines.filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
         match step.get("type").and_then(Value::as_str) {
             Some("USER_INPUT") => reply = None,
             Some("PLANNER_RESPONSE") => {
@@ -142,8 +162,8 @@ fn tool_name(name: &str) -> &str {
     match name {
         "run_command" => "Bash",
         "read_file" | "view_file" => "Read",
-        "write_to_file" => "Write",
-        "replace_file_content" | "multi_replace_file_content" => "Edit",
+        "write_file" | "write_to_file" => "Write",
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" => "Edit",
         "ask_question" => "AskUserQuestion",
         other => other,
     }
@@ -163,6 +183,7 @@ fn tool_input(mut args: Value) -> Value {
         ("SearchPath", "path"),
         ("SearchDirectory", "path"),
         ("DirectoryPath", "path"),
+        ("Pattern", "glob"),
     ] {
         if !fields.contains_key(to)
             && let Some(value) = fields.remove(from)
@@ -180,12 +201,20 @@ fn tool_input(mut args: Value) -> Value {
     args
 }
 
-/// Give the event its turn: a turn's first model call starts a new one, and the events
-/// after it belong to it until the next. A conversation's start or end belongs to no
-/// turn, and the start forgets the last one: after `/clear` it would be the previous
-/// conversation's.
+/// Give the event its turn: a turn's first model call starts a new one for its
+/// conversation, and later events in that conversation belong to it until the next.
+/// Keying by conversation keeps a nested resumed run from clobbering the active
+/// conversation's turn. A conversation's start or end belongs to no turn, and the start
+/// forgets any prior turn for that conversation.
 pub(super) fn assign_turn(dir: &Path, input: &mut Value) {
-    let file = dir.join(TURN_FILE);
+    let Some(conversation) = input
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| crate::adapters::valid_id(id))
+    else {
+        return;
+    };
+    let file = dir.join(format!("{TURN_FILE}-{conversation}"));
     if input["hook_event_name"] == hook_event::SESSION_START {
         let _ = std::fs::remove_file(&file);
         return;
@@ -372,7 +401,22 @@ mod tests {
         let mut continuing = capture("stop");
         continuing["fullyIdle"] = json!(false);
         assert!(canonical(&continuing).is_none());
+        let mut failed = capture("stop");
+        failed["error"] = json!("upstream timeout");
+        let mut failed = canonical(&failed).unwrap();
+        assign_turn(&journal, &mut failed);
+        let failed = super::super::normalize(Adapter::Antigravity, &failed).unwrap();
+        assert_eq!(failed.event, hook_event::STOP_FAILURE);
+        assert_eq!(failed.message.as_deref(), Some("upstream timeout"));
+        assert_eq!(failed.turn.as_deref(), Some(turn.as_str()));
 
+        // `ask-question` comes from its own captured conversation, so it gets its own turn
+        // rather than inheriting the first conversation's.
+        assert!(event("ask-question").is_none());
+        let mut ask_prompt = capture("pre-invocation");
+        ask_prompt["conversationId"] = capture("ask-question")["conversationId"].clone();
+        let mut ask_prompt = canonical(&ask_prompt).unwrap();
+        assign_turn(&journal, &mut ask_prompt);
         let asked = event("ask-question").unwrap();
         assert_eq!(asked.tool.as_deref(), Some("AskUserQuestion"));
         let questions = asked.questions.unwrap();
@@ -388,14 +432,25 @@ mod tests {
 
         // A new prompt starts a new turn.
         let next = event("pre-invocation").unwrap();
-        assert_ne!(next.turn.unwrap(), turn);
+        let next_turn = next.turn.unwrap();
+        assert_ne!(next_turn, turn);
+        // Another conversation's prompt doesn't overwrite this conversation's active turn.
+        let mut nested = capture("pre-invocation");
+        nested["conversationId"] = json!("22222222-2222-3333-4444-555555555555");
+        let mut nested = canonical(&nested).unwrap();
+        assign_turn(&journal, &mut nested);
+        let after_nested = event("stop").unwrap();
+        assert_eq!(after_nested.turn.as_deref(), Some(next_turn.as_str()));
         // `/clear` starts a new conversation that keeps none of the last one's turns.
+        let cleared_id = "33333333-2222-3333-4444-555555555555";
         let mut cleared = capture("session-start");
-        cleared["conversationId"] = json!("33333333-2222-3333-4444-555555555555");
+        cleared["conversationId"] = json!(cleared_id);
         let mut cleared = canonical(&cleared).unwrap();
         assign_turn(&journal, &mut cleared);
         assert!(cleared.get("turn_id").is_none());
-        let mut stop = canonical(&capture("stop")).unwrap();
+        let mut stop = capture("stop");
+        stop["conversationId"] = json!(cleared_id);
+        let mut stop = canonical(&stop).unwrap();
         assign_turn(&journal, &mut stop);
         assert!(stop.get("turn_id").is_none());
         std::fs::remove_dir_all(journal).unwrap();
@@ -479,6 +534,27 @@ mod tests {
         }))
         .unwrap();
         assert!(super::super::secret_guard(&search).is_some());
+        let find = canonical(&json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "toolCall": {"name": "find_by_name", "args": {"SearchDirectory": "/repo", "Pattern": ".env*"}},
+        }))
+        .unwrap();
+        assert!(super::super::secret_guard(&find).is_some());
+        let write = canonical(&json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "toolCall": {"name": "write_file", "args": {"Path": "/repo/a.txt"}},
+        }))
+        .unwrap();
+        assert_eq!(write["tool_name"], "Write");
+        let edit = canonical(&json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "toolCall": {"name": "edit_file", "args": {"Path": "/repo/a.txt"}},
+        }))
+        .unwrap();
+        assert_eq!(edit["tool_name"], "Edit");
         // A null tool call is a lifecycle event, not a broken one.
         let idle = canonical(&json!({
             "hookEventName": "Stop",
@@ -503,10 +579,15 @@ mod tests {
             json!(super::super::QUESTION_HOOK_TIMEOUT)
         );
         assert_eq!(group["PreToolUse"][0]["matcher"], ".*");
+        #[cfg(unix)]
         assert_eq!(
             group["Stop"][0]["command"],
             "'/opt/patchbay/patchbay-status-v1' report-status antigravity"
         );
+        #[cfg(windows)]
+        assert!(group["Stop"][0]["command"].as_str().is_some_and(|c| {
+            c.starts_with("powershell.exe -NoProfile -NonInteractive -EncodedCommand ")
+        }));
         assert_eq!(update(value.clone(), reporter, true).unwrap(), value);
         assert!(!installed(&value, Path::new("/elsewhere")));
         let removed = update(value, reporter, false).unwrap();
@@ -542,6 +623,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(last_reply(&home, id).as_deref(), Some("Blue"));
+        // A large transcript seeks past its head and discards the partial first line.
+        let filler = "x".repeat(usize::try_from(TRANSCRIPT_TAIL).unwrap());
+        std::fs::write(
+            &transcript,
+            [
+                step("GENERIC", &filler),
+                step("USER_INPUT", "fourth"),
+                step("PLANNER_RESPONSE", "Tail reply"),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        assert_eq!(last_reply(&home, id).as_deref(), Some("Tail reply"));
         std::fs::write(&transcript, step("USER_INPUT", "third")).unwrap();
         assert_eq!(last_reply(&home, id), None);
         assert_eq!(last_reply(&home, "../escape"), None);

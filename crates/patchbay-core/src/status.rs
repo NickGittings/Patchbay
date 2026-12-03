@@ -642,6 +642,8 @@ impl Tracker {
             // Retain retired turn identities even when a provider reuses a conversation.
 
             self.turn_closed = false;
+            self.interrupted_ms = None;
+            self.turn_progressed = false;
         }
         if event.event == hook_event::SESSION_START
             && event.source.as_deref() == Some("startup")
@@ -1866,6 +1868,19 @@ mod tests {
                 "{provider:?}"
             );
         }
+        // A failed Antigravity bootstrap turn ends idle without marking startup ready.
+        let mut tracker = Tracker::new("", false)
+            .with_identity("session", 42)
+            .with_chat_startup(true);
+        let mut prompt = hook("UserPromptSubmit", Some("bootstrap"), 1);
+        prompt.provider = crate::adapters::Adapter::Antigravity;
+        tracker.on_hook(prompt, 100);
+        let mut failed = hook("StopFailure", Some("bootstrap"), 2);
+        failed.provider = crate::adapters::Adapter::Antigravity;
+        failed.message = Some("upstream timeout".into());
+        tracker.on_hook(failed, 200);
+        assert_eq!(tracker.chat_startup(), Some(ChatStartup::Pending));
+        assert_eq!(tracker.status(200).agent.unwrap().state, AgentState::Idle);
     }
 
     #[test]

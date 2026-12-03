@@ -232,7 +232,7 @@ export function useAgentHooksInstalled(providers: readonly HookProvider[]) {
 type Preset = Pick<TerminalSpec, 'command' | 'adapter'>
 /**
  * Providers of preset commands without an explicit `adapter`, inferred by the backend as session
- * records and Auto infer them (`agent_provider`); `null` for neither Claude nor Codex.
+ * records and Auto infer them (`agent_provider`); `null` for an unrecognized command.
  */
 export const useInferredProviders = create<Record<string, HookProvider | null>>(() => ({}))
 const inferring = new Set<string>()

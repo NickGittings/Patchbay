@@ -275,7 +275,7 @@ export function forceable(session: SessionState | undefined) {
   )
 }
 /**
- * Whether Chat's Interrupt can end the agent's turn: a Claude or Codex process whose hooks
+ * Whether Chat's Interrupt can end the agent's turn: a supported provider process whose hooks
  * reported in this run and that isn't at a confirmed ready prompt. The service ends the turn with
  * Esc and confirms the prompt as ready, which a typed Esc never does.
  */
