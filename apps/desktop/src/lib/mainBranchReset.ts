@@ -8,7 +8,7 @@ import {
   type SessionRecord,
   type SessionState,
 } from '../types'
-import { completeTeamTask, teamFor } from './chatTeams'
+import { completeTeamTask, saveProjectChat, teamFor } from './chatTeams'
 import { mergeOutcome, planRead, planWrite, terminalStop } from './ipc'
 import { useMainWorktree } from './mainWorktree'
 import { DEFAULT_BRANCHES } from './reviewAgents'
@@ -97,7 +97,7 @@ async function reconcile(projectId: string, current: string | undefined) {
     !DEFAULT_BRANCHES.includes(from) &&
     DEFAULT_BRANCHES.includes(branch)
   )
-    resetMainChat(projectId, from, branch)
+    await resetMainChat(projectId, from, branch)
   else if (from !== branch)
     patchMain(projectId, (s) => ({ ...(s ?? { startedMs: 0, log: [] }), branch }))
   await settleBranchReset(projectId)
@@ -112,7 +112,9 @@ function patchMain(projectId: string, update: (simple: SimpleState | null) => Si
 }
 
 /** Stage, history, Auto and findings reset at once; the plan and lead are retried until done. */
-function resetMainChat(projectId: string, from: string, branch: string) {
+async function resetMainChat(projectId: string, from: string, branch: string) {
+  if (!projectStateOf(projectId)) return
+  const chatId = await saveProjectChat(projectId, `branch-reset-${from}-${Date.now()}`)
   const state = projectStateOf(projectId)
   if (!state) return
   const now = Date.now()
@@ -124,6 +126,7 @@ function resetMainChat(projectId: string, from: string, branch: string) {
   useStore.getState().patchTask(projectId, null, {
     simple: {
       ...clearedSimple(simple, useStore.getState().sessions, now),
+      chatId,
       branch,
       workflowResetMs: now,
       branchReset: {

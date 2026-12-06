@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { useStore } from '../store'
 import { useChatFollow } from '../lib/useChatFollow'
 import { chatReplyId } from '../lib/chatNavigation'
+import { SAVED_ITEM_PREFIX } from '../lib/chatHistory'
 import { sections, type thread, type TimelineItem, type SimpleState } from '../lib/simple'
 import type { SimpleFlow } from '../lib/simpleFlow'
 import type { SimpleDiff, SimpleUi } from '../lib/simpleUi'
@@ -95,9 +96,12 @@ export default function ChatModeTimeline({
         {grouped.map((section, sectionIndex) => {
           const content = section.items.map((item) => {
             if (item.kind === 'agent') {
-              const latest = !items
-                .slice(items.indexOf(item) + 1)
-                .some((i) => i.kind === 'agent' && i.sessionId === item.sessionId)
+              const saved = item.id.startsWith(SAVED_ITEM_PREFIX)
+              const latest =
+                !saved &&
+                !items
+                  .slice(items.indexOf(item) + 1)
+                  .some((i) => i.kind === 'agent' && i.sessionId === item.sessionId)
               return (
                 <SimpleAgent
                   key={item.id}
@@ -105,7 +109,7 @@ export default function ChatModeTimeline({
                   sessionId={item.sessionId}
                   entries={item.entries}
                   latest={latest}
-                  working={(busyAgent ?? state.busyAgent?.id) === item.sessionId}
+                  working={!saved && (busyAgent ?? state.busyAgent?.id) === item.sessionId}
                   openFile={(file) => openDiff(file)}
                 />
               )

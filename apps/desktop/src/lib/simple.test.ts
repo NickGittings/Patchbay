@@ -418,3 +418,8 @@ test('retained workflow facts stay bounded and keep the first planning boundary'
   expect(restored?.retainedWorkflow?.[0].id).toBe('claim-0')
   expect(restored?.retainedWorkflow?.at(-1)?.id).toBe('claim-249')
 })
+
+test('a restart keeps which saved chat the conversation continues', () => {
+  expect(restoredSimple({ startedMs: 1, log: [], chatId: 'stories' })?.chatId).toBe('stories')
+  expect(restoredSimple({ startedMs: 1, log: [], chatId: 7 })?.chatId).toBeUndefined()
+})

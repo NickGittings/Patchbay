@@ -1,7 +1,8 @@
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import type { MergeCleanup, MergeRequest, Project } from '../types'
 import { mergeCleanup, mergeCleanupPreview, mergeOutcome, reviewPrune, terminalStop } from './ipc'
-import { completeTeamTask, forgetTeamChat } from './chatTeams'
+import { completeTeamTask, forgetTeamChat, saveProjectChat } from './chatTeams'
+import { LEAD_HOME_TASK } from './chatHome'
 import { autoRuns } from './autoState'
 import { reviewerBusy } from './review'
 import { sessionLive } from './sessionList'
@@ -128,10 +129,21 @@ export async function completeMergeChat(job: CleanupJob) {
   const task = sourceChat(job)
   // Unattached Git worktrees have no Chat workspace, but still support merge cleanup.
   if (task === undefined) return true
+  // The project folder's conversation is saved to Chat history first.
+  const chatId =
+    task === LEAD_HOME_TASK ? await saveProjectChat(job.projectId, `merge-${job.id}`) : undefined
+  const refreshed = cleanupJobs().find((j) => j.id === job.id && !j.handled)
+  if (!refreshed) return false
+  if (refreshed.chatCleared) return true
+  const latest = projectStateOf(job.projectId)
+  if (!latest) return false
   const now = Date.now()
-  const simple = workspaceOf(state, task).simple ?? { startedMs: now, log: [] }
+  const simple = workspaceOf(latest, task).simple ?? { startedMs: now, log: [] }
   useStore.getState().patchTask(job.projectId, task, {
-    simple: clearedSimple(simple, useStore.getState().sessions, now),
+    simple: {
+      ...clearedSimple(simple, useStore.getState().sessions, now),
+      ...(chatId && { chatId }),
+    },
   })
   patchCleanup(job.id, { chatCleared: true })
   return true

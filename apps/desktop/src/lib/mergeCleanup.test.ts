@@ -11,7 +11,7 @@ import {
   trackMergeCleanup,
 } from './mergeCleanup'
 import { gitWorktrees, mergeCleanup, mergeCleanupPreview, mergeOutcome, terminalStop } from './ipc'
-import { completeTeamTask, forgetTeamChat } from './chatTeams'
+import { completeTeamTask, forgetTeamChat, saveProjectChat } from './chatTeams'
 import { forgetMainWorktree, refreshMainWorktree, useMainWorktree } from './mainWorktree'
 import { refreshTasks } from './tasks'
 import type { Project, SessionRecord, SessionState, Task } from '../types'
@@ -29,6 +29,7 @@ vi.mock('./ipc', () => ({
 vi.mock('./chatTeams', () => ({
   completeTeamTask: vi.fn().mockResolvedValue(undefined),
   forgetTeamChat: vi.fn().mockResolvedValue(undefined),
+  saveProjectChat: vi.fn().mockResolvedValue('next-chat'),
 }))
 vi.mock('./sessions', () => ({ reconcileFreshSessions: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('./tasks', () => ({ refreshTasks: vi.fn().mockResolvedValue(undefined) }))
@@ -355,6 +356,8 @@ test.each(['ask', 'keep', 'delete'] as const)(
     expect(await completeMergeChat(job)).toBe(true)
     const state = useStore.getState()
     expect(state.simple?.log).toEqual([])
+    expect(saveProjectChat).toHaveBeenCalledWith('p', `merge-${job.id}`)
+    expect(state.simple?.chatId).toBe('next-chat')
     expect(state.simple?.selectedAgent).toBe('lead')
     expect(state.sessions).toBe(sessions)
     expect(state.sessionRecords).toBe(sessionRecords)

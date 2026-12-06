@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { projectStateOf, useStore, workspaceOf } from '../store'
 import type { AutoRun, Project, SessionRecord } from '../types'
-import { completeTeamTask } from './chatTeams'
+import { completeTeamTask, saveProjectChat } from './chatTeams'
 import { mergeOutcome, planRead, planWrite, terminalStop } from './ipc'
 import { reconcileMainBranch } from './mainBranchReset'
 import { trackMergeCleanup } from './mergeCleanup'
@@ -17,6 +17,7 @@ vi.mock('./ipc', () => ({
 vi.mock('./chatTeams', () => ({
   completeTeamTask: vi.fn().mockResolvedValue(undefined),
   teamFor: vi.fn(),
+  saveProjectChat: vi.fn().mockResolvedValue('next-chat'),
   forgetTeamChat: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('./workspace', () => ({ flushWorkspace: vi.fn().mockResolvedValue(undefined) }))
@@ -113,6 +114,9 @@ test('a return to main resets stage, history, plan, Auto and the lead once', asy
   expect(reset.branch).toBe('main')
   expect(reset.workflowResetMs).toBeGreaterThan(0)
   expect(reset.log).toEqual([])
+  // The finished branch's conversation is saved to Chat history before it clears.
+  expect(saveProjectChat).toHaveBeenCalledTimes(1)
+  expect(reset.chatId).toBe('next-chat')
   expect(reset.clearBoundary?.atMs).toBe(reset.workflowResetMs)
   expect(reset.branchReset).toBeUndefined()
   expect(main().auto).toBeNull()

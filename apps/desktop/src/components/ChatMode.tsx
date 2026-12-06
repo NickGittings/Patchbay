@@ -49,6 +49,8 @@ import ChatAgentPicker from './ChatAgentPicker'
 import ChatLimitNotice from './ChatLimitNotice'
 import Dialog from './Dialog'
 import Menu, { MenuItem, MenuSeparator } from './Menu'
+import ChatHistoryMenu from './ChatHistoryMenu'
+import { liveEntries, savedItems, savedLeads, useChatHistory } from '../lib/chatHistory'
 import './auto/auto.css'
 import './simple.css'
 
@@ -99,6 +101,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const allRuns = useChatTeams((state) => state.runs[projectId])
   const chatUi = useSimpleUi((u) => u.worktrees[chatKey] ?? EMPTY_SIMPLE_UI)
   const chatSimple = useStore((state) => simpleOf(state, chatTask))
+  const savedChats = useChatHistory((state) => state.chats[projectId])
   const chatAuto = useStore((state) => autoOf(state, chatTask))
   const chatModel = focused
     ? thread(
@@ -259,8 +262,18 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       ...(chatSimple?.agentRuns ?? []).map((r) => r.sessionId),
     ].filter((id): id is string => !!id),
   )
+  // A reopened chat's saved messages come first; its live conversation continues below them.
+  const openChat = savedChats?.find((c) => c.id === chatSimple?.chatId)
+  for (const id of savedLeads(openChat)) leads.add(id)
   // Only the user and the lead talk; the lead reports each stage and its result.
-  const items = leadThread({ conversation: chatModel.items, leads })
+  const items = [...savedItems(openChat), ...leadThread({ conversation: chatModel.items, leads })]
+  const chatChangeBlocked = !chatTeam
+    ? 'Chat history opens once the lead has started.'
+    : chatTeam.reset
+      ? 'Switching chats…'
+      : chatUi.pendingAction || chatUi.pendingWorkflow
+        ? 'Wait for the current action to finish.'
+        : undefined
   const questionLabel = (record: SessionRecord) =>
     leads.has(record.id)
       ? undefined
@@ -288,6 +301,14 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       <header>
         <strong>Chat</strong>
         <ChatAgentPicker key={chatKey} records={chatModel.records} task={chatTask} />
+        <ChatHistoryMenu
+          projectId={projectId}
+          activeId={chatSimple?.chatId}
+          current={() => liveEntries(chatSimple, s.sessions, leads)}
+          blocked={chatChangeBlocked}
+          newChat={() => void workflow.newChat()}
+          open={(chat) => void workflow.openChat(chat)}
+        />
         <button onClick={workflow.openAuto}>Auto mode</button>
         <Menu label="•••" triggerLabel="Chat menu" caret={false} align="right" portal>
           {workItems.length > 0 && (
@@ -370,8 +391,8 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           }
         >
           <p>
-            Clear the lead’s context? Its provider conversation resets and the chat is replaced with
-            a concise handoff. Sub-builders and results are retained.
+            Clear the lead’s context? This chat is saved to Chat history and the lead starts a new
+            conversation with a concise handoff. Sub-builders and results are retained.
           </p>
         </Dialog>
       )}

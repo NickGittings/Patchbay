@@ -16,7 +16,8 @@ import type { useSimpleData } from './useSimpleData'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { simpleOf } from './chatHome'
 import { autoRun } from './auto'
-import { resetLead, type ChatTeam } from './chatTeams'
+import { openSavedChat, resetLead, type ChatTeam } from './chatTeams'
+import type { SavedChat } from './chatHistory'
 import { chatRecipient, chatHandoff } from './chat'
 import { unfinished } from './autoSettings'
 import { autoDrafts, autoDraftKey, emptyAutoDraft } from './autoDrafts'
@@ -138,6 +139,18 @@ export function useChatModeWorkflow({
       chat.key,
     )
   }
+  /** Save this chat and start a new one: Clear lead context, without its confirmation. */
+  const newChat = () => {
+    const lead = chat.team
+    if (!lead || !canConfirm(chat.key)) return
+    return run('reset', () => resetLead(lead).then(() => {}), chat.key)
+  }
+  /** Save this chat and reopen a saved one. */
+  const openChat = (saved: SavedChat) => {
+    const lead = chat.team
+    if (!lead || !canConfirm(chat.key)) return
+    return run('reset', () => openSavedChat(lead, saved).then(() => {}), chat.key)
+  }
   const handoffAgent = () => {
     const state = useStore.getState()
     const selected = chatRecipient(chat.model.records, simpleOf(state, chat.task)?.selectedAgent)
@@ -245,6 +258,8 @@ export function useChatModeWorkflow({
     cancelAutoQueue,
     interruptAutoHandoff,
     startFresh,
+    newChat,
+    openChat,
     openAuto,
   }
 }

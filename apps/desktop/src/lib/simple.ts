@@ -74,6 +74,8 @@ export type SimpleEntry = EntryBase &
 export interface SimpleState {
   coordinationHandoff?: string
   selectedAgent?: string
+  /** The saved chat this conversation continues (`chatHistory.ts`); clearing starts another. */
+  chatId?: string
 
   startedMs: number
   log: SimpleEntry[]
@@ -275,7 +277,7 @@ export function boundedSimple(simple: SimpleState): SimpleState {
 }
 
 /** Chronological, replies after other entries at the same time, then by journal identity. */
-const entryOrder = (a: SimpleEntry, b: SimpleEntry) =>
+export const entryOrder = (a: SimpleEntry, b: SimpleEntry) =>
   a.atMs - b.atMs ||
   Number(a.kind === 'reply') - Number(b.kind === 'reply') ||
   (a.kind === 'reply' && b.kind === 'reply'
@@ -358,6 +360,7 @@ export function restoredSimple(value: unknown): SimpleState | null {
     coordinationHandoff:
       typeof state.coordinationHandoff === 'string' ? state.coordinationHandoff : undefined,
     selectedAgent: typeof state.selectedAgent === 'string' ? state.selectedAgent : undefined,
+    chatId: typeof state.chatId === 'string' && state.chatId ? state.chatId : undefined,
     transferredFrom: typeof state.transferredFrom === 'string' ? state.transferredFrom : undefined,
     transferTarget: typeof state.transferTarget === 'string' ? state.transferTarget : undefined,
     branch: typeof state.branch === 'string' && state.branch ? state.branch : undefined,

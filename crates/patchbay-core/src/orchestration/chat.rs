@@ -92,6 +92,15 @@ pub struct Reset {
     #[serde(default)]
     pub complete_task: bool,
     pub error: Option<String>,
+    /// Resume this earlier provider conversation instead of starting a fresh one.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// The saved chat this replacement opens. Opaque to core; the frontend owns chats.
+    #[serde(default)]
+    pub chat: Option<String>,
+    /// `ResumeConversation` confirmed it resumed the chat's provider conversation.
+    #[serde(default)]
+    pub resumed: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +121,24 @@ pub struct Handoff {
     pub clear_history: bool,
     #[serde(default)]
     pub complete_task: bool,
+    /// The lead this replacement ended, recorded before the team moved on, so its chat can
+    /// be saved with a conversation to resume.
+    #[serde(default)]
+    pub previous: Option<PreviousLead>,
+    /// The saved chat the replacement opened, if any.
+    #[serde(default)]
+    pub chat: Option<String>,
+    /// The replacement resumed the chat's own provider conversation.
+    #[serde(default)]
+    pub resumed: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviousLead {
+    pub session_id: String,
+    pub conversation: Option<String>,
+    pub preset_name: String,
+    pub adapter: Option<crate::adapters::Adapter>,
 }
 /// Work settled before a task completed. It stays stored but leaves later lead handoffs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -500,6 +527,17 @@ pub enum Control {
         session: String,
         #[serde(rename = "clearHistory")]
         clear_history: bool,
+    },
+    /// Save the conversation and open another chat: resume `conversation` in `session`, or
+    /// start fresh there (with `saved_context` as recovery reference) when it has none.
+    OpenChat {
+        id: String,
+        session: String,
+        chat: String,
+        #[serde(default)]
+        conversation: Option<String>,
+        #[serde(default, rename = "savedContext")]
+        saved_context: Option<String>,
     },
     /// The worktree's task finished at `since_ms`: start the next one with a fresh lead.
     CompleteTask {
@@ -2297,41 +2335,12 @@ pub fn control(
                 session,
                 clear_history,
             } => {
-                valid_id(&id)?;
-                ensure_available_for_team(s, &t)?;
-                let r = record(records, project, &session)?;
-                ensure!(
-                    r.metadata.task == t.task
-                        && !matches!(
-                            r.metadata.component_id.as_str(),
-                            WORKER_SCOPE
-                                | COORDINATOR_SCOPE
-                                | SCAN_SCOPE
-                                | crate::model::REVIEW_SCOPE
-                                | crate::model::MAP_SCOPE
-                        ),
-                    "Choose an interactive lead in this worktree"
-                );
-                if let Some(reset) = &t.reset {
-                    ensure!(
-                        reset.id == id
-                            && reset.next_session == session
-                            && reset.clear_history == clear_history,
-                        "A lead replacement is already pending"
-                    );
-                } else if t.last_reset_id.as_deref() != Some(&id)
-                    && t.handoff.as_ref().is_none_or(|h| h.id != id)
-                {
-                    if t.state == State::Stopped {
-                        s.owners.push(Owner {
-                            project_id: project.into(),
-                            target: t.target.clone(),
-                            kind: OwnerKind::Chat,
-                            id: t.id.clone(),
-                        });
-                        t.state = State::Running;
-                    }
-                    t.reset = Some(Reset {
+                queue_reset(
+                    s,
+                    &mut t,
+                    project,
+                    records,
+                    Reset {
                         launch: None,
                         id,
                         next_session: session,
@@ -2340,7 +2349,50 @@ pub fn control(
                         interrupt_current: false,
                         complete_task: false,
                         error: None,
-                    });
+                        conversation: None,
+                        chat: None,
+                        resumed: false,
+                    },
+                )?;
+            }
+            Control::OpenChat {
+                id,
+                session,
+                chat,
+                conversation,
+                saved_context,
+            } => {
+                ensure!(
+                    conversation
+                        .as_deref()
+                        .is_none_or(crate::adapters::valid_id),
+                    "Invalid conversation ID"
+                );
+                let queued = queue_reset(
+                    s,
+                    &mut t,
+                    project,
+                    records,
+                    Reset {
+                        launch: None,
+                        id,
+                        next_session: session,
+                        phase: ResetPhase::Queued,
+                        clear_history: true,
+                        interrupt_current: false,
+                        complete_task: false,
+                        error: None,
+                        conversation,
+                        chat: Some(chat),
+                        resumed: false,
+                    },
+                )?;
+                // Reference for a fresh fallback when the chat's provider history is gone.
+                // Replace any earlier chat's transcript only when a new switch is queued.
+                if queued {
+                    t.saved_context = saved_context
+                        .map(|context| excerpt(&context, 16000))
+                        .unwrap_or_default();
                 }
             }
             Control::CompleteTask { id, since_ms } => {
@@ -2382,6 +2434,58 @@ pub fn control(
         Ok(t)
     })
 }
+/// Queue a durable lead replacement into `reset.next_session`; returns `true` when newly queued
+/// and `false` on an idempotent retry of the same request.
+fn queue_reset(
+    s: &mut Store,
+    t: &mut Team,
+    project: &str,
+    records: &[Record],
+    reset: Reset,
+) -> Result<bool> {
+    valid_id(&reset.id)?;
+    ensure_available_for_team(s, t)?;
+    let r = record(records, project, &reset.next_session)?;
+    ensure!(
+        r.metadata.task == t.task
+            && !matches!(
+                r.metadata.component_id.as_str(),
+                WORKER_SCOPE
+                    | COORDINATOR_SCOPE
+                    | SCAN_SCOPE
+                    | crate::model::REVIEW_SCOPE
+                    | crate::model::MAP_SCOPE
+            ),
+        "Choose an interactive lead in this worktree"
+    );
+    if let Some(pending) = &t.reset {
+        ensure!(
+            pending.id == reset.id
+                && pending.next_session == reset.next_session
+                && pending.clear_history == reset.clear_history
+                && pending.chat == reset.chat,
+            "A lead replacement is already pending"
+        );
+        return Ok(false);
+    }
+    if t.last_reset_id.as_deref() != Some(&reset.id)
+        && t.handoff.as_ref().is_none_or(|h| h.id != reset.id)
+    {
+        if t.state == State::Stopped {
+            s.owners.push(Owner {
+                project_id: project.into(),
+                target: t.target.clone(),
+                kind: OwnerKind::Chat,
+                id: t.id.clone(),
+            });
+            t.state = State::Running;
+        }
+        t.reset = Some(reset);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn ensure_available_for_team(s: &Store, t: &Team) -> Result<()> {
     ensure!(
         !s.owners.iter().any(|o| o.target == t.target
@@ -2775,9 +2879,10 @@ fn complete_task(
     let lead = record(records, project, &t.lead.session_id).ok();
     if !lead.is_some_and(|r| lead_moved_on(s, t, r, since_ms)) {
         if let Some(reset) = &mut t.reset {
-            // A prepared launch already carries the finished task in its briefing.
+            // A prepared launch already carries the finished task in its briefing, and an
+            // in-flight chat switch must finish before a task completion starts a fresh lead.
             ensure!(
-                reset.clear_history && reset.launch.is_none(),
+                reset.clear_history && reset.launch.is_none() && reset.chat.is_none(),
                 "A lead replacement is already pending"
             );
             reset.complete_task = true;
@@ -2792,6 +2897,9 @@ fn complete_task(
                 interrupt_current: false,
                 complete_task: true,
                 error: None,
+                conversation: None,
+                chat: None,
+                resumed: false,
             });
         } else {
             // Nothing to replace: the next continuation starts from the cleared state.
@@ -3029,6 +3137,12 @@ pub fn reconcile(
                         && r.request_ids.last() == Some(&reset.id)
                 }) {
                     if let Ok(generation) = generation(r) {
+                        let previous = PreviousLead {
+                            session_id: t.lead.session_id.clone(),
+                            conversation: t.lead.conversation.clone(),
+                            preset_name: t.lead.preset.name.clone(),
+                            adapter: t.lead.preset.adapter,
+                        };
                         t.lead.session_id = r.id.clone();
                         t.lead.generation = generation;
                         t.lead.conversation = r.metadata.conversation_id.clone();
@@ -3039,8 +3153,9 @@ pub fn reconcile(
                         t.lead.preset.adapter = r.metadata.adapter;
                         // The new lead's link, so a recovery launches it and not the old one.
                         t.lead.preset.device.clone_from(&r.metadata.device);
-                        // Leftover work belongs to the conversation it came from.
-                        if reset.clear_history || reset.complete_task {
+                        // Leftover work belongs to the conversation it came from. Switching
+                        // chats keeps it: it is the project's work, not one chat's.
+                        if (reset.clear_history && reset.chat.is_none()) || reset.complete_task {
                             drop_held(&mut t);
                         }
                         if reset.complete_task {
@@ -3055,6 +3170,14 @@ pub fn reconcile(
                             t.checkpoint.validation,
                             t.rounds.len()
                         );
+                        let resumed = reset.resumed
+                            || (reset.conversation.is_some()
+                                && reset.conversation == t.lead.conversation);
+                        // A new chat, switch lead, or resumed chat shouldn't repeat an earlier
+                        // chat's transcript in its recovery handoff.
+                        if resumed || (reset.clear_history && reset.chat.is_none()) {
+                            t.saved_context.clear();
+                        }
                         t.handoff = Some(Handoff {
                             started_ms: r.snapshot.as_ref().map_or(0, |s| s.started_ms),
                             id: reset.id.clone(),
@@ -3063,6 +3186,9 @@ pub fn reconcile(
                             text,
                             clear_history: reset.clear_history,
                             complete_task: reset.complete_task,
+                            previous: Some(previous),
+                            chat: reset.chat.clone(),
+                            resumed,
                         });
                         t.last_reset_id = Some(reset.id.clone());
                         t.reset = None;
@@ -3275,6 +3401,9 @@ fn prepare_lead(
             complete_task: false,
             error: None,
             launch: Some(LeadLaunch { metadata, spec }),
+            conversation: None,
+            chat: None,
+            resumed: false,
         });
         Ok(t.clone())
     })
@@ -3358,6 +3487,11 @@ pub fn continue_lead(
     let (outcome, records) = modify(root, |s| {
         let records: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
         let t = team(s, project_id, id)?;
+        // Leave a pending explicit conversation change's saved_context untouched (e.g. an
+        // OpenChat fallback waiting to retry must not receive the previous chat's transcript).
+        if t.reset.as_ref().is_some_and(|r| r.clear_history) {
+            return Ok((ContinuationOutcome::Reconstructed, records));
+        }
         let plan = crate::plans::read(root, t.task.as_deref())?;
         t.saved_context = excerpt(saved_context, 16000);
         t.current_plan = excerpt(&plan.text, 8000);
@@ -3439,6 +3573,9 @@ pub fn continue_lead(
                             complete_task: false,
                             error: None,
                             launch: None,
+                            conversation: None,
+                            chat: None,
+                            resumed: false,
                         });
                     }
                     Ok(())
@@ -3541,11 +3678,20 @@ pub fn replace_lead(
             if !replaceable(next) {
                 return Ok(());
             }
-            Request::ResetConversation {
-                id: next.id.clone(),
-                request_id: reset.id.clone(),
-                generation: generation(next)?,
-                purpose: Some(crate::pty::LaunchPurpose::Chat),
+            match &reset.conversation {
+                Some(conversation) => Request::ResumeConversation {
+                    id: next.id.clone(),
+                    request_id: reset.id.clone(),
+                    generation: generation(next)?,
+                    conversation_id: conversation.clone(),
+                    purpose: Some(crate::pty::LaunchPurpose::Chat),
+                },
+                None => Request::ResetConversation {
+                    id: next.id.clone(),
+                    request_id: reset.id.clone(),
+                    generation: generation(next)?,
+                    purpose: Some(crate::pty::LaunchPurpose::Chat),
+                },
             }
         };
         // The next ready prompt receives recovery; the launch never pastes into a busy turn.
@@ -3560,7 +3706,41 @@ pub fn replace_lead(
         } else {
             Ok(serde_json::Value::Null)
         };
-        let result = stop.and_then(|_| call(request));
+        let fallback = match &request {
+            Request::ResumeConversation {
+                id: session,
+                request_id,
+                generation,
+                purpose,
+                ..
+            } => Some(Request::ResetConversation {
+                id: session.clone(),
+                request_id: request_id.clone(),
+                generation: *generation,
+                purpose: *purpose,
+            }),
+            _ => None,
+        };
+        let result = stop.and_then(|_| call(request)).and_then(|value| {
+            let Some(fallback) = fallback else {
+                return Ok(value);
+            };
+            match serde_json::from_value::<crate::session::ChatResume>(value)? {
+                crate::session::ChatResume::Resumed => {
+                    team(s, project, id)?.reset.as_mut().unwrap().resumed = true;
+                    Ok(serde_json::Value::Null)
+                }
+                // Refused before the identity was recorded: start fresh under it instead,
+                // with the chat's saved text as reference.
+                crate::session::ChatResume::HistoryUnavailable { .. } => {
+                    let reset = team(s, project, id)?.reset.as_mut().unwrap();
+                    reset.conversation = None;
+                    reset.resumed = false;
+                    call(fallback)
+                }
+                crate::session::ChatResume::Failed { error, .. } => Err(anyhow!(error)),
+            }
+        });
         if let Err(e) = result {
             let t = team(s, project, id)?;
             let reset = t.reset.as_mut().unwrap();
@@ -8029,6 +8209,222 @@ mod tests {
         assert_eq!(request_state(&f, "plan"), WorkflowState::Held);
         cleared_lead(&f, "fresh");
         assert_eq!(request_state(&f, "plan"), WorkflowState::Failed);
+    }
+
+    const SAVED_CHAT: &str = "abcdef12-3456-7890-abcd-ef1234567890";
+    fn open_chat(f: &Fixture, id: &str, conversation: Option<&str>) {
+        ctl(
+            f,
+            Control::OpenChat {
+                id: id.into(),
+                session: f.lead.id.clone(),
+                chat: "stories".into(),
+                conversation: conversation.map(Into::into),
+                saved_context: Some("Saved chat: draft the onboarding stories".into()),
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn opening_a_saved_chat_resumes_its_conversation_and_hands_off_the_previous_lead() {
+        let mut f = Fixture::new();
+        let before = f.state().lead;
+        open_chat(&f, "open", Some(SAVED_CHAT));
+        let mut requests = vec![];
+        replace_lead(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |r| {
+                requests.push(serde_json::to_value(&r).unwrap());
+                Ok(serde_json::json!({"kind": "resumed"}))
+            },
+        )
+        .unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["op"], "resumeConversation");
+        assert_eq!(requests[0]["conversation_id"], SAVED_CHAT);
+        assert_eq!(requests[0]["request_id"], "open");
+        f.lead.request_ids.push("open".into());
+        f.lead.snapshot.as_mut().unwrap().generation = 2;
+        f.lead.metadata.conversation_id = Some(SAVED_CHAT.into());
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        let t = f.state();
+        let handoff = t.handoff.unwrap();
+        assert!(handoff.clear_history && handoff.resumed);
+        assert_eq!(handoff.chat.as_deref(), Some("stories"));
+        let previous = handoff.previous.unwrap();
+        assert_eq!(previous.session_id, before.session_id);
+        assert_eq!(previous.conversation, before.conversation);
+        assert_eq!(previous.preset_name, before.preset.name);
+        assert_eq!(t.lead.conversation.as_deref(), Some(SAVED_CHAT));
+    }
+
+    #[test]
+    fn a_saved_chat_without_provider_history_starts_fresh_under_the_same_identity() {
+        let mut f = Fixture::new();
+        open_chat(&f, "open", Some(SAVED_CHAT));
+        let mut ops = vec![];
+        replace_lead(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |r| {
+                let value = serde_json::to_value(&r).unwrap();
+                ops.push((value["op"].clone(), value["request_id"].clone()));
+                Ok(match r {
+                    Request::ResumeConversation { .. } => {
+                        serde_json::json!({"kind": "historyUnavailable", "error": "gone"})
+                    }
+                    _ => serde_json::Value::Null,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ops,
+            vec![
+                ("resumeConversation".into(), "open".into()),
+                ("resetConversation".into(), "open".into())
+            ]
+        );
+        let t = f.state();
+        assert!(t.reset.as_ref().unwrap().conversation.is_none());
+        assert!(t.error.is_none());
+        assert!(t.saved_context.contains("onboarding stories"));
+        f.lead.request_ids.push("open".into());
+        f.lead.snapshot.as_mut().unwrap().generation = 2;
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        let handoff = f.state().handoff.unwrap();
+        assert!(!handoff.resumed);
+        assert_eq!(handoff.chat.as_deref(), Some("stories"));
+    }
+
+    #[test]
+    fn switching_chats_keeps_held_requests_for_the_project() {
+        let mut f = Fixture::new();
+        plan_request(&f, "plan");
+        ctl(&f, Control::Pause).unwrap();
+        ctl(&f, Control::Resume).unwrap();
+        assert_eq!(request_state(&f, "plan"), WorkflowState::Held);
+        open_chat(&f, "open", None);
+        // A pending switch refuses a different replacement.
+        assert!(
+            ctl(
+                &f,
+                Control::Reset {
+                    id: "open".into(),
+                    session: f.lead.id.clone(),
+                    clear_history: true,
+                }
+            )
+            .is_err()
+        );
+        f.lead.request_ids.push("open".into());
+        f.lead.snapshot.as_mut().unwrap().generation = 2;
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        assert!(f.state().handoff.is_some());
+        assert_eq!(request_state(&f, "plan"), WorkflowState::Held);
+    }
+
+    #[test]
+    fn opening_a_chat_rejects_an_invalid_conversation_id() {
+        let f = Fixture::new();
+        assert!(
+            ctl(
+                &f,
+                Control::OpenChat {
+                    id: "open".into(),
+                    session: f.lead.id.clone(),
+                    chat: "stories".into(),
+                    conversation: Some("../../etc".into()),
+                    saved_context: None,
+                }
+            )
+            .is_err()
+        );
+        assert!(f.state().reset.is_none());
+    }
+
+    #[test]
+    fn a_resumed_chat_stays_resumed_when_renamed_and_clears_saved_context() {
+        let mut f = Fixture::new();
+        open_chat(&f, "open", Some(SAVED_CHAT));
+        replace_lead(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| Ok(serde_json::json!({"kind": "resumed"})),
+        )
+        .unwrap();
+        f.lead.request_ids.push("open".into());
+        f.lead.snapshot.as_mut().unwrap().generation = 2;
+        f.lead.metadata.conversation_id = Some("renamed-conversation".into());
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        let t = f.state();
+        let handoff = t.handoff.unwrap();
+        assert!(handoff.resumed);
+        assert!(t.saved_context.is_empty());
+    }
+
+    #[test]
+    fn new_chat_clears_previous_saved_context_and_open_chat_blocks_complete_task() {
+        let mut f = Fixture::new();
+        // Open a chat without provider history so its saved_context stays for fallback recovery.
+        open_chat(&f, "open", None);
+        assert!(f.state().saved_context.contains("onboarding stories"));
+        // A task completion cannot fold into an in-flight chat switch.
+        assert!(
+            ctl(
+                &f,
+                Control::CompleteTask {
+                    id: "done".into(),
+                    since_ms: None,
+                }
+            )
+            .is_err()
+        );
+        f.lead.request_ids.push("open".into());
+        f.lead.snapshot.as_mut().unwrap().generation = 2;
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        assert!(f.state().saved_context.contains("onboarding stories"));
+        // Starting a new chat clears the previous chat's saved_context.
+        ctl(
+            &f,
+            Control::Reset {
+                id: "fresh".into(),
+                session: f.lead.id.clone(),
+                clear_history: true,
+            },
+        )
+        .unwrap();
+        f.lead.request_ids.push("fresh".into());
+        f.lead.snapshot.as_mut().unwrap().generation = 3;
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        assert!(f.state().saved_context.is_empty());
+    }
+
+    #[test]
+    fn continue_lead_keeps_pending_open_chats_saved_context() {
+        let f = Fixture::new();
+        open_chat(&f, "open", Some(SAVED_CHAT));
+        let list = serde_json::to_value(std::slice::from_ref(&f.lead)).unwrap();
+        let err = continue_lead(
+            &f.dir,
+            &f.project,
+            "p",
+            &f.team.id,
+            "Previous chat A",
+            |_| Ok(list.clone()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("explicit conversation change"));
+        assert!(f.state().saved_context.contains("onboarding stories"));
+        assert!(!f.state().saved_context.contains("Previous chat A"));
     }
 
     #[test]

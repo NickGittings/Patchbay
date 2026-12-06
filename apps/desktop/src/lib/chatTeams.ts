@@ -11,6 +11,7 @@ import { create } from 'zustand'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import {
   LEAD_RECIPIENT,
+  type AgentProvider,
   type Project,
   type SessionRecord,
   type Task,
@@ -23,6 +24,15 @@ import {
 import type { ProviderRun } from './orchestration'
 import { LEAD_STAGE_ACTIONS } from './leadStageRun'
 import { clearedSimple } from './simple'
+import {
+  archiveChat,
+  conversationLeads,
+  liveEntries,
+  loadChats,
+  savedContext,
+  useChatHistory,
+  type SavedChat,
+} from './chatHistory'
 import type { SimpleStep } from './simpleFlow'
 import { logSimple } from './simpleActions'
 import { claimAgentChat, selectChatAgent } from './agentChats'
@@ -106,6 +116,12 @@ export interface ChatTeam {
     interruptCurrent?: boolean
     completeTask?: boolean
     error: string | null
+    /** The provider conversation a chat switch resumes. */
+    conversation?: string | null
+    /** The saved chat a switch opens (`chatHistory.ts`). */
+    chat?: string | null
+    /** `ResumeConversation` confirmed the chat's provider conversation resumed. */
+    resumed?: boolean
   } | null
   handoff: {
     startedMs?: number
@@ -115,6 +131,16 @@ export interface ChatTeam {
     text: string
     clearHistory: boolean
     completeTask?: boolean
+    /** The lead the replacement ended, so its chat is saved with a conversation to resume. */
+    previous?: {
+      sessionId: string
+      conversation: string | null
+      presetName: string
+      adapter: AgentProvider | null
+    } | null
+    chat?: string | null
+    /** The chat's own provider conversation was resumed. */
+    resumed?: boolean
   } | null
   error: string | null
 }
@@ -140,6 +166,15 @@ export type TeamControl =
   | { kind: 'retry'; assignment: string; terminal?: TerminalSpec }
   | { kind: 'settings'; workers: TerminalSpec[]; limit: number }
   | { kind: 'reset'; id: string; session: string; clearHistory: boolean }
+  /** Save the conversation and open saved chat `chat`, resuming `conversation` in `session`. */
+  | {
+      kind: 'openChat'
+      id: string
+      session: string
+      chat: string
+      conversation?: string
+      savedContext?: string
+    }
   | { kind: 'completeTask'; id: string; sinceMs?: number }
   | { kind: 'resolveDelivery'; id: string; delivered: boolean }
   | { kind: 'handoffApplied'; id: string }
@@ -456,13 +491,18 @@ export function continueChat(team: ChatTeam) {
 export function continuationContext(projectId: string, task: string | null) {
   const state = projectStateOf(projectId)
   const simple = state && workspaceOf(state, task).simple
-  return (simple?.log ?? [])
-    .filter((e) => !simple?.clearBoundary || e.atMs > simple.clearBoundary.atMs)
-    .filter((e) => e.kind === 'prompt' || e.kind === 'reply')
-    .slice(-20)
-    .map((e) => `${e.kind === 'prompt' ? 'User' : 'Lead'}: ${'text' in e ? e.text : ''}`)
-    .join('\n\n')
-    .slice(-16000)
+  // A reopened chat's earlier turns come first, so a reconstruction keeps them.
+  const saved =
+    task === LEAD_HOME_TASK && simple?.chatId
+      ? (useChatHistory.getState().chats[projectId]?.find((c) => c.id === simple.chatId)?.entries ??
+        [])
+      : []
+  return savedContext([
+    ...saved,
+    ...(simple?.log ?? []).filter(
+      (e) => !simple?.clearBoundary || e.atMs > simple.clearBoundary.atMs,
+    ),
+  ])
 }
 async function resolveChat(team: ChatTeam) {
   const key = simpleKey(team.projectId, team.task)
@@ -482,6 +522,14 @@ async function resolveChat(team: ChatTeam) {
       )
     }
   }
+  const currentState = projectStateOf(team.projectId)
+  const currentSimple = currentState && workspaceOf(currentState, team.task).simple
+  if (
+    team.task === LEAD_HOME_TASK &&
+    currentSimple?.chatId &&
+    useChatHistory.getState().chats[team.projectId] === undefined
+  )
+    await loadChats(team.projectId).catch(() => {})
   const result = await invoke<ChatContinuation>('chat_continue', {
     projectId: team.projectId,
     project,
@@ -517,6 +565,73 @@ export async function resetLead(team: ChatTeam, session = team.lead.sessionId) {
       id: crypto.randomUUID(),
       session,
       clearHistory: true,
+    })
+  } catch (error) {
+    useSimpleUi.getState().patch(key, { coordinationReset: !!team.reset })
+    throw error
+  }
+}
+/**
+ * Save the project folder's conversation to Chat history before a return to main or a merge
+ * clears it, returning the chat id to continue with. A failed save is reported, not retried:
+ * finishing the branch never waits on it.
+ */
+export async function saveProjectChat(projectId: string, mark: string) {
+  const state = projectStateOf(projectId)
+  const simple = state && workspaceOf(state, LEAD_HOME_TASK).simple
+  if (!simple) return crypto.randomUUID()
+  const team = useChatTeams.getState().teams[projectId]?.find((t) => t.task === LEAD_HOME_TASK)
+  await archiveChat(projectId, {
+    chatId: simple.chatId ?? crypto.randomUUID(),
+    entries: liveEntries(
+      simple,
+      useStore.getState().sessions,
+      conversationLeads(simple, team?.lead.sessionId),
+    ),
+    lead: team && {
+      sessionId: team.lead.sessionId,
+      conversation: team.lead.conversation,
+      presetName: team.lead.preset.name,
+      adapter: team.lead.preset.adapter ?? null,
+    },
+    mark,
+  }).catch((error) =>
+    useChatHistory.setState((s) => ({
+      errors: { ...s.errors, [projectId]: `Couldn’t save the last chat: ${error}` },
+    })),
+  )
+  return crypto.randomUUID()
+}
+/**
+ * Save the conversation and reopen saved chat `chat`: its provider conversation resumes in the
+ * slot that held it (or the lead's, for the same provider); otherwise a fresh lead starts with
+ * the chat as reference. One lead stays: the current one stops first.
+ */
+export async function openSavedChat(team: ChatTeam, chat: SavedChat) {
+  const records = useStore
+    .getState()
+    .sessionRecords.filter((r) => r.metadata.projectId === team.projectId)
+  const slot = (id: string | undefined) =>
+    records.find((r) => r.id === id && (r.metadata.task ?? null) === team.task)
+  const saved = chat.lead
+  const own = slot(saved?.sessionId)
+  const current = slot(team.lead.sessionId)
+  const resumable = (record: SessionRecord | undefined) =>
+    !!record &&
+    !!saved?.conversation &&
+    !!saved.adapter &&
+    (record.metadata.adapter ?? null) === saved.adapter
+  const target = resumable(own) ? own : resumable(current) ? current : undefined
+  const key = simpleKey(team.projectId, team.task)
+  useSimpleUi.getState().patch(key, { coordinationReset: true })
+  try {
+    return await controlTeam(team, {
+      kind: 'openChat',
+      id: crypto.randomUUID(),
+      session: target?.id ?? team.lead.sessionId,
+      chat: chat.id,
+      ...(target ? { conversation: saved!.conversation! } : {}),
+      savedContext: savedContext(chat.entries),
     })
   } catch (error) {
     useSimpleUi.getState().patch(key, { coordinationReset: !!team.reset })
@@ -579,55 +694,108 @@ export async function sendWorkerMessage(team: ChatTeam, assignment: string, text
   pendingSideMessages.delete(key)
   return result
 }
+const handoffApplies = new Map<string, Promise<void>>()
+
 /** Apply only a confirmed replacement, once, including when its worktree is in the background. */
-export async function applyTeamHandoff(team: ChatTeam) {
+export function applyTeamHandoff(team: ChatTeam) {
+  const key = `${team.projectId}\0${team.id}`
+  const next = (handoffApplies.get(key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => applyTeamHandoffNow(team))
+  const tracked = next.finally(() => {
+    if (handoffApplies.get(key) === tracked) handoffApplies.delete(key)
+  })
+  handoffApplies.set(key, tracked)
+  return tracked
+}
+
+async function applyTeamHandoffNow(team: ChatTeam) {
   const handoff = team.handoff
   const state = projectStateOf(team.projectId)
   if (!handoff || !state) return
-  let simple = workspaceOf(state, team.task).simple ?? { startedMs: Date.now(), log: [] }
-  if (simple.coordinationHandoff !== handoff.id) {
-    if (handoff.clearHistory) {
-      const startedMs = handoff.startedMs || Date.now()
-      const fresh = (entry: (typeof simple.log)[number]) =>
+  const before = workspaceOf(state, team.task).simple ?? { startedMs: Date.now(), log: [] }
+  if (before.coordinationHandoff !== handoff.id) {
+    if (handoff.clearHistory && team.task === LEAD_HOME_TASK) {
+      const fresh = (entry: (typeof before.log)[number]) =>
         entry.sessionId === handoff.sessionId && (entry.generation ?? -1) >= handoff.generation
-      const incoming = simple.log.filter(fresh)
       const sessions = Object.fromEntries(
         Object.entries(useStore.getState().sessions).filter(
           ([sid, session]) =>
             sid !== handoff.sessionId || (session.generation ?? -1) < handoff.generation,
         ),
       )
-      const cleared = clearedSimple(
-        { ...simple, log: simple.log.filter((entry) => !fresh(entry)) },
-        sessions,
-        startedMs - 1,
-      )
-      simple = { ...cleared, log: incoming }
+      const earlier = { ...before, log: before.log.filter((entry) => !fresh(entry)) }
+      const previous = handoff.previous
+      // The backend already replaced the lead; a failed save is reported visibly without wedging
+      // the handoff so Clear lead context, New chat and opening chats still take effect.
+      try {
+        await archiveChat(team.projectId, {
+          chatId: before.chatId ?? `chat-${handoff.id}`,
+          entries: liveEntries(
+            earlier,
+            sessions,
+            conversationLeads(before, previous?.sessionId, team.lead.sessionId),
+          ),
+          lead: previous ?? undefined,
+          mark: handoff.id,
+          opening: handoff.chat ?? undefined,
+        })
+      } catch (error) {
+        const message = `Couldn’t save the previous chat to Chat history: ${error}`
+        useChatHistory.setState((s) => ({
+          errors: { ...s.errors, [team.projectId]: message },
+        }))
+        useStore.getState().setMessage(message, undefined, undefined, 'warning')
+      }
     }
-    useStore.getState().patchTask(team.projectId, team.task, {
-      simple: {
-        ...simple,
-        selectedAgent: handoff.sessionId,
-        coordinationHandoff: handoff.id,
-        agentRuns: [
-          ...(simple.agentRuns ?? []),
-          { sessionId: handoff.sessionId, generation: handoff.generation },
-        ],
-      },
-    })
-    logSimple(team.projectId, team.task, {
-      kind: 'action',
-      action: 'handoff',
-      atMs: Math.max(handoff.startedMs || Date.now(), (simple.clearBoundary?.atMs ?? 0) + 1),
-      stage: 'build',
-      sessionId: handoff.sessionId,
-      generation: handoff.generation,
-      text: handoff.completeTask
-        ? 'Task complete. New lead conversation.'
-        : handoff.clearHistory
-          ? `New lead conversation. A concise work handoff is retained.\n\n${handoff.text}`
-          : 'Context restored from the saved conversation and team state.',
-    })
+    const latest = projectStateOf(team.projectId)
+    if (!latest) return
+    let simple = workspaceOf(latest, team.task).simple ?? { startedMs: Date.now(), log: [] }
+    if (simple.coordinationHandoff !== handoff.id) {
+      if (handoff.clearHistory) {
+        const startedMs = handoff.startedMs || Date.now()
+        const fresh = (entry: (typeof simple.log)[number]) =>
+          entry.sessionId === handoff.sessionId && (entry.generation ?? -1) >= handoff.generation
+        const incoming = simple.log.filter(fresh)
+        const sessions = Object.fromEntries(
+          Object.entries(useStore.getState().sessions).filter(
+            ([sid, session]) =>
+              sid !== handoff.sessionId || (session.generation ?? -1) < handoff.generation,
+          ),
+        )
+        const earlier = { ...simple, log: simple.log.filter((entry) => !fresh(entry)) }
+        const cleared = clearedSimple(earlier, sessions, startedMs - 1)
+        simple = { ...cleared, log: incoming, chatId: handoff.chat ?? crypto.randomUUID() }
+      }
+      useStore.getState().patchTask(team.projectId, team.task, {
+        simple: {
+          ...simple,
+          selectedAgent: handoff.sessionId,
+          coordinationHandoff: handoff.id,
+          agentRuns: [
+            ...(simple.agentRuns ?? []),
+            { sessionId: handoff.sessionId, generation: handoff.generation },
+          ],
+        },
+      })
+      logSimple(team.projectId, team.task, {
+        kind: 'action',
+        action: 'handoff',
+        atMs: Math.max(handoff.startedMs || Date.now(), (simple.clearBoundary?.atMs ?? 0) + 1),
+        stage: 'build',
+        sessionId: handoff.sessionId,
+        generation: handoff.generation,
+        text: handoff.completeTask
+          ? 'Task complete. New lead conversation.'
+          : handoff.chat && handoff.resumed
+            ? 'Reopened this chat with its lead conversation.'
+            : handoff.chat
+              ? `Reopened this chat. Its provider conversation was unavailable, so a new lead conversation has the chat as reference.\n\n${handoff.text}`
+              : handoff.clearHistory
+                ? `New lead conversation. A concise work handoff is retained.\n\n${handoff.text}`
+                : 'Context restored from the saved conversation and team state.',
+      })
+    }
   }
   await controlTeam(team, { kind: 'handoffApplied', id: handoff.id })
 }

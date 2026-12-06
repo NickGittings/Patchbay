@@ -3772,6 +3772,8 @@ pub fn run() {
                 chat_teams::chat_team_initialize,
                 chat_teams::chat_team_delegate_shared,
                 chat_teams::chat_team_control,
+                chat_teams::chat_history_read,
+                chat_teams::chat_history_write,
                 chat_teams::chat_team_message,
                 chat_teams::chat_team_new_lead,
                 chat_teams::chat_continue,

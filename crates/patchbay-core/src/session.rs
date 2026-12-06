@@ -42,7 +42,9 @@ pub use briefing::with_pending_briefing;
 // Protocol 31 runs a terminal's stop command before stopping it; an older service drops it.
 // Protocol 32 carries who started a stack (`ActionRun.starter`), so a start in another
 // checkout moves it, and answers `ActionStopGroup` with what stopped (`GroupStop`).
-pub const PROTOCOL: u32 = 32;
+// Protocol 33 adds `ResumeConversation`, replacing a retained slot's run with an earlier
+// provider conversation for Chat history and answering with `ChatResume`.
+pub const PROTOCOL: u32 = 33;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -506,6 +508,16 @@ pub enum Request {
         #[serde(default)]
         purpose: Option<crate::pty::LaunchPurpose>,
     },
+    /// Replace a retained session's run with an exact earlier provider conversation (a saved
+    /// chat), without sending its private launch settings to the client. Answers `ChatResume`.
+    ResumeConversation {
+        id: String,
+        request_id: String,
+        generation: u64,
+        conversation_id: String,
+        #[serde(default)]
+        purpose: Option<crate::pty::LaunchPurpose>,
+    },
     /// A restart may continue only when the newly prepared settings and briefing match.
     Restart {
         request_id: String,
@@ -847,6 +859,7 @@ impl Client {
             | Request::Restart { .. }
             | Request::NewConversation { .. }
             | Request::ResetConversation { .. }
+            | Request::ResumeConversation { .. }
             | Request::Resume { .. }
             | Request::ChatResume { .. }
             | Request::Stop { .. }
@@ -1877,6 +1890,67 @@ impl Service {
         crate::context::retain_owned_briefing(&mut spec)?;
         self.fresh_conversation(request, metadata, spec, Some(generation))
     }
+    /// Stop the slot's current run and resume `conversation` in it. Missing provider history is
+    /// refused before the request is recorded, so the caller may reuse the identity for a reset.
+    fn resume_conversation(
+        self: &Arc<Self>,
+        id: &str,
+        request: String,
+        generation: u64,
+        conversation: String,
+        purpose: Option<crate::pty::LaunchPurpose>,
+    ) -> Result<String> {
+        anyhow::ensure!(
+            crate::adapters::valid_id(&conversation),
+            "Invalid conversation ID"
+        );
+        let (mut metadata, mut spec, launch_command, restart_context, backup) = {
+            let records = self.records.lock().unwrap();
+            let r = records.get(id).context("Unknown session")?;
+            if r.request_ids.contains(&request) {
+                return Ok(id.into());
+            }
+            (
+                r.metadata.clone(),
+                r.spec.clone(),
+                r.launch_command.clone(),
+                r.restart_context.clone(),
+                r.briefing_backup.clone(),
+            )
+        };
+        anyhow::ensure!(
+            metadata.kind == TerminalKind::Agent
+                && (!metadata.component_id.starts_with('@')
+                    || matches!(
+                        metadata.component_id.as_str(),
+                        crate::model::PLAN_SCOPE | crate::model::TASK_ROOT_SCOPE
+                    ))
+                && metadata.extension_id.is_none()
+                && !spec.rerun_on_resume,
+            "Resuming a conversation is available only for interactive component, planner and task agents"
+        );
+        if let Some(purpose) = purpose {
+            spec.purpose = purpose;
+        }
+        // Chat switches a lead on its own, so a stored manual launch never carries over.
+        spec.manual = false;
+        // The provider may rename a resumed conversation; capture keeps following it.
+        metadata.conversation_id = Some(conversation);
+        metadata.conversation_pinned = false;
+        crate::context::restore_briefing(&spec, backup.as_deref())?;
+        let original = prepare_resume(&metadata, &mut spec, &launch_command)?;
+        let _ = crate::profiles::launch_token(&spec.command)?;
+        self.start_with_command(
+            request,
+            metadata,
+            spec,
+            Some(original),
+            StartMode::NewConversation {
+                generation: Some(generation),
+            },
+            restart_context,
+        )
+    }
     fn fresh_conversation(
         self: &Arc<Self>,
         request: String,
@@ -2461,43 +2535,29 @@ impl Service {
                 };
                 serde_json::to_value(text)?
             }
+            Request::ResumeConversation {
+                id,
+                request_id,
+                generation,
+                conversation_id,
+                purpose,
+            } => serde_json::to_value(chat_resume_outcome(self.resume_conversation(
+                &id,
+                request_id,
+                generation,
+                conversation_id,
+                purpose,
+            )))?,
             Request::ChatResume {
                 id,
                 request_id,
                 manual,
-            } => {
-                let outcome = match self.resume_with_purpose(
-                    &id,
-                    request_id,
-                    Some(crate::pty::LaunchPurpose::Chat),
-                    manual,
-                ) {
-                    Ok(_) => ChatResume::Resumed,
-                    Err(e) if e.is::<crate::adapters::HistoryUnavailable>() => {
-                        ChatResume::HistoryUnavailable {
-                            error: e.to_string(),
-                        }
-                    }
-                    Err(e) => {
-                        let failure = if e.is::<crate::profiles::CredentialError>() {
-                            ResumeFailure::Authentication
-                        } else if e.chain().any(|cause| {
-                            cause
-                                .downcast_ref::<std::io::Error>()
-                                .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-                        }) {
-                            ResumeFailure::Access
-                        } else {
-                            ResumeFailure::Configuration
-                        };
-                        ChatResume::Failed {
-                            error: format!("{e:#}"),
-                            failure,
-                        }
-                    }
-                };
-                serde_json::to_value(outcome)?
-            }
+            } => serde_json::to_value(chat_resume_outcome(self.resume_with_purpose(
+                &id,
+                request_id,
+                Some(crate::pty::LaunchPurpose::Chat),
+                manual,
+            )))?,
             Request::Resume {
                 id,
                 request_id,
@@ -2946,6 +3006,33 @@ fn native_codex_review(metadata: &Metadata, spec: &SessionSpec) -> bool {
         && (spec.rerun_on_resume
             || crate::context::review_style(&metadata.command)
                 == crate::context::ReviewStyle::Codex)
+}
+
+/// A resume's confirmed outcome: missing history and launch refusals are answers, not errors.
+fn chat_resume_outcome(result: Result<String>) -> ChatResume {
+    match result {
+        Ok(_) => ChatResume::Resumed,
+        Err(e) if e.is::<crate::adapters::HistoryUnavailable>() => ChatResume::HistoryUnavailable {
+            error: e.to_string(),
+        },
+        Err(e) => {
+            let failure = if e.is::<crate::profiles::CredentialError>() {
+                ResumeFailure::Authentication
+            } else if e.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            }) {
+                ResumeFailure::Access
+            } else {
+                ResumeFailure::Configuration
+            };
+            ChatResume::Failed {
+                error: format!("{e:#}"),
+                failure,
+            }
+        }
+    }
 }
 
 /// Validate and prepare before spawning, so a definite refusal may safely start fresh.
@@ -6102,6 +6189,111 @@ mod tests {
             std::fs::read_to_string(crate::context::owned_briefing(&record.spec).unwrap()).unwrap(),
             briefing
         );
+        service.handle("test", Request::Forget { id }).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resume_conversation_replaces_a_run_with_a_saved_conversation_or_refuses_missing_history() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let executable = dir.join("claude");
+        std::fs::write(&executable, "#!/bin/sh\nprintf 'args:%s\\n' \"$*\"\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = dir.join("config");
+        let command = crate::context::quote_argument(executable.to_str().unwrap());
+        let (metadata, mut spec) = restart_fixture(&dir, &command);
+        spec.env
+            .insert("CLAUDE_CONFIG_DIR".into(), config.display().to_string());
+        let service = Service::load(&dir).unwrap();
+        let id = service.start("first".into(), metadata, spec).unwrap();
+        let generation = wait_for_exit(&service, &id).generation;
+        let saved = "abcdef12-3456-7890-abcd-ef1234567890";
+        let resume = |request: &str, generation: u64| Request::ResumeConversation {
+            id: id.clone(),
+            request_id: request.into(),
+            generation,
+            conversation_id: saved.into(),
+            purpose: None,
+        };
+
+        // Missing history is an answer, given before the identity is recorded.
+        let outcome = service
+            .handle("test", resume("switch", generation))
+            .unwrap();
+        assert_eq!(outcome["kind"], "historyUnavailable", "{outcome}");
+        assert_eq!(service.snapshot(&id).unwrap().generation, generation);
+        assert!(
+            !service.list()[0]
+                .request_ids
+                .contains(&"switch".to_string())
+        );
+
+        let history = config.join("projects").join("fixture");
+        std::fs::create_dir_all(&history).unwrap();
+        std::fs::write(history.join(format!("{saved}.jsonl")), "{}").unwrap();
+        let outcome = service
+            .handle("test", resume("switch", generation))
+            .unwrap();
+        assert_eq!(outcome["kind"], "resumed", "{outcome}");
+        let resumed = wait_for_exit(&service, &id);
+        assert!(resumed.generation > generation);
+        let output = String::from_utf8_lossy(&resumed.data);
+        assert!(output.contains(&format!("--resume {saved}")), "{output}");
+        let record = service.list().remove(0);
+        assert_eq!(record.metadata.conversation_id.as_deref(), Some(saved));
+        assert!(!record.metadata.conversation_pinned);
+        // A lost reply retries the same identity without launching again.
+        let outcome = service
+            .handle("test", resume("switch", generation))
+            .unwrap();
+        assert_eq!(outcome["kind"], "resumed");
+        assert_eq!(
+            service.snapshot(&id).unwrap().generation,
+            resumed.generation
+        );
+        // A stale generation never replaces a newer run.
+        let outcome = service.handle("test", resume("stale", generation)).unwrap();
+        assert_eq!(outcome["kind"], "failed", "{outcome}");
+        assert_eq!(
+            service.snapshot(&id).unwrap().generation,
+            resumed.generation
+        );
+        service.handle("test", Request::Forget { id }).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resume_conversation_rejects_rerun_and_non_interactive_slots() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let executable = dir.join("claude");
+        std::fs::write(&executable, "#!/bin/sh\nprintf 'ran\\n'\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let command = crate::context::quote_argument(executable.to_str().unwrap());
+        let (metadata, mut spec) = restart_fixture(&dir, &command);
+        spec.rerun_on_resume = true;
+        let service = Service::load(&dir).unwrap();
+        let id = service.start("first".into(), metadata, spec).unwrap();
+        let generation = wait_for_exit(&service, &id).generation;
+        let outcome = service
+            .handle(
+                "test",
+                Request::ResumeConversation {
+                    id: id.clone(),
+                    request_id: "switch".into(),
+                    generation,
+                    conversation_id: "abcdef12-3456-7890-abcd-ef1234567890".into(),
+                    purpose: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(outcome["kind"], "failed", "{outcome}");
+        assert_eq!(service.snapshot(&id).unwrap().generation, generation);
         service.handle("test", Request::Forget { id }).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }

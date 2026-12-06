@@ -42,6 +42,7 @@ import { settleLeadStage, startLeadStage } from './leadStages'
 import { invoke } from '@tauri-apps/api/core'
 import { taskList } from './ipc'
 import { useStore, workspaceOf } from '../store'
+import { useChatHistory } from './chatHistory'
 import { useSimpleUi, simpleKey } from './simpleUi'
 import { restoredSimple } from './simple'
 import {
@@ -53,6 +54,7 @@ import {
   initializeTeam,
   leadPreset,
   leadDeliveryPending,
+  openSavedChat,
   leadNotes,
   settleLeadNotes,
   refreshChatTeams,
@@ -122,6 +124,7 @@ const record: SessionRecord = {
 }
 beforeEach(() => {
   vi.resetAllMocks()
+  useChatHistory.setState({ chats: {}, errors: {} })
   useStore.setState(useStore.getInitialState())
   useStore.getState().loadProject({
     projectId: 'p',
@@ -312,7 +315,11 @@ test('failed handoff acknowledgement does not clear newly arrived visible histor
       clearHistory: true,
     },
   })
-  vi.mocked(invoke).mockRejectedValueOnce(new Error('lost reply')).mockResolvedValue(team())
+  let acknowledged = 0
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    if (cmd === 'chat_team_control' && !acknowledged++) throw new Error('lost reply')
+    return cmd.startsWith('chat_history') ? null : team()
+  })
   await expect(applyTeamHandoff(confirmed)).rejects.toThrow('lost reply')
   const simple = useStore.getState().simple!
   useStore.getState().patchTask('p', null, {
@@ -1163,4 +1170,220 @@ test('the lead preset is found by its link, even after the preset changed', () =
   })
   const unlinked = { ...record, metadata: { ...record.metadata, device: null } }
   expect(leadPreset(unlinked as typeof record)).toMatchObject({ id: 'claude', device: 'claude' })
+})
+
+/** Answer chat history commands from `saved`, and team commands with `answer`. */
+function historyBackend(saved: { document: unknown }, answer: unknown, fail = false) {
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd === 'chat_history_read') return saved.document
+    if (cmd === 'chat_history_write') {
+      if (fail) throw new Error('disk full')
+      saved.document = (args as { document: unknown }).document
+      return undefined
+    }
+    return answer
+  })
+}
+test('a cleared conversation is saved to Chat history with the lead it had, then a new chat opens', async () => {
+  useStore.getState().setSession('lead', {
+    generation: 1,
+    running: true,
+    replies: [{ sequence: 1, atMs: 3, text: 'Stories drafted', turn: null }],
+  })
+  const confirmed = team({
+    lead: { ...team().lead, generation: 2, conversation: 'next' },
+    handoff: {
+      id: 'reset',
+      sessionId: 'lead',
+      generation: 2,
+      text: 'Handoff',
+      clearHistory: true,
+      previous: {
+        sessionId: 'lead',
+        conversation: 'conversation',
+        presetName: 'Codex',
+        adapter: 'codex',
+      },
+    },
+  })
+  const saved: { document: unknown } = { document: null }
+  historyBackend(saved, { ...confirmed, handoff: null })
+  await applyTeamHandoff(confirmed)
+  const chats = (saved.document as { chats: { entries: { text: string }[]; lead: unknown }[] })
+    .chats
+  expect(chats).toHaveLength(1)
+  expect(chats[0].entries.map((e) => e.text)).toEqual(['Retain my changes', 'Stories drafted'])
+  expect(chats[0].lead).toMatchObject({ conversation: 'conversation', presetName: 'Codex' })
+  const simple = useStore.getState().simple!
+  expect(simple.chatId).toBeTruthy()
+  expect(simple.log.map((e) => e.text).join()).not.toContain('Retain my changes')
+  // A retried handoff saves nothing twice.
+  useStore
+    .getState()
+    .patchTask('p', null, { simple: { ...simple, coordinationHandoff: undefined } })
+  await applyTeamHandoff(confirmed)
+  expect((saved.document as { chats: { entries: unknown[] }[] }).chats[0].entries).toHaveLength(2)
+})
+test('a failed chat save reports a warning without wedging the confirmed handoff', async () => {
+  const confirmed = team({
+    handoff: { id: 'reset', sessionId: 'lead', generation: 2, text: 'Handoff', clearHistory: true },
+  })
+  historyBackend({ document: null }, { ...confirmed, handoff: null }, true)
+  await applyTeamHandoff(confirmed)
+  expect(useChatHistory.getState().errors.p).toContain('disk full')
+  expect(useStore.getState().message).toContain('disk full')
+  expect(useStore.getState().simple?.coordinationHandoff).toBe('reset')
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.some(
+        ([cmd, args]) =>
+          cmd === 'chat_team_control' &&
+          (args as { control?: { kind?: string } })?.control?.kind === 'handoffApplied',
+      ),
+  ).toBe(true)
+})
+
+test('overlapping handoff calls preserve entries arriving during save and apply once', async () => {
+  let releaseWrite!: () => void
+  const writeGate = new Promise<void>((resolve) => {
+    releaseWrite = resolve
+  })
+  const saved: { document: unknown } = { document: null }
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd === 'chat_history_read') return saved.document
+    if (cmd === 'chat_history_write') {
+      await writeGate
+      saved.document = (args as { document: unknown }).document
+      return undefined
+    }
+    return { ...confirmed, handoff: null }
+  })
+  const confirmed = team({
+    lead: { ...team().lead, generation: 2, conversation: 'next' },
+    handoff: {
+      id: 'reset',
+      sessionId: 'lead',
+      generation: 2,
+      startedMs: 10,
+      text: 'Handoff',
+      clearHistory: true,
+    },
+  })
+  const first = applyTeamHandoff(confirmed)
+  const second = applyTeamHandoff(confirmed)
+  // A new reply for generation 2 arrives while the archive IPC is in flight.
+  const current = useStore.getState().simple!
+  useStore.getState().patchTask('p', null, {
+    simple: {
+      ...current,
+      log: [
+        ...current.log,
+        {
+          id: 'reply:lead:2:1',
+          atMs: 12,
+          stage: 'build',
+          kind: 'reply',
+          sessionId: 'lead',
+          generation: 2,
+          sequence: 1,
+          text: 'Arrived during archive',
+        },
+      ],
+    },
+  })
+  releaseWrite()
+  await Promise.all([first, second])
+  const simple = useStore.getState().simple!
+  expect(simple.log.some((e) => e.kind === 'reply' && e.text === 'Arrived during archive')).toBe(
+    true,
+  )
+  expect(simple.log.filter((e) => e.kind === 'action' && e.action === 'handoff')).toHaveLength(1)
+  expect((saved.document as { chats: unknown[] }).chats).toHaveLength(1)
+})
+
+test('continueChat loads saved history before building continuationContext when cache is empty', async () => {
+  const simple = useStore.getState().simple!
+  useStore.getState().setSession('lead', { running: true, generation: 1 })
+  useStore.getState().patchTask('p', null, { simple: { ...simple, chatId: 'stories' } })
+  const saved = team({ state: 'stopped' })
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    if (cmd === 'chat_history_read')
+      return {
+        version: 1,
+        chats: [
+          {
+            id: 'stories',
+            createdMs: 1,
+            updatedMs: 2,
+            entries: [
+              {
+                id: 'old-prompt',
+                atMs: 1,
+                stage: 'plan',
+                kind: 'prompt',
+                sessionId: 'lead',
+                text: 'Earlier saved turn',
+                mentions: [],
+              },
+            ],
+            archivedFor: [],
+          },
+        ],
+      }
+    return {
+      session: record,
+      generation: 1,
+      outcome: 'reconstructed',
+      team: saved,
+    }
+  })
+  await continueChat(saved)
+  const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'chat_continue')
+  const context = (call?.[1] as { savedContext?: string } | undefined)?.savedContext
+  expect(context).toContain('Earlier saved turn')
+  expect(context).toContain('Retain my changes')
+})
+test('opening a saved chat resumes its conversation in a slot of the same provider, else starts fresh', async () => {
+  useStore.setState({ sessionRecords: [record] })
+  const chat = {
+    id: 'stories',
+    createdMs: 1,
+    updatedMs: 2,
+    lead: {
+      sessionId: 'gone',
+      conversation: 'saved-conversation',
+      presetName: 'Codex',
+      adapter: 'codex' as const,
+    },
+    entries: [
+      {
+        id: 'p1',
+        atMs: 1,
+        stage: 'plan' as const,
+        kind: 'prompt' as const,
+        text: 'Draft stories',
+        mentions: [],
+      },
+    ],
+    archivedFor: [],
+  }
+  vi.mocked(invoke).mockResolvedValue(team())
+  await openSavedChat(team(), chat)
+  const control = (n: number) =>
+    (
+      vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'chat_team_control')[n][1] as {
+        control: TeamControl
+      }
+    ).control
+  expect(control(0)).toMatchObject({
+    kind: 'openChat',
+    session: 'lead',
+    chat: 'stories',
+    conversation: 'saved-conversation',
+  })
+  await openSavedChat(team(), { ...chat, lead: { ...chat.lead, adapter: 'claude' } })
+  expect(control(1)).not.toHaveProperty('conversation')
+  expect(control(1)).toMatchObject({ kind: 'openChat', session: 'lead' })
+  expect((control(1) as { savedContext: string }).savedContext).toContain('User: Draft stories')
 })

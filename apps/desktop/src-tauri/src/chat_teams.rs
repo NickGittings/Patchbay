@@ -289,6 +289,29 @@ fn stage_sessions(r: &chat::WorkflowRequest) -> Option<StageAgents> {
             .any(|m| matches!(member_state(m), "queued" | "launching")),
     })
 }
+/// The project's saved Chat conversations (`lib/chatHistory.ts` owns their schema).
+#[tauri::command]
+pub async fn chat_history_read(
+    window: WebviewWindow,
+    project_id: String,
+    state: State<'_, AppState>,
+) -> CmdResult<Option<serde_json::Value>> {
+    crate::main_only(&window)?;
+    let (root, _) = task_repo(&state, &project_id)?;
+    blocking(move || patchbay_core::chat_history::read(&root, &project_id).map_err(err)).await
+}
+#[tauri::command]
+pub async fn chat_history_write(
+    window: WebviewWindow,
+    project_id: String,
+    document: serde_json::Value,
+    state: State<'_, AppState>,
+) -> CmdResult<()> {
+    crate::main_only(&window)?;
+    let (root, _) = task_repo(&state, &project_id)?;
+    blocking(move || patchbay_core::chat_history::write(&root, &project_id, &document).map_err(err))
+        .await
+}
 #[tauri::command]
 pub async fn chat_team_message(
     window: WebviewWindow,
