@@ -961,7 +961,10 @@ describe('a return to main', () => {
     expect(model.stage).toBe('plan')
     expect(model.planReady).toBe(false)
     expect(flow(s, model)).toMatchObject({ step: 'idle' })
-    expect(stageModel({ snapshot: s, model })).toMatchObject({ visible: false, autoCurrent: false })
+    expect(stageModel({ snapshot: s, model })).toMatchObject({
+      state: { step: 'idle' },
+      autoCurrent: false,
+    })
   })
   test('an agent still running from the old branch keeps its stage', () => {
     const s = merged()

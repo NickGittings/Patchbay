@@ -42,7 +42,6 @@ import { reviewPrune } from '../lib/ipc'
 import { focusTerminal } from '../lib/terminals'
 import { useRail } from '../lib/rail'
 import ChatModeTimeline from './ChatModeTimeline'
-import StageStrip from './StageStrip'
 import { ChatCoordinationAlerts } from './ChatCoordination'
 import SimpleComposer from './SimpleComposer'
 import ChatTerminalPanel from './ChatTerminalPanel'
@@ -91,7 +90,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const projectId = s.project?.id ?? '',
     task = s.activeTask
   // One conversation per project: the lead lives in the project folder, and the worktree picker
-  // only moves the focus, which the stage strip, Changes, Auto and work controls follow.
+  // only moves the focus, which Changes, Auto and work controls follow.
   const chatTask = LEAD_HOME_TASK
   const chatKey = simpleKey(projectId, chatTask)
   const focused = task !== chatTask
@@ -141,7 +140,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const workBlocked = !!pending || !!ui.pendingWorkflow || !!ui.pendingAction
   const recipient = chatRecipient(chatModel.records, chatSimple?.selectedAgent)
   const identity = useChatIdentity(recipient)
-  const { state, stepper, visible: stripShown } = stage
+  const { state } = stage
   const mergeGateError =
     stage.autoCurrent && s.auto?.stage === 'mergeGate' && s.auto.status === 'waitingOnYou'
       ? s.auto.gateError
@@ -499,7 +498,6 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           ))}
         </div>
       )}
-      {stripShown && <StageStrip items={stepper} className="chat-stepper" />}
       {mergeGateError && (
         <div className="chat-coordination">
           <p className="auto-callout" data-tone="attention" role="status">

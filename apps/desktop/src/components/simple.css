@@ -155,10 +155,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-stepper {
-  flex-shrink: 0;
-  margin: 0 12px 8px;
-}
 .simple-terminal-drawer {
   /* The pane's terminal area is `flex: 1` around an absolute host, so it needs a flex parent. */
   display: flex;
@@ -914,7 +910,21 @@
 .agent-card-handle.react-flow__handle {
   visibility: hidden;
 }
-/* The lead's line to each agent, in that agent's role color; finished work's line fades. */
+/* A lane's worktree, above its agents. */
+.agent-lane-label {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.react-flow__node-lane {
+  pointer-events: none;
+}
+/* The lead's line to each agent, in that agent's role color: still unless the agent works, faded
+   for finished work. */
 .react-flow__edge.agent-edge {
   --role: var(--role-agent);
 }
@@ -933,9 +943,24 @@
 .react-flow__edge.agent-edge .react-flow__edge-path {
   stroke: color-mix(in srgb, var(--role) 60%, transparent);
 }
-.react-flow__edge.agent-edge-finished .react-flow__edge-path {
+.react-flow__edge.agent-edge .react-flow__edge-path.agent-edge-active {
+  stroke: var(--role);
+  stroke-dasharray: 6 6;
+  animation: agent-edge-flow 0.6s linear infinite;
+}
+.react-flow__edge.agent-edge-finished .react-flow__edge-path,
+.react-flow__edge.agent-edge-finished .react-flow__edge-path.agent-edge-active {
   stroke: color-mix(in srgb, var(--role) 25%, transparent);
-  stroke-dasharray: 4 4;
+}
+@keyframes agent-edge-flow {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__edge.agent-edge .react-flow__edge-path.agent-edge-active {
+    animation: none;
+  }
 }
 .simple-turn-time {
   color: var(--muted);

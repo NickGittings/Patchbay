@@ -1,6 +1,7 @@
 import {
   Background,
   BackgroundVariant,
+  BaseEdge,
   Controls,
   Handle,
   Panel,
@@ -8,6 +9,8 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  type Edge,
+  type EdgeProps,
   type FitViewOptions,
   type Node,
   type NodeProps,
@@ -29,11 +32,14 @@ import {
   AGENT_CANVAS_INSET,
   AGENT_CARD_HEIGHT,
   AGENT_CARD_WIDTH,
+  AGENT_LANE_LABEL_HEIGHT,
   agentColumns,
   agentDismissible,
   agentLayout,
   agentSnippet,
+  agentTreePath,
   type AgentCard,
+  type AgentEdgeData,
 } from '../lib/chatAgents'
 import { failedJob, workerCounts, workerStatus } from '../lib/chatProgress'
 import { RESTART_NOTICE, type ChatTeam } from '../lib/chatTeams'
@@ -60,6 +66,8 @@ import { StoryViewTabs } from './stories/StoryBoard'
 
 type AgentNodeData = { card: AgentCard } & Record<string, unknown>
 type AgentFlowNode = Node<AgentNodeData, 'agent'>
+type LaneFlowNode = Node<{ place: string }, 'lane'>
+type AgentTreeEdge = Edge<AgentEdgeData, 'agentTree'>
 
 const AgentActions = createContext<{
   select: (id: string) => void
@@ -91,6 +99,7 @@ const JOB_HEALTH: Record<string, Health> = {
 }
 
 function minimapColor(node: Node) {
+  if (node.type !== 'agent') return 'transparent'
   const { roleKey, row, ended } = (node as AgentFlowNode).data.card
   const color = `var(--role-${roleKey})`
   return row === 'finished' || ended ? `color-mix(in srgb, ${color} 45%, transparent)` : color
@@ -124,7 +133,7 @@ const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProp
       <Handle
         className="agent-card-handle"
         type="target"
-        position={Position.Top}
+        position={Position.Left}
         isConnectable={false}
       />
       <header>
@@ -141,8 +150,8 @@ const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProp
         </button>
         {card.detail && <span className="agent-card-detail">{card.detail}</span>}
       </header>
-      {/* The project's lead works in several worktrees, so every card says where. */}
-      {card.place && (
+      {/* Other agents' worktree labels their lane; the lead sits above the lanes, so its card says. */}
+      {card.place && card.row === 'lead' && (
         <p className="agent-card-place" title={card.place}>
           {card.place}
         </p>
@@ -190,7 +199,39 @@ const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProp
   )
 })
 
-const nodeTypes = { agent: AgentNode }
+/** The worktree a lane of agents works in, above the lane. */
+function LaneNode({ data: { place } }: NodeProps<LaneFlowNode>) {
+  return (
+    <p className="agent-lane-label" title={place}>
+      {place}
+    </p>
+  )
+}
+
+const nodeTypes = { agent: AgentNode, lane: LaneNode }
+
+/** The lead's line to an agent, flowing while the agent works. */
+function AgentTreeEdgeView({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  style,
+  data,
+}: EdgeProps<AgentTreeEdge>) {
+  if (!data) return null
+  return (
+    <BaseEdge
+      id={id}
+      path={agentTreePath({ x: sourceX, y: sourceY }, { x: targetX, y: targetY }, data)}
+      style={style}
+      className={data.active ? 'agent-edge-active' : undefined}
+    />
+  )
+}
+
+const edgeTypes = { agentTree: AgentTreeEdgeView }
 
 /** The team's overall state and its dismissed results, under the tabs. */
 function TeamStatus({
@@ -362,12 +403,27 @@ function AgentDetails({
 const graphKey = (cards: AgentCard[]) =>
   JSON.stringify(
     cards.map(
-      ({ id, row, role, roleKey, detail, place, focused, working, ended, led, sessionId, job }) => [
+      ({
         id,
         row,
         role,
         roleKey,
         detail,
+        worktree,
+        place,
+        focused,
+        working,
+        ended,
+        led,
+        sessionId,
+        job,
+      }) => [
+        id,
+        row,
+        role,
+        roleKey,
+        detail,
+        worktree,
         place,
         focused,
         working,
@@ -408,16 +464,29 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   }, [])
   const columns = agentColumns(shown.cards, size)
   const reducedMotion = useReducedMotion()
-  const { positions, edges } = useMemo(() => {
+  const { positions, lanes, edges } = useMemo(() => {
     const layout = agentLayout(shown.cards, columns)
     // Working agents' lines flow, unless motion is reduced.
     return reducedMotion
-      ? { ...layout, edges: layout.edges.map((edge) => ({ ...edge, animated: false })) }
+      ? {
+          ...layout,
+          edges: layout.edges.map((edge) => ({ ...edge, data: { ...edge.data, active: false } })),
+        }
       : layout
   }, [shown.cards, columns, reducedMotion])
   const nodes = useMemo(
-    () =>
-      positions.map(({ card, x, y }): AgentFlowNode => ({
+    () => [
+      ...lanes.map(({ worktree, place, x, y }): LaneFlowNode => ({
+        id: `lane:${worktree ?? ''}`,
+        type: 'lane',
+        position: { x, y },
+        width: AGENT_CARD_WIDTH,
+        height: AGENT_LANE_LABEL_HEIGHT,
+        selectable: false,
+        focusable: false,
+        data: { place },
+      })),
+      ...positions.map(({ card, x, y }): AgentFlowNode => ({
         id: card.id,
         type: 'agent',
         position: { x, y },
@@ -426,7 +495,8 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
         selected: card.id === selected,
         data: { card },
       })),
-    [positions, selected],
+    ],
+    [lanes, positions, selected],
   )
   const { fitView, getViewport, setViewport } = useReactFlow()
   const topology = positions.map(({ card, x, y }) => `${card.id}:${x}:${y}`).join('|')
@@ -519,6 +589,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           colorMode="dark"
           fitView
           fitViewOptions={FIT_VIEW}
@@ -534,8 +605,10 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           nodesFocusable={false}
           edgesFocusable={false}
           deleteKeyCode={null}
-          defaultEdgeOptions={{ type: 'smoothstep', style: { strokeWidth: 2 } }}
-          onNodeClick={(_, node) => actions.select(node.id)}
+          defaultEdgeOptions={{ style: { strokeWidth: 2 } }}
+          onNodeClick={(_, node) => {
+            if (node.type === 'agent') actions.select(node.id)
+          }}
           onPaneClick={() => {
             if (selectedRef.current !== undefined) closeSelection()
             // A card that left the graph keeps no selection to reopen on its return.

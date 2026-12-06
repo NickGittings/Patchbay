@@ -5,13 +5,7 @@ import { useContext, useEffect, useId, useMemo, useState } from 'react'
 import ReviewerPicker from '../ReviewerPicker'
 import MergeFields from './MergeFields'
 import { useStore } from '../../store'
-import {
-  AGENT_ROLES,
-  type AgentRole,
-  type AutoRun,
-  type AutoStage,
-  type Severity,
-} from '../../types'
+import { AGENT_ROLES, type AutoRun, type AutoStage, type Severity } from '../../types'
 import {
   autoSnapshot,
   AutoHooksRequired,
@@ -27,7 +21,7 @@ import {
   STAGE_LABELS,
   type AutoSnapshot,
 } from '../../lib/auto'
-import { ROLE_LABELS, roleDevice, roleDevices } from '../../lib/agentRoles'
+import { ROLE_LABELS, autoRoleAgents } from '../../lib/agentRoles'
 import { agentDevices } from '../../lib/plan'
 import { autoOverrides, defaultAutoEffort, integrated, MAX_ROUNDS } from '../../lib/autoSettings'
 import { defaultMergeDestination, mergeDestinations } from '../../lib/reviewAgents'
@@ -86,45 +80,22 @@ export default function AutoDialog({
   const cleanupChoice =
     draft.cleanup ?? (cleanup === 'ask' || cleanup === 'delete' ? cleanup : 'keep')
   const [roundsEmpty, setRoundsEmpty] = useState(false)
-  const reviewers = useMemo(() => {
-    const kept = pickedReviewers && agents.filter((a) => pickedReviewers.includes(a.id))
-    // Picks whose presets were all removed since give way to the role, as unpicked agents do.
-    return (
-      kept && (kept.length || !pickedReviewers.length)
-        ? kept
-        : roleDevices(devices, roles, 'review')
-    ).map((a) => a.id)
-  }, [agents, devices, pickedReviewers, roles])
-  const scanners = useMemo(
+  const {
+    device,
+    agents: runAgents,
+    reviewers,
+    scanners,
+    workers,
+  } = useMemo(
     () =>
-      (draft.scanners ?? roleDevices(devices, roles, 'scan').map((a) => a.id)).filter((id) =>
-        agents.some((a) => a.id === id),
-      ),
-    [draft.scanners, devices, roles, agents],
+      autoRoleAgents(devices, roles, {
+        agents: picked,
+        reviewers: pickedReviewers,
+        scanners: draft.scanners,
+        workers: draft.workers,
+      }),
+    [devices, roles, picked, pickedReviewers, draft.scanners, draft.workers],
   )
-  const workers = useMemo(
-    () =>
-      (draft.workers ?? roleDevices(devices, roles, 'worker').map((a) => a.id)).filter((id) =>
-        agents.some((a) => a.id === id),
-      ),
-    [draft.workers, devices, roles, agents],
-  )
-  const runAgents = useMemo(() => {
-    const out = {} as Record<AgentRole, string>
-    const fallback = { implement: 'plan', fix: 'review' } as Partial<Record<AgentRole, AgentRole>>
-    for (const stage of AGENT_ROLES) {
-      const choice = agents.find((a) =>
-        stage === 'review' ? a.id === reviewers[0] : a.id === picked[stage],
-      )
-      const after = fallback[stage]
-      out[stage] = (
-        choice ??
-        roleDevice(devices, roles, stage, after && agents.find((a) => a.id === out[after]))
-      ).id
-    }
-    return out
-  }, [agents, devices, picked, reviewers, roles])
-  const device = runAgents.plan
   const distinct = useMemo(
     () => autoRunAgents({ device, agents: runAgents, reviewers, scanners, workers }),
     [device, runAgents, reviewers, scanners, workers],

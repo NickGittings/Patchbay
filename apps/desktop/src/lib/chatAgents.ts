@@ -21,7 +21,7 @@ export interface AgentCard {
   detail: string
   /** The worktree the agent works in (its task; null for the project folder). */
   worktree: string | null
-  /** That worktree's name and branch, so a card always says where the agent works. */
+  /** That worktree's name and branch: shown on the lead's card and above each worktree's lane. */
   place: string
   /** It works in the worktree in focus. */
   focused?: boolean
@@ -189,16 +189,26 @@ export const AGENT_CARD_WIDTH = 340
 export const AGENT_CARD_HEIGHT = 140
 /** Canvas kept clear around the cards; the top holds the floating tabs and team status. */
 export const AGENT_CANVAS_INSET = { top: 96, side: 24, bottom: 32 }
+/** Room left of a lane's cards for the spine its lines run down. */
+export const AGENT_LANE_INDENT = 32
+/** A lane's worktree label, above its first card. */
+export const AGENT_LANE_LABEL_HEIGHT = 28
 const GAP_X = 24
 const GAP_Y = 64
-const WRAP_GAP = 24
-const ROWS: AgentRow[] = ['lead', 'worker', 'other', 'finished']
+const STACK_GAP = 24
+const STAGES: ChatRoleKey[] = ['planner', 'builder', 'subBuilder', 'reviewer', 'merge', 'agent']
+
+const stageOf = (card: AgentCard) => {
+  if (card.row === 'finished') return STAGES.length
+  const index = STAGES.indexOf(card.roleKey)
+  return index === -1 ? STAGES.indexOf('agent') : index
+}
 
 /**
- * The canvas's rows, top to bottom: the lead, then each worktree's agents together (the project
- * folder's first, then the others in the order they appear), split by row kind.
+ * Each worktree's agents, in a lane of their own: the project folder's first, then the others in
+ * the order they appear. A lane runs in workflow order, finished work last.
  */
-function agentRows(cards: readonly AgentCard[]) {
+function agentLanes(cards: readonly AgentCard[]) {
   const places = [
     ...new Set(
       cards
@@ -207,69 +217,130 @@ function agentRows(cards: readonly AgentCard[]) {
         .map((card) => card.worktree),
     ),
   ]
-  return [
-    cards.filter((card) => card.row === 'lead'),
-    ...places.flatMap((place) =>
-      ROWS.filter((row) => row !== 'lead').map((row) =>
-        cards.filter((card) => card.row === row && card.worktree === place),
-      ),
-    ),
-  ].filter((members) => members.length)
+  return places.map((place) =>
+    cards
+      .filter((card) => card.row !== 'lead' && card.worktree === place)
+      .toSorted((a, b) => stageOf(a) - stageOf(b)),
+  )
+}
+
+export interface AgentLane {
+  worktree: string | null
+  place: string
+  x: number
+  y: number
+}
+
+export interface AgentEdgeData extends Record<string, unknown> {
+  /** Where the line turns down its lane, left of the cards. */
+  spineX: number
+  /** Where the lines enter this row's lanes from the trunk. */
+  busY: number
+  /** For wrapped lane rows: outer gutter where the trunk drops past earlier rows. */
+  trunkX?: number
+  /** Where the trunk turns out to `trunkX`, below the lead. */
+  topBusY?: number
+  /** Its agent is working, so the line flows. */
+  active: boolean
 }
 
 /**
- * Cards in centered rows, top to bottom, each wrapping at `columns`, with the lead joined to every
- * agent whose work it started. Each worktree's agents stay together.
+ * The lead on top, and each worktree's agents in a lane beneath it, lanes side by side and wrapped
+ * at `columns` per row. The lead's line to every agent whose work it started runs down its trunk,
+ * along to the agent's lane (via an outer gutter for wrapped rows), down the lane's spine and into
+ * the card's side, so lines never cross a card or join two lanes.
  */
 export function agentLayout(cards: readonly AgentCard[], columns = Infinity) {
   const positions: { card: AgentCard; x: number; y: number }[] = []
-  let y = 0
-  let width = 0
-  for (const members of agentRows(cards)) {
-    for (let start = 0; start < members.length; start += columns) {
-      const line = members.slice(start, start + columns)
-      const lineWidth = line.length * AGENT_CARD_WIDTH + (line.length - 1) * GAP_X
-      width = Math.max(width, lineWidth)
-      line.forEach((card, index) =>
-        positions.push({
-          card,
-          x: index * (AGENT_CARD_WIDTH + GAP_X) - lineWidth / 2,
-          y,
-        }),
-      )
-      y += AGENT_CARD_HEIGHT + WRAP_GAP
-    }
-    y += GAP_Y - WRAP_GAP
-  }
   const lead = cards.find((card) => card.row === 'lead')
+  if (lead) positions.push({ card: lead, x: -AGENT_CARD_WIDTH / 2, y: 0 })
+  const members = agentLanes(cards)
+  const laneWidth = AGENT_LANE_INDENT + AGENT_CARD_WIDTH
+  const step = Math.max(1, columns)
+  const rows: AgentCard[][][] = []
+  for (let start = 0; start < members.length; start += step) {
+    rows.push(members.slice(start, start + step))
+  }
+  const rowWidthOf = (count: number) => count * laneWidth + Math.max(0, count - 1) * GAP_X
+  const maxRowWidth = rows.reduce((max, row) => Math.max(max, rowWidthOf(row.length)), 0)
+  const topBusY = AGENT_CARD_HEIGHT + GAP_Y / 2
+  // Wrapped rows route down an outer gutter left of the widest row so lines never cross a card.
+  const trunkX = rows.length > 1 ? -maxRowWidth / 2 - AGENT_LANE_INDENT / 2 : undefined
+  const lanes: AgentLane[] = []
+  const laneEdges: { lane: AgentCard[]; spineX: number; busY: number; wrapped: boolean }[] = []
+  let rowTop = lead ? AGENT_CARD_HEIGHT + GAP_Y : 0
+  let height = lead ? AGENT_CARD_HEIGHT : 0
+  rows.forEach((row, rowIndex) => {
+    const rowWidth = rowWidthOf(row.length)
+    const busY = rowTop - GAP_Y / 2
+    let rowBottom = rowTop + AGENT_LANE_LABEL_HEIGHT
+    row.forEach((lane, index) => {
+      const x = index * (laneWidth + GAP_X) - rowWidth / 2
+      const cardX = x + AGENT_LANE_INDENT
+      let y = rowTop + AGENT_LANE_LABEL_HEIGHT
+      for (const card of lane) {
+        positions.push({ card, x: cardX, y })
+        rowBottom = Math.max(rowBottom, y + AGENT_CARD_HEIGHT)
+        y += AGENT_CARD_HEIGHT + STACK_GAP
+      }
+      lanes.push({ worktree: lane[0].worktree, place: lane[0].place, x: cardX, y: rowTop })
+      laneEdges.push({
+        lane,
+        spineX: cardX - AGENT_LANE_INDENT / 2,
+        busY,
+        wrapped: rowIndex > 0,
+      })
+    })
+    height = Math.max(height, rowBottom)
+    rowTop = rowBottom + GAP_Y
+  })
   const edges = lead
-    ? cards
-        .filter((card) => card.led && card !== lead)
-        .map((card) => ({
-          id: `${lead.id}>${card.id}`,
-          source: lead.id,
-          target: card.id,
-          animated: !!card.working,
-          // Each line takes its agent's role color; finished work fades like its card.
-          // An ended lead's lines fade with its card.
-          className: `agent-edge agent-edge-${card.roleKey}${card.row === 'finished' || lead.ended ? ' agent-edge-finished' : ''}`,
-        }))
+    ? laneEdges.flatMap(({ lane, spineX, busY, wrapped }) =>
+        lane
+          .filter((card) => card.led)
+          .map((card) => ({
+            id: `${lead.id}>${card.id}`,
+            source: lead.id,
+            target: card.id,
+            type: 'agentTree' as const,
+            // A flowing line draws over the still ones sharing its trunk.
+            zIndex: card.working ? 1 : 0,
+            data: {
+              spineX,
+              busY,
+              ...(wrapped && trunkX !== undefined ? { trunkX, topBusY } : {}),
+              active: !!card.working,
+            } satisfies AgentEdgeData,
+            // Each line takes its agent's role color; finished work fades like its card.
+            // An ended lead's lines fade with its card.
+            className: `agent-edge agent-edge-${card.roleKey}${card.row === 'finished' || lead.ended ? ' agent-edge-finished' : ''}`,
+          })),
+      )
     : []
-  return { positions, edges, width, height: positions.length ? y - GAP_Y : 0 }
+  return {
+    positions,
+    lanes,
+    edges,
+    width: Math.max(
+      lead ? AGENT_CARD_WIDTH : 0,
+      maxRowWidth + (rows.length > 1 ? AGENT_LANE_INDENT : 0),
+    ),
+    height,
+  }
 }
 
-/** The wrap that shows cards largest in a canvas of this size, preferring fewer lines on a tie. */
+/** The lanes per row that shows cards largest in a canvas of this size, preferring fewer rows on a tie. */
 export function agentColumns(
   cards: readonly AgentCard[],
   { width, height }: { width: number; height: number },
 ) {
   if (!width || !height) return Infinity
-  const widest = Math.max(1, ...agentRows(cards).map((members) => members.length))
+  const laneCount = Math.max(1, agentLanes(cards).length)
   const availableWidth = width - 2 * AGENT_CANVAS_INSET.side
   const availableHeight = height - AGENT_CANVAS_INSET.top - AGENT_CANVAS_INSET.bottom
   let best = 1
   let bestZoom = 0
-  for (let columns = 1; columns <= widest; columns++) {
+  for (let columns = 1; columns <= laneCount; columns++) {
     const size = agentLayout(cards, columns)
     const zoom = Math.min(1, availableWidth / size.width, availableHeight / size.height)
     if (zoom >= bestZoom) {
@@ -278,4 +349,15 @@ export function agentColumns(
     }
   }
   return best
+}
+
+/** The lead's line to a card: straight down, across (via an outer trunk for wrapped rows), down the lane's spine and in, square turns. */
+export function agentTreePath(
+  { x: sx, y: sy }: { x: number; y: number },
+  { x: tx, y: ty }: { x: number; y: number },
+  { spineX, busY, trunkX, topBusY }: Pick<AgentEdgeData, 'spineX' | 'busY' | 'trunkX' | 'topBusY'>,
+) {
+  return trunkX !== undefined && topBusY !== undefined
+    ? `M ${sx},${sy} V ${topBusY} H ${trunkX} V ${busY} H ${spineX} V ${ty} H ${tx}`
+    : `M ${sx},${sy} V ${busY} H ${spineX} V ${ty} H ${tx}`
 }

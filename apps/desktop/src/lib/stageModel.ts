@@ -65,7 +65,7 @@ export function autoCurrent(
 }
 
 /**
- * Plan → Build → Review → Merge for an Auto run, as Chat and the Auto panel both show it. Fix is
+ * Plan → Build → Review → Merge for an Auto run, as the Auto panel shows it. Fix is
  * a pass inside Review; scanning and validating are notes on Plan and Build. The merge gate waits
  * for your go; any other wait needs your attention.
  */
@@ -154,8 +154,6 @@ export function stageModel({ snapshot, model, team }: StageModelInput) {
     autoActive,
     autoHalt,
     autoCurrent: current,
-    /** Whether the strip shows at all: something has happened or Auto is on. */
-    visible: state.step !== 'idle' || autoActive || !!autoHalt,
   }
 }
 export type StageModel = ReturnType<typeof stageModel>

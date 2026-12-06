@@ -1,10 +1,12 @@
 import { expect, test } from 'vitest'
 import { PLAN_SCOPE, REVIEW_SCOPE, type SessionRecord, type SessionState } from '../types'
 import {
+  AGENT_CARD_HEIGHT,
   agentColumns,
   agentDismissible,
   agentLayout,
   agentSnippet,
+  agentTreePath,
   chatAgentCards,
   type AgentCard,
 } from './chatAgents'
@@ -271,53 +273,117 @@ test('the snippet leads with what most needs saying', () => {
   expect(agentSnippet(card({}), running())).toEqual(['No activity yet'])
 })
 
-test('layout stacks rows and joins the lead to the agents it started', () => {
-  const row = (id: string, r: AgentCard['row']) => card({ id, row: r, led: true })
-  const { positions, edges } = agentLayout([
-    row('lead', 'lead'),
-    row('a', 'worker'),
-    row('b', 'worker'),
-    { ...row('review', 'other'), roleKey: 'reviewer' },
-    { ...row('mine', 'other'), led: false },
-    row('done', 'finished'),
+test('layout puts each worktree in its own lane under the lead', () => {
+  const at = (id: string, worktree: string | null, extra: Partial<AgentCard> = {}) =>
+    card({
+      id,
+      row: 'other',
+      roleKey: 'agent',
+      worktree,
+      place: worktree ?? '',
+      led: true,
+      ...extra,
+    })
+  const { positions, lanes, edges } = agentLayout([
+    card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null }),
+    at('done', 'login', { row: 'finished', roleKey: 'builder' }),
+    at('old-lead', 'login', { row: 'other', roleKey: 'lead' }),
+    at('review', 'login', { roleKey: 'reviewer' }),
+    at('plan-a', 'login', { roleKey: 'planner' }),
+    at('sub', 'login', { row: 'worker', roleKey: 'subBuilder', working: true }),
+    at('plan-b', 'search', { roleKey: 'planner' }),
+    at('mine', 'search', { led: false }),
   ])
-  const y = (id: string) => positions.find((p) => p.card.id === id)!.y
-  expect(y('lead')).toBeLessThan(y('a'))
-  expect(y('a')).toBe(y('b'))
-  expect(y('b')).toBeLessThan(y('review'))
-  expect(y('mine')).toBe(y('review'))
-  expect(y('review')).toBeLessThan(y('done'))
-  expect(edges.map((e) => e.target)).toEqual(['a', 'b', 'review', 'done'])
-  expect(edges.find((e) => e.target === 'review')!.className).toContain('agent-edge-reviewer')
+  const p = (id: string) => positions.find((c) => c.card.id === id)!
+  // Separate worktrees' planners sit side by side, below the lead.
+  expect(p('plan-a').y).toBe(p('plan-b').y)
+  expect(p('plan-a').x).toBeLessThan(p('plan-b').x)
+  expect(p('lead').y).toBeLessThan(p('plan-a').y)
+  // A lane runs in workflow order, with another team's lead among other agents and finished last.
+  expect(['plan-a', 'sub', 'review', 'old-lead', 'done'].map((id) => p(id).y)).toEqual(
+    ['plan-a', 'sub', 'review', 'old-lead', 'done'].map((id) => p(id).y).toSorted((a, b) => a - b),
+  )
+  expect(new Set(['plan-a', 'sub', 'review', 'old-lead', 'done'].map((id) => p(id).x)).size).toBe(1)
+  expect(lanes.map((l) => l.worktree)).toEqual(['login', 'search'])
+  // Only the lead's lines, one per agent it started; each lane's lines share its spine.
+  expect(edges.map((e) => [e.source, e.target])).toEqual([
+    ['lead', 'plan-a'],
+    ['lead', 'sub'],
+    ['lead', 'review'],
+    ['lead', 'old-lead'],
+    ['lead', 'done'],
+    ['lead', 'plan-b'],
+  ])
+  const spine = (id: string) => edges.find((e) => e.target === id)!.data.spineX
+  expect(spine('plan-a')).toBe(spine('done'))
+  expect(spine('plan-a')).not.toBe(spine('plan-b'))
+  expect(spine('plan-a')).toBeLessThan(p('plan-a').x)
+  const { busY } = edges[0].data
+  expect(busY).toBeGreaterThan(p('lead').y + AGENT_CARD_HEIGHT)
+  expect(busY).toBeLessThan(p('plan-a').y)
+  // Only a working agent's line flows; finished work's fades.
+  expect(edges.filter((e) => e.data.active).map((e) => e.target)).toEqual(['sub'])
   expect(edges.find((e) => e.target === 'done')!.className).toContain('agent-edge-finished')
-  expect(edges.find((e) => e.target === 'a')!.className).not.toContain('agent-edge-finished')
-  expect(edges.every((e) => !e.animated)).toBe(true)
-  expect(
-    agentLayout([row('lead', 'lead'), { ...row('busy', 'worker'), working: true }]).edges[0]
-      .animated,
-  ).toBe(true)
+  expect(edges.find((e) => e.target === 'review')!.className).toContain('agent-edge-reviewer')
+  expect(edges.find((e) => e.target === 'review')!.className).not.toContain('agent-edge-finished')
   // An ended lead's lines fade with it.
   expect(
-    agentLayout([{ ...row('lead', 'lead'), ended: true }, row('a', 'worker')]).edges[0].className,
+    agentLayout([card({ id: 'lead', row: 'lead', worktree: null, ended: true }), at('a', null)])
+      .edges[0].className,
   ).toContain('agent-edge-finished')
-  expect(agentLayout([row('solo', 'other'), row('two', 'other')]).edges).toEqual([])
+  expect(agentLayout([at('solo', 'x'), at('two', 'y')]).edges).toEqual([])
 })
 
-const workers = (count: number) =>
-  Array.from({ length: count }, (_, i) => card({ id: `w${i}`, row: 'worker' }))
-
-test('layout wraps long rows and keeps each line centered', () => {
-  const { positions, width, height } = agentLayout(workers(3), 2)
-  expect(new Set(positions.map((p) => p.y)).size).toBe(2)
-  expect(positions[2].x).toBe(-170)
-  expect(width).toBe(704)
-  expect(height).toBe(304)
+test('the tree path turns down, across, down the spine and in, all straight', () => {
+  expect(agentTreePath({ x: 0, y: 140 }, { x: 100, y: 300 }, { spineX: 50, busY: 172 })).toBe(
+    'M 0,140 V 172 H 50 V 300 H 100',
+  )
+  expect(
+    agentTreePath(
+      { x: 0, y: 140 },
+      { x: 100, y: 500 },
+      { spineX: 50, busY: 420, trunkX: -400, topBusY: 172 },
+    ),
+  ).toBe('M 0,140 V 172 H -400 V 420 H 50 V 500 H 100')
 })
 
-test('columns follow the canvas so cards stay as large as they can', () => {
-  expect(agentColumns(workers(6), { width: 1200, height: 700 })).toBe(3)
-  expect(agentColumns(workers(6), { width: 400, height: 800 })).toBe(1)
-  expect(agentColumns(workers(2), { width: 0, height: 0 })).toBe(Infinity)
+test('lanes wrap into rows that keep cards largest in the canvas and route wrapped edges around earlier rows', () => {
+  const worktrees = (count: number) => [
+    card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null }),
+    ...Array.from({ length: count }, (_, i) =>
+      card({
+        id: `w${i}`,
+        row: 'other',
+        roleKey: 'builder',
+        worktree: `wt-${i}`,
+        place: `wt-${i}`,
+        led: true,
+      }),
+    ),
+  ]
+  const six = worktrees(6)
+  expect(agentColumns(six, { width: 1200, height: 700 })).toBe(3)
+  expect(agentColumns(six, { width: 360, height: 800 })).toBe(1)
+  expect(agentColumns(worktrees(2), { width: 0, height: 0 })).toBe(Infinity)
+
+  const { positions, lanes, edges } = agentLayout(six, 3)
+  expect(new Set(lanes.map((l) => l.y)).size).toBe(2)
+  const firstRowEdge = edges.find((e) => e.target === 'w0')!.data
+  const secondRowEdge = edges.find((e) => e.target === 'w3')!.data
+  expect(firstRowEdge.trunkX).toBeUndefined()
+  expect(secondRowEdge.trunkX).toBeDefined()
+  expect(secondRowEdge.topBusY).toBe(firstRowEdge.busY)
+  // The outer trunk sits left of every card and spine, and the second row's bus sits between rows.
+  const leftmostSpine = Math.min(...edges.map((e) => e.data.spineX))
+  expect(secondRowEdge.trunkX!).toBeLessThan(leftmostSpine)
+  const row0Bottom = Math.max(
+    ...positions
+      .filter((p) => ['w0', 'w1', 'w2'].includes(p.card.id))
+      .map((p) => p.y + AGENT_CARD_HEIGHT),
+  )
+  const row1Top = Math.min(...lanes.slice(3).map((l) => l.y))
+  expect(secondRowEdge.busY).toBeGreaterThan(row0Bottom)
+  expect(secondRowEdge.busY).toBeLessThan(row1Top)
 })
 
 test('only finished or failed assignments can be dismissed', () => {
@@ -352,7 +418,8 @@ test('the project’s Agents show every worktree’s agents, each saying where i
     ['builder', 'login · feat/login'],
     ['reviewer', 'search · feat/search'],
   ])
-  // Each worktree's agents sit on their own rows below the lead.
-  const rows = agentLayout(result).positions.map((p) => [p.card.sessionId, p.y])
-  expect(new Set(rows.map(([, y]) => y)).size).toBe(3)
+  // Each worktree's agents sit in their own lane, side by side below the lead.
+  const placed = agentLayout(result).positions.filter((p) => p.card.row !== 'lead')
+  expect(new Set(placed.map((p) => p.y)).size).toBe(1)
+  expect(new Set(placed.map((p) => p.x)).size).toBe(2)
 })

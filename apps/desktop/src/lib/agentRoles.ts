@@ -55,11 +55,9 @@ export function roleDevices(
 ): DeviceManifest[] {
   const all = assigned(devices, roles, role)
   if (role === 'scan' || role === 'worker') return all
-  return all.length
-    ? role === 'review'
-      ? all
-      : all.slice(0, 1)
-    : [roleDevice(devices, roles, role)]
+  if (all.length) return role === 'review' ? all : all.slice(0, 1)
+  const fallback = roleDevice(devices, roles, role)
+  return fallback ? [fallback] : []
 }
 
 /** Saved preset ids, preserving order and dropping malformed/duplicate entries. */
@@ -140,4 +138,57 @@ export function chatRolePresets(devices: DeviceManifest[], roles: AgentRoles): D
       roleDevice(devices, roles, 'merge'),
     ]),
   ].filter((d): d is DeviceManifest => !!d)
+}
+
+export interface AutoRolePicks {
+  agents?: Partial<Record<AgentRole, string>>
+  reviewers?: string[]
+  scanners?: string[]
+  workers?: string[]
+}
+
+/**
+ * Resolve every Auto stage preset from explicit picks and global agent roles: uninstalled picks
+ * drop back to the role, `implement` falls back to `plan`, `fix` falls back to `review`, and
+ * `device` matches `agents.plan`.
+ */
+export function autoRoleAgents(
+  devices: DeviceManifest[],
+  roles: AgentRoles,
+  picks: AutoRolePicks = {},
+): {
+  device: string
+  agents: Record<AgentRole, string>
+  reviewers: string[]
+  scanners: string[]
+  workers: string[]
+} {
+  const installed = agentDevices(devices)
+  const installedById = new Map(installed.map((a) => [a.id, a]))
+  const pickList = (ids: string[] | undefined, role: AgentRole) => {
+    const kept = ids && [...new Set(ids)].flatMap((id) => (installedById.has(id) ? [id] : []))
+    // Picks whose presets were all removed since give way to the role, as unpicked agents do;
+    // an explicit empty list stays empty (Off).
+    return kept && (kept.length || !ids.length)
+      ? kept
+      : roleDevices(devices, roles, role).map((a) => a.id)
+  }
+  const picked = picks.agents ?? {}
+  const pickedReviewers = picks.reviewers ?? (picked.review ? [picked.review] : undefined)
+  const reviewers = pickList(pickedReviewers, 'review')
+  const scanners = pickList(picks.scanners, 'scan')
+  const workers = pickList(picks.workers, 'worker')
+  const agents = {} as Record<AgentRole, string>
+  const fallback: Partial<Record<AgentRole, AgentRole>> = { implement: 'plan', fix: 'review' }
+  for (const stage of AGENT_ROLES) {
+    const choiceId = stage === 'review' ? reviewers[0] : picked[stage]
+    const choice = choiceId ? installedById.get(choiceId) : undefined
+    const after = fallback[stage]
+    agents[stage] =
+      (
+        choice ??
+        roleDevice(devices, roles, stage, after ? installedById.get(agents[after]) : undefined)
+      )?.id ?? ''
+  }
+  return { device: agents.plan, agents, reviewers, scanners, workers }
 }

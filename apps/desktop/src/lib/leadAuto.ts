@@ -1,5 +1,7 @@
-import { projectStateOf, workspaceOf } from '../store'
-import type { AutoRun, Story } from '../types'
+import { projectStateOf, useStore, workspaceOf } from '../store'
+import { type AgentRole, type AutoRun, type Story } from '../types'
+import { assigned, autoRoleAgents, restoredAgents, restoredPresetIds } from './agentRoles'
+import { agentDevices } from './plan'
 import { MERGE_APPROVAL_REASON, autoOverrides, defaultAutoEffort } from './autoSettings'
 import {
   PATCHBAY_SENDER,
@@ -177,11 +179,21 @@ const storyComponents = (
 const ASK_MERGE = { mode: 'ask', destinationBranch: '' } as const
 
 /** The request's Auto settings, its story and whether it creates a worktree. */
-async function prepare(team: ChatTeam, request: Workflow) {
+export async function prepare(team: ChatTeam, request: Workflow) {
   const state = projectStateOf(team.projectId)
   if (!state) throw new Error('Project is unavailable')
   // `worktree` chose where the run works (`requestTeam`); it is no Auto setting.
-  const { story: storyId, newWorktree, worktree: _worktree, ...requested } = request.settings
+  const {
+    story: storyId,
+    newWorktree,
+    worktree: _worktree,
+    device: requestedDevice,
+    agents: requestedAgents,
+    reviewers: requestedReviewers,
+    scanners: requestedScanners,
+    workers: requestedWorkers,
+    ...requested
+  } = request.settings
   const fresh = newWorktreeSettings(newWorktree)
   if (fresh && typeof storyId !== 'string') throw new Error('newWorktree needs a story')
   // Loaded only for a story, the board's code and its imports aren't needed otherwise.
@@ -191,18 +203,61 @@ async function prepare(team: ChatTeam, request: Workflow) {
       ? await stories.findStory(team.projectId, storyId)
       : undefined
   const previous = workspaceOf(state, team.task).auto
-  const device =
-    typeof request.settings.device === 'string' ? request.settings.device : team.lead.preset.id
+  const { devices, agentRoles } = useStore.getState()
+  const explicitDevice =
+    typeof requestedDevice === 'string' && requestedDevice ? requestedDevice : undefined
+  const explicitAgents = restoredAgents(requestedAgents)
+  const requestedReviewerIds = restoredPresetIds(requestedReviewers)
+  const requestedScannerIds = Array.isArray(requestedScanners)
+    ? restoredPresetIds(requestedScanners)
+    : undefined
+  const requestedWorkerIds = Array.isArray(requestedWorkers)
+    ? restoredPresetIds(requestedWorkers)
+    : undefined
+  const installedIds = new Set(agentDevices(devices).map((d) => d.id))
+  const namedPresets = [
+    ...new Set([
+      ...(explicitDevice ? [explicitDevice] : []),
+      ...Object.values(explicitAgents ?? {}),
+      ...requestedReviewerIds,
+      ...(requestedScannerIds ?? []),
+      ...(requestedWorkerIds ?? []),
+    ]),
+  ]
+  const unavailable = namedPresets.filter((id) => !installedIds.has(id))
+  if (unavailable.length)
+    throw new Error(
+      `Agent preset${unavailable.length > 1 ? 's' : ''} ${unavailable.map((id) => `"${id}"`).join(', ')} ${unavailable.length > 1 ? 'are' : 'is'} unavailable`,
+    )
+  // An explicit `device` fills unnamed single-agent stages without overriding configured reviewers,
+  // scanners or sub-builders; it fills `review` only when the review role has no installed preset.
+  const deviceRoles: AgentRole[] = [
+    'plan',
+    'implement',
+    'fix',
+    'merge',
+    ...(assigned(devices, agentRoles, 'review').length ? [] : (['review'] as const)),
+  ]
+  const pickedAgents = explicitDevice
+    ? {
+        ...(Object.fromEntries(deviceRoles.map((role) => [role, explicitDevice])) as Partial<
+          Record<AgentRole, string>
+        >),
+        ...explicitAgents,
+      }
+    : explicitAgents
+  const resolved = autoRoleAgents(devices, agentRoles, {
+    agents: pickedAgents,
+    reviewers: requestedReviewerIds.length ? requestedReviewerIds : undefined,
+    scanners: requestedScannerIds,
+    workers: requestedWorkerIds,
+  })
   const settings = {
     goal: team.checkpoint.goal,
     effort: defaultAutoEffort(state.chatMode),
     // The lead's own run says nothing about where a new story worktree merges.
     merge: fresh ? ASK_MERGE : (previous?.merge ?? ASK_MERGE),
     overrides: previous?.overrides,
-    agents: previous?.agents,
-    reviewers: previous?.reviewers,
-    scanners: previous?.scanners,
-    workers: previous?.workers,
     autonomous: previous?.autonomous,
     background: previous?.background,
     resumeOnUsageReset: previous?.resumeOnUsageReset,
@@ -212,7 +267,11 @@ async function prepare(team: ChatTeam, request: Workflow) {
     ...(fresh ? { background: true } : {}),
     // A story's own text is the goal, as in the Auto panel, even beside a requested goal.
     ...(story ? { goal: stories!.storyGoal(story, state.stories) } : {}),
-    device,
+    device: resolved.device,
+    agents: resolved.agents,
+    reviewers: resolved.reviewers.length > 1 ? resolved.reviewers : undefined,
+    scanners: resolved.scanners,
+    workers: resolved.workers,
   } as import('./auto').AutoSettings
   if (settings.merge.mode !== 'ask') throw new Error('Lead-started Auto requires merge approval')
   settings.overrides = autoOverrides(state.chatMode, settings.overrides)

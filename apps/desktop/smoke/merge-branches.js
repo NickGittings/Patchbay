@@ -351,7 +351,7 @@
     )
   } catch (error) {
     await smoke.report(
-      `FAIL merge-branches: ${error?.message ?? error} ${error?.stack ?? ''}; message=${state().message}; stages=${visible('.chat-stepper')?.textContent}; chat=${visible('.simple-chat')?.textContent.slice(-1600)}`,
+      `FAIL merge-branches: ${error?.message ?? error} ${error?.stack ?? ''}; message=${state().message}; chat=${visible('.simple-chat')?.textContent.slice(-1600)}`,
     )
   } finally {
     stopAnswering()

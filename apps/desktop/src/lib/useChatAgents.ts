@@ -9,8 +9,8 @@ import { worktreeChip } from './worktreeLabel'
 
 /**
  * The project's agents and the lead's assignments for the Agents tab. The project has one lead,
- * which works in every worktree, so the canvas shows all of them, each card saying where its agent
- * works. `worktree` is the focus: its agents stand out.
+ * which works in every worktree, so the canvas shows all of them, each worktree's agents in a lane
+ * labelled with where they work. `worktree` is the focus: its agents stand out.
  */
 export function useChatAgents(worktree: SimpleWorktree | undefined) {
   const records = useStore((s) => s.sessionRecords)

@@ -51,7 +51,6 @@
   // Only the lead talks in Chat; the agents its stages start keep their replies in their terminals.
   const agentSaid = (text) =>
     Object.values(state().sessions).some((s) => s.replies?.some((r) => r.text.includes(text)))
-  const workflowText = () => document.querySelector('.chat-stepper')?.textContent ?? ''
   const inChat = () => assert(state().chatMode && state().view === 'navigation', 'flow left Chat')
   try {
     await smoke.resizeWindow(1440, 900)
@@ -220,7 +219,7 @@
       home().log.some((e) => e.kind === 'prompt' && e.text === 'Command shortcut follow-up @'),
     )
     await until('planner reply', () => chatText().includes('I planned the fixture feature'))
-    await until('stage strip', () => workflowText().includes('Build'))
+    assert(!document.querySelector('.chat-stepper'), 'stage strip remains in Chat')
     assert(
       (await smoke.planRead(projectId, null)).text.includes('Simple fixture plan'),
       'the planner wrote no plan',
@@ -231,7 +230,6 @@
     assert(!document.querySelector('.chat-flow-prompt'), 'next-step card remains in Chat')
     assert(!chatText().includes('Simple fixture plan'), 'plan card remains in Chat')
     assert(!button('Review options'), 'Review options remain in Chat')
-    assert(!document.querySelector('.chat-stepper button'), 'stage strip still shows actions')
     inChat()
     const planner = home().log.find((e) => e.kind === 'prompt').sessionId
     assert(
@@ -694,7 +692,7 @@
     )
   } catch (e) {
     await smoke.report(
-      `FAIL simple: ${String(e)} ${e.stack ?? ''} view=${state().view} simple=${state().chatMode} board=${state().storyBoard} workflow=${workflowText()} chat=${chatText().slice(-1800)} message=${state().message} drawer=${document.querySelector('.simple-terminal-drawer')?.getAttribute('aria-label')} xterm=${!!document.querySelector('.simple-terminal-drawer .xterm')} tabs=${[...document.querySelectorAll('.view-tabs button')].map((b) => b.textContent.trim()).join('|')} active=${state().activeTask} wlog=${JSON.stringify([...(state().simple?.retainedWorkflow ?? []), ...(state().simple?.log ?? [])].map((e) => [e.kind, e.action, e.origin]))} req=${JSON.stringify(
+      `FAIL simple: ${String(e)} ${e.stack ?? ''} view=${state().view} simple=${state().chatMode} board=${state().storyBoard} chat=${chatText().slice(-1800)} message=${state().message} drawer=${document.querySelector('.simple-terminal-drawer')?.getAttribute('aria-label')} xterm=${!!document.querySelector('.simple-terminal-drawer .xterm')} tabs=${[...document.querySelectorAll('.view-tabs button')].map((b) => b.textContent.trim()).join('|')} active=${state().activeTask} wlog=${JSON.stringify([...(state().simple?.retainedWorkflow ?? []), ...(state().simple?.log ?? [])].map((e) => [e.kind, e.action, e.origin]))} req=${JSON.stringify(
         Object.values(smoke.chatTeams.getState().teams)
           .flat()
           .flatMap((t) => (t.requests ?? []).map((r) => [r.id, r.state, r.result?.slice(0, 160)])),

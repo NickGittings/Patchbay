@@ -12,7 +12,7 @@ const STAGE_LABELS = {
 } as const
 
 /**
- * Plan → Build → Review → Merge, as Chat and the Auto panel show it (`stageModel`).
+ * Plan → Build → Review → Merge, as the Auto panel shows it (`stageModel`).
  * A note shows beside its stage when the stage waits on you or halted; otherwise it is a tooltip,
  * still read by screen readers.
  */

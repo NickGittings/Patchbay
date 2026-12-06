@@ -90,7 +90,7 @@ The main window switches between Navigation (the canvas, with no component list 
 
 Plan's scope panel names each planner running elsewhere in the project, such as one Chat's lead started in the project folder or a story's worktree, with a **Show** button that moves the focus there (`lib/plan.ts` `plannersElsewhere`); the dock itself shows only the planning scope's planner.
 
-Agent roles (Settings → Agent roles…, `lib/agentRoles.ts`) set global defaults for Scan, Plan, Builder, Sub-builders, Review, Fix and Merge: `agentRoles` lives in workspace settings, never `patchbay.json` or `dirty`. Legacy project assignments migrate once, preferring the active project and filling unassigned roles from the remaining projects; saved global settings, including cleared assignments, take precedence. `roleDevice` falls back to the caller's default (the planner's agent for Builder, the reviewer's provider for Fix), else the first preset. Review and Merge dialogs preselect the role, Plan shows its planner tab until one is picked, and an explicit preset (Auto's) wins over the role.
+Agent roles (Settings → Agent roles…, `lib/agentRoles.ts`) set global defaults for Scan, Plan, Builder, Sub-builders, Review, Fix and Merge: `agentRoles` lives in workspace settings, never `patchbay.json` or `dirty`. Legacy project assignments migrate once, preferring the active project and filling unassigned roles from the remaining projects; saved global settings, including cleared assignments, take precedence. `roleDevice` falls back to the caller's default (the planner's agent for Builder, the reviewer's provider for Fix), else the first preset. Review and Merge dialogs preselect the role, Plan shows its planner tab until one is picked, and both `AutoDialog` and the Chat lead's `startAuto` resolve omitted presets through `autoRoleAgents` so explicit picks win over the role without inheriting an earlier run's presets or the lead's provider. The lead's `startAuto` rejects unavailable named presets rather than substituting role defaults, and an explicit `device` alone keeps configured `reviewers` instead of collapsing them.
 
 #### Agent preset compaction
 
@@ -118,7 +118,8 @@ immediately on keyboard focus; exit, blur, click, Escape and unmount cancel pend
 
 Navigation offers **Map**, **Stories** and **Agents**; the **All work** toggle is Chat's only, and Navigation's Map and
 Review keep to the focused worktree. Agents uses the same canvas as Chat:
-every running agent of the project and the lead's assignments, each card naming its worktree and branch.
+every running agent of the project and the lead's assignments, each worktree's agents in a lane
+labelled with its worktree and branch (the lead's card naming its own).
 The map stays mounted with its viewport and selection and is inert while Agents is open.
 An agent card's Terminal button opens the exact recorded session in its role's view through
 `revealTerminal`: builders in Build, reviewers and merges in Review, planners in Plan.

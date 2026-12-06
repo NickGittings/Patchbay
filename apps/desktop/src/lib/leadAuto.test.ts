@@ -9,9 +9,9 @@ vi.mock('./chatTeams', async (original) => ({
   ...(await original<typeof import('./chatTeams')>()),
   controlTeam: vi.fn(),
 }))
-import { projectStateOf } from '../store'
+import { projectStateOf, useStore } from '../store'
 import { autoStopping } from './auto'
-import type { AutoRun, Story } from '../types'
+import type { AutoRun, DeviceManifest, Story } from '../types'
 import { controlTeam, type ChatTeam } from './chatTeams'
 import {
   FOLLOWED,
@@ -20,6 +20,7 @@ import {
   freeBranch,
   leadAutoTask,
   newWorktreeSettings,
+  prepare,
   savedAutoRun,
   savedFollow,
   settleLeadAuto,
@@ -198,7 +199,10 @@ const project = (stories: Story[], auto?: AutoRun, task = 'wt') =>
     taskWorkspaces: auto ? { [task]: { auto } } : {},
   } as unknown as ReturnType<typeof projectStateOf>)
 
-beforeEach(() => vi.mocked(controlTeam).mockReset())
+beforeEach(() => {
+  vi.mocked(controlTeam).mockReset()
+  useStore.setState({ devices: [], agentRoles: {} })
+})
 
 test('pause, resume and stop find the worktree of the startAuto request they name', () => {
   project([story({})])
@@ -361,6 +365,168 @@ test('a started run is saved by its first runId, whatever runId it reached meanw
   expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
     kind: 'requestState',
     result: JSON.stringify({ task: 'lead', runId: 'run' }),
+  })
+})
+
+describe('prepare agent role resolution', () => {
+  const preset = (id: string): DeviceManifest => ({
+    id,
+    name: id,
+    category: 'agents',
+    command: id,
+    kind: 'agent',
+    source: 'builtin',
+  })
+  const allDevices = [preset('claude'), preset('codex')]
+  const claudeRoles = {
+    plan: ['claude'],
+    implement: ['claude'],
+    review: ['claude'],
+    fix: ['claude'],
+    merge: ['claude'],
+  }
+  const leadTeam = (leadId: string) =>
+    ({
+      ...team([]),
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: leadId } },
+    }) as unknown as ChatTeam
+
+  test('ignores a previous Codex run and resolves to global Claude roles', async () => {
+    useStore.setState({ devices: allDevices, agentRoles: claudeRoles })
+    project(
+      [],
+      run({
+        device: 'codex',
+        agents: {
+          plan: 'codex',
+          implement: 'codex',
+          review: 'codex',
+          fix: 'codex',
+          merge: 'codex',
+          scan: 'codex',
+          worker: 'codex',
+        },
+        reviewers: ['codex'],
+        scanners: ['codex'],
+        workers: ['codex'],
+        merge: { mode: 'ask', destinationBranch: 'main' },
+      }),
+      'lead',
+    )
+    const { settings } = await prepare(leadTeam('claude'), request({ settings: {} }))
+    expect(settings).toMatchObject({
+      device: 'claude',
+      agents: {
+        plan: 'claude',
+        implement: 'claude',
+        review: 'claude',
+        fix: 'claude',
+        merge: 'claude',
+      },
+      reviewers: undefined,
+      scanners: [],
+      workers: [],
+      merge: { mode: 'ask', destinationBranch: 'main' },
+    })
+  })
+
+  test('resolves to global Claude roles even when the lead runs on Codex', async () => {
+    useStore.setState({ devices: allDevices, agentRoles: claudeRoles })
+    project([], undefined, 'lead')
+    const { settings } = await prepare(leadTeam('codex'), request({ settings: {} }))
+    expect(settings).toMatchObject({
+      device: 'claude',
+      agents: {
+        plan: 'claude',
+        implement: 'claude',
+        review: 'claude',
+        fix: 'claude',
+        merge: 'claude',
+      },
+    })
+  })
+
+  test('keeps an explicit agents.plan from the lead while other stages follow roles', async () => {
+    useStore.setState({ devices: allDevices, agentRoles: claudeRoles })
+    project([], undefined, 'lead')
+    const { settings } = await prepare(
+      leadTeam('claude'),
+      request({ settings: { agents: { plan: 'codex' } } }),
+    )
+    expect(settings).toMatchObject({
+      device: 'codex',
+      agents: {
+        plan: 'codex',
+        implement: 'claude',
+        review: 'claude',
+        fix: 'claude',
+        merge: 'claude',
+      },
+    })
+  })
+
+  test('fills unnamed single-agent stages from an explicit device pick without overriding configured reviewers', async () => {
+    useStore.setState({
+      devices: allDevices,
+      agentRoles: { ...claudeRoles, review: ['claude', 'codex'] },
+    })
+    project([], undefined, 'lead')
+    const { settings } = await prepare(
+      leadTeam('claude'),
+      request({ settings: { device: 'codex', agents: { merge: 'claude' } } }),
+    )
+    expect(settings).toMatchObject({
+      device: 'codex',
+      agents: {
+        plan: 'codex',
+        implement: 'codex',
+        review: 'claude',
+        fix: 'codex',
+        merge: 'claude',
+      },
+      reviewers: ['claude', 'codex'],
+    })
+  })
+
+  test('uses an explicit device pick for review when no review role is configured', async () => {
+    useStore.setState({ devices: allDevices, agentRoles: {} })
+    project([], undefined, 'lead')
+    const { settings } = await prepare(
+      leadTeam('claude'),
+      request({ settings: { device: 'codex' } }),
+    )
+    expect(settings).toMatchObject({
+      device: 'codex',
+      agents: {
+        plan: 'codex',
+        implement: 'codex',
+        review: 'codex',
+        fix: 'codex',
+        merge: 'codex',
+      },
+      reviewers: undefined,
+    })
+  })
+
+  test('rejects unavailable presets named by the lead instead of substituting role defaults', async () => {
+    useStore.setState({ devices: allDevices, agentRoles: claudeRoles })
+    project([], undefined, 'lead')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { device: 'missing' } })),
+    ).rejects.toThrow('Agent preset "missing" is unavailable')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { agents: { plan: 'missing' } } })),
+    ).rejects.toThrow('Agent preset "missing" is unavailable')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { reviewers: ['claude', 'missing'] } })),
+    ).rejects.toThrow('Agent preset "missing" is unavailable')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { scanners: ['missing'] } })),
+    ).rejects.toThrow('Agent preset "missing" is unavailable')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { workers: ['missing'] } })),
+    ).rejects.toThrow('Agent preset "missing" is unavailable')
   })
 })
 

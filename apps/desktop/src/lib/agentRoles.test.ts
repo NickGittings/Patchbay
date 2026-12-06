@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import type { DeviceManifest, WorkspaceDocument } from '../types'
 import {
+  autoRoleAgents,
   chatRolePresets,
   restoredAgentDefaults,
   restoredAgentRoles,
@@ -127,5 +128,141 @@ test('malformed global defaults are sanitized without resurrecting old project a
   ).toEqual({ agentRoles: {} })
   expect(restoredAgentDefaults({ projects: [], activeProject: null })).toEqual({
     agentRoles: {},
+  })
+})
+
+test('autoRoleAgents follows global roles for unpicked stages and sets device to plan', () => {
+  const other = device('other')
+  const all = [claude, codex, other]
+  const resolved = autoRoleAgents(all, {
+    plan: ['codex'],
+    implement: ['other'],
+    review: ['other', 'codex'],
+    fix: ['claude'],
+    merge: ['codex'],
+    scan: ['codex'],
+    worker: ['other', 'claude'],
+  })
+  expect(resolved).toEqual({
+    device: 'codex',
+    agents: {
+      plan: 'codex',
+      implement: 'other',
+      review: 'other',
+      fix: 'claude',
+      merge: 'codex',
+      scan: 'codex',
+      worker: 'other',
+    },
+    reviewers: ['other', 'codex'],
+    scanners: ['codex'],
+    workers: ['other', 'claude'],
+  })
+})
+
+test('autoRoleAgents lets explicit picks override roles', () => {
+  const roles = {
+    plan: ['claude'],
+    implement: ['claude'],
+    review: ['claude'],
+    fix: ['claude'],
+    merge: ['claude'],
+    scan: ['claude'],
+    worker: ['claude'],
+  }
+  expect(
+    autoRoleAgents(devices, roles, {
+      agents: { plan: 'codex', merge: 'codex' },
+      reviewers: ['codex'],
+      scanners: [],
+      workers: ['codex'],
+    }),
+  ).toEqual({
+    device: 'codex',
+    agents: {
+      plan: 'codex',
+      implement: 'claude',
+      review: 'codex',
+      fix: 'claude',
+      merge: 'codex',
+      scan: 'claude',
+      worker: 'claude',
+    },
+    reviewers: ['codex'],
+    scanners: [],
+    workers: ['codex'],
+  })
+  // A review pick in agents applies when reviewers is omitted.
+  expect(autoRoleAgents(devices, roles, { agents: { review: 'codex' } })).toMatchObject({
+    reviewers: ['codex'],
+    agents: { review: 'codex' },
+  })
+})
+
+test('autoRoleAgents drops removed presets back to the role', () => {
+  const roles = {
+    plan: ['claude'],
+    review: ['claude'],
+    merge: ['codex'],
+    scan: ['claude'],
+    worker: ['codex'],
+  }
+  expect(
+    autoRoleAgents(devices, roles, {
+      agents: { plan: 'gone', merge: 'gone' },
+      reviewers: ['gone'],
+      scanners: ['gone'],
+      workers: ['gone'],
+    }),
+  ).toEqual({
+    device: 'claude',
+    agents: {
+      plan: 'claude',
+      implement: 'claude',
+      review: 'claude',
+      fix: 'claude',
+      merge: 'codex',
+      scan: 'claude',
+      worker: 'codex',
+    },
+    reviewers: ['claude'],
+    scanners: ['claude'],
+    workers: ['codex'],
+  })
+  // Explicit empty lists stay off even when the role has presets configured.
+  expect(autoRoleAgents(devices, roles, { scanners: [], workers: [] })).toMatchObject({
+    scanners: [],
+    workers: [],
+  })
+})
+
+test('autoRoleAgents preserves explicit reviewer ordering and tolerates an empty device list', () => {
+  expect(autoRoleAgents(devices, {}, { reviewers: ['codex', 'claude'] })).toMatchObject({
+    reviewers: ['codex', 'claude'],
+    agents: { review: 'codex', fix: 'codex' },
+  })
+  expect(() => autoRoleAgents([], {})).not.toThrow()
+})
+
+test('autoRoleAgents falls implement back to plan and fix back to review', () => {
+  expect(autoRoleAgents(devices, { plan: ['codex'] })).toMatchObject({
+    device: 'codex',
+    agents: {
+      plan: 'codex',
+      implement: 'codex',
+      review: 'claude',
+      fix: 'claude',
+    },
+  })
+  expect(
+    autoRoleAgents(devices, {}, { agents: { plan: 'codex' }, reviewers: ['codex'] }),
+  ).toMatchObject({
+    device: 'codex',
+    agents: {
+      plan: 'codex',
+      implement: 'codex',
+      review: 'codex',
+      fix: 'codex',
+    },
   })
 })

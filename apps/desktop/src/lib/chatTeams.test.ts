@@ -713,7 +713,33 @@ test.each([
       scanRound: 'old-scan',
       log: [{ atMs: 1, text: 'Old log' }],
     }
-    useStore.setState({ chatMode })
+    useStore.setState({
+      chatMode,
+      devices: [
+        {
+          id: 'claude',
+          name: 'Claude',
+          command: 'claude',
+          kind: 'agent',
+          source: 'builtin',
+          category: 'agents',
+        },
+        {
+          id: 'codex',
+          name: 'Codex',
+          command: 'codex',
+          kind: 'agent',
+          source: 'builtin',
+          category: 'agents',
+        },
+      ],
+      agentRoles: {
+        plan: ['claude'],
+        review: ['claude', 'codex'],
+        scan: ['claude'],
+        worker: ['codex'],
+      },
+    })
     useStore.getState().patchTask('p', null, { auto: previous })
     startsRun()
     const saved = mockRequestDriver('startAuto', {
@@ -725,12 +751,20 @@ test.each([
     expect(startAuto).toHaveBeenCalledExactlyOnceWith('p', null, {
       goal: 'Goal',
       effort: expectedEffort,
-      device: 'codex',
+      device: 'claude',
       merge: previous.merge,
-      agents: previous.agents,
-      reviewers: previous.reviewers,
-      scanners: previous.scanners,
-      workers: previous.workers,
+      agents: {
+        plan: 'claude',
+        implement: 'claude',
+        review: 'claude',
+        fix: 'claude',
+        merge: 'claude',
+        scan: 'claude',
+        worker: 'codex',
+      },
+      reviewers: ['claude', 'codex'],
+      scanners: ['claude'],
+      workers: ['codex'],
       overrides: chatMode ? { maxRounds: 4 } : previous.overrides,
       autonomous: true,
       background: true,
