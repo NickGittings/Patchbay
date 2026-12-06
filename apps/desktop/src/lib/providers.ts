@@ -5,22 +5,26 @@ export const AGENT_PROVIDERS = [
   'claude',
   'codex',
   'antigravity',
+  'muse',
 ] as const satisfies readonly AgentProvider[]
 
 const LABELS: Record<AgentProvider, string> = {
   claude: 'Claude',
   codex: 'Codex',
   antigravity: 'Antigravity',
+  muse: 'Muse',
 }
 const PRODUCTS: Record<AgentProvider, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   antigravity: 'Antigravity CLI',
+  muse: 'Muse Code',
 }
 const INSTALL_GUIDES: Record<AgentProvider, string> = {
   claude: 'https://code.claude.com/docs/en/setup',
   codex: 'https://developers.openai.com/codex/cli/',
   antigravity: 'https://antigravity.google/docs/install?tab=cli',
+  muse: 'https://dev.meta.ai/docs/muse-code/',
 }
 
 /** The provider's short name, as Chat and notices show it. */

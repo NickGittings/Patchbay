@@ -190,7 +190,7 @@ only “Ready”, without tools, edits, commits or delegation. The stored launch
 exclude that prompt; the PTY appends it once per process, including resumed and reset conversations.
 Antigravity chat processes take the same prompt after `-i`, since Antigravity reports nothing until
 its first prompt and a resumed conversation sends no `SessionStart`.
-Claude chat leads need no bootstrap. Codex and Antigravity start with generation-bound
+Claude and Muse chat leads need no bootstrap (Muse emits `SessionStart` on startup in echo captures; verify interactively once signed in). Codex and Antigravity start with generation-bound
 `chatStartup: pending`; only an accepted successful `Stop` from either with a current turn identity
 changes it to `ready`.
 Stale hooks, status files, interrupts and process exit cannot establish readiness. The bootstrap

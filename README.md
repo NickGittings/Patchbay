@@ -79,8 +79,8 @@ npm run tauri dev        # run the desktop app
 npm run tauri build      # or build a local app bundle
 ```
 
-For agent terminals, install Claude Code, Codex or Antigravity CLI and make its `claude`,
-`codex` or `agy` command available on your login-shell PATH. Sign in through **Settings → Agent providers** or an
+For agent terminals, install Claude Code, Codex, Antigravity CLI or Muse Code and make its `claude`,
+`codex`, `agy` or `muse` command available on your login-shell PATH. Sign in through **Settings → Agent providers** or an
 external terminal using the same provider configuration.
 
 The CLI exercises the same core without the UI. After stopping the development app, return
@@ -164,7 +164,7 @@ is busy queue for its next ready prompt. Type `/` for commands: `/clear` clears 
 and `/compact` compacts a Claude agent's once its turn ends. **Interrupt** ends the current turn while keeping the
 agent's process available.
 
-Chat requires Claude, Codex or Antigravity status hooks installed through **Settings → Agent
+Chat requires Claude, Codex, Antigravity or Muse status hooks installed through **Settings → Agent
 providers**. For Codex, review and trust the hook definitions through `/hooks`. Antigravity
 approval prompts appear only in its terminal. Configure worker presets and
 concurrency through **Settings → Agent roles**. The Chat menu offers **Pause work**,
@@ -178,7 +178,7 @@ fresh provider conversation with a concise work handoff.
 - **Component**: a node with a name, kind, folder, notes and terminals. Its health shows which terminals are running, the last exit code (for example tests passing or failing), and uncommitted git changes in its folder.
 - **Component window**: click ⧉ on a node, use **Open in window** in the Inspector, or double-click its hierarchy item. Each native window shows all of the component’s terminals alongside a file tree. Sessions and output are shared with the main window; opening a window restores up to 512 KB of earlier output. Expand folders and double-click entries to open them in your preferred editor. **Open in editor** is also available in the Inspector, file tree, and review files; **Reveal in Finder/Explorer** remains a separate action. Closing the main window closes component windows while their terminals keep running; the arrangement restores next launch.
 - **Terminal**: a real PTY that opens in the component's folder. Kinds are `shell` (interactive, starts when first viewed), `task` (dev server, tests…) and `agent`.
-- **Link**: "depends on". Agent terminals get `PATCHBAY_CONTEXT_FILE`, a briefing with the component's notes and its related components. Claude and Codex additionally receive the briefing as native instructions and the related folders via `--add-dir`, on Unix and Windows. Antigravity gets `--add-dir` and its kickoff through `-i`; it has no instructions flag, so its briefing arrives through Patchbay's status hooks. Other agents show a notice that the briefing was not injected automatically.
+- **Link**: "depends on". Agent terminals get `PATCHBAY_CONTEXT_FILE`, a briefing with the component's notes and its related components. Claude and Codex additionally receive the briefing as native instructions and the related folders via `--add-dir`, on Unix and Windows. Muse receives the briefing through `-c run.system_prompt_append=…` (falling back to a file pointer above its 64 KiB cap). Antigravity gets `--add-dir` and its kickoff through `-i`; it has no instructions flag, so its briefing arrives through Patchbay's status hooks. Other agents show a notice that the briefing was not injected automatically.
 - **Device**: a terminal preset. Add your own in **Settings → Local models and presets…**, which saves them in `~/.patchbay/config.json`. Custom presets apply to new terminals; a terminal made from a local model or agent profile uses its current settings each time it starts.
 
 ### Local models
@@ -323,7 +323,7 @@ validation, review, fixes, and merge. It detects a starting stage from existing 
 choose another stage before starting. Supply a task goal, an agent preset, and a local destination
 branch. Auto creates a destination worktree at merge time if the branch needs one.
 
-Auto requires Claude, Codex or Antigravity status hooks installed through **Settings → Agent
+Auto requires Claude, Codex, Antigravity or Muse status hooks installed through **Settings → Agent
 providers**.
 For Codex, review and trust the hook definitions through `/hooks`. Auto uses native agent status
 to advance between stages and waits when an agent needs input. See
@@ -461,8 +461,8 @@ Some things aren't included:
 - local model tokens
 - `~/.patchbay/sessiond/`, which is machine-local and should never be copied
 
-Agent terminals/devices accept `"adapter": "claude"`, `"adapter": "codex"` or
-`"adapter": "antigravity"`. Recognized direct
+Agent terminals/devices accept `"adapter": "claude"`, `"adapter": "codex"`,
+`"adapter": "antigravity"` or `"adapter": "muse"`. Recognized direct
 provider commands get defaults; select an adapter for a custom command. **Reconnect**
 attaches to a live process. **Resume** explicitly resumes an ended conversation by its stored
 provider ID, separately from its PTY ID and process generation. Recognized resume instructions
@@ -474,7 +474,7 @@ cannot be preserved safely. See the [Claude CLI reference](https://code.claude.c
 and [Codex CLI documentation](https://learn.chatgpt.com/docs/developer-commands?surface=cli).
 
 **Settings → Agent providers** shows CLI authentication and status hooks separately. **Sign in**
-runs `claude auth login`, `codex login` or `agy usage` in a temporary embedded terminal. The CLI stores its
+runs `claude auth login`, `codex login`, `agy usage` or `muse login` in a temporary embedded terminal. The CLI stores its
 credentials; login output stays outside Patchbay's session history. Closing setup cancels the
 login process without logging out. New or resumed provider sessions check authentication first;
 existing running sessions stay usable. Setup preserves drafts and selections and requires another
@@ -483,7 +483,7 @@ with explicit adapters receive guidance and require explicit continuation.
 
 Status hooks can be installed independently of sign-in. Install,
 check, or remove Patchbay-owned entries in the active user hook source while preserving
-existing settings. Antigravity's are a `patchbay-status` group in `~/.gemini/config/hooks.json`.
+existing settings. Antigravity's are a `patchbay-status` group in `~/.gemini/config/hooks.json`, and Muse's live in `$XDG_CONFIG_HOME/muse/settings.json` (default `~/.config/muse/settings.json`) with `"schema_version": 1`.
 Codex definitions require review/trust through `/hooks`; Patchbay retains
 output-based Active/Quiet until native reporting is confirmed. Confirmed hooks report Working,
 Needs input, Ready for review, Idle, and Ended, including quiet working turns. See

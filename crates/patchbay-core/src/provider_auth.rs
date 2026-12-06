@@ -198,6 +198,13 @@ impl LaunchContext {
                 ),
                 // Session settings can choose how Antigravity authenticates.
                 Adapter::Antigravity => (flag == "--settings", arg.contains('=')),
+                // Config and provider flags can choose Muse's account or auth settings.
+                Adapter::Muse => (
+                    matches!(flag, "-c" | "--config" | "--provider")
+                        || (arg.starts_with("-c") && !arg.starts_with("--")),
+                    arg.contains('=')
+                        || (arg.starts_with("-c") && !arg.starts_with("--") && arg.len() > 2),
+                ),
             };
             if config {
                 options.push(' ');
@@ -217,6 +224,8 @@ impl LaunchContext {
             // Signed out, `agy usage` offers the sign-in URL and code entry, then exits.
             (Adapter::Antigravity, true) => " usage",
             (Adapter::Antigravity, false) => " usage --json",
+            (Adapter::Muse, true) => " login",
+            (Adapter::Muse, false) => " usage --json",
         };
         let invocation = format!("{program}{options}{suffix}");
         #[cfg(unix)]
@@ -613,6 +622,95 @@ fn waiting_for_sign_in(provider: Adapter, bytes: &[u8]) -> bool {
             .to_ascii_lowercase()
             .contains("authentication required")
 }
+/// Classify `muse usage --json` output without treating arbitrary JSON or unrelated
+/// auth-worded errors (e.g. TLS/proxy failures) as sign-in state.
+fn classify_muse(code: i32, text: &str, lower: &str) -> Option<(AuthState, &'static str)> {
+    if [
+        "unexpected argument",
+        "unknown command",
+        "unrecognized subcommand",
+        "unknown subcommand",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+    {
+        return None;
+    }
+    if code == 0 {
+        let value = json_object(text)?;
+        let obj = value.as_object()?;
+        if ["loggedIn", "logged_in", "authenticated"]
+            .iter()
+            .any(|k| obj.get(*k).and_then(serde_json::Value::as_bool) == Some(false))
+        {
+            return Some((
+                AuthState::SignedOut,
+                "Sign in before starting this provider.",
+            ));
+        }
+        let has_error = obj
+            .get("error")
+            .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+            || obj.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
+            || obj
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| {
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "error" | "failed" | "unauthenticated" | "signed_out"
+                    )
+                });
+        if has_error {
+            return None;
+        }
+        let confirmed = ["loggedIn", "logged_in", "authenticated", "ok"]
+            .iter()
+            .any(|k| obj.get(*k).and_then(serde_json::Value::as_bool) == Some(true))
+            || obj
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "ok" | "success"))
+            || [
+                "limits",
+                "rate_limits",
+                "rateLimits",
+                "usage",
+                "quotas",
+                "windows",
+                "buckets",
+                "five_hour",
+                "weekly",
+                "account",
+                "user",
+                "plan",
+                "credits",
+                "balance",
+            ]
+            .iter()
+            .any(|k| obj.contains_key(*k));
+        return confirmed.then_some((AuthState::SignedIn, "Signed in through the provider CLI."));
+    }
+    [
+        "run `muse login`",
+        "run 'muse login'",
+        "run \"muse login\"",
+        "run muse login",
+        "not logged in",
+        "not signed in",
+        "not authenticated",
+        "authentication required",
+        "please log in",
+        "please sign in",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+    .then_some((
+        AuthState::SignedOut,
+        "Sign in before starting this provider.",
+    ))
+}
+
 fn classify(provider: Adapter, code: i32, bytes: &[u8]) -> AuthStatus {
     let text = strip_terminal_escapes(&String::from_utf8_lossy(bytes));
     let lower = text.to_ascii_lowercase();
@@ -645,6 +743,10 @@ fn classify(provider: Adapter, code: i32, bytes: &[u8]) -> AuthStatus {
         && value.get("status").and_then(serde_json::Value::as_str) == Some("SUCCESS")
     {
         (AuthState::SignedIn, "Signed in through the provider CLI.")
+    } else if provider == Adapter::Muse
+        && let Some(muse) = classify_muse(code, &text, &lower)
+    {
+        muse
     } else if provider == Adapter::Codex
         && code == 0
         && lower
@@ -706,6 +808,7 @@ mod tests {
                 Adapter::Claude => "claude",
                 Adapter::Codex => "codex",
                 Adapter::Antigravity => "agy",
+                Adapter::Muse => "muse",
             });
             std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -819,6 +922,71 @@ mod tests {
             "{check}"
         );
         assert!(!check.contains("--mode"));
+    }
+
+    #[test]
+    fn muse_usage_reports_sign_in_and_preserves_config_overrides() {
+        let usage = br#"{"status":"ok","limits":[]}"#;
+        assert_eq!(classify(Adapter::Muse, 0, usage).state, AuthState::SignedIn);
+        assert_eq!(
+            classify(Adapter::Muse, 0, br#"{"loggedIn":false}"#).state,
+            AuthState::SignedOut
+        );
+        // Empty, unrelated, or error JSON on exit 0 must not count as signed in.
+        for ambiguous in [
+            b"{}".as_slice(),
+            b"{\"foo\":\"bar\"}",
+            b"{\"status\":\"error\",\"error\":\"not ready\"}",
+            b"not json",
+        ] {
+            assert_eq!(
+                classify(Adapter::Muse, 0, ambiguous).state,
+                AuthState::Unknown
+            );
+        }
+        assert_eq!(
+            classify(
+                Adapter::Muse,
+                1,
+                b"Error: not logged in. Run `muse login` to authenticate.\n"
+            )
+            .state,
+            AuthState::SignedOut
+        );
+        assert_eq!(
+            classify(Adapter::Muse, 127, format!("{MISSING}\n").as_bytes()).state,
+            AuthState::CliMissing
+        );
+        // Generic auth-worded transport errors and unsupported subcommands stay Unknown.
+        for unknown in [
+            b"unexpected network error".as_slice(),
+            b"TLS certificate authentication failed",
+            b"proxy unauthorized (407)",
+            b"unknown command: usage (run muse login instead)",
+        ] {
+            assert_eq!(
+                classify(Adapter::Muse, 1, unknown).state,
+                AuthState::Unknown
+            );
+        }
+        let context = LaunchContext {
+            provider: Adapter::Muse,
+            command: "muse --model muse-spark-1.3 --provider meta -c 'foo=bar'".into(),
+            cwd: PathBuf::from("/tmp"),
+            env: BTreeMap::new(),
+        };
+        let check = context.auth_command_for_shell(false, "/bin/zsh").unwrap();
+        assert!(
+            check.contains("--provider meta -c 'foo=bar' usage --json"),
+            "{check}"
+        );
+        assert!(!check.contains("--model"), "{check}");
+        let login = context.auth_command_for_shell(true, "/bin/zsh").unwrap();
+        assert!(
+            login.contains("--provider meta -c 'foo=bar' login"),
+            "{login}"
+        );
+        assert!(!login.contains("--model"), "{login}");
     }
 
     #[test]

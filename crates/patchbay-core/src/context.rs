@@ -183,6 +183,7 @@ enum Agent {
     Claude,
     Codex,
     Antigravity,
+    Muse,
 }
 
 /// The shell that runs a terminal's command: the login shell, or `cmd.exe`.
@@ -423,6 +424,7 @@ fn agent_named(program: &str) -> Option<Agent> {
         "claude" => Some(Agent::Claude),
         "codex" => Some(Agent::Codex),
         "agy" | "antigravity" => Some(Agent::Antigravity),
+        "muse" => Some(Agent::Muse),
         _ => None,
     }
 }
@@ -513,7 +515,7 @@ pub fn agent_provider(terminal: &TerminalSpec) -> Option<crate::adapters::Adapte
 /// The provider `command` runs, recognised as briefings recognise it (quoted paths, Windows
 /// extensions, leading `env`/assignments; never a compound command). Session records take
 /// their adapter, and with it `PATCHBAY_REPORT_PROVIDER`, from this, so a preset Chat or Auto
-/// counts as Claude, Codex or Antigravity also reports as one.
+/// counts as Claude, Codex, Antigravity or Muse also reports as one.
 #[must_use]
 pub fn command_provider(command: &str) -> Option<crate::adapters::Adapter> {
     if crate::profiles::from_command(command)
@@ -533,6 +535,7 @@ pub fn command_provider(command: &str) -> Option<crate::adapters::Adapter> {
         Agent::Claude => Some(crate::adapters::Adapter::Claude),
         Agent::Codex => Some(crate::adapters::Adapter::Codex),
         Agent::Antigravity => Some(crate::adapters::Adapter::Antigravity),
+        Agent::Muse => Some(crate::adapters::Adapter::Muse),
     }
 }
 
@@ -577,6 +580,64 @@ fn unsupported_codex_subcommand(args: &[String]) -> bool {
                 | "exec-server"
                 | "features"
                 | "help"
+        );
+    }
+    false
+}
+
+fn muse_option_takes_value(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-c" | "--config"
+            | "-m"
+            | "--model"
+            | "--provider"
+            | "--sandbox-network"
+            | "--sandbox"
+            | "--permission-mode"
+            | "--effort"
+            | "--cwd"
+            | "-C"
+            | "--cd"
+    )
+}
+
+/// `args` are the arguments after the `muse` program.
+fn unsupported_muse_subcommand(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg.starts_with('-') {
+            if muse_option_takes_value(arg) {
+                args.next();
+            }
+            continue;
+        }
+        return matches!(
+            arg.as_str(),
+            "resume"
+                | "exec"
+                | "login"
+                | "logout"
+                | "auth"
+                | "usage"
+                | "mcp"
+                | "plugin"
+                | "plugins"
+                | "skills"
+                | "config"
+                | "settings"
+                | "sessions"
+                | "session"
+                | "history"
+                | "update"
+                | "upgrade"
+                | "doctor"
+                | "version"
+                | "help"
+                | "completion"
+                | "completions"
+                | "review"
+                | "status"
         );
     }
     false
@@ -672,6 +733,34 @@ fn toml_string(shell: Shell, s: &str) -> String {
         Shell::Windows => toml_inert(s),
     }
 }
+
+/// A JSON string inert to `cmd.exe` and npm/pnpm shims, encoding every non-safe character
+/// as UTF-16 `\uXXXX` escapes (RFC 8259 valid JSON, including surrogate pairs).
+fn json_inert(s: &str) -> String {
+    let mut out = String::from("\"");
+    let mut units = [0u16; 2];
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() || " .,:_/-".contains(c) {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut units) {
+                let _ = write!(out, "\\u{unit:04X}");
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_string(shell: Shell, s: &str) -> String {
+    match shell {
+        Shell::Unix => serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()),
+        Shell::Windows => json_inert(s),
+    }
+}
+
+/// Muse Code enforces a 64 KiB cap on `run.system_prompt_append`.
+const MUSE_SYSTEM_PROMPT_LIMIT: usize = 64 * 1024;
 
 /// cmd.exe rejects lines over 8191 UTF-16 units after expanding variables. npm,
 /// pnpm and yarn shims re-run `%*` inside a longer line that repeats their own
@@ -789,6 +878,61 @@ fn codex_config() -> Option<toml::Table> {
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))?;
     toml::from_str(&std::fs::read_to_string(home.join("config.toml")).ok()?).ok()
+}
+
+/// Parse a Muse `-c` string override as JSON, falling back to raw text.
+fn muse_value(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    match serde_json::from_str::<String>(raw) {
+        Ok(value) => Some(value),
+        Err(_) => (!raw.is_empty()).then(|| raw.to_owned()),
+    }
+}
+
+/// The `run.system_prompt_append` Muse would use without Patchbay's override, so user
+/// instructions are preserved: a `-c`/`--config` override in the command, else `settings.json`.
+fn muse_instructions(args: &[String], settings: Option<&serde_json::Value>) -> Option<String> {
+    let mut cli = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = if let Some(rest) = arg.strip_prefix("--config=") {
+            Some(rest.to_owned())
+        } else if let Some(rest) = arg.strip_prefix("-c").filter(|r| !r.is_empty()) {
+            Some(rest.strip_prefix('=').unwrap_or(rest).to_owned())
+        } else if matches!(arg.as_str(), "-c" | "--config") {
+            args.next().cloned()
+        } else {
+            if muse_option_takes_value(arg) {
+                args.next();
+            }
+            None
+        };
+        if let Some(value) = value
+            && let Some((key, value)) = value.split_once('=')
+            && key.trim() == "run.system_prompt_append"
+        {
+            cli = Some(muse_value(value).unwrap_or_default());
+        }
+    }
+    if let Some(cli) = cli {
+        return (!cli.is_empty()).then_some(cli);
+    }
+    settings?
+        .get("run")?
+        .get("system_prompt_append")?
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// The user's Muse configuration, `$XDG_CONFIG_HOME/muse/settings.json` (`~/.config/muse`).
+fn muse_settings() -> Option<serde_json::Value> {
+    // Unit tests must not depend on the developer's own Muse configuration.
+    if cfg!(test) {
+        return None;
+    }
+    let path = crate::agent_hooks::user_source(crate::adapters::Adapter::Muse).ok()?;
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 /// Markdown briefing for planning across a highlighted set, or the whole project.
@@ -1103,8 +1247,9 @@ fn root_reserve(shell: Shell) -> usize {
         .unwrap_or(0)
 }
 
-/// Returns false when Codex receives a file pointer instead of the full text.
-/// `existing` holds the user's own Codex instructions, which the override keeps.
+/// Returns false when Codex or Muse receives a file pointer instead of the full text, or
+/// when Antigravity hooks are not installed. `existing` holds the user's own standing
+/// instructions, which the override keeps.
 fn decorate_agent(
     command: &mut String,
     agent: Agent,
@@ -1113,8 +1258,12 @@ fn decorate_agent(
     shell: Shell,
     env: &mut BTreeMap<String, String>,
 ) -> bool {
-    for dir in briefing.dirs {
-        let _ = write!(command, " --add-dir {}", quote_path(shell, dir, env));
+    // Muse has no confirmed `--add-dir` flag; its sandbox allows reading outside cwd and
+    // neighbor paths are named in the briefing text.
+    if agent != Agent::Muse {
+        for dir in briefing.dirs {
+            let _ = write!(command, " --add-dir {}", quote_path(shell, dir, env));
+        }
     }
     // The prompt goes last, but counts against the budget alongside the instructions.
     // Antigravity takes no positional prompt; `-i` runs it and stays interactive.
@@ -1140,36 +1289,93 @@ fn decorate_agent(
             true
         }
         Agent::Codex => {
+            let combined = |text: &str| match existing.filter(|e| !e.is_empty()) {
+                Some(existing) => format!("{existing}\n\n{text}"),
+                None => text.into(),
+            };
             let argument = |text: &str| {
-                let text = match existing {
-                    Some(existing) => format!("{existing}\n\n{text}"),
-                    None => text.into(),
-                };
                 format!(
                     " -c {}",
                     shell.quote(&format!(
                         "developer_instructions={}",
-                        toml_string(shell, &text)
+                        toml_string(shell, text)
                     ))
                 )
             };
-            let inline = argument(briefing.text);
             let budget = match shell {
                 Shell::Windows => CMD_BUDGET,
                 Shell::Unix => SHELL_ARG_BUDGET,
             };
             let len = |text: &str| command_len(shell, text, env);
-            let too_long =
-                len(&format!("{command}{inline}")) + len(&prompt).max(briefing.reserve) > budget;
-            if too_long {
-                command.push_str(&argument(&format!(
-                    "Your Patchbay briefing is in {}; read it before starting.",
-                    briefing.file.display()
-                )));
-                false
-            } else {
+            let fits = |arg: &str| {
+                len(&format!("{command}{arg}")) + len(&prompt).max(briefing.reserve) <= budget
+            };
+            let inline = argument(&combined(briefing.text));
+            if fits(&inline) {
                 command.push_str(&inline);
                 true
+            } else {
+                let pointer = format!(
+                    "Your Patchbay briefing is in {}; read it before starting.",
+                    briefing.file.display()
+                );
+                let combined_arg = argument(&combined(&pointer));
+                if fits(&combined_arg) {
+                    command.push_str(&combined_arg);
+                } else {
+                    // Still append the short pointer so `brief_network_agent` sees any
+                    // network+pointer overflow and rolls back network options rather than
+                    // dropping the pointer.
+                    command.push_str(&argument(&pointer));
+                }
+                false
+            }
+        }
+        Agent::Muse => {
+            let combined = |text: &str| match existing.filter(|e| !e.is_empty()) {
+                Some(existing) => format!("{existing}\n\n{text}"),
+                None => text.into(),
+            };
+            let argument = |text: &str| {
+                format!(
+                    " -c {}",
+                    shell.quote(&format!(
+                        "run.system_prompt_append={}",
+                        json_string(shell, text)
+                    ))
+                )
+            };
+            let budget = match shell {
+                Shell::Windows => CMD_BUDGET,
+                Shell::Unix => SHELL_ARG_BUDGET,
+            };
+            let len = |text: &str| command_len(shell, text, env);
+            let fits = |text: &str, arg: &str| {
+                text.len() <= MUSE_SYSTEM_PROMPT_LIMIT
+                    && len(&format!("{command}{arg}")) + len(&prompt).max(briefing.reserve)
+                        <= budget
+            };
+            let full_text = combined(briefing.text);
+            let inline = argument(&full_text);
+            if fits(&full_text, &inline) {
+                command.push_str(&inline);
+                true
+            } else {
+                let pointer = format!(
+                    "Your Patchbay briefing is in {}; read it before starting.",
+                    briefing.file.display()
+                );
+                let combined_pointer = combined(&pointer);
+                let combined_arg = argument(&combined_pointer);
+                if fits(&combined_pointer, &combined_arg) {
+                    command.push_str(&combined_arg);
+                } else {
+                    let pointer_arg = argument(&pointer);
+                    if fits(&pointer, &pointer_arg) {
+                        command.push_str(&pointer_arg);
+                    }
+                }
+                false
             }
         }
         // Antigravity has no instructions flag: the status reporter injects the briefing
@@ -1678,7 +1884,7 @@ fn brief_agent(
     let Some(tokens) = command_tokens(command, shell) else {
         return Some(format!(
             "Briefing not injected automatically: Patchbay only adds it to a plain claude, \
-             codex or agy command, without shell operators, substitutions or --. It's at {var}."
+             codex, agy or muse command, without shell operators, substitutions or --. It's at {var}."
         ));
     };
     let invocation = program_index(&tokens).map(|i| (tokens[i].as_str(), &tokens[i + 1..]));
@@ -1710,6 +1916,12 @@ fn brief_agent(
         }
         Agent::Codex => codex_instructions(args, codex_config().as_ref()),
         Agent::Antigravity => None,
+        Agent::Muse if unsupported_muse_subcommand(args) => {
+            return Some(format!(
+                "Briefing not injected automatically for this Muse subcommand — it's at {var}."
+            ));
+        }
+        Agent::Muse => muse_instructions(args, muse_settings().as_ref()),
     };
     if decorate_agent(command, agent, briefing, existing.as_deref(), shell, env) {
         None
@@ -1717,6 +1929,10 @@ fn brief_agent(
         Some(format!(
             "Antigravity receives its briefing through Patchbay's status hooks, which aren't \
              installed. Install them in Settings → Agent providers; the briefing is at {var}."
+        ))
+    } else if agent == Agent::Muse {
+        Some(format!(
+            "Briefing too long for Muse; Muse was told to read {var}."
         ))
     } else {
         let launcher = match shell {
@@ -2351,8 +2567,8 @@ fn task_stop_command(terminal: &TerminalSpec) -> String {
 
 /// Build the session for one of a component's terminals.
 ///
-/// Agent terminals get `PATCHBAY_CONTEXT_FILE`; Claude, Codex and Antigravity additionally get
-/// native briefing delivery and neighbour folders via `--add-dir` on every platform.
+/// Agent terminals get `PATCHBAY_CONTEXT_FILE`; Claude, Codex, Antigravity and Muse additionally
+/// get native briefing delivery (and neighbour folders via `--add-dir` where supported).
 ///
 /// # Errors
 /// Fails if the component or terminal does not exist, or the policy rejects it.
@@ -4389,7 +4605,10 @@ mod tests {
     fn unknown_agent_and_compound_commands_keep_command_and_get_a_notice() {
         for (command, notice) in [
             ("aider", "for aider"),
-            ("codex && echo done", "plain claude, codex or agy command"),
+            (
+                "codex && echo done",
+                "plain claude, codex, agy or muse command",
+            ),
         ] {
             let mut p = project();
             p.components[0].terminals[0].command = command.into();
@@ -4497,6 +4716,148 @@ mod tests {
         // Only Antigravity's kickoff flag goes: Codex's `-i` attaches an image.
         let codex = format!("codex -i {}", Shell::current().quote(prompt));
         assert_eq!(job_resume_command(&codex, prompt, &env), "codex -i");
+    }
+
+    #[test]
+    fn muse_briefing_uses_system_prompt_append_and_respects_limit() {
+        assert_eq!(
+            command_provider("muse --model muse-spark-1.3"),
+            Some(crate::adapters::Adapter::Muse)
+        );
+        assert_eq!(
+            command_provider("/usr/local/bin/muse"),
+            Some(crate::adapters::Adapter::Muse)
+        );
+        // Existing user `run.system_prompt_append` from CLI or settings is preserved.
+        let settings = serde_json::json!({"run": {"system_prompt_append": "Stay concise."}});
+        assert_eq!(
+            muse_instructions(&[], Some(&settings)).as_deref(),
+            Some("Stay concise.")
+        );
+        assert_eq!(
+            muse_instructions(
+                &["-c".into(), "run.system_prompt_append=\"From CLI\"".into(),],
+                Some(&settings),
+            )
+            .as_deref(),
+            Some("From CLI")
+        );
+        assert_eq!(
+            muse_instructions(
+                &["-crun.system_prompt_append=\"Attached\"".into()],
+                Some(&settings),
+            )
+            .as_deref(),
+            Some("Attached")
+        );
+        assert_eq!(
+            muse_instructions(
+                &["--config=run.system_prompt_append=\"Long\"".into()],
+                Some(&settings),
+            )
+            .as_deref(),
+            Some("Long")
+        );
+
+        let mut env = BTreeMap::new();
+        let mut command = "muse --model muse-spark-1.3".to_owned();
+        let prompt = "Start the work";
+        let inlined = decorate_agent(
+            &mut command,
+            Agent::Muse,
+            &Briefing {
+                file: Path::new("/tmp/brief.md"),
+                text: "Briefing body",
+                dirs: &[PathBuf::from("/repo/lib")],
+                prompt: Some(prompt),
+                reserve: 0,
+            },
+            Some("Stay concise."),
+            Shell::Unix,
+            &mut env,
+        );
+        assert!(inlined);
+        assert!(!command.contains("--add-dir"));
+        assert!(command.contains("run.system_prompt_append=\"Stay concise.\\n\\nBriefing body\""));
+        assert!(command.ends_with(" 'Start the work'"));
+        assert_eq!(
+            job_resume_command(&command, prompt, &env),
+            command.strip_suffix(" 'Start the work'").unwrap()
+        );
+
+        // Over Muse's 64 KiB cap falls back to a short file pointer and returns inlined = false.
+        let huge = "x".repeat(MUSE_SYSTEM_PROMPT_LIMIT + 10);
+        let mut command = "muse".to_owned();
+        let inlined = decorate_agent(
+            &mut command,
+            Agent::Muse,
+            &Briefing {
+                file: Path::new("/tmp/huge-brief.md"),
+                text: &huge,
+                dirs: &[],
+                prompt: None,
+                reserve: 0,
+            },
+            None,
+            Shell::Unix,
+            &mut BTreeMap::new(),
+        );
+        assert!(!inlined);
+        assert!(command.contains("/tmp/huge-brief.md"));
+        assert!(!command.contains(&huge));
+
+        // Large user instructions on Windows must not overflow cmd.exe's budget in fallback mode.
+        let large_existing = "y".repeat(CMD_BUDGET + 500);
+        for (agent, base) in [(Agent::Muse, "muse"), (Agent::Codex, "codex")] {
+            let mut command = base.to_owned();
+            let mut win_env = BTreeMap::new();
+            let inlined = decorate_agent(
+                &mut command,
+                agent,
+                &Briefing {
+                    file: Path::new(r"C:\tmp\brief.md"),
+                    text: "Short briefing",
+                    dirs: &[],
+                    prompt: None,
+                    reserve: 0,
+                },
+                Some(&large_existing),
+                Shell::Windows,
+                &mut win_env,
+            );
+            assert!(!inlined);
+            assert!(
+                command_len(Shell::Windows, &command, &win_env) <= CMD_BUDGET,
+                "{agent:?} exceeded CMD_BUDGET"
+            );
+            assert!(!command.contains(&large_existing));
+            assert!(command.contains("brief.md"));
+        }
+
+        // Muse subcommands (resume, login, exec, usage) are left untouched with a notice.
+        let brief = Briefing {
+            file: Path::new("/tmp/brief.md"),
+            text: "Briefing body",
+            dirs: &[],
+            prompt: Some("Start"),
+            reserve: 0,
+        };
+        for original in [
+            "muse resume 00000000-0000-4000-8000-000000000001",
+            "muse login",
+            "muse --provider echo exec 'hi'",
+            "muse usage --json",
+        ] {
+            let mut cmd = original.to_owned();
+            let notice = brief_agent(&mut cmd, &brief, Shell::Unix, &mut BTreeMap::new());
+            assert_eq!(cmd, original);
+            assert!(
+                notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("Muse subcommand")),
+                "{original}: {notice:?}"
+            );
+        }
     }
 
     #[test]

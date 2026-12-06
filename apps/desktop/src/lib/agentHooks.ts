@@ -102,7 +102,12 @@ export type HooksCheck = boolean | 'failed'
 export const useAgentHooks = create<Partial<Record<HookProvider, HooksCheck>>>(() => ({}))
 /** How long a check answers later mounts before they ask again. */
 export const HOOKS_FRESH_MS = 30_000
-const requests: Partial<Record<HookProvider, number>> = { claude: 0, codex: 0, antigravity: 0 }
+const requests: Partial<Record<HookProvider, number>> = {
+  claude: 0,
+  codex: 0,
+  antigravity: 0,
+  muse: 0,
+}
 const inflight = new Map<HookProvider, { key: string; promise: Promise<void> }>()
 const checked: Partial<Record<HookProvider, { key: string; atMs: number }>> = {}
 /**
@@ -205,7 +210,7 @@ export const integrationsSetting = (provider?: HookProvider) =>
  */
 export function integrationsProvider(setting: string | null): HookProvider | null | undefined {
   if (setting === 'integrations') return null
-  const provider = setting?.match(/^integrations:(claude(?::[\w-]+)?|codex|antigravity)$/)?.[1]
+  const provider = setting?.match(/^integrations:(claude(?::[\w-]+)?|codex|antigravity|muse)$/)?.[1]
   return provider ? (provider as HookProvider) : undefined
 }
 export function openIntegrations(provider?: HookProvider) {

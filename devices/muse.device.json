@@ -1,0 +1,9 @@
+{
+  "id": "muse",
+  "name": "Muse",
+  "category": "Agents",
+  "description": "Muse Code scoped to this component, with related components as context.",
+  "command": "muse",
+  "kind": "agent",
+  "adapter": "muse"
+}

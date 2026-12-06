@@ -49,7 +49,7 @@ export default function ChatWorkerSettings() {
           {unusable.length === (roles.worker ?? []).length
             ? 'Chat’s lead can’t start any of these agents, so its sub-builders stay off.'
             : 'Chat’s lead can’t start some of these agents.'}{' '}
-          Chat sub-builders need an installed Claude, Codex or Antigravity preset (
+          Chat sub-builders need an installed Claude, Codex, Antigravity or Muse preset (
           {unusable.join(', ')} can’t be used).
         </p>
       )}

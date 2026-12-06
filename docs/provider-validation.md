@@ -1,6 +1,6 @@
 # Antigravity CLI and Muse Code validation
 
-Patchbay supports Antigravity CLI as a provider. Muse Code isn't supported yet. The captures were made on macOS Apple Silicon with
+Patchbay supports Antigravity CLI and Muse Code as providers. The captures were made on macOS Apple Silicon with
 Antigravity CLI 1.5.15 and Muse Code 1.4.25 (1.4.25-R9361.1).
 
 ## Reproduce the hook captures

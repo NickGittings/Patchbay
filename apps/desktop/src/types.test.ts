@@ -17,10 +17,10 @@ import { AGENT_PROVIDERS } from './lib/providers'
 // adapterWireNames: mirrors antigravity_resumes_by_conversation_with_its_database in adapters.rs.
 test('adapters use core wire names', () => {
   expectTypeOf<NonNullable<TerminalSpec['adapter']>>().toEqualTypeOf<
-    'claude' | 'codex' | 'antigravity'
+    'claude' | 'codex' | 'antigravity' | 'muse'
   >()
   expectTypeOf<(typeof AGENT_PROVIDERS)[number]>().toEqualTypeOf<AgentProvider>()
-  expect(AGENT_PROVIDERS).toEqual(['claude', 'codex', 'antigravity'])
+  expect(AGENT_PROVIDERS).toEqual(['claude', 'codex', 'antigravity', 'muse'])
 })
 
 // Mirrors persisted_chat_workflows_and_owners_round_trip_with_existing_wire_values in chat.rs.

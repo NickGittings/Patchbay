@@ -84,7 +84,9 @@ pub struct SessionSpec {
 impl SessionSpec {
     /// The provider of a Chat launch that opens with the readiness exchange: Codex and
     /// Antigravity report nothing until their first prompt, and a resumed Antigravity
-    /// conversation sends no `SessionStart` at all.
+    /// conversation sends no `SessionStart` at all. Muse is omitted (like Claude) because
+    /// its echo-mode captures emit `SessionStart` on startup; revisit if signed-in
+    /// interactive validation shows lazy `SessionStart`.
     pub(crate) fn chat_bootstrap_provider(&self) -> Option<crate::adapters::Adapter> {
         use crate::adapters::Adapter;
         if self.purpose != LaunchPurpose::Chat {
@@ -112,6 +114,20 @@ struct Session {
     process: Process,
 }
 
+/// Removes a Muse session's `<pid>.json` launch record once its PTY exits, resets, or drops,
+/// verifying `launch_id` so late cleanup cannot delete a newer launch that reused the same PID.
+struct MuseLaunch {
+    dir: PathBuf,
+    pid: u32,
+    launch_id: String,
+}
+
+impl Drop for MuseLaunch {
+    fn drop(&mut self) {
+        crate::agent_hooks::muse::unregister_launch(&self.dir, self.pid, &self.launch_id);
+    }
+}
+
 /// Enough of a child process to stop it, kept until its waiter sees it exit.
 struct Process {
     pid: Option<u32>,
@@ -119,6 +135,8 @@ struct Process {
     /// A graph action's service ([`PtyManager::spawn_managed`]).
     #[cfg_attr(not(unix), allow(dead_code))]
     reap_workers: bool,
+    #[allow(dead_code)]
+    muse_launch: Option<MuseLaunch>,
 }
 
 impl Process {
@@ -365,6 +383,8 @@ pub struct PtyManager {
     watched: Mutex<HashMap<u64, Watched>>,
     monitor_started: std::sync::OnceLock<()>,
     status_dir: StatusDir,
+    /// Optional override for Muse's launch-registry folder (used by isolated tests).
+    muse_launches_dir: Option<PathBuf>,
     /// Last generation handed out. Global rather than per id so generations
     /// stay unique across [`PtyManager::reset`].
     generation: Mutex<u64>,
@@ -530,6 +550,7 @@ fn run_stop_command(spec: &SessionSpec, grace: Duration) -> Vec<u8> {
                     pid,
                     killer: child.clone_killer(),
                     reap_workers: true,
+                    muse_launch: None,
                 };
                 process.force_kill();
                 let _ = child.kill();
@@ -644,6 +665,13 @@ impl PtyManager {
         }
     }
 
+    /// Override the directory where Muse PTY launch records are written.
+    #[must_use]
+    pub fn with_muse_launches_dir(mut self, dir: PathBuf) -> Self {
+        self.muse_launches_dir = Some(dir);
+        self
+    }
+
     /// Start a session. Returns once the process is spawned.
     ///
     /// # Errors
@@ -703,11 +731,12 @@ impl PtyManager {
             }
             ours
         };
-        let (master, mut child, mut reader, writer) = started?;
+        let (master, mut child, mut reader, writer, muse_launch) = started?;
         let mut process = Process {
             pid: child.process_id(),
             killer: child.clone_killer(),
             reap_workers,
+            muse_launch,
         };
         #[cfg(unix)]
         let session_pid = process.pid.filter(|_| reap_workers);
@@ -1083,6 +1112,7 @@ impl PtyManager {
         Box<dyn portable_pty::Child + Send + Sync>,
         Box<dyn Read + Send>,
         Box<dyn Write + Send>,
+        Option<MuseLaunch>,
     )> {
         let size = self
             .sizes
@@ -1150,21 +1180,109 @@ impl PtyManager {
             .unwrap_or_default();
         // Only agents report, so only they get a journal. It lives in the private status
         // folder, whose permissions it inherits.
+        let mut journal_dir = None;
         if !provider.is_empty()
             && let Some(dir) = self.report_dir(generation)
             && std::fs::create_dir(&dir).is_ok()
         {
-            cmd.env(crate::agent_hooks::JOURNAL_ENV, dir);
+            cmd.env(crate::agent_hooks::JOURNAL_ENV, &dir);
             cmd.env(crate::agent_hooks::SESSION_ENV, &spec.id);
             cmd.env(crate::agent_hooks::GENERATION_ENV, generation.to_string());
-            cmd.env(crate::agent_hooks::PROVIDER_ENV, provider);
+            cmd.env(crate::agent_hooks::PROVIDER_ENV, &provider);
+            journal_dir = Some(dir);
         }
 
-        let child = pair.slave.spawn_command(cmd)?;
+        // Muse scrubs `PATCHBAY_*` env vars before spawning hooks; place a spawning barrier
+        // before launching the PTY so early hooks wait until `<pid>.json` is committed.
+        let is_muse = provider == crate::adapters::Adapter::Muse.name();
+        let secret_guard = spec
+            .env
+            .get(crate::agent_hooks::SECRET_GUARD_ENV)
+            .map(String::as_str)
+            == Some("1");
+        let muse_launches = if is_muse {
+            match self
+                .muse_launches_dir
+                .clone()
+                .map_or_else(crate::agent_hooks::muse::launches_dir, Ok)
+                .and_then(|dir| {
+                    let guard = crate::agent_hooks::muse::begin_spawn(&dir)?;
+                    Ok((dir, guard))
+                }) {
+                Ok(ready) => Some(ready),
+                Err(err) if secret_guard => {
+                    return Err(err.context("Cannot prepare Muse secret guard launch registry"));
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+
+        let mut child = pair.slave.spawn_command(cmd)?;
+        let muse_launch = if let Some((launches_dir, spawning_guard)) = muse_launches {
+            let registered = (|| -> Result<MuseLaunch> {
+                let pid = child
+                    .process_id()
+                    .ok_or_else(|| anyhow!("Muse PTY process has no PID"))?;
+                let start_time = crate::agent_hooks::muse::process_start_time(pid)
+                    .ok_or_else(|| anyhow!("Cannot read Muse PTY process start time"))?;
+                let launch_id = uuid::Uuid::new_v4().to_string();
+                let record = crate::agent_hooks::muse::LaunchRecord {
+                    launch_id: launch_id.clone(),
+                    pid,
+                    start_time,
+                    session: spec.id.clone(),
+                    generation,
+                    provider: provider.clone(),
+                    report_dir: journal_dir,
+                    secret_guard,
+                    component: spec.env.get(crate::context::COMPONENT_ENV).cloned(),
+                    bridge_endpoint: spec
+                        .env
+                        .get(crate::agent_bridge::ENDPOINT_ENV)
+                        .map(PathBuf::from),
+                    bridge_token: spec.env.get(crate::agent_bridge::TOKEN_ENV).cloned(),
+                };
+                crate::agent_hooks::muse::register_launch(&launches_dir, &record)?;
+                Ok(MuseLaunch {
+                    dir: launches_dir,
+                    pid,
+                    launch_id,
+                })
+            })();
+            match registered {
+                Ok(launch) => {
+                    // Release the barrier only after `<pid>.json` is atomically in place.
+                    drop(spawning_guard);
+                    Some(launch)
+                }
+                Err(err) if secret_guard => {
+                    // Never allow a secret-guarded Muse session to run without its launch record.
+                    let mut process = Process {
+                        pid: child.process_id(),
+                        killer: child.clone_killer(),
+                        reap_workers: true,
+                        muse_launch: None,
+                    };
+                    process.force_kill();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    drop(spawning_guard);
+                    return Err(err.context("Cannot register Muse secret guard launch record"));
+                }
+                Err(_) => {
+                    drop(spawning_guard);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         drop(pair.slave);
         let reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
-        Ok((pair.master, child, reader, writer))
+        Ok((pair.master, child, reader, writer, muse_launch))
     }
 
     /// Snapshot retained bytes, including output from completed sessions.

@@ -596,7 +596,18 @@ pub fn call_from_env_within(action: Action, wait: Duration) -> Result<Response> 
     let endpoint =
         std::env::var(ENDPOINT_ENV).context("Run agent commands from a Patchbay agent terminal")?;
     let token = std::env::var(TOKEN_ENV).context("Missing Patchbay agent capability")?;
-    call_endpoint(Path::new(&endpoint), &token, action, wait)
+    call_with_credentials_within(Path::new(&endpoint), &token, action, wait)
+}
+
+/// [`call_from_env_within`] using explicit credentials, for reporters whose provider
+/// scrubs inherited environment variables before running hooks.
+pub(crate) fn call_with_credentials_within(
+    endpoint: &Path,
+    token: &str,
+    action: Action,
+    wait: Duration,
+) -> Result<Response> {
+    call_endpoint(endpoint, token, action, wait)
 }
 
 fn call_endpoint(endpoint: &Path, token: &str, action: Action, wait: Duration) -> Result<Response> {

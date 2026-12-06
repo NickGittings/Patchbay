@@ -69,6 +69,7 @@ impl LocalModel {
                 Adapter::Claude => "claude",
                 Adapter::Codex => "codex",
                 Adapter::Antigravity => "agy",
+                Adapter::Muse => "muse",
             },
             executable => executable,
         }
@@ -89,7 +90,7 @@ impl LocalModel {
             "Local model ids can't start with profile-"
         );
         ensure!(
-            self.adapter != Adapter::Antigravity,
+            matches!(self.adapter, Adapter::Claude | Adapter::Codex),
             "Local models run through Claude Code or Codex"
         );
         ensure!(!self.name.trim().is_empty(), "Enter a name");
@@ -179,7 +180,7 @@ impl LocalModel {
                 parts.push(format!("-m {model}"));
             }
             // Rejected by `validate`; never generated for a launch.
-            Adapter::Antigravity => {
+            Adapter::Antigravity | Adapter::Muse => {
                 parts.push(word(self.program()));
                 parts.push(format!("--model {model}"));
             }
@@ -200,6 +201,7 @@ impl LocalModel {
                     Adapter::Claude => "Claude Code",
                     Adapter::Codex => "Codex",
                     Adapter::Antigravity => "Antigravity",
+                    Adapter::Muse => "Muse Code",
                 },
                 self.model,
                 self.base_url

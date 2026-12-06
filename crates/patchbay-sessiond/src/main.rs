@@ -1,6 +1,8 @@
 fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("report-status") {
-        patchbay_core::agent_hooks::reporter(&std::env::args().nth(2).unwrap_or_default());
+        let provider = std::env::args().nth(2).unwrap_or_default();
+        let extra_dir = std::env::args_os().nth(3).map(std::path::PathBuf::from);
+        patchbay_core::agent_hooks::reporter_with_dir(&provider, extra_dir.as_deref());
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("status-line") {

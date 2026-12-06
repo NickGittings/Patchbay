@@ -635,6 +635,8 @@ mod retirement_tests {
             ("my-agent", Some("codex"), Some(Adapter::Codex)),
             ("agy --mode plan", None, Some(Adapter::Antigravity)),
             ("my-agent", Some("antigravity"), Some(Adapter::Antigravity)),
+            ("muse --model muse-spark-1.3", None, Some(Adapter::Muse)),
+            ("my-agent", Some("muse"), Some(Adapter::Muse)),
         ] {
             let spec = terminal(command, adapter);
             let recorded = metadata("p", &project, "c", &spec).adapter;

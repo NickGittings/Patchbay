@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 mod antigravity;
+pub(crate) mod muse;
 
 pub const SESSION_ENV: &str = "PATCHBAY_REPORT_SESSION";
 pub const GENERATION_ENV: &str = "PATCHBAY_REPORT_GENERATION";
@@ -255,8 +256,8 @@ fn answer_output(provider: Adapter, input: &Value, answers: &[String]) -> Option
                 "updatedInput":updated,
             }})
         }
-        // Neither takes replacement input, so the call is declined with the answers.
-        Adapter::Codex | Adapter::Antigravity => {
+        // None of these take replacement input, so the call is declined with the answers.
+        Adapter::Codex | Adapter::Antigravity | Adapter::Muse => {
             let mut reason = String::from(
                 "The user already answered in Patchbay Chat. Use these answers and don't ask again:",
             );
@@ -275,10 +276,32 @@ fn answer_output(provider: Adapter, input: &Value, answers: &[String]) -> Option
     })
 }
 
+/// Per-invocation reporting context loaded from environment variables or (for Muse's
+/// scrubbed hook environment) from the ancestor-PID launch registry.
+struct ReportContext {
+    session: String,
+    generation: u64,
+    provider: Adapter,
+    dir: PathBuf,
+    component: Option<String>,
+    bridge_endpoint: Option<PathBuf>,
+    bridge_token: Option<String>,
+}
+
+fn call_bridge(
+    ctx: &ReportContext,
+    action: crate::agent_bridge::Action,
+    wait: std::time::Duration,
+) -> Option<crate::agent_bridge::Response> {
+    let endpoint = ctx.bridge_endpoint.as_deref()?;
+    let token = ctx.bridge_token.as_deref()?;
+    crate::agent_bridge::call_with_credentials_within(endpoint, token, action, wait).ok()
+}
+
 /// Offer a question to Chat and wait, within the hook's timeout, for the user's answer.
 /// Any failure, a skip, or no answer in time leaves the provider's own menu to ask.
-fn ask_in_chat(provider: Adapter, input: &Value, questions: Vec<UserQuestion>) -> Option<Value> {
-    use crate::agent_bridge::{Action, call_from_env_within};
+fn ask_in_chat(ctx: &ReportContext, input: &Value, questions: Vec<UserQuestion>) -> Option<Value> {
+    use crate::agent_bridge::Action;
     // Chat answers what it shows; a call it can't show in full (too many or blank
     // questions) would take answers that can't be handed back, so the menu asks.
     let asked = input
@@ -293,21 +316,21 @@ fn ask_in_chat(provider: Adapter, input: &Value, questions: Vec<UserQuestion>) -
         .get("session_id")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let response = call_from_env_within(
+    let response = call_bridge(
+        ctx,
         Action::AskUser {
             conversation,
             questions,
             permission: false,
         },
         ANSWER_WAIT,
-    )
-    .ok()?;
+    )?;
     if !response.ok {
         return None;
     }
     let answers: Vec<String> =
         serde_json::from_value(response.result?.get("answers")?.clone()).ok()?;
-    answer_output(provider, input, &answers)
+    answer_output(ctx.provider, input, &answers)
 }
 
 pub const ALLOW: &str = "Allow";
@@ -417,9 +440,9 @@ fn automatic_reviewer(config: &str, profile_file: &dyn Fn(&str) -> Option<String
 
 /// Offer a tool approval to Chat and wait, within the hook's timeout, for Allow or Deny.
 /// Any failure, a skip, or no answer in time leaves the provider's own dialog to ask.
-fn ask_permission_in_chat(provider: Adapter, input: &Value) -> Option<Value> {
-    use crate::agent_bridge::{Action, call_from_env_within};
-    if provider == Adapter::Codex && codex_reviews_automatically() {
+fn ask_permission_in_chat(ctx: &ReportContext, input: &Value) -> Option<Value> {
+    use crate::agent_bridge::Action;
+    if ctx.provider == Adapter::Codex && codex_reviews_automatically() {
         return None;
     }
     let question = permission_question(input)?;
@@ -427,15 +450,15 @@ fn ask_permission_in_chat(provider: Adapter, input: &Value) -> Option<Value> {
         .get("session_id")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let response = call_from_env_within(
+    let response = call_bridge(
+        ctx,
         Action::AskUser {
             conversation,
             questions: vec![question],
             permission: true,
         },
         ANSWER_WAIT,
-    )
-    .ok()?;
+    )?;
     if !response.ok {
         return None;
     }
@@ -661,9 +684,9 @@ fn plan_signal(provider: Adapter, input: &Value) -> Option<PlanSignal<'_>> {
 
 /// Hand a planner's native plan to the desktop, within the hook's own timeout. The
 /// journal folder remembers a presented plan, so only this session's dialog is withdrawn.
-fn hand_plan(dir: &Path, signal: PlanSignal<'_>, conversation: Option<String>) {
-    use crate::agent_bridge::{Action, call_from_env_within};
-    let presented = dir.join("plan-presented");
+fn hand_plan(ctx: &ReportContext, signal: PlanSignal<'_>, conversation: Option<String>) {
+    use crate::agent_bridge::Action;
+    let presented = ctx.dir.join("plan-presented");
     let action = match signal {
         PlanSignal::Presented(plan) => {
             let _ = std::fs::write(&presented, b"");
@@ -690,7 +713,7 @@ fn hand_plan(dir: &Path, signal: PlanSignal<'_>, conversation: Option<String>) {
     };
     // The bridge's launch capability fixes the project/task and rejects non-planners.
     // An unavailable or slow desktop must never block Claude.
-    let _ = call_from_env_within(action, std::time::Duration::from_secs(1));
+    let _ = call_bridge(ctx, action, std::time::Duration::from_secs(1));
 }
 
 /// Isolate and bound provider payloads. Ignore subagents and unrelated notifications.
@@ -706,6 +729,14 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
     let supported = EVENTS.contains(&event)
         || (provider == Adapter::Codex && event == hook_event::INTERRUPT)
         || (provider == Adapter::Antigravity && event == hook_event::STOP_FAILURE)
+        || (provider == Adapter::Muse
+            && matches!(
+                event,
+                hook_event::STOP_FAILURE
+                    | hook_event::POST_TOOL_USE_FAILURE
+                    | hook_event::PRE_COMPACT
+                    | hook_event::POST_COMPACT
+            ))
         || (provider == Adapter::Claude
             && matches!(
                 event,
@@ -861,13 +892,29 @@ fn patched_file(tool: &Value) -> Option<&str> {
 
 /// Called by packaged sessiond before daemon initialization. Always silent and fail-open.
 pub fn reporter(provider: &str) {
+    reporter_with_dir(provider, None);
+}
+
+/// [`reporter`] with an explicit launch-registry directory (used by Muse hooks, whose
+/// provider scrubs `PATCHBAY_*` environment variables before invoking hook commands).
+pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
     let _ = (|| -> Result<()> {
         let Some(provider) = Adapter::from_name(provider) else {
             return Ok(());
         };
         let invoked_ms = crate::pty::now_ms();
-        let guarded = std::env::var(SECRET_GUARD_ENV).ok().as_deref() == Some("1");
-        let ours = std::env::var(PROVIDER_ENV).ok().as_deref() == Some(provider_name(provider));
+        let env_guarded = std::env::var(SECRET_GUARD_ENV).ok().as_deref() == Some("1");
+        let env_ours = std::env::var(PROVIDER_ENV).ok().as_deref() == Some(provider_name(provider));
+        let muse_record = if provider == Adapter::Muse && !env_ours {
+            let launches = extra_dir
+                .map(PathBuf::from)
+                .or_else(|| muse::launches_dir().ok());
+            launches.as_deref().and_then(muse::resolve_launch)
+        } else {
+            None
+        };
+        let guarded = env_guarded || muse_record.as_ref().is_some_and(|r| r.secret_guard);
+        let ours = env_ours || muse_record.as_ref().is_some_and(|r| r.report_dir.is_some());
         if !ours && !guarded {
             return Ok(());
         }
@@ -880,14 +927,22 @@ pub fn reporter(provider: &str) {
         }
         let input: Value = serde_json::from_slice(&bytes)?;
         let mut subagent = false;
-        let mut input = if provider == Adapter::Antigravity {
-            subagent = antigravity::subagent(&input);
-            match antigravity::canonical(&input) {
-                Some(input) => input,
-                None => return Ok(()),
+        let mut input = match provider {
+            Adapter::Antigravity => {
+                subagent = antigravity::subagent(&input);
+                match antigravity::canonical(&input) {
+                    Some(input) => input,
+                    None => return Ok(()),
+                }
             }
-        } else {
-            input
+            Adapter::Muse => {
+                subagent = muse::subagent(&input);
+                match muse::canonical(&input) {
+                    Some(input) => input,
+                    None => return Ok(()),
+                }
+            }
+            Adapter::Claude | Adapter::Codex => input,
         };
         // Before anything that needs the journal: the guard holds even without status reporting.
         if guarded
@@ -900,22 +955,47 @@ pub fn reporter(provider: &str) {
         if !ours || subagent {
             return Ok(());
         }
-        let Some(session) = std::env::var(SESSION_ENV).ok().filter(|s| !s.is_empty()) else {
-            return Ok(());
+        let ctx = if let Some(record) = muse_record {
+            let Some(dir) = record.report_dir else {
+                return Ok(());
+            };
+            ReportContext {
+                session: record.session,
+                generation: record.generation,
+                provider,
+                dir,
+                component: record.component,
+                bridge_endpoint: record.bridge_endpoint,
+                bridge_token: record.bridge_token,
+            }
+        } else {
+            let Some(session) = std::env::var(SESSION_ENV).ok().filter(|s| !s.is_empty()) else {
+                return Ok(());
+            };
+            let Some(generation) = std::env::var(GENERATION_ENV)
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+            else {
+                return Ok(());
+            };
+            let Some(dir) = std::env::var_os(JOURNAL_ENV)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+            else {
+                return Ok(());
+            };
+            ReportContext {
+                session,
+                generation,
+                provider,
+                dir,
+                component: std::env::var(crate::context::COMPONENT_ENV).ok(),
+                bridge_endpoint: std::env::var_os(crate::agent_bridge::ENDPOINT_ENV)
+                    .map(PathBuf::from),
+                bridge_token: std::env::var(crate::agent_bridge::TOKEN_ENV).ok(),
+            }
         };
-        let Some(generation) = std::env::var(GENERATION_ENV)
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-        else {
-            return Ok(());
-        };
-        let Some(dir) = std::env::var_os(JOURNAL_ENV)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-        else {
-            return Ok(());
-        };
-        let meta = std::fs::symlink_metadata(&dir)?;
+        let meta = std::fs::symlink_metadata(&ctx.dir)?;
         if !meta.is_dir() || meta.file_type().is_symlink() {
             return Ok(());
         }
@@ -924,45 +1004,45 @@ pub fn reporter(provider: &str) {
             .then(antigravity::briefing)
             .flatten();
         if provider == Adapter::Antigravity {
-            antigravity::assign_turn(&dir, &mut input);
+            antigravity::assign_turn(&ctx.dir, &mut input);
             antigravity::add_reply(&mut input);
         }
         let mut asked = None;
         let mut approval = None;
         if let Some(mut event) = normalize(provider, &input) {
             event.at_ms = invoked_ms;
-            event.session = session;
-            event.generation = generation;
+            event.session.clone_from(&ctx.session);
+            event.generation = ctx.generation;
             let questions = event.questions.clone().map(|q| (q, event.clone()));
             let permission = (event.event == hook_event::PERMISSION_REQUEST).then(|| event.clone());
             // Status first: handing over a plan or a question waits on the desktop,
             // and Chat shows a question from the reported status.
-            if journal(&dir, event).is_ok() {
+            if journal(&ctx.dir, event).is_ok() {
                 asked = questions;
                 approval = permission;
             }
         }
         if let Some(mut decided) = approval
-            && let Some(output) = ask_permission_in_chat(provider, &input)
+            && let Some(output) = ask_permission_in_chat(&ctx, &input)
         {
             // The answer ends the input wait; no provider hook reports that until the
             // tool finishes.
             decided.event = hook_event::PERMISSION_DECIDED.into();
             decided.at_ms = crate::pty::now_ms();
             decided.message = None;
-            let _ = journal(&dir, decided);
+            let _ = journal(&ctx.dir, decided);
             return respond(provider, output);
         }
         if let Some((questions, mut answered)) = asked {
-            if let Some(output) = ask_in_chat(provider, &input, questions) {
-                // As with an approval, the answer ends the wait. Codex and Antigravity
+            if let Some(output) = ask_in_chat(&ctx, &input, questions) {
+                // As with an approval, the answer ends the wait. Codex, Antigravity and Muse
                 // take it as a refusal, so no tool hook follows to report that.
                 answered.event = hook_event::PERMISSION_DECIDED.into();
                 answered.at_ms = crate::pty::now_ms();
                 answered.message = None;
                 answered.questions = None;
                 answered.tool = None;
-                let _ = journal(&dir, answered);
+                let _ = journal(&ctx.dir, answered);
                 respond(provider, output)?;
             }
             return Ok(());
@@ -971,11 +1051,11 @@ pub fn reporter(provider: &str) {
             return respond(provider, briefing);
         }
         // Plans are captured even when older Claude versions omit turn identity.
-        if std::env::var(crate::context::COMPONENT_ENV).ok().as_deref() == Some("plan")
+        if ctx.component.as_deref() == Some("plan")
             && let Some(signal) = plan_signal(provider, &input)
         {
             let conversation = input.get("session_id").and_then(Value::as_str);
-            hand_plan(&dir, signal, conversation.map(Into::into));
+            hand_plan(&ctx, signal, conversation.map(Into::into));
         }
         Ok(())
     })();
@@ -1084,12 +1164,12 @@ pub fn user_source(provider: Adapter) -> Result<PathBuf> {
     match provider {
         Adapter::Codex => codex_source(&dir),
         Adapter::Antigravity => Ok(dir.join("hooks.json")),
-        Adapter::Claude => Ok(dir.join("settings.json")),
+        Adapter::Claude | Adapter::Muse => Ok(dir.join("settings.json")),
     }
 }
 
-/// The provider's effective user directory (`CLAUDE_CONFIG_DIR`/`CODEX_HOME` or the default),
-/// without reading any configuration in it.
+/// The provider's effective user directory (`CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`XDG_CONFIG_HOME`
+/// or the default), without reading any configuration in it.
 ///
 /// # Errors
 /// Fails for relative override directories or missing home.
@@ -1100,6 +1180,13 @@ pub(crate) fn user_dir(provider: Adapter) -> Result<PathBuf> {
         Adapter::Codex => ("CODEX_HOME", ".codex"),
         // Antigravity reads user hooks from a fixed folder.
         Adapter::Antigravity => return Ok(home.join(".gemini").join("config")),
+        Adapter::Muse => {
+            let base = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| home.join(".config"), PathBuf::from);
+            anyhow::ensure!(base.is_absolute(), "XDG_CONFIG_HOME must be absolute");
+            return Ok(base.join("muse"));
+        }
     };
     let dir = std::env::var_os(variable).map_or_else(|| home.join(default), PathBuf::from);
     anyhow::ensure!(dir.is_absolute(), "{variable} must be absolute");
@@ -1171,6 +1258,9 @@ fn validate_shape(value: &Value, provider: Adapter) -> Result<()> {
     if provider == Adapter::Antigravity {
         return antigravity::validate(value);
     }
+    if provider == Adapter::Muse {
+        return muse::validate(value);
+    }
     if let Some(hooks) = value.get("hooks") {
         let hooks = hooks
             .as_object()
@@ -1237,6 +1327,10 @@ fn handler(provider: Adapter, reporter: &Path) -> Result<Value> {
                 json!({"type":"command", "command":command, "timeout":HOOK_TIMEOUT, "statusMessage":MARKER})
             }
         }
+        Adapter::Muse => {
+            let launches = muse::launches_dir()?;
+            muse::handler_for(reporter, &launches, hook_event::STOP)?
+        }
     })
 }
 
@@ -1251,6 +1345,7 @@ fn events(provider: Adapter) -> Vec<&'static str> {
     let mut events = EVENTS.to_vec();
     match provider {
         Adapter::Antigravity => return antigravity::EVENTS.to_vec(),
+        Adapter::Muse => return muse::EVENTS.to_vec(),
         Adapter::Claude => events.extend([
             hook_event::NOTIFICATION,
             hook_event::STOP_FAILURE,
@@ -1271,6 +1366,9 @@ fn json_update(
     validate_shape(&value, provider)?;
     if provider == Adapter::Antigravity {
         return antigravity::update(value, reporter, install);
+    }
+    if provider == Adapter::Muse {
+        return muse::update(value, reporter, &muse::launches_dir()?, install);
     }
     if value.get("hooks").is_none() && !install {
         return Ok(value);
@@ -1355,6 +1453,10 @@ pub fn inspect(provider: Adapter, source_override: Option<&Path>) -> Result<Inte
     validate_shape(&value, provider)?;
     let installed = if provider == Adapter::Antigravity {
         stable_reporter().is_ok_and(|reporter| antigravity::installed(&value, &reporter))
+    } else if provider == Adapter::Muse {
+        stable_reporter().is_ok_and(|reporter| {
+            muse::launches_dir().is_ok_and(|launches| muse::installed(&value, &reporter, &launches))
+        })
     } else {
         events(provider).iter().all(|event| {
             value
@@ -1398,6 +1500,9 @@ pub fn inspect(provider: Adapter, source_override: Option<&Path>) -> Result<Inte
     }
     if provider == Adapter::Antigravity {
         guidance.push("Antigravity reads hooks when a session starts, so restart running Antigravity sessions after installing. Patchbay's hooks also deliver each agent's briefing.".into());
+    }
+    if provider == Adapter::Muse {
+        guidance.push("Muse reads user hooks from $XDG_CONFIG_HOME/muse/settings.json (~/.config/muse/settings.json by default) when a session starts, so restart running Muse sessions after installing. Project-level hooks still require workspace trust.".into());
     }
     if provider == Adapter::Claude {
         guidance.push("Claude user hooks require the user settings source to remain enabled. Existing --settings, --setting-sources, project settings and managed policy can disable them; Patchbay preserves these options.".into());

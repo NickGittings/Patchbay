@@ -1,7 +1,7 @@
 //! Exercise the packaged reporter as a separate process, including its inherited environment.
 use patchbay_core::adapters::Adapter;
 use patchbay_core::agent_hooks::{
-    GENERATION_ENV, HookEvent, JOURNAL_ENV, PROVIDER_ENV, SESSION_ENV,
+    GENERATION_ENV, HookEvent, JOURNAL_ENV, PROVIDER_ENV, SECRET_GUARD_ENV, SESSION_ENV,
 };
 use patchbay_core::pty::{PtyManager, SessionSpec};
 use patchbay_core::status::AgentState;
@@ -345,4 +345,167 @@ fn concurrent_reporters_commit_unique_ordered_events_under_contention() {
         prompts.insert(event.prompt.unwrap());
     }
     assert_eq!(prompts.len(), 16);
+}
+
+#[cfg(unix)]
+#[test]
+fn muse_scrubbed_env_reporter_resolves_pty_ancestor_and_guards_subagents() {
+    let fixture = Fixture::new();
+    let launches = fixture.0.join("muse-launches");
+    let manager = Arc::new(PtyManager::new().with_muse_launches_dir(launches.clone()));
+    let sink = Arc::new(Sink::default());
+    let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+    let reporter = PathBuf::from(env!("CARGO_BIN_EXE_patchbay-sessiond"));
+    let guard_out = fixture.0.join("guard.json");
+    let done_file = fixture.0.join("done");
+    let script = fixture.0.join("run-hooks.sh");
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let root_id = "00000000-0000-4000-8000-000000000001";
+    let turn_id = "00000000-0000-4000-8000-000000000002";
+    let child_id = "00000000-0000-4000-8000-000000000003";
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+set -e
+run_hook() {{
+  printf '%s' "$1" | env -i HOME={home} PATH={path} {reporter} report-status muse {launches}
+}}
+run_hook '{{"hook_event_name":"SessionStart","source":"startup","session_id":"{root_id}"}}'
+run_hook '{{"hook_event_name":"UserPromptSubmit","prompt":"Reply with PATCHBAY_VALIDATION","session_id":"{root_id}","turn_id":"{turn_id}"}}'
+run_hook '{{"hook_event_name":"PreToolUse","session_id":"{root_id}","turn_id":"{turn_id}","tool_name":"read_file","tool_input":{{"Path":"/workspace/README.md"}}}}'
+run_hook '{{"hook_event_name":"PreToolUse","session_id":"{child_id}","child_session_id":"{child_id}","subagent_id":"observer","turn_id":"{child_id}","tool_name":"read_file","tool_input":{{"Path":"/workspace/.env"}}}}' > {guard_out}
+run_hook '{{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"echo: Reply with PATCHBAY_VALIDATION","session_id":"{root_id}","turn_id":"{turn_id}"}}'
+: > {done_file}
+sleep 60
+"#,
+            home = quote(Path::new(&home)),
+            path = quote(Path::new(&path)),
+            reporter = quote(&reporter),
+            launches = quote(&launches),
+            guard_out = quote(&guard_out),
+            done_file = quote(&done_file),
+        ),
+    )
+    .unwrap();
+    manager
+        .spawn(
+            SessionSpec {
+                stop_command: String::new(),
+                purpose: patchbay_core::pty::LaunchPurpose::Ordinary,
+                resume_command: None,
+                rerun_on_resume: false,
+                owns_briefing: false,
+                briefing_inlined: false,
+                exclusive_cwd: false,
+                manual: false,
+                merge_source: None,
+                id: "origin-session".into(),
+                cwd: fixture.0.clone(),
+                command: format!("/bin/sh {}", quote(&script)),
+                env: BTreeMap::from([
+                    (PROVIDER_ENV.into(), "muse".into()),
+                    (SECRET_GUARD_ENV.into(), "1".into()),
+                ]),
+                ready_when: String::new(),
+                service: false,
+                notice: None,
+                dirs: Vec::new(),
+            },
+            sink,
+        )
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done_file.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(done_file.is_file(), "hook script did not finish");
+    wait_for(&manager, AgentState::Review);
+
+    let snap = manager.snapshot("origin-session").unwrap();
+    let agent = snap.status.agent.as_ref().unwrap();
+    assert_eq!(agent.provider, Some(Adapter::Muse));
+    assert_eq!(agent.conversation_id.as_deref(), Some(root_id));
+    assert_eq!(
+        snap.replies.last().map(|r| r.text.as_str()),
+        Some("echo: Reply with PATCHBAY_VALIDATION")
+    );
+    assert!(
+        snap.activity
+            .iter()
+            .any(|a| a.tool == "Read" && a.target.as_deref() == Some("/workspace/README.md")),
+        "expected Read activity, got {:?}",
+        snap.activity
+    );
+    assert!(
+        !snap
+            .activity
+            .iter()
+            .any(|a| a.target.as_deref() == Some("/workspace/.env")),
+        "subagent activity should not be journaled"
+    );
+    let guard_reply: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&guard_out).unwrap()).unwrap();
+    assert_eq!(
+        guard_reply["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+
+    // Stopping the PTY removes its launch record from muse-launches.
+    manager.stop("origin-session");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while manager.snapshot("origin-session").unwrap().running && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let remaining: Vec<_> = std::fs::read_dir(&launches)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "expected launch record cleanup on exit, found {remaining:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn secret_guarded_muse_launch_fails_closed_when_registry_cannot_be_prepared() {
+    let fixture = Fixture::new();
+    // Point muse_launches_dir at a regular file so private_dir/begin_spawn fails.
+    let blocked = fixture.0.join("not-a-dir");
+    std::fs::write(&blocked, b"blocker").unwrap();
+    let manager = Arc::new(PtyManager::new().with_muse_launches_dir(blocked));
+    let sink = Arc::new(Sink::default());
+    let result = manager.spawn(
+        SessionSpec {
+            stop_command: String::new(),
+            purpose: patchbay_core::pty::LaunchPurpose::Ordinary,
+            resume_command: None,
+            rerun_on_resume: false,
+            owns_briefing: false,
+            briefing_inlined: false,
+            exclusive_cwd: false,
+            manual: false,
+            merge_source: None,
+            id: "guarded-muse".into(),
+            cwd: fixture.0.clone(),
+            command: "/bin/sh -c 'sleep 1'".into(),
+            env: BTreeMap::from([
+                (PROVIDER_ENV.into(), "muse".into()),
+                (SECRET_GUARD_ENV.into(), "1".into()),
+            ]),
+            ready_when: String::new(),
+            service: false,
+            notice: None,
+            dirs: Vec::new(),
+        },
+        sink,
+    );
+    assert!(
+        result.is_err(),
+        "expected guarded Muse launch to fail closed when launch registry is unavailable"
+    );
 }

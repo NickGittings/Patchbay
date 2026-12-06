@@ -20,6 +20,7 @@ pub enum Adapter {
     Claude,
     Codex,
     Antigravity,
+    Muse,
 }
 /// Antigravity CLI's state folder; its tested environment variables don't move it.
 pub(crate) fn antigravity_home() -> Option<std::path::PathBuf> {
@@ -33,12 +34,13 @@ impl Adapter {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::Muse => "muse",
         }
     }
     /// The provider named `name`, as [`Adapter::name`] spells it.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Claude, Self::Codex, Self::Antigravity]
+        [Self::Claude, Self::Codex, Self::Antigravity, Self::Muse]
             .into_iter()
             .find(|adapter| adapter.name() == name)
     }
@@ -57,6 +59,7 @@ impl Adapter {
             Self::Claude => "claude --resume ",
             Self::Codex => "codex resume ",
             Self::Antigravity => "agy --conversation=",
+            Self::Muse => "muse resume ",
         };
         let (_, suffix) = text.rsplit_once(prefix)?;
         let id = suffix
@@ -93,6 +96,7 @@ impl Adapter {
             Self::Antigravity => antigravity_home()
                 .context("No home directory")?
                 .join("conversations"),
+            Self::Muse => muse_sessions_dir(command, cwd, env)?,
         };
         self.resume_with_history(command, id, cwd, &history)
     }
@@ -135,18 +139,23 @@ impl Adapter {
         // Codex -c is configuration and -p selects a profile; both are launch options.
         for word in words.iter().skip(program_index + 1) {
             let flag = word.split('=').next().unwrap_or(word);
-            let resumes = if self == Self::Antigravity {
-                antigravity.contains(&flag)
-                    // A short option can carry its value attached, as in `-phello`.
-                    || ["-r", "-c", "-p", "-i"]
-                        .iter()
-                        .any(|short| flag.starts_with(short) && !flag.starts_with("--"))
-            } else {
-                false
+            let resumes = match self {
+                Self::Antigravity => {
+                    antigravity.contains(&flag)
+                        // A short option can carry its value attached, as in `-phello`.
+                        || ["-r", "-c", "-p", "-i"]
+                            .iter()
+                            .any(|short| flag.starts_with(short) && !flag.starts_with("--"))
+                }
+                Self::Muse => ["-r", "-p"]
+                    .iter()
+                    .any(|short| flag.starts_with(short) && !flag.starts_with("--")),
+                Self::Claude | Self::Codex => false,
             };
             if resumes
                 || (forbidden.contains(&flag)
-                    && !(self == Self::Codex && ["-c", "-p"].contains(&flag)))
+                    && !(self == Self::Codex && ["-c", "-p"].contains(&flag))
+                    && !(self == Self::Muse && flag == "-c"))
             {
                 bail!("Remove existing resume/continue/print options before resuming");
             }
@@ -155,6 +164,7 @@ impl Adapter {
             // Antigravity keeps one database per conversation, named by its id.
             Self::Antigravity => Self::has_file(history, &format!("{id}.db"))?,
             Self::Claude | Self::Codex => Self::has_history(history, id)?,
+            Self::Muse => Self::has_muse_history(history, id)?,
         };
         if !found {
             return Err(HistoryUnavailable(format!("Provider history for {id} is missing")).into());
@@ -165,6 +175,7 @@ impl Adapter {
             Self::Claude => " --resume ",
             Self::Codex => " resume ",
             Self::Antigravity => " --conversation=",
+            Self::Muse => " resume ",
         });
         result.push_str(&crate::context::quote_argument(id));
         // Preserve the original shell syntax, including quoted environment variables.
@@ -214,22 +225,89 @@ impl Adapter {
         }
         contains(root, id, 6)
     }
+    /// Muse stores sessions at `<sessions>/YYYY/MM/DD/<id>/session.jsonl`.
+    fn has_muse_history(root: &Path, id: &str) -> Result<bool> {
+        fn contains(dir: &Path, id: &str, depth: usize) -> Result<bool> {
+            if depth == 0 {
+                return Ok(false);
+            }
+            let entries = match std::fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e.into()),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if !kind.is_dir() {
+                    continue;
+                }
+                if entry.file_name().to_str() == Some(id)
+                    && Adapter::has_file(&entry.path(), "session.jsonl")?
+                {
+                    return Ok(true);
+                }
+                if depth > 1 && contains(&entry.path(), id, depth - 1)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        contains(root, id, 5)
+    }
+}
+
+/// Resolve `$XDG_DATA_HOME/muse/sessions` (default `~/.local/share/muse/sessions`),
+/// honouring command assignment prefixes on Unix and the launch environment on Windows.
+pub(crate) fn muse_sessions_dir(
+    command: &str,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<std::path::PathBuf> {
+    let data_home = resolve_home_env(
+        command,
+        cwd,
+        env,
+        "XDG_DATA_HOME",
+        "${XDG_DATA_HOME:-${HOME}/.local/share}",
+        &[".local", "share"],
+    )?;
+    Ok(data_home.join("muse").join("sessions"))
 }
 
 /// Evaluate only the parsed assignment prefix, never the provider executable or its options.
 /// This preserves shell expansion, quoting and prefix precedence over the session environment.
 pub(crate) fn codex_home(
+    command: &str,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<std::path::PathBuf> {
+    resolve_home_env(
+        command,
+        cwd,
+        env,
+        "CODEX_HOME",
+        "${CODEX_HOME-${HOME}/.codex}",
+        &[".codex"],
+    )
+}
+
+fn resolve_home_env(
     _command: &str,
     cwd: &Path,
     env: &BTreeMap<String, String>,
+    variable: &str,
+    _unix_expr: &str,
+    default_relative: &[&str],
 ) -> Result<std::path::PathBuf> {
     #[cfg(unix)]
     let directory = {
         use std::os::unix::ffi::OsStringExt;
+        let _ = default_relative;
         let (_, range) = crate::context::launch_program(_command)
             .context("Cannot locate provider executable")?;
         let read_home =
-            crate::context::quote_argument("printf '\\0%s\\0' \"${CODEX_HOME-${HOME}/.codex}\"");
+            crate::context::quote_argument(&format!("printf '\\0%s\\0' \"{_unix_expr}\""));
         let mut child =
             std::process::Command::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()))
                 .args([
@@ -242,7 +320,7 @@ pub(crate) fn codex_home(
                 .stderr(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .spawn()
-                .context("Cannot resolve CODEX_HOME")?;
+                .with_context(|| format!("Cannot resolve {variable}"))?;
         let stdout = child.stdout.take();
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -256,34 +334,42 @@ pub(crate) fn codex_home(
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             if let Some(status) = child.try_wait()? {
-                anyhow::ensure!(status.success(), "Cannot resolve CODEX_HOME");
+                anyhow::ensure!(status.success(), "Cannot resolve {variable}");
                 break;
             }
             if std::time::Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("Timed out resolving CODEX_HOME");
+                bail!("Timed out resolving {variable}");
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let output = receive
             .recv_timeout(std::time::Duration::from_millis(100))
-            .context("Cannot read CODEX_HOME")?;
+            .with_context(|| format!("Cannot read {variable}"))?;
         // Ignore any login-shell startup output before the NUL-delimited result.
         let directory = output
             .split(|b| *b == 0)
             .rev()
             .nth(1)
-            .context("Cannot read the reviewer's CODEX_HOME")?;
+            .with_context(|| format!("Cannot read the provider's {variable}"))?;
         std::path::PathBuf::from(std::ffi::OsString::from_vec(directory.to_vec()))
     };
     #[cfg(not(unix))]
     let directory = env
-        .get("CODEX_HOME")
+        .get(variable)
+        .filter(|value| !value.is_empty())
         .map(std::ffi::OsString::from)
-        .or_else(|| std::env::var_os("CODEX_HOME"))
+        .or_else(|| std::env::var_os(variable).filter(|value| !value.is_empty()))
         .map(std::path::PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+        .or_else(|| {
+            dirs::home_dir().map(|mut home| {
+                for segment in default_relative {
+                    home.push(segment);
+                }
+                home
+            })
+        })
         .context("No home directory")?;
     Ok(if directory.is_absolute() {
         directory
@@ -441,10 +527,21 @@ mod tests {
     fn antigravity_resumes_by_conversation_with_its_database() {
         // Mirrors `adapterWireNames` in apps/desktop/src/types.test.ts.
         assert_eq!(
-            serde_json::to_value([Adapter::Claude, Adapter::Codex, Adapter::Antigravity]).unwrap(),
-            serde_json::json!(["claude", "codex", "antigravity"])
+            serde_json::to_value([
+                Adapter::Claude,
+                Adapter::Codex,
+                Adapter::Antigravity,
+                Adapter::Muse,
+            ])
+            .unwrap(),
+            serde_json::json!(["claude", "codex", "antigravity", "muse"])
         );
-        for adapter in [Adapter::Claude, Adapter::Codex, Adapter::Antigravity] {
+        for adapter in [
+            Adapter::Claude,
+            Adapter::Codex,
+            Adapter::Antigravity,
+            Adapter::Muse,
+        ] {
             assert_eq!(Adapter::from_name(adapter.name()), Some(adapter));
         }
         let id = "cb59d959-b037-42ed-9422-d8cb874b1262";
@@ -497,6 +594,70 @@ mod tests {
                 .unwrap_err()
                 .is::<HistoryUnavailable>()
         );
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn muse_resumes_by_session_directory() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let hint = format!("To continue this session, run:\r\nmuse resume {id}\r\n");
+        assert_eq!(Adapter::Muse.capture(&hint), Some(id.into()));
+        assert!(Adapter::Codex.capture(&hint).is_none());
+        assert_eq!(Adapter::default_for("muse"), Some(Adapter::Muse));
+
+        let fixture = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let sessions = fixture.join("muse/sessions");
+        let session_dir = sessions.join("2026/12/02").join(id);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let command = "muse --model muse-spark-1.3 -c 'run.system_prompt_append=\"hi\"'";
+        // Missing `session.jsonl` inside the session directory counts as unavailable history.
+        assert!(
+            Adapter::Muse
+                .resume_with_history(command, id, &fixture, &sessions)
+                .unwrap_err()
+                .is::<HistoryUnavailable>()
+        );
+        std::fs::write(session_dir.join("session.jsonl"), "{}\n").unwrap();
+        assert_eq!(
+            Adapter::Muse
+                .resume_with_history(command, id, &fixture, &sessions)
+                .unwrap(),
+            format!(
+                "muse resume {} --model muse-spark-1.3 -c 'run.system_prompt_append=\"hi\"'",
+                crate::context::quote_argument(id)
+            )
+        );
+        // XDG_DATA_HOME resolves `<xdg>/muse/sessions`.
+        let env = BTreeMap::from([("XDG_DATA_HOME".to_owned(), fixture.display().to_string())]);
+        assert_eq!(
+            Adapter::Muse
+                .resume_with_env("muse --model x", id, &fixture, &env)
+                .unwrap(),
+            format!(
+                "muse resume {} --model x",
+                crate::context::quote_argument(id)
+            )
+        );
+        for existing in [
+            "muse resume old",
+            "muse --resume old",
+            "muse -r old",
+            "muse -rold",
+            "muse --continue",
+            "muse --last",
+            "muse exec hi",
+            "muse -p hi",
+            "muse -phi",
+            "muse --print hi",
+            "muse --session-id x",
+        ] {
+            assert!(
+                Adapter::Muse
+                    .resume_with_history(existing, id, &fixture, &sessions)
+                    .is_err(),
+                "{existing}"
+            );
+        }
         std::fs::remove_dir_all(fixture).unwrap();
     }
 

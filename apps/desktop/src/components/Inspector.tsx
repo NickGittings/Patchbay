@@ -279,6 +279,7 @@ function InspectorTerminal({
               <option value="claude">Claude</option>
               <option value="codex">Codex</option>
               <option value="antigravity">Antigravity</option>
+              <option value="muse">Muse</option>
             </select>
           </label>
         )}

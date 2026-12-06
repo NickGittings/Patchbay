@@ -110,6 +110,7 @@ export default function AgentIntegrationsPanel({
           <option value="claude">Claude Code</option>
           <option value="codex">Codex</option>
           <option value="antigravity">Antigravity CLI</option>
+          <option value="muse">Muse Code</option>
         </select>
       </label>
       <SettingsSection title="CLI sign-in">
@@ -124,7 +125,7 @@ export default function AgentIntegrationsPanel({
               title={
                 provider === 'antigravity'
                   ? 'Antigravity reads user hooks only from ~/.gemini/config/hooks.json.'
-                  : 'Match the provider’s active user configuration, including CLAUDE_CONFIG_DIR or CODEX_HOME overrides.'
+                  : 'Match the provider’s active user configuration, including CLAUDE_CONFIG_DIR, CODEX_HOME or XDG_CONFIG_HOME overrides.'
               }
               aria-label="User hook source"
               value={source}

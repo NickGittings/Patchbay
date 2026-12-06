@@ -2855,6 +2855,11 @@ fn validate_fresh_command(command: &str) -> Result<()> {
                         || ["-r", "-c", "-p"]
                             .iter()
                             .any(|short| flag.starts_with(short) && !flag.starts_with("--"))))
+                && !(adapter == Some(Adapter::Muse)
+                    && (matches!(flag, "--print")
+                        || ["-r", "-p"]
+                            .iter()
+                            .any(|short| flag.starts_with(short) && !flag.starts_with("--"))))
                 && !(adapter == Some(Adapter::Antigravity)
                     && matches!(flag, "--conversation" | "--prompt")),
             "Remove resume/continue or non-interactive options from this terminal's command before starting a New conversation"
@@ -2896,6 +2901,8 @@ fn validate_fresh_command(command: &str) -> Result<()> {
                 | "--local-provider"
         ) || (adapter == Some(Adapter::Codex)
             && matches!(flag, "-c" | "-p" | "-s" | "-a" | "-C" | "-i" | "-m"))
+            || (adapter == Some(Adapter::Muse)
+                && matches!(flag, "-c" | "-m" | "--provider" | "--sandbox-network"))
             || (adapter == Some(Adapter::Antigravity)
                 && matches!(
                     flag,
@@ -5883,6 +5890,7 @@ mod tests {
             "python3 provider.py --model custom",
             "bash -l provider.sh",
             "agy --mode plan -i 'resume' --add-dir resume",
+            "muse --model resume -c 'run.system_prompt_append=\"hi\"' --provider exec",
         ] {
             validate_fresh_command(command).unwrap();
         }
@@ -5904,6 +5912,15 @@ mod tests {
             "agy -c",
             "agy -p hello",
             "agy --prompt hello",
+            "muse resume 11111111-2222-3333-4444-555555555555",
+            "muse exec 'hi'",
+            "muse --session-id 11111111",
+            "muse --last",
+            "muse --continue",
+            "muse --resume old",
+            "muse -r old",
+            "muse -p hi",
+            "muse --print hi",
         ] {
             assert!(validate_fresh_command(command).is_err(), "{command}");
         }
