@@ -104,3 +104,14 @@ test('a component named like an object key is no special scope', () => {
   }
   expect(chatIdentity(odd).roleKey).toBe('builder')
 })
+
+test('quick-task worker jobs are labelled Task', () => {
+  const taskRun = {
+    ...run,
+    jobs: [{ ...run.jobs[0], sessionId: 'task-worker', resultKind: 'task' as const }],
+  }
+  expect(chatIdentity(record('task-worker'), [team], [taskRun])).toMatchObject({
+    role: 'Task',
+    roleKey: 'task',
+  })
+})

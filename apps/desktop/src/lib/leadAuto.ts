@@ -1,5 +1,5 @@
 import { projectStateOf, useStore, workspaceOf } from '../store'
-import { AGENT_ROLES, type AgentRole, type AutoRun, type Story } from '../types'
+import { AUTO_AGENT_ROLES, type AgentRole, type AutoRun, type Story } from '../types'
 import { assigned, autoRoleAgents } from './agentRoles'
 import { agentDevices } from './plan'
 import { MERGE_APPROVAL_REASON, autoOverrides, defaultAutoEffort } from './autoSettings'
@@ -201,12 +201,14 @@ function parseExplicitAgents(value: unknown): Partial<Record<AgentRole, string>>
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('agents must be an object mapping roles to preset ids')
-  const known = new Set<string>(AGENT_ROLES)
+  const known = new Set<string>(AUTO_AGENT_ROLES)
   const out: Partial<Record<AgentRole, string>> = {}
   for (const [role, preset] of Object.entries(value as Record<string, unknown>)) {
     if (preset === undefined) continue
     if (!known.has(role))
-      throw new Error(`Unknown agent role "${role}" (expected one of: ${AGENT_ROLES.join(', ')})`)
+      throw new Error(
+        `Unknown agent role "${role}" (expected one of: ${AUTO_AGENT_ROLES.join(', ')})`,
+      )
     if (!nonEmptyPreset(preset)) throw new Error(`agents.${role} must be a non-empty preset id`)
     out[role as AgentRole] = preset
   }

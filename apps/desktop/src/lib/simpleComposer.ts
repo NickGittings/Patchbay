@@ -22,8 +22,13 @@ import { providerLabel } from './providers'
 export const CLEAR_COMMAND = '/clear'
 /** The provider's own compaction, typed into the selected agent's terminal. */
 export const COMPACT_COMMAND = '/compact'
+/** Sends a quick one-off task directly to the lead's `startTask` handler. */
+export const QUICK_COMMAND = '/quick'
+/** Transmitted prefix for quick task prompts (toggled by the Quick chip or `/quick`). */
+export const QUICK_TASK_PREFIX = '[Quick task]'
 /** Commands the composer runs itself, offered when the draft starts with `/`. */
 export const COMPOSER_COMMANDS = [
+  { command: QUICK_COMMAND, label: 'Run a quick task' },
   { command: CLEAR_COMMAND, label: 'Clear lead context' },
   { command: COMPACT_COMMAND, label: 'Compact the lead’s context' },
 ] as const
@@ -31,7 +36,7 @@ export type ComposerCommand = (typeof COMPOSER_COMMANDS)[number]['command']
 
 /**
  * The command a draft consists of, else `undefined`: `/clear` (anything after it is refused, never
- * sent), or `/compact` followed by the provider's summary instructions.
+ * sent), `/compact` followed by summary instructions, or `/quick` followed by a quick task request.
  */
 export function composerCommand(draft: string): ComposerCommand | undefined {
   const text = draft.trim()
@@ -40,7 +45,36 @@ export function composerCommand(draft: string): ComposerCommand | undefined {
     return CLEAR_COMMAND
   if (text.startsWith(COMPACT_COMMAND) && /^(\s|$)/.test(text.slice(COMPACT_COMMAND.length)))
     return COMPACT_COMMAND
+  if (text.startsWith(QUICK_COMMAND) && /^(\s|$)/.test(text.slice(QUICK_COMMAND.length)))
+    return QUICK_COMMAND
   return undefined
+}
+
+/** Whether a command controls the provider/composer rather than sending a user task message. */
+export const isControlCommand = (cmd: ComposerCommand | undefined) =>
+  cmd === CLEAR_COMMAND || cmd === COMPACT_COMMAND
+
+/** Strip a leading `/quick` prefix, returning the prompt body. */
+export function stripQuickCommand(draft: string): string {
+  const trimmed = draft.trimStart()
+  if (trimmed.startsWith(QUICK_COMMAND) && /^(\s|$)/.test(trimmed.slice(QUICK_COMMAND.length)))
+    return trimmed.slice(QUICK_COMMAND.length).trimStart()
+  return draft
+}
+
+/** Prefix transmitted text with `[Quick task]` once. */
+export function quickTaskText(text: string): string {
+  const body = stripQuickCommand(text).trim()
+  if (!body) return ''
+  return body.startsWith(QUICK_TASK_PREFIX) ? body : `${QUICK_TASK_PREFIX} ${body}`
+}
+
+/** Strip `[Quick task]` from a prompt for display titles. */
+export function stripQuickPrefix(text: string): string {
+  const trimmed = text.trim()
+  return trimmed.startsWith(QUICK_TASK_PREFIX)
+    ? trimmed.slice(QUICK_TASK_PREFIX.length).trimStart()
+    : trimmed
 }
 
 /** The commands matching a draft that is still being typed as one, else none. */
@@ -133,9 +167,11 @@ export function sentFromDraft(
   draft: string,
   mentions: readonly Mention[],
   stories: readonly Story[] = [],
+  quick = false,
 ) {
-  if (sent === transmittedText(draft, mentions, stories)) return true
-  const body = transmittedText(draft, mentions, stories, false)
+  const format = (value: string) => (quick ? quickTaskText(value) : value)
+  if (sent === format(transmittedText(draft, mentions, stories))) return true
+  const body = format(transmittedText(draft, mentions, stories, false))
   return mentions.some((m) => m.kind === 'story') && sent.startsWith(body.trimEnd() + REFERENCES)
 }
 /** Preserve structured token identity across edits; overlapping edits turn it back into literal text. */
@@ -594,6 +630,7 @@ export async function sendToSession({
   text,
   mentions,
   stage,
+  quick = false,
   force = false,
   current,
 }: {
@@ -604,6 +641,7 @@ export async function sendToSession({
   text: string
   mentions: string[]
   stage: SimpleStage
+  quick?: boolean
   force?: boolean
   current?: () => SendContext | undefined
 }) {
@@ -625,8 +663,8 @@ export async function sendToSession({
       claim: () => claimAuthority(sid),
       write: async (message) => {
         // Work started from the regular views reaches the lead here, after the user's own words.
-        // A command takes none: the provider would read them as its arguments.
-        const notes = composerCommand(message)
+        // A control command takes none: the provider would read them as its arguments.
+        const notes = isControlCommand(composerCommand(message))
           ? { text: '', ids: [] }
           : leadNotes(projectId, task, sid)
         useSimpleUi.getState().patch(key, {
@@ -636,6 +674,7 @@ export async function sendToSession({
             text: message,
             stage,
             mentions,
+            ...(quick ? { quick: true } : {}),
             // deliverPrompt stamped this submission immediately before calling write.
             atMs: lastSubmission(sid, generation)!.atMs,
             previousTurnId: useStore.getState().sessions[sid]?.status?.agent?.turnId ?? null,
@@ -687,6 +726,7 @@ export async function sendToSession({
     atMs: lastSubmission(sid, generation)?.atMs,
     text,
     mentions,
+    ...(quick ? { quick: true } : {}),
   })
   persistReplies(sid, generation, useStore.getState().sessions[sid]?.replies ?? [])
 }

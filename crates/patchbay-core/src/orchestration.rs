@@ -11,6 +11,31 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+/// Environment variable naming a quick task's output folder under `<git-common-dir>/patchbay/outputs/`.
+pub const OUTPUTS_ENV: &str = "PATCHBAY_OUTPUTS";
+
+/// The output folder for quick task `id`, created if needed and canonical, so it can be granted
+/// to the task agent (`--add-dir`) without dirtying the repo.
+///
+/// # Errors
+/// Fails when `root` isn't in a git repo, `id` isn't a valid id, or the folder can't be created.
+pub fn outputs_dir(root: &Path, id: &str) -> Result<PathBuf> {
+    valid_id(id)?;
+    let dir = tasks::store_dir(root)?.join("outputs").join(id);
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.canonicalize()?)
+}
+
+/// The outputs root folder when it exists, canonical and without creating it, for checking a resume.
+#[must_use]
+pub fn existing_outputs_root(root: &Path) -> Option<PathBuf> {
+    tasks::store_dir(root)
+        .ok()?
+        .join("outputs")
+        .canonicalize()
+        .ok()
+}
+
 /// Set on runs and teams that a restart paused; Stop clears only this notice.
 pub const RESTART_NOTICE: &str = "Paused after restart";
 use std::sync::Mutex;
@@ -77,6 +102,12 @@ pub struct Job {
     pub base: Option<String>,
     pub commit: Option<String>,
     pub summary: Option<String>,
+    /// Absolute file paths submitted via `team-report --output` for task results.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+    /// When the job submitted its explicit report, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_ms: Option<u64>,
     pub integration_base: Option<String>,
     pub integrated_head: Option<String>,
     #[serde(default)]
@@ -90,6 +121,7 @@ pub enum ResultKind {
     Report,
     #[default]
     Code,
+    Task,
 }
 
 impl Job {
@@ -114,6 +146,8 @@ impl Job {
             base: None,
             commit: None,
             summary: None,
+            outputs: vec![],
+            reported_ms: None,
             integration_base: None,
             integrated_head: None,
             observed_working: false,
@@ -1049,7 +1083,7 @@ fn add_assignments(r: &mut Run, drafts: Vec<AssignmentDraft>) -> Result<()> {
 }
 fn job_done(j: &Job) -> bool {
     j.state == JobState::Integrated
-        || ((j.result_kind == ResultKind::Report || j.shared_worktree)
+        || ((matches!(j.result_kind, ResultKind::Report | ResultKind::Task) || j.shared_worktree)
             && j.state == JobState::Complete
             && j.summary.is_some())
 }
@@ -1227,7 +1261,9 @@ pub fn launch(
         };
         let mut terminal = j.terminal.clone();
         terminal.id = j.request_id.clone();
-        let body = if j.shared_worktree && j.result_kind == ResultKind::Report {
+        let body = if j.result_kind == ResultKind::Task {
+            "Do only this task in this folder. You may run tools and create files. Don't edit tracked source or Git state unless the task asks you to. Save files you create under $PATCHBAY_OUTPUTS unless the task names a place. Finish with $PATCHBAY_CLI agent team-report --summary <what you did> --output <path> (repeat --output for each file the user should see; omit --output when there are no files). For iOS simulator work, you can use `xcrun simctl io booted screenshot <path>` or `xcrun simctl io booted recordVideo <path>`. Contact the lead using agent team-send --id <id> --to lead --text <question>. A final reply or process exit is not completion. Do not use provider-native subagents."
+        } else if j.shared_worktree && j.result_kind == ResultKind::Report {
             "Inspect the live shared worktree without editing code or Git state. Other agents may be working; state what you observed and any validation limits. Submit agent team-report --summary <report>. Contact the lead using agent team-send --id <id> --to lead --text <question>. Do not use provider-native subagents."
         } else if j.shared_worktree {
             "Work ONLY on your assigned scope in this shared worktree. Other agents may be editing independent files. Ask the lead with agent team-send before expanding scope or changing overlapping files. Never commit, stash, reset, merge, or alter other agents' changes. Report changed files and validation explicitly using agent team-report --summary <report>. A final reply or process exit is not completion. Do not use provider-native subagents."
@@ -1282,7 +1318,7 @@ pub fn launch(
                 .map(|p| p.text)
                 .unwrap_or_default()
         );
-        if j.shared_worktree {
+        if j.shared_worktree && j.result_kind != ResultKind::Task {
             text.push_str(&format!("\nReserved paths (empty means component scope): {}. Do not expand this scope without the lead's agreement.\n", j.paths.join(", ")));
         }
         if let Some(auto) = &r.auto {
@@ -1295,17 +1331,24 @@ pub fn launch(
         if r.chat_team.is_some() && !j.shared_worktree {
             text.push_str("\nThis is a coordinated chat assignment. Use agent team-result --commit <HEAD-sha> --summary <summary> for code results, agent team-report --summary <report> for report assignments, agent team to inspect, and agent team-send --id <unique-id> --to lead --text <question> to contact the lead. Only your lead routes dependencies.\n");
         }
+        let mut extra_dirs = vec![];
+        let mut extra_env = BTreeMap::from([
+            ("PATCHBAY_RUN_ID".into(), r.id.clone()),
+            ("PATCHBAY_ASSIGNMENT_ID".into(), j.id.clone()),
+        ]);
+        if j.result_kind == ResultKind::Task {
+            let out_dir = outputs_dir(root, &j.id)?;
+            extra_env.insert(OUTPUTS_ENV.into(), out_dir.display().to_string());
+            extra_dirs.push(out_dir);
+        }
         let spec = context::job_agent_spec(
             &mapped,
             &terminal,
             &text,
-            vec![],
+            extra_dirs,
             scope,
             "Carry out the Provider run instructions in your Patchbay briefing and submit the required results using Patchbay agent commands.",
-            BTreeMap::from([
-                ("PATCHBAY_RUN_ID".into(), r.id.clone()),
-                ("PATCHBAY_ASSIGNMENT_ID".into(), j.id.clone()),
-            ]),
+            extra_env,
             &AllowAll,
         )?;
         // Setup may defer dispatch before the transport can own this briefing.

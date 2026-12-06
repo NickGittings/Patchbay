@@ -6,6 +6,20 @@ vi.mock('./ipc', () => ({
   taskList: vi.fn(async () => []),
   gitBranches: vi.fn(async () => ['main', 'import']),
   gitWorktrees: vi.fn(async () => []),
+  agentProvider: vi.fn(async () => 'codex'),
+  providerAuthCheck: vi.fn(async () => ({
+    provider: 'codex',
+    state: 'signedIn',
+    message: 'Signed in',
+  })),
+  agentHooksCheck: vi.fn(async () => ({
+    provider: 'codex',
+    installed: true,
+    disabled: false,
+    reporterAvailable: true,
+    configPath: '/tmp/config',
+    detail: 'Installed',
+  })),
 }))
 vi.mock('./auto', () => ({
   startAuto: vi.fn(),
@@ -59,6 +73,7 @@ import {
   settleLeadNotes,
   refreshChatTeams,
   resetLead,
+  routeCompletedTaskResults,
   sendWorkerMessage,
   updateTeamSettings,
   useChatTeams,
@@ -1386,4 +1401,212 @@ test('opening a saved chat resumes its conversation in a slot of the same provid
   expect(control(1)).not.toHaveProperty('conversation')
   expect(control(1)).toMatchObject({ kind: 'openChat', session: 'lead' })
   expect((control(1) as { savedContext: string }).savedContext).toContain('User: Draft stories')
+})
+
+test('startTask dispatches with resultKind task when Sub-builders is off and falls back to task role or lead preset', async () => {
+  // Sub-builders off: no worker role configured.
+  useStore.getState().setAgentRoles({})
+  const simple = useStore.getState().simple!
+  useStore.getState().patchTask('p', null, {
+    simple: {
+      ...simple,
+      chatId: 'chat-main',
+      log: [
+        ...simple.log,
+        {
+          id: 'qp-1',
+          atMs: 50,
+          stage: 'plan',
+          kind: 'prompt',
+          sessionId: 'lead',
+          generation: 1,
+          text: '[Quick task] Take screenshot',
+          mentions: [],
+          quick: true,
+        },
+      ],
+    },
+  })
+  const queued = team({
+    agentRoles: {},
+    presets: [preset],
+    requests: [
+      {
+        id: 'qt-1',
+        action: 'startTask',
+        settings: { instructions: 'Take screenshot' },
+        state: 'queued',
+        result: null,
+      },
+    ],
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd === 'chat_teams') return [queued]
+    if (cmd === 'provider_auth_check')
+      return { provider: 'codex', status: 'authenticated', summary: 'ok', detail: null }
+    if (cmd === 'agent_hooks_check')
+      return [{ provider: 'codex', status: 'installed', summary: 'ok', detail: null }]
+    if (cmd === 'chat_team_control') {
+      const control = (args as { control?: TeamControl })?.control
+      if (control?.kind === 'requestState')
+        return {
+          ...queued,
+          requests: queued.requests?.map((r) =>
+            r.id === control.id ? { ...r, state: control.state, result: control.result } : r,
+          ),
+        }
+      return queued
+    }
+    if (cmd === 'chat_team_delegate_shared') return queued
+    return undefined
+  })
+  await refreshChatTeams('p')
+
+  const claim = vi
+    .mocked(invoke)
+    .mock.calls.find(
+      ([cmd, args]) =>
+        cmd === 'chat_team_control' &&
+        (args as { control?: { kind?: string; state?: string } })?.control?.kind ===
+          'requestState' &&
+        (args as { control?: { state?: string } })?.control?.state === 'starting',
+    )
+  expect(claim).toBeDefined()
+  expect((claim![1] as { control: TeamControl }).control).toMatchObject({
+    kind: 'requestState',
+    id: 'qt-1',
+    state: 'starting',
+    chatId: 'chat-main',
+    promptId: 'qp-1',
+  })
+
+  const delegated = vi
+    .mocked(invoke)
+    .mock.calls.find(([cmd]) => cmd === 'chat_team_delegate_shared')
+  expect(delegated?.[1]).toMatchObject({
+    requestId: 'qt-1',
+    worktree: null,
+    assignments: [
+      {
+        id: 'qt-1',
+        preset: preset.id,
+        instructions: 'Take screenshot',
+        resultKind: 'task',
+      },
+    ],
+  })
+
+  const settled = vi
+    .mocked(invoke)
+    .mock.calls.find(
+      ([cmd, args]) =>
+        cmd === 'chat_team_control' &&
+        (args as { control?: { kind?: string; state?: string } })?.control?.kind ===
+          'requestState' &&
+        (args as { control?: { state?: string } })?.control?.state === 'completed',
+    )
+  expect(settled).toBeTruthy()
+})
+
+test('a completed task result for a non-open chat lands in that SavedChat with unread set', async () => {
+  const simple = useStore.getState().simple!
+  useStore.getState().patchTask('p', null, { simple: { ...simple, chatId: 'chat-current' } })
+  const saved: { document: unknown } = {
+    document: {
+      version: 1,
+      chats: [
+        {
+          id: 'chat-promo',
+          title: 'Promo',
+          createdMs: 1,
+          updatedMs: 10,
+          entries: [
+            {
+              id: 'p-promo',
+              atMs: 5,
+              stage: 'plan',
+              kind: 'prompt',
+              sessionId: 'lead',
+              text: '[Quick task] Record a clip',
+              mentions: [],
+              quick: true,
+            },
+          ],
+          archivedFor: [],
+        },
+      ],
+    },
+  }
+  historyBackend(saved, team())
+  const t = team({
+    requests: [
+      {
+        id: 'qt-clip',
+        action: 'startTask',
+        settings: { instructions: 'Record a clip' },
+        state: 'completed',
+        result: 'Task accepted',
+        chatId: 'chat-promo',
+        chatTitle: 'Promo',
+        promptId: 'p-promo',
+      },
+    ],
+  })
+  const run = {
+    chatTeam: t.id,
+    id: 'qt-clip',
+    projectId: 'p',
+    task: null,
+    kind: 'implementation' as const,
+    state: 'complete' as const,
+    goal: 'Record a clip',
+    components: [],
+    target: '/repo',
+    branch: 'main',
+    sourceRevision: 'abc',
+    integratedHead: 'abc',
+    jobs: [
+      {
+        id: 'qt-clip',
+        resultKind: 'task' as const,
+        sharedWorktree: true,
+        preset: preset.id,
+        terminal: preset,
+        state: 'complete' as const,
+        requestId: 'r-clip',
+        sessionId: 'w-clip',
+        error: null,
+        report: null,
+        instructions: 'Record a clip',
+        components: [],
+        dependencies: [],
+        task: null,
+        base: null,
+        commit: null,
+        summary: 'Recorded 5s clip',
+        outputs: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
+        reportedMs: 99,
+        integratedHead: null,
+      },
+    ],
+    coordinator: null,
+    workers: [],
+    sealed: true,
+    acceptedPartial: false,
+    error: null,
+  }
+  await routeCompletedTaskResults('p', [t], [run])
+  const promo = (
+    saved.document as {
+      chats: { id: string; unread?: { count: number; lastMs: number }; entries: unknown[] }[]
+    }
+  ).chats.find((c) => c.id === 'chat-promo')
+  expect(promo?.unread).toEqual({ count: 1, lastMs: 99 })
+  expect(promo?.entries.at(-1)).toMatchObject({
+    kind: 'files',
+    taskId: 'qt-clip',
+    paths: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
+    summary: 'Recorded 5s clip',
+    promptId: 'p-promo',
+  })
 })

@@ -93,7 +93,11 @@ export function chatAgentCards({
       id: `session:${record.id}`,
       sessionId: record.id,
       record,
-      row: lead ? 'lead' : roleKey === 'builder' || roleKey === 'subBuilder' ? 'worker' : 'other',
+      row: lead
+        ? 'lead'
+        : roleKey === 'builder' || roleKey === 'subBuilder' || roleKey === 'task'
+          ? 'worker'
+          : 'other',
       role,
       roleKey,
       detail,
@@ -133,8 +137,8 @@ export function chatAgentCards({
       record,
       job,
       row: workerStatus(job, sessions) === 'complete' ? 'finished' : 'worker',
-      role: known?.role ?? ROLE_LABELS.subBuilder,
-      roleKey: known?.roleKey ?? 'subBuilder',
+      role: known?.role ?? (job.resultKind === 'task' ? ROLE_LABELS.task : ROLE_LABELS.subBuilder),
+      roleKey: known?.roleKey ?? (job.resultKind === 'task' ? 'task' : 'subBuilder'),
       detail: known?.detail || job.terminal.name,
     }
   })

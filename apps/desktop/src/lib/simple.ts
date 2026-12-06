@@ -55,8 +55,25 @@ interface EntryBase {
 }
 export type SimpleEntry = EntryBase &
   (
-    | { kind: 'prompt'; text: string; mentions: string[] }
-    | { kind: 'reply'; sessionId: string; generation: number; sequence: number; text: string }
+    | { kind: 'prompt'; text: string; mentions: string[]; quick?: boolean }
+    | {
+        kind: 'reply'
+        sessionId: string
+        generation: number
+        sequence: number
+        text: string
+        /** Provider turn identity, retained so quick-task grouping survives reply window rollover. */
+        turn?: string | null
+      }
+    | {
+        kind: 'files'
+        taskId: string
+        paths: string[]
+        summary?: string
+        promptId?: string
+        deliveredTurn?: string
+        text?: string
+      }
     | {
         kind: 'action'
         action: SimpleAction
@@ -200,7 +217,7 @@ export function clearedSimple(
 function workflowFacts(entries: SimpleEntry[]): SimpleEntry[] {
   const facts = new Map<string, SimpleEntry>()
   for (const e of entries) {
-    if (e.kind === 'reply') continue
+    if (e.kind === 'reply' || e.kind === 'files') continue
     const fact =
       e.kind === 'prompt'
         ? { ...e, text: '', mentions: [] }
@@ -443,7 +460,11 @@ export function restoredSimple(value: unknown): SimpleState | null {
                 entry.sequence > 0 &&
                 typeof entry.text === 'string' &&
                 !replies.has(`${entry.sessionId}:${entry.generation}:${entry.sequence}`)
-              : entry.kind === 'action' && SIMPLE_ACTIONS.includes(entry.action)
+              : entry.kind === 'files'
+                ? typeof entry.taskId === 'string' &&
+                  Array.isArray(entry.paths) &&
+                  entry.paths.every((p) => typeof p === 'string')
+                : entry.kind === 'action' && SIMPLE_ACTIONS.includes(entry.action)
         if (valid) {
           seen.add(entry.id)
           if (entry.kind === 'reply')
@@ -451,7 +472,18 @@ export function restoredSimple(value: unknown): SimpleState | null {
         }
         return valid
       })
-      .map((entry) => (entry.kind === 'action' ? restoredAction(entry) : entry))
+      .map((entry) => {
+        if (entry.kind === 'action') return restoredAction(entry)
+        if (entry.kind === 'prompt') {
+          const { quick, ...rest } = entry
+          return quick === true ? { ...rest, quick: true } : rest
+        }
+        if (entry.kind === 'reply') {
+          const { turn, ...rest } = entry
+          return typeof turn === 'string' && turn ? { ...rest, turn } : rest
+        }
+        return entry
+      })
       .toSorted(entryOrder),
   }
   // Assign legacy runs before bounding, so entries moved to retained facts keep their claims.
@@ -624,6 +656,34 @@ export type TimelineItem =
     }
   | { kind: 'plan'; id: string; atMs: number; text: string; stale: boolean }
   | { kind: 'result'; id: string; atMs: number; result: 'review' | 'merge'; summary?: string }
+  | {
+      kind: 'files'
+      id: string
+      atMs: number
+      taskId: string
+      paths: string[]
+      summary?: string
+      promptId?: string
+      deliveredTurn?: string
+    }
+  | {
+      kind: 'quickTask'
+      id: string
+      atMs: number
+      title: string
+      running: boolean
+      status?: string
+      failed?: string
+      taskId?: string
+      taskSessionId?: string
+      prompt?: Extract<SimpleEntry, { kind: 'prompt' }>
+      promptReply?: Extract<SimpleEntry, { kind: 'reply' }>
+      files: string[]
+      relayReply?: Extract<SimpleEntry, { kind: 'reply' }>
+      summary?: string
+      leadRecord?: SessionRecord
+      leadSessionId?: string
+    }
 
 const actionText = (entry: Extract<SimpleEntry, { kind: 'action' }>) =>
   ({
@@ -724,6 +784,7 @@ export function thread(snapshot: SimpleSnapshot, worktree: SimpleWorktree) {
         generation,
         sequence: reply.sequence,
         text: reply.text,
+        ...(reply.turn ? { turn: reply.turn } : {}),
       })
     }
   }
@@ -814,6 +875,19 @@ export function thread(snapshot: SimpleSnapshot, worktree: SimpleWorktree) {
       })
       continue
     }
+    if (entry.kind === 'files') {
+      items.push({
+        kind: 'files',
+        id: entry.id,
+        atMs: entry.atMs,
+        taskId: entry.taskId,
+        paths: entry.paths,
+        summary: entry.summary,
+        promptId: entry.promptId,
+        deliveredTurn: entry.deliveredTurn,
+      })
+      continue
+    }
     const sid = entry.sessionId ?? 'you'
     const previous = items.at(-1)
     if (previous?.kind === 'agent' && previous.sessionId === sid) previous.entries.push(entry)
@@ -868,13 +942,10 @@ export function thread(snapshot: SimpleSnapshot, worktree: SimpleWorktree) {
   return { stage, planReady: currentPlan, records, foreign, items, planningStarted: start, lead }
 }
 
-/** Chat's timeline order: by time, a plan first on a tie, then by id. */
+/** Chat's timeline order: by time, a plan or files item ahead of an agent on a tie, then by id. */
 export function timelineOrder(a: TimelineItem, b: TimelineItem) {
-  return (
-    a.atMs - b.atMs ||
-    Number(b.kind === 'plan') - Number(a.kind === 'plan') ||
-    a.id.localeCompare(b.id)
-  )
+  const rank = (item: TimelineItem) => (item.kind === 'plan' ? 0 : item.kind === 'files' ? 1 : 2)
+  return a.atMs - b.atMs || rank(a) - rank(b) || a.id.localeCompare(b.id)
 }
 
 /** A review's counts without the zeros, e.g. `1 high, 2 low`; `clean` when nothing was found. */

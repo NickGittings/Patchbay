@@ -23,9 +23,12 @@ import {
 } from '../types'
 import type { ProviderRun } from './orchestration'
 import { LEAD_STAGE_ACTIONS } from './leadStageRun'
-import { clearedSimple } from './simple'
+import { clearedSimple, type SimpleEntry } from './simple'
 import {
+  appendTaskResultToChat,
   archiveChat,
+  chatTitle,
+  clearChatUnread,
   conversationLeads,
   liveEntries,
   loadChats,
@@ -58,6 +61,8 @@ export interface TeamMessage {
   generation: number | null
   /** Waits for the recipient's next coordination delivery instead of starting a turn. */
   passive?: boolean
+  /** The lead turn this inbox message was delivered into, once observed by core. */
+  deliveredTurn?: string | null
 }
 export interface ChatTeam {
   scopes?: Record<string, { generation: number; components: string[]; paths?: string[] }>
@@ -88,6 +93,12 @@ export interface ChatTeam {
     council?: [CouncilSettings, TerminalSpec[]]
     /** A settled `startAuto`'s run that `followLeadAuto` still follows. */
     follow?: unknown
+    /** The open chat that owns a `startTask` request. */
+    chatId?: string | null
+    /** Display title of the owning chat, for cross-chat summaries. */
+    chatTitle?: string | null
+    /** The quick prompt that triggered a `startTask` request, when there is one. */
+    promptId?: string | null
   }[]
   checkpoint: {
     goal: string
@@ -160,6 +171,12 @@ export type TeamControl =
       passive?: boolean
       /** Only with a settled `startAuto`: the run to keep following. */
       follow?: unknown
+      /** Owning chat for a `startTask` request. */
+      chatId?: string
+      /** Owning chat's display title for cross-chat summaries. */
+      chatTitle?: string
+      /** Owning quick prompt for a `startTask` request. */
+      promptId?: string
     }
   | { kind: 'pause' | 'resume' | 'stop' }
   | { kind: 'block'; reason: string }
@@ -729,12 +746,15 @@ async function applyTeamHandoffNow(team: ChatTeam) {
       // The backend already replaced the lead; a failed save is reported visibly without wedging
       // the handoff so Clear lead context, New chat and opening chats still take effect.
       try {
+        const runs = useChatTeams.getState().runs[team.projectId]
         await archiveChat(team.projectId, {
           chatId: before.chatId ?? `chat-${handoff.id}`,
           entries: liveEntries(
             earlier,
             sessions,
             conversationLeads(before, previous?.sessionId, team.lead.sessionId),
+            team,
+            runs,
           ),
           lead: previous ?? undefined,
           mark: handoff.id,
@@ -766,6 +786,7 @@ async function applyTeamHandoffNow(team: ChatTeam) {
         const earlier = { ...simple, log: simple.log.filter((entry) => !fresh(entry)) }
         const cleared = clearedSimple(earlier, sessions, startedMs - 1)
         simple = { ...cleared, log: incoming, chatId: handoff.chat ?? crypto.randomUUID() }
+        if (handoff.chat) void clearChatUnread(team.projectId, handoff.chat).catch(() => {})
       }
       useStore.getState().patchTask(team.projectId, team.task, {
         simple: {
@@ -936,6 +957,11 @@ export async function refreshChatTeams(projectId: string) {
     const team = await syncTeamCatalog(savedTeam)
     await applyTeamHandoff(team)
     await driveLeadRequests(team)
+    await routeCompletedTaskResults(
+      projectId,
+      [team],
+      useChatTeams.getState().runs[projectId] ?? [],
+    )
     const state = projectStateOf(projectId)
     if (
       state &&
@@ -1046,6 +1072,77 @@ export function autoOwnership(
   return invoke<void>('auto_worktree_ownership', { projectId, task, id, acquire })
 }
 
+/**
+ * Route completed `startTask` results belonging to a non-open chat into that chat's saved
+ * history (paths and summary only) and mark that chat unread.
+ */
+export async function routeCompletedTaskResults(
+  projectId: string,
+  teams: readonly ChatTeam[],
+  runs: readonly ProviderRun[],
+) {
+  const state = projectStateOf(projectId)
+  if (!state) return
+  const openChatId = workspaceOf(state, LEAD_HOME_TASK).simple?.chatId
+  for (const team of teams) {
+    if (team.task !== LEAD_HOME_TASK) continue
+    for (const run of runs) {
+      if (run.chatTeam !== team.id) continue
+      for (const job of run.jobs) {
+        if (job.resultKind !== 'task' || job.state !== 'complete') continue
+        const req = team.requests?.find((r) => r.action === 'startTask' && r.id === job.id)
+        if (!req?.chatId || req.chatId === openChatId) continue
+        const msg = team.messages.find(
+          (m) =>
+            m.recipient === LEAD_RECIPIENT &&
+            m.assignment === job.id &&
+            (m.id === `report-${job.requestId}` || m.sender === job.id),
+        )
+        await appendTaskResultToChat(projectId, req.chatId, {
+          taskId: job.id,
+          atMs: job.reportedMs ?? Date.now(),
+          paths: job.outputs ?? [],
+          summary: job.summary ?? undefined,
+          promptId: req.promptId ?? undefined,
+          deliveredTurn: msg?.deliveredTurn ?? undefined,
+        }).catch(() => {})
+      }
+    }
+  }
+}
+
+/** Resolve the open chat's identity and latest unlinked quick prompt for a new `startTask` request. */
+function openChatTaskContext(team: ChatTeam) {
+  const state = projectStateOf(team.projectId)
+  if (!state) return {}
+  let simple = workspaceOf(state, LEAD_HOME_TASK).simple
+  let chatId = simple?.chatId
+  if (!chatId) {
+    chatId = crypto.randomUUID()
+    useStore.getState().patchTask(team.projectId, LEAD_HOME_TASK, {
+      simple: { ...(simple ?? { startedMs: Date.now(), log: [] }), chatId },
+    })
+    simple = workspaceOf(projectStateOf(team.projectId) ?? state, LEAD_HOME_TASK).simple
+  }
+  const saved = useChatHistory.getState().chats[team.projectId]?.find((c) => c.id === chatId)
+  const after = simple?.clearBoundary?.atMs ?? -Infinity
+  const prompts = (simple?.log ?? []).filter(
+    (e): e is Extract<SimpleEntry, { kind: 'prompt' }> => e.kind === 'prompt' && e.atMs > after,
+  )
+  const latestPrompt = prompts.at(-1)
+  const linkedPrompts = new Set(
+    (team.requests ?? []).flatMap((r) => (r.promptId ? [r.promptId] : [])),
+  )
+  const promptId =
+    latestPrompt?.quick && !linkedPrompts.has(latestPrompt.id) ? latestPrompt.id : undefined
+  const title = saved
+    ? chatTitle(saved)
+    : prompts.length
+      ? chatTitle({ entries: prompts })
+      : undefined
+  return { chatId, chatTitle: title, promptId }
+}
+
 /** Claim durably before invoking existing workflow controls. Lost replies are never replayed. */
 async function driveLeadRequests(team: ChatTeam) {
   if (team.reset) return
@@ -1124,12 +1221,14 @@ async function driveLeadRequests(team: ChatTeam) {
       continue
     }
     if (!['queued', 'waiting'].includes(request.state)) continue
+    const taskContext = request.action === 'startTask' ? openChatTaskContext(team) : {}
     try {
       await controlTeam(team, {
         kind: 'requestState',
         id: request.id,
         state: 'starting',
         result: null,
+        ...taskContext,
       })
     } catch {
       continue
@@ -1170,6 +1269,7 @@ async function driveLeadRequests(team: ChatTeam) {
           project,
           id: team.id,
           requestId: request.id,
+          worktree: null,
           assignments: [
             {
               id: request.id,
@@ -1182,6 +1282,51 @@ async function driveLeadRequests(team: ChatTeam) {
             },
           ],
         })
+      } else if (request.action === 'startTask') {
+        const project = projectOf(team.projectId)
+        if (!project) throw new Error('Project is unavailable')
+        const available = team.presets?.length ? team.presets : team.workers
+        const requestedPresetId =
+          typeof request.settings.preset === 'string' && request.settings.preset.trim()
+            ? request.settings.preset.trim()
+            : undefined
+        let preset: TerminalSpec | undefined
+        if (requestedPresetId) {
+          preset = available.find((w) => w.id === requestedPresetId)
+          if (!preset) throw new Error('Choose a configured agent preset from team.presets')
+        } else {
+          const roleId = team.agentRoles?.task?.[0] ?? useStore.getState().agentRoles.task?.[0]
+          preset =
+            (roleId ? available.find((w) => w.id === roleId) : undefined) ??
+            available.find((w) => w.id === (team.lead.preset.device ?? team.lead.preset.id)) ??
+            team.lead.preset
+        }
+        await requireTeamPreset(preset, project, scoped.task)
+        const worktree =
+          typeof request.settings.worktree === 'string' && request.settings.worktree
+            ? request.settings.worktree
+            : null
+        await invoke('chat_team_delegate_shared', {
+          projectId: team.projectId,
+          project,
+          id: team.id,
+          requestId: request.id,
+          worktree,
+          assignments: [
+            {
+              id: request.id,
+              preset: preset.id,
+              instructions: String(request.settings.instructions ?? ''),
+              components: Array.isArray(request.settings.components)
+                ? request.settings.components
+                : [],
+              paths: [],
+              dependencies: [],
+              resultKind: 'task',
+            },
+          ],
+        })
+        controlled = 'Task accepted; wait for its team-report result.'
       } else if (AUTO_CONTROLS.includes(request.action)) {
         // `request` names the startAuto whose run to control, such as a story's own worktree.
         const target = request.settings.request

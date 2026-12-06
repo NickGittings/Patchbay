@@ -23,7 +23,7 @@ import {
 import { shallow } from 'zustand/shallow'
 import { projectOf, projectStateOf, useStore } from '../store'
 import {
-  AGENT_ROLES,
+  AUTO_AGENT_ROLES,
   type TerminalSpec,
   PLAN_SCOPE,
   TASK_ROOT_SCOPE,
@@ -803,7 +803,7 @@ export const runAgents = (
   run: Pick<AutoRun, 'device' | 'agents' | 'reviewers' | 'scanners' | 'workers'>,
 ) => [
   ...new Set([
-    ...AGENT_ROLES.filter((stage) => stage !== 'scan' && stage !== 'worker').map((stage) =>
+    ...AUTO_AGENT_ROLES.filter((stage) => stage !== 'scan' && stage !== 'worker').map((stage) =>
       agentFor(run, stage),
     ),
     ...reviewAgents(run),
@@ -811,8 +811,8 @@ export const runAgents = (
     ...(run.workers ?? []),
   ]),
 ]
-const agentStage = (stage: AutoStage): stage is Exclude<AgentRole, 'worker'> =>
-  stage !== 'scan' && (AGENT_ROLES as string[]).includes(stage)
+const agentStage = (stage: AutoStage): stage is Exclude<AgentRole, 'worker' | 'task'> =>
+  stage !== 'scan' && (AUTO_AGENT_ROLES as string[]).includes(stage)
 export class AutoHooksRequired extends Error {
   readonly provider: HookProvider
   constructor(provider: HookProvider) {
@@ -1142,7 +1142,7 @@ export async function resumeAutoWithAgent(
       agents: {
         ...run.agents,
         ...Object.fromEntries(
-          AGENT_ROLES.filter((role) => limited(agentFor(run, role))).map((role) => [
+          AUTO_AGENT_ROLES.filter((role) => limited(agentFor(run, role))).map((role) => [
             role,
             deviceId,
           ]),

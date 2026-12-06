@@ -561,6 +561,8 @@ enum AgentCmd {
         id: String,
         #[arg(long)]
         file: PathBuf,
+        #[arg(long)]
+        worktree: Option<String>,
     },
     /// Inspect your persistent chat team, inbox and delegation rounds.
     Team,
@@ -595,6 +597,8 @@ enum AgentCmd {
     TeamReport {
         #[arg(long)]
         summary: String,
+        #[arg(long = "output")]
+        outputs: Vec<String>,
     },
     TeamResult {
         #[arg(long)]
@@ -763,10 +767,11 @@ fn agent(command: AgentCmd) -> Result<bool> {
                     settings: read_proposal(&file)?,
                 },
             },
-            AgentCmd::TeamDelegateShared { id, file } => Action::ChatTeam {
+            AgentCmd::TeamDelegateShared { id, file, worktree } => Action::ChatTeam {
                 command: TeamCommand::DelegateShared {
                     id,
                     assignments: read_proposal(&file)?,
+                    worktree,
                 },
             },
             AgentCmd::TeamCheckpoint { file } => Action::ChatTeam {
@@ -792,8 +797,8 @@ fn agent(command: AgentCmd) -> Result<bool> {
             AgentCmd::TeamSend { id, to, text } => Action::ChatTeam {
                 command: TeamCommand::Send { id, to, text },
             },
-            AgentCmd::TeamReport { summary } => Action::ChatTeam {
-                command: TeamCommand::Report { summary },
+            AgentCmd::TeamReport { summary, outputs } => Action::ChatTeam {
+                command: TeamCommand::Report { summary, outputs },
             },
             AgentCmd::TeamResult { summary, commit } => Action::ChatTeam {
                 command: TeamCommand::Result { summary, commit },

@@ -248,6 +248,20 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         simple: { startedMs: Date.now(), log: [] },
       })
   }, [s.project, s.activeTask, s.simple, chatSimple, chatTask])
+  const [switcherRequest, setSwitcherRequest] = useState(0)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return
+      if (e.key.toLowerCase() !== 'k') return
+      if (e.ctrlKey && !e.metaKey && e.target instanceof Element && e.target.closest('.xterm'))
+        return
+      e.preventDefault()
+      e.stopPropagation()
+      setSwitcherRequest((n) => n + 1)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [])
   if (!s.project) return null
   const openDiff = (diff: SimpleDiff) =>
     useSimpleUi.getState().patch(key, { changes: true, agents: false, diff })
@@ -265,8 +279,18 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   // A reopened chat's saved messages come first; its live conversation continues below them.
   const openChat = savedChats?.find((c) => c.id === chatSimple?.chatId)
   for (const id of savedLeads(openChat)) leads.add(id)
-  // Only the user and the lead talk; the lead reports each stage and its result.
-  const items = [...savedItems(openChat), ...leadThread({ conversation: chatModel.items, leads })]
+  // Only the user and the lead talk, plus structured task files and collapsible quick tasks.
+  const items = leadThread({
+    conversation: chatModel.items,
+    leads,
+    saved: savedItems(openChat),
+    team: chatTeam,
+    runs: allRuns,
+    sessions: s.sessions,
+    records: s.sessionRecords,
+    simple: chatSimple,
+    openChatId: chatSimple?.chatId,
+  })
   const chatChangeBlocked = !chatTeam
     ? 'Chat history opens once the lead has started.'
     : chatTeam.reset
@@ -304,8 +328,9 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         <ChatHistoryMenu
           projectId={projectId}
           activeId={chatSimple?.chatId}
-          current={() => liveEntries(chatSimple, s.sessions, leads)}
+          current={() => liveEntries(chatSimple, s.sessions, leads, chatTeam, allRuns)}
           blocked={chatChangeBlocked}
+          openRequest={switcherRequest}
           newChat={() => void workflow.newChat()}
           open={(chat) => void workflow.openChat(chat)}
         />

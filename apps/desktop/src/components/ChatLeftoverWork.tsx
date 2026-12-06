@@ -8,6 +8,7 @@ import type { WorkflowAction } from '../types'
 
 const ACTIONS: Record<WorkflowAction, string> = {
   startAgent: 'Sub-builder',
+  startTask: 'Quick task',
   startPlan: 'Plan',
   startBuild: 'Build',
   startReview: 'Review',

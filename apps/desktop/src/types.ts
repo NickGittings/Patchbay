@@ -6,6 +6,7 @@ export const BUILTIN_SOURCE = 'builtin'
 export const LEAD_RECIPIENT = 'lead'
 export type WorkflowAction =
   | 'startAgent'
+  | 'startTask'
   | 'startPlan'
   | 'startBuild'
   | 'startReview'
@@ -126,8 +127,20 @@ export interface AutoBrief {
   commit: boolean
 }
 /** The jobs an agent preset can be assigned to globally in workspace settings. */
-export type AgentRole = 'scan' | 'plan' | 'implement' | 'worker' | 'review' | 'fix' | 'merge'
+export type AgentRole =
+  'scan' | 'plan' | 'implement' | 'worker' | 'review' | 'fix' | 'merge' | 'task'
 export const AGENT_ROLES: AgentRole[] = [
+  'plan',
+  'implement',
+  'review',
+  'fix',
+  'merge',
+  'task',
+  'scan',
+  'worker',
+]
+/** Roles that belong to Auto's pipeline (excludes Chat-only roles such as Quick tasks). */
+export const AUTO_AGENT_ROLES: AgentRole[] = [
   'plan',
   'implement',
   'review',
@@ -136,6 +149,17 @@ export const AGENT_ROLES: AgentRole[] = [
   'scan',
   'worker',
 ]
+export type ChatOutputKind = 'image' | 'video' | 'pdf' | 'text' | 'other'
+export interface ChatOutputFile {
+  path: string
+  assetPath?: string
+  name: string
+  extension: string
+  exists: boolean
+  size: number | null
+  kind: ChatOutputKind
+  preview?: string
+}
 /** Preset ids per role; only `review` uses more than its first entry. */
 export type AgentRoles = Partial<Record<AgentRole, string[]>>
 export interface EffortSettings {

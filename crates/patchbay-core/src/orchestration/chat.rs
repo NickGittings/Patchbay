@@ -60,6 +60,9 @@ pub struct Message {
     /// Waits for the recipient's next turn instead of starting one.
     #[serde(default)]
     pub passive: bool,
+    /// The lead turn this inbox message was delivered into, once observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_turn: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +72,12 @@ pub struct Delivery {
     pub ready_since: u64,
     pub ids: Vec<String>,
     pub text: String,
+    /// The recipient's turn before this batch was written, so reconcile can detect the new turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_turn: Option<String>,
+    /// The turn this batch landed in, once observed during reconcile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +176,7 @@ pub struct ScopeReservation {
 #[serde(rename_all = "camelCase")]
 pub enum WorkflowAction {
     StartAgent,
+    StartTask,
     StartPlan,
     StartBuild,
     StartReview,
@@ -254,6 +264,15 @@ pub struct WorkflowRequest {
     /// What a settled `startAuto` still follows: its run, which goes on after the result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<serde_json::Value>,
+    /// The open chat that owns a `startTask` request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// Display title of the owning chat, for cross-chat summaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
+    /// The quick prompt that triggered a `startTask` request, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,6 +413,9 @@ pub struct Team {
     pub last_reset_id: Option<String>,
     #[serde(default)]
     pub finished: FinishedWork,
+    /// The currently open Chat history id, so quick task reports know whether they belong to another chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_chat: Option<String>,
     pub error: Option<String>,
 }
 
@@ -450,6 +472,8 @@ pub enum Command {
     DelegateShared {
         id: String,
         assignments: Vec<AssignmentDraft>,
+        #[serde(default)]
+        worktree: Option<String>,
     },
     Checkpoint {
         checkpoint: Checkpoint,
@@ -470,6 +494,8 @@ pub enum Command {
     },
     Report {
         summary: String,
+        #[serde(default)]
+        outputs: Vec<String>,
     },
     Result {
         summary: String,
@@ -505,6 +531,15 @@ pub enum Control {
         /// A settled `startAuto`'s run to keep following; opaque to core.
         #[serde(default)]
         follow: Option<serde_json::Value>,
+        /// Owning chat for a `startTask` request.
+        #[serde(default, rename = "chatId")]
+        chat_id: Option<String>,
+        /// Owning chat's title for cross-chat task relays.
+        #[serde(default, rename = "chatTitle")]
+        chat_title: Option<String>,
+        /// Owning quick prompt for a `startTask` request.
+        #[serde(default, rename = "promptId")]
+        prompt_id: Option<String>,
     },
     Pause,
     Block {
@@ -853,6 +888,7 @@ pub fn initialize(
             checkpoint_required: false,
             last_reset_id: None,
             finished: FinishedWork::default(),
+            active_chat: None,
             error: None,
         };
         s.owners.push(Owner {
@@ -971,6 +1007,7 @@ fn append(
         state: DeliveryState::Pending,
         generation: None,
         passive: false,
+        delivered_turn: None,
     });
     Ok(())
 }
@@ -1240,7 +1277,8 @@ pub fn command(
                             action.is_stage()
                                 || matches!(
                                     action,
-                                    WorkflowAction::StartAuto
+                                    WorkflowAction::StartTask
+                                        | WorkflowAction::StartAuto
                                         | WorkflowAction::PauseAuto
                                         | WorkflowAction::ResumeAuto
                                         | WorkflowAction::StopAuto
@@ -1335,10 +1373,49 @@ pub fn command(
                         );
                         // Store immutable launch inputs separately from the caller's settings.
                     }
+                    if action == WorkflowAction::StartTask {
+                        ensure!(settings.is_object(), "startTask settings must be an object");
+                        ensure!(
+                            settings["instructions"]
+                                .as_str()
+                                .is_some_and(|text| !text.trim().is_empty()),
+                            "startTask needs non-empty instructions"
+                        );
+                    }
+                    let chat_id = (action == WorkflowAction::StartTask)
+                        .then(|| {
+                            settings
+                                .get("chatId")
+                                .and_then(serde_json::Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                        })
+                        .flatten();
+                    let chat_title = (action == WorkflowAction::StartTask)
+                        .then(|| {
+                            settings
+                                .get("chatTitle")
+                                .and_then(serde_json::Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                        })
+                        .flatten();
+                    let prompt_id = (action == WorkflowAction::StartTask)
+                        .then(|| {
+                            settings
+                                .get("promptId")
+                                .and_then(serde_json::Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                        })
+                        .flatten();
                     t.requests.push(WorkflowRequest {
                         id,
                         council_run: None,
                         follow: None,
+                        chat_id,
+                        chat_title,
+                        prompt_id,
                         council: (action == WorkflowAction::StartCouncilReview).then(|| {
                             (
                                 t.council.clone(),
@@ -1388,19 +1465,30 @@ pub fn command(
             }
             Command::Delegate { .. } | Command::DelegateShared { .. } => {
                 let shared = matches!(&command, Command::DelegateShared { .. });
-                let (id, assignments) = match command {
-                    Command::Delegate { id, assignments }
-                    | Command::DelegateShared { id, assignments } => (id, assignments),
+                let (id, assignments, worktree) = match command {
+                    Command::Delegate { id, assignments } => (id, assignments, None),
+                    Command::DelegateShared {
+                        id,
+                        assignments,
+                        worktree,
+                    } => (id, assignments, worktree),
                     _ => unreachable!(),
                 };
                 ensure!(
                     lead && t.state == State::Running && t.reset.is_none(),
                     "Delegation is paused; ask the user to choose Continue work"
                 );
-                ensure!(
-                    !t.checkpoint.goal.trim().is_empty(),
-                    "Checkpoint the goal, constraints, decisions, remaining work and validation before delegating"
-                );
+                let task_only = shared
+                    && !assignments.is_empty()
+                    && assignments
+                        .iter()
+                        .all(|a| a.result_kind == ResultKind::Task);
+                if !task_only {
+                    ensure!(
+                        !t.checkpoint.goal.trim().is_empty(),
+                        "Checkpoint the goal, constraints, decisions, remaining work and validation before delegating"
+                    );
+                }
                 valid_id(&id)?;
                 if let Some(existing) = s.runs.iter().find(|r| r.id == id) {
                     ensure!(
@@ -1413,7 +1501,9 @@ pub fn command(
                     ensure!(copy.jobs.len() == count, "Round identity already used");
                     return Ok(t);
                 }
-                ensure!(sub_builders_enabled(&t), "{SUB_BUILDERS_OFF}");
+                if !task_only {
+                    ensure!(sub_builders_enabled(&t), "{SUB_BUILDERS_OFF}");
+                }
                 ensure!(
                     shared
                         || s.runs.iter().all(|r| r.chat_team.as_deref() != Some(&t.id)
@@ -1427,7 +1517,21 @@ pub fn command(
                         .all(|a| member(s, &t, &a.id).is_none() && a.id != LEAD_RECIPIENT),
                     "Assignment IDs must be unique across team rounds"
                 );
-                let tree = Path::new(&t.target);
+                let (run_task, run_target) = if let Some(wt) = worktree.as_deref() {
+                    ensure!(
+                        task_only,
+                        "Only quick tasks can target another worktree with team-delegate-shared"
+                    );
+                    ensure!(
+                        t.task.is_none(),
+                        "Only the project's lead works in other worktrees"
+                    );
+                    let found = crate::tasks::find(root, wt)?;
+                    (Some(wt.to_string()), found.worktree)
+                } else {
+                    (t.task.clone(), t.target.clone())
+                };
+                let tree = Path::new(&run_target);
                 if !shared
                     && assignments
                         .iter()
@@ -1438,34 +1542,48 @@ pub fn command(
                 let mut coordinator = Job::new(t.lead.preset.clone());
                 coordinator.session_id = Some(t.lead.session_id.clone());
                 coordinator.state = JobState::Running;
+                let run_workers = if shared {
+                    let mut workers = if !t.presets.is_empty() {
+                        t.presets.clone()
+                    } else {
+                        t.workers.clone()
+                    };
+                    if task_only && !workers.iter().any(|w| w.id == t.lead.preset.id) {
+                        workers.push(t.lead.preset.clone());
+                    }
+                    workers
+                } else {
+                    t.workers.clone()
+                };
+                let goal = if t.checkpoint.goal.trim().is_empty() && task_only {
+                    assignments[0].instructions.clone()
+                } else {
+                    t.checkpoint.goal.clone()
+                };
                 let mut r = Run {
                     chat_team: Some(t.id.clone()),
                     auto: None,
                     id: id.clone(),
                     project_id: t.project_id.clone(),
-                    task: t.task.clone(),
+                    task: run_task.clone(),
                     kind: Kind::Implementation,
                     state: State::Running,
-                    goal: t.checkpoint.goal.clone(),
+                    goal,
                     components: vec![],
-                    target: t.target.clone(),
+                    target: run_target.clone(),
                     branch: branch(tree)?,
                     source_revision: head(tree)?,
                     source_roots: vec![],
                     integrated_head: head(tree)?,
                     jobs: vec![],
                     coordinator: Some(coordinator),
-                    workers: if shared && !t.presets.is_empty() {
-                        t.presets.clone()
-                    } else {
-                        t.workers.clone()
-                    },
+                    workers: run_workers,
                     sealed: true,
                     accepted_partial: false,
                     error: None,
                 };
                 r.components = project.components.iter().map(|c| c.id.clone()).collect();
-                let mapped = target_project(project, t.task.as_deref(), &r.components)?;
+                let mapped = target_project(project, r.task.as_deref(), &r.components)?;
                 for assignment in &assignments {
                     ensure!(
                         assignment
@@ -1491,7 +1609,7 @@ pub fn command(
                 for job in &mut r.jobs {
                     job.shared_worktree = shared;
                     if shared {
-                        job.task.clone_from(&t.task);
+                        job.task.clone_from(&r.task);
                     }
                 }
                 t.rounds.push(id);
@@ -1543,11 +1661,26 @@ pub fn command(
                     text,
                 )?;
             }
-            Command::Report { summary } => {
+            Command::Report { summary, outputs } => {
                 ensure!(
                     !lead && !summary.trim().is_empty() && summary.len() <= 60 * 1024,
                     "Workers must explicitly submit a report"
                 );
+                let mut validated_outputs = Vec::with_capacity(outputs.len());
+                for path in &outputs {
+                    let p = Path::new(path);
+                    ensure!(
+                        p.is_absolute(),
+                        "Output path must be an absolute path: {path}"
+                    );
+                    ensure!(
+                        std::fs::metadata(p).is_ok_and(|m| m.is_file()),
+                        "Output file does not exist or is not a regular file: {path}"
+                    );
+                    if !validated_outputs.contains(path) {
+                        validated_outputs.push(path.clone());
+                    }
+                }
                 let r = s
                     .runs
                     .iter_mut()
@@ -1557,21 +1690,60 @@ pub fn command(
                     .unwrap();
                 let j = r.jobs.iter_mut().find(|j| j.id == who).unwrap();
                 ensure!(
-                    j.result_kind == ResultKind::Report || j.shared_worktree,
+                    matches!(j.result_kind, ResultKind::Report | ResultKind::Task)
+                        || j.shared_worktree,
                     "Code assignments require committed results"
                 );
                 if let Some(previous) = &j.summary {
-                    ensure!(previous == &summary, "Report already submitted");
+                    ensure!(
+                        previous == &summary && j.outputs == validated_outputs,
+                        "Report already submitted"
+                    );
                 }
+                let is_task = j.result_kind == ResultKind::Task;
                 j.summary = Some(summary.clone());
+                j.outputs = validated_outputs.clone();
+                j.reported_ms.get_or_insert_with(crate::pty::now_ms);
                 j.state = JobState::Complete;
                 j.error = None;
-                let text = format!(
-                    "Report from {} (committed baseline {}; shared workers report live worktree edits):\n{}",
-                    who,
-                    j.base.as_deref().unwrap_or(&r.source_revision),
-                    summary
-                );
+                let text = if is_task {
+                    let origin = t
+                        .requests
+                        .iter()
+                        .find(|req| req.id == who && req.action == WorkflowAction::StartTask);
+                    let other_chat = origin.and_then(|req| {
+                        let cid = req.chat_id.as_deref()?;
+                        (t.active_chat.as_deref() != Some(cid)).then(|| {
+                            req.chat_title
+                                .as_deref()
+                                .unwrap_or("another chat")
+                                .to_string()
+                        })
+                    });
+                    let header = match other_chat {
+                        Some(title) => {
+                            format!("Task {who} finished (from another chat '{title}'):")
+                        }
+                        None => format!("Task {who} finished:"),
+                    };
+                    if validated_outputs.is_empty() {
+                        format!("{header}\n{summary}")
+                    } else {
+                        let list = validated_outputs
+                            .iter()
+                            .map(|p| format!("- {p}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        format!("{header}\n{summary}\nOutputs:\n{list}")
+                    }
+                } else {
+                    format!(
+                        "Report from {} (committed baseline {}; shared workers report live worktree edits):\n{}",
+                        who,
+                        j.base.as_deref().unwrap_or(&r.source_revision),
+                        summary
+                    )
+                };
                 append(
                     &mut t,
                     format!("report-{}", j.request_id),
@@ -1775,7 +1947,7 @@ pub fn shared_launch_available(
         let Some(j) = r.jobs.iter().find(|j| j.id == job && j.shared_worktree) else {
             return Ok(());
         };
-        if j.result_kind == ResultKind::Report {
+        if matches!(j.result_kind, ResultKind::Report | ResultKind::Task) {
             return Ok(());
         }
         let t = s
@@ -1785,7 +1957,7 @@ pub fn shared_launch_available(
             .ok_or_else(|| anyhow!("Missing team"))?;
         for record in records.iter().filter(|record| {
             record.metadata.project_id == project
-                && record.metadata.task == t.task
+                && record.metadata.task == r.task
                 && record.metadata.kind == crate::TerminalKind::Agent
                 && record.id != t.lead.session_id
                 && record
@@ -1831,24 +2003,29 @@ pub(super) fn reserve_check(s: &Store, project: &str, run: &str, job: &str) -> R
             t.state == State::Running && t.reset.is_none(),
             "Team is paused or replacing its lead"
         );
-        ensure!(
-            r.jobs.iter().any(|j| j.id == job),
-            "The chat lead is attached, never launched as a coordinator"
-        );
-        let occupied = s
-            .runs
-            .iter()
-            .filter(|r| r.chat_team.as_deref() == Some(id) && r.state != State::Stopped)
-            .flat_map(|r| &r.jobs)
-            .filter(|j| j.id != job && matches!(j.state, JobState::Launching | JobState::Running))
-            .count();
-        ensure!(occupied < t.limit, "Sub-builder concurrency limit reached");
-        let candidate = r.jobs.iter().find(|j| j.id == job).unwrap();
+        let candidate =
+            r.jobs.iter().find(|j| j.id == job).ok_or_else(|| {
+                anyhow!("The chat lead is attached, never launched as a coordinator")
+            })?;
+        if candidate.result_kind != ResultKind::Task {
+            let occupied = s
+                .runs
+                .iter()
+                .filter(|r| r.chat_team.as_deref() == Some(id) && r.state != State::Stopped)
+                .flat_map(|r| &r.jobs)
+                .filter(|j| {
+                    j.id != job
+                        && j.result_kind != ResultKind::Task
+                        && matches!(j.state, JobState::Launching | JobState::Running)
+                })
+                .count();
+            ensure!(occupied < t.limit, "Sub-builder concurrency limit reached");
+        }
         if candidate.shared_worktree && candidate.result_kind == ResultKind::Code {
             ensure!(
                 !s.runs
                     .iter()
-                    .filter(|other| other.target == t.target && other.state != State::Stopped)
+                    .filter(|other| other.target == r.target && other.state != State::Stopped)
                     .flat_map(|r| &r.jobs)
                     .any(|other| other.id != job
                         && matches!(
@@ -1989,6 +2166,9 @@ pub fn control(
                     result: None,
                     council_run: None,
                     follow: None,
+                    chat_id: None,
+                    chat_title: None,
+                    prompt_id: None,
                     council: Some((
                         t.council.clone(),
                         t.presets
@@ -2005,6 +2185,9 @@ pub fn control(
                 mut result,
                 passive,
                 follow,
+                chat_id,
+                chat_title,
+                prompt_id,
             } => {
                 ensure!(
                     !matches!(
@@ -2094,6 +2277,24 @@ pub fn control(
                 request.result = result.clone();
                 if follow.is_some() {
                     request.follow = follow;
+                }
+                if request.action == WorkflowAction::StartTask {
+                    if let Some(cid) = chat_id.filter(|s| !s.is_empty()) {
+                        if request.chat_id.is_none() {
+                            request.chat_id = Some(cid.clone());
+                        }
+                        t.active_chat = Some(cid);
+                    }
+                    if let Some(title) = chat_title.filter(|s| !s.is_empty())
+                        && request.chat_title.is_none()
+                    {
+                        request.chat_title = Some(title);
+                    }
+                    if let Some(pid) = prompt_id.filter(|s| !s.is_empty())
+                        && request.prompt_id.is_none()
+                    {
+                        request.prompt_id = Some(pid);
+                    }
                 }
                 if let Some(outcome) = state.settled_label() {
                     let message = format!("workflow-{id}");
@@ -2542,8 +2743,9 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
 
 - You coordinate agents and talk to the user. The user talks only to you: present coherent updates and final answers in this conversation, and never ask the user to relay worker messages.
 - Agents do the work. You do not plan, implement, review, fix, merge, investigate or edit project files yourself, however small the task. Read team state, results and the saved plan only as far as coordinating and reporting need.
-- When `team.agentRoles.worker` is missing or empty, sub-builders are off. Do not use `team-delegate`, `team-delegate-shared` or `startAgent`. For implementation use `startPlan` → `startBuild`, or `startAuto`. For investigation ask the user to turn sub-builders on. Never do the work yourself.
+- When `team.agentRoles.worker` is missing or empty, sub-builders are off. Do not use `team-delegate`, `team-delegate-shared` or `startAgent`. For implementation use `startPlan` → `startBuild`, or `startAuto`. For investigation use `startTask`. Never do the work yourself.
 - Start the matching agent without asking permission to delegate:
+  - Quick tasks: code questions, screenshots, clips, documents, exports and other one-off jobs that aren't feature work go to `startTask`, whether or not sub-builders are on. Don't plan, review or stage them. A message prefixed with `[Quick task]` goes straight to `startTask` without asking or proposing stories. When the result arrives, relay its summary in a sentence or two, because Chat shows its files under your reply. If the result came from another chat, mention it in one line (for example "Task from 'Promo' finished: 1 video").
   - Plan: when the user asks for a plan, request `startPlan` with their request as `goal`. When it completes, read the plan file its result names (`$PATCHBAY_PLAN_FILE` for the project folder; each worktree's plan sits beside it as `<task id>.md`) and summarize the plan. Do not build it unless asked. When you start it, tell the user which worktree and branch the planner runs in, since their Plan view may show another one.
   - Build: build a saved plan with `startBuild`. Other implementation goes to `code` workers when sub-builders are on.
   - Review: review this branch's changes with `startReview`, or `startCouncilReview` for several independent reviewers, never with a `report` worker.
@@ -2573,8 +2775,9 @@ Run each command below as {cli}.
 - `agent team-status --step <idle|planning|planReady|building|built|reviewing|reviewed|fixing|fixed|merging|merged> [--note <short-text>]`: set the status Chat shows. Use `idle` when a new topic has no work under way yet.
 - `agent team-delegate-shared --id <id> --file <assignments-json>`: start configured agents in this existing worktree, without new worktrees. This is the usual way to delegate code. Shared workers finish with `team-report`, without commits or integration.
 - `agent team-delegate --id <unique-round-id> --file <json-array>`: create a round of isolated workers. Each assignment has a globally unique `id`, `instructions`, `components`, `dependencies`, `preset` and `resultKind` (`report` or `code`). Report workers inspect the committed baseline; compare their findings with local edits. Isolated code delegation needs a clean Git checkpoint.
-- `agent team-request --id <id> --action <startAgent|startPlan|startBuild|startReview|startFix|startMerge|startCouncilReview|startAuto|pauseAuto|resumeAuto|stopAuto> --file <settings-json>`: control existing workflows.
+- `agent team-request --id <id> --action <startAgent|startTask|startPlan|startBuild|startReview|startFix|startMerge|startCouncilReview|startAuto|pauseAuto|resumeAuto|stopAuto> --file <settings-json>`: control existing workflows.
   - `startAgent` settings: `{preset: configured-preset-id, instructions: task, components: [component-ids], paths: [relative-file-or-directory-paths], resultKind: code or report}`. Role-to-preset mappings are in `team.agentRoles`; presets are in `team.presets` (or `team.workers` until the catalog loads).
+  - `startTask` settings: `{instructions: task, preset: optional-preset-id, worktree: optional-worktree-id}`. Runs a plain agent for a quick one-off job (code question, screenshot, clip, PDF, export) whether or not sub-builders are on, in the project folder or `worktree`. No stages, no checkpoint required. Wait for its durable report, then relay its summary concisely.
   - `startPlan` settings: `{goal: the-user's-request, story: optional-story-id, components: optional-component-ids}`. With `story`, `goal` may be omitted: the planner receives that item's story briefing and a story still in progress is saved as Planned. A `goal` beside a story reaches the planner as the user's extra direction. Starts a planner under the plan role, which saves its plan for Plan and Build. Wait for its durable result. A failed result may mean the planner is waiting on a question.
   - `startBuild` settings: `{}`. Starts one implementation agent for this worktree's saved plan. Wait for its durable result, then inspect the work.
   - `startReview` settings: `{base: optional-branch-name, focus: optional-review-focus}`. Starts the configured reviewers against `base`, else the branch's last review base, else its merge destination. The result names the base used. Wait for it, then report the verdict and each finding in one line (severity, file, problem). Chat does not show the report, so your summary is all the user sees there. It does not authorize fixes or merges.
@@ -2667,7 +2870,7 @@ fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
         .collect();
     let rounds: Vec<_> = open_runs.iter().map(|r| serde_json::json!({
         "id": r.id, "state": r.state, "target": r.target, "integratedHead": r.integrated_head, "error": r.error,
-        "assignments": r.jobs.iter().map(|j| serde_json::json!({"id":j.id,"sessionId":j.session_id,"instructions":j.instructions,"components":j.components,"paths":j.paths,"dependencies":j.dependencies,"sharedWorktree":j.shared_worktree,"resultKind":j.result_kind,"preset":j.preset,"state":j.state,"base":j.base,"commit":j.commit,"summary":j.summary,"integratedHead":j.integrated_head,"error":j.error})).collect::<Vec<_>>()
+        "assignments": r.jobs.iter().map(|j| serde_json::json!({"id":j.id,"sessionId":j.session_id,"instructions":j.instructions,"components":j.components,"paths":j.paths,"dependencies":j.dependencies,"sharedWorktree":j.shared_worktree,"resultKind":j.result_kind,"preset":j.preset,"state":j.state,"base":j.base,"commit":j.commit,"summary":j.summary,"outputs":j.outputs,"integratedHead":j.integrated_head,"error":j.error})).collect::<Vec<_>>()
     })).collect();
     let workers = excerpt(
         &t.workers
@@ -3000,6 +3203,53 @@ pub(super) fn restore(s: &mut Store, project: &str) {
         }
     }
 }
+/// Record the lead turn each delivered inbox batch landed in, so Chat can attribute
+/// the lead's relay reply to the exact task result that woke it.
+fn attribute_delivered_turns(t: &mut Team, r: &Record) {
+    for d in &mut t.deliveries {
+        if d.recipient != LEAD_RECIPIENT || d.generation != t.lead.generation || d.turn.is_some() {
+            continue;
+        }
+        let has_unattributed = d.ids.iter().any(|id| {
+            t.messages.iter().any(|m| {
+                m.id == *id && m.state == DeliveryState::Delivered && m.delivered_turn.is_none()
+            })
+        });
+        if !has_unattributed {
+            continue;
+        }
+        let turn = r.snapshot.as_ref().and_then(|snap| {
+            snap.replies
+                .iter()
+                .find(|reply| {
+                    reply.at_ms >= d.ready_since
+                        && reply.turn.is_some()
+                        && reply.turn != d.previous_turn
+                })
+                .and_then(|reply| reply.turn.clone())
+                .or_else(|| {
+                    let agent = snap.status.agent.as_ref()?;
+                    (agent.since_ms >= d.ready_since
+                        && agent.turn_id.is_some()
+                        && agent.turn_id != d.previous_turn)
+                        .then(|| agent.turn_id.clone())
+                        .flatten()
+                })
+        });
+        if let Some(turn) = turn {
+            d.turn = Some(turn.clone());
+            for m in &mut t.messages {
+                if d.ids.contains(&m.id)
+                    && m.state == DeliveryState::Delivered
+                    && m.delivered_turn.is_none()
+                {
+                    m.delivered_turn = Some(turn.clone());
+                }
+            }
+        }
+    }
+}
+
 /// Reconciliation runs outside Chat's lifecycle. Restarts pause before launching or delivering.
 pub fn reconcile(
     root: &Path,
@@ -3191,6 +3441,9 @@ pub fn reconcile(
                             resumed,
                         });
                         t.last_reset_id = Some(reset.id.clone());
+                        if reset.clear_history {
+                            t.active_chat = reset.chat.clone();
+                        }
                         t.reset = None;
                         t.recovery = true;
                         for run in s
@@ -3237,6 +3490,7 @@ pub fn reconcile(
                     t.last_compaction_ms = compact;
                     t.recovery = true;
                 }
+                attribute_delivered_turns(&mut t, r);
             }
             let notices: Vec<_> = s
                 .runs
@@ -3919,12 +4173,24 @@ fn deliver_at(
                     m.generation = Some(generation);
                 }
             }
+            if recipient == LEAD_RECIPIENT {
+                attribute_delivered_turns(&mut t, r);
+            }
+            let previous_turn = r.snapshot.as_ref().and_then(|s| {
+                s.status
+                    .agent
+                    .as_ref()
+                    .and_then(|a| a.turn_id.clone())
+                    .or_else(|| s.replies.iter().rev().find_map(|reply| reply.turn.clone()))
+            });
             let delivery = Delivery {
                 recipient: recipient.clone(),
                 generation,
                 ready_since,
                 ids: ids.clone(),
                 text: text.clone(),
+                previous_turn,
+                turn: None,
             };
             t.deliveries.retain(|d| d.recipient != recipient);
             t.deliveries.push(delivery);
@@ -3991,6 +4257,7 @@ mod tests {
     fn persisted_chat_workflows_and_owners_round_trip_with_existing_wire_values() {
         let actions = [
             "startAgent",
+            "startTask",
             "startPlan",
             "startBuild",
             "startReview",
@@ -4244,6 +4511,7 @@ mod tests {
         f.cmd(Command::DelegateShared {
             id: "round1".into(),
             assignments: vec![a],
+            worktree: None,
         })
         .unwrap();
         let mut builder = session(&f.dir, "existing-builder");
@@ -4328,6 +4596,7 @@ mod tests {
         let shared = || Command::DelegateShared {
             id: "round2".into(),
             assignments: vec![assignment("b", ResultKind::Report, &[])],
+            worktree: None,
         };
         for off in [
             BTreeMap::new(),
@@ -4357,6 +4626,7 @@ mod tests {
             &worker,
             Command::Report {
                 summary: "Baseline inspected".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -4374,6 +4644,7 @@ mod tests {
                 assignment("a", ResultKind::Code, &[]),
                 assignment("b", ResultKind::Code, &["a"]),
             ],
+            worktree: None,
         })
         .unwrap();
         let (_, worker) = f.launch("a");
@@ -4386,6 +4657,7 @@ mod tests {
             &worker,
             Command::Report {
                 summary: "Changed feature.rs; cargo check passed".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -4401,12 +4673,14 @@ mod tests {
         f.cmd(Command::DelegateShared {
             id: "round1".into(),
             assignments: vec![assignment("a", ResultKind::Code, &[])],
+            worktree: None,
         })
         .unwrap();
         let (_, worker) = f.launch("a");
         f.cmd(Command::DelegateShared {
             id: "round2".into(),
             assignments: vec![assignment("b", ResultKind::Code, &[])],
+            worktree: None,
         })
         .unwrap();
         let error = super::super::launch(&f.dir, "p", "round2", "b", &f.project, |_| {
@@ -4420,6 +4694,7 @@ mod tests {
             &worker,
             Command::Report {
                 summary: "Done; checks passed".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -4432,6 +4707,7 @@ mod tests {
             f.cmd(Command::DelegateShared {
                 id: "round1".into(),
                 assignments: vec![assignment("a", ResultKind::Code, &[])],
+                worktree: None,
             })
             .unwrap();
             let (launched, _) = f.launch("a");
@@ -4448,6 +4724,7 @@ mod tests {
             f.cmd(Command::DelegateShared {
                 id: "round2".into(),
                 assignments: vec![assignment("b", ResultKind::Report, &[])],
+                worktree: None,
             })
             .unwrap();
             let newer =
@@ -4524,6 +4801,7 @@ mod tests {
             f.cmd(Command::DelegateShared {
                 id: "round1".into(),
                 assignments: vec![assignment("a", ResultKind::Code, &[])],
+                worktree: None,
             })
             .unwrap();
             f.launch("a");
@@ -4545,6 +4823,7 @@ mod tests {
             f.cmd(Command::DelegateShared {
                 id: "round2".into(),
                 assignments: vec![assignment("b", ResultKind::Code, &[])],
+                worktree: None,
             })
             .unwrap();
             modify(&f.dir, |s| reserve_check(s, "p", "round2", "b")).unwrap();
@@ -4643,6 +4922,9 @@ mod tests {
             result: Some(result.into()),
             passive: false,
             follow: None,
+            chat_id: None,
+            chat_title: None,
+            prompt_id: None,
         };
         let apply = |change| {
             control(
@@ -4691,6 +4973,9 @@ mod tests {
                 result: Some("Finished".into()),
                 passive: false,
                 follow: None,
+                chat_id: None,
+                chat_title: None,
+                prompt_id: None,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -4823,6 +5108,9 @@ mod tests {
             result: Some("{}".into()),
             passive: false,
             follow: None,
+            chat_id: None,
+            chat_title: None,
+            prompt_id: None,
         });
         let complete = || {
             control(
@@ -4850,6 +5138,9 @@ mod tests {
             result: Some("merged".into()),
             passive: false,
             follow: None,
+            chat_id: None,
+            chat_title: None,
+            prompt_id: None,
         });
         complete().unwrap();
         assert!(f.state().finished.tasks.contains("done"));
@@ -5019,8 +5310,11 @@ mod tests {
             rule.contains("Do not use `team-delegate`, `team-delegate-shared` or `startAgent`")
         );
         assert!(rule.contains("`startPlan` → `startBuild`, or `startAuto`"));
-        assert!(rule.contains("ask the user to turn sub-builders on"));
+        assert!(rule.contains("For investigation use `startTask`"));
         assert!(rule.contains("Never do the work yourself"));
+        assert!(instructions.contains("Quick tasks:"));
+        assert!(instructions.contains("`[Quick task]`"));
+        assert!(instructions.contains("`startTask` settings:"));
     }
 
     #[test]
@@ -5065,6 +5359,9 @@ mod tests {
             result: Some("Done".into()),
             passive,
             follow: None,
+            chat_id: None,
+            chat_title: None,
+            prompt_id: None,
         };
         let apply = |change| {
             control(
@@ -5111,6 +5408,9 @@ mod tests {
             result: Some("Paused".into()),
             passive: false,
             follow,
+            chat_id: None,
+            chat_title: None,
+            prompt_id: None,
         };
         let apply = |change| {
             control(
@@ -5174,6 +5474,9 @@ mod tests {
                 result: None,
                 passive: false,
                 follow: None,
+                chat_id: None,
+                chat_title: None,
+                prompt_id: None,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -5243,6 +5546,7 @@ mod tests {
             &worker,
             Command::Report {
                 summary: "Done".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -5302,6 +5606,9 @@ mod tests {
             result: None,
             passive: false,
             follow: None,
+            chat_id: None,
+            chat_title: None,
+            prompt_id: None,
         };
         control(
             &f.dir,
@@ -5330,6 +5637,7 @@ mod tests {
         f.cmd(Command::DelegateShared {
             id: "round1".into(),
             assignments: vec![assignment("a", ResultKind::Code, &[])],
+            worktree: None,
         })
         .unwrap();
         let mut builder = session(&f.dir, "existing-builder");
@@ -5435,6 +5743,7 @@ mod tests {
             &worker,
             Command::Report {
                 summary: "Baseline inspected".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -5442,6 +5751,7 @@ mod tests {
             &worker,
             Command::Report {
                 summary: "Baseline inspected".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -5449,7 +5759,8 @@ mod tests {
             f.worker_cmd(
                 &worker,
                 Command::Report {
-                    summary: "changed".into()
+                    summary: "changed".into(),
+                    outputs: vec![]
                 }
             )
             .is_err()
@@ -5483,6 +5794,7 @@ mod tests {
             &a,
             Command::Report {
                 summary: "done".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -5541,7 +5853,8 @@ mod tests {
             f.worker_cmd(
                 &worker,
                 Command::Report {
-                    summary: "done".into()
+                    summary: "done".into(),
+                    outputs: vec![]
                 }
             )
             .is_err()
@@ -5629,6 +5942,7 @@ mod tests {
             &worker,
             Command::Report {
                 summary: "keep".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -6049,6 +6363,7 @@ mod tests {
             &worker,
             Command::Report {
                 summary: "finished during reset".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -6236,6 +6551,7 @@ mod tests {
             &worker,
             Command::Report {
                 summary: "finished feature report".into(),
+                outputs: vec![],
             },
         )
         .unwrap();
@@ -7157,6 +7473,7 @@ mod tests {
         f.cmd(Command::DelegateShared {
             id: "round1".into(),
             assignments: vec![assignment("a", ResultKind::Code, &[])],
+            worktree: None,
         })
         .unwrap();
         let (launched, mut worker) = f.launch("a");
@@ -7190,6 +7507,7 @@ mod tests {
         f.cmd(Command::DelegateShared {
             id: "round1".into(),
             assignments: vec![assignment("a", ResultKind::Code, &[])],
+            worktree: None,
         })
         .unwrap();
         let (launched, mut worker) = f.launch("a");
@@ -7400,7 +7718,8 @@ mod tests {
             f.worker_cmd(
                 &worker,
                 Command::Report {
-                    summary: "not the assigned launch".into()
+                    summary: "not the assigned launch".into(),
+                    outputs: vec![]
                 }
             )
             .is_err()
@@ -8051,6 +8370,9 @@ mod tests {
                 result: result.map(Into::into),
                 passive: false,
                 follow: None,
+                chat_id: None,
+                chat_title: None,
+                prompt_id: None,
             },
         )
     }
@@ -8098,6 +8420,9 @@ mod tests {
                 result: Some(STOPPED_BY_USER.into()),
                 passive: true,
                 follow: None,
+                chat_id: None,
+                chat_title: None,
+                prompt_id: None,
             },
         )
         .unwrap();
@@ -8505,6 +8830,9 @@ mod tests {
                     result: None,
                     passive: false,
                     follow: None,
+                    chat_id: None,
+                    chat_title: None,
+                    prompt_id: None
                 },
             )
             .is_err()
@@ -8593,5 +8921,365 @@ mod tests {
         .unwrap();
         let handoff = f.state().messages.into_iter().last().unwrap();
         assert!(handoff.passive && handoff.text.contains("Held workflow requests"));
+    }
+
+    #[test]
+    fn start_task_runs_without_sub_builders_skips_limit_and_keeps_chat_and_prompt_ids() {
+        let f = Fixture::new();
+        // Turn sub-builders off (no worker role) and clear checkpoint goal.
+        ctl(
+            &f,
+            Control::Catalog {
+                presets: vec![f.team.lead.preset.clone()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+            },
+        )
+        .unwrap();
+        assert!(!sub_builders_enabled(&f.state()));
+
+        // startTask request is accepted and preserves chatId / promptId.
+        let team = f
+            .cmd(Command::Request {
+                id: "qt-1".into(),
+                action: "startTask".into(),
+                settings: serde_json::json!({
+                    "instructions": "Take a screenshot",
+                    "chatId": "chat-a",
+                    "chatTitle": "Home",
+                    "promptId": "prompt-1"
+                }),
+            })
+            .unwrap();
+        let req = team.requests.iter().find(|r| r.id == "qt-1").unwrap();
+        assert_eq!(req.action, WorkflowAction::StartTask);
+        assert_eq!(req.chat_id.as_deref(), Some("chat-a"));
+        assert_eq!(req.chat_title.as_deref(), Some("Home"));
+        assert_eq!(req.prompt_id.as_deref(), Some("prompt-1"));
+
+        // Control::RequestState also fills chatId / promptId when not in settings.
+        f.cmd(Command::Request {
+            id: "qt-2".into(),
+            action: "startTask".into(),
+            settings: serde_json::json!({ "instructions": "Export CSV" }),
+        })
+        .unwrap();
+        let team = ctl(
+            &f,
+            Control::RequestState {
+                id: "qt-2".into(),
+                state: WorkflowState::Starting,
+                result: None,
+                passive: false,
+                follow: None,
+                chat_id: Some("chat-b".into()),
+                chat_title: Some("Exports".into()),
+                prompt_id: Some("prompt-2".into()),
+            },
+        )
+        .unwrap();
+        let req2 = team.requests.iter().find(|r| r.id == "qt-2").unwrap();
+        assert_eq!(req2.chat_id.as_deref(), Some("chat-b"));
+        assert_eq!(req2.chat_title.as_deref(), Some("Exports"));
+        assert_eq!(req2.prompt_id.as_deref(), Some("prompt-2"));
+
+        // Shared task delegation succeeds even with sub-builders off and no checkpoint.
+        f.cmd(Command::DelegateShared {
+            id: "qt-1".into(),
+            assignments: vec![assignment("qt-1", ResultKind::Task, &[])],
+            worktree: None,
+        })
+        .unwrap();
+        f.cmd(Command::DelegateShared {
+            id: "qt-2".into(),
+            assignments: vec![assignment("qt-2", ResultKind::Task, &[])],
+            worktree: None,
+        })
+        .unwrap();
+
+        // Set team concurrency limit to 1; two task jobs both launch concurrently.
+        ctl(
+            &f,
+            Control::Settings {
+                workers: vec![f.team.lead.preset.clone()],
+                limit: 1,
+            },
+        )
+        .unwrap();
+        let mut launched_dirs = Vec::new();
+        let mut launched_envs = Vec::new();
+        let mut launched_briefings = Vec::new();
+        for id in ["qt-1", "qt-2"] {
+            let run = launch(&f.dir, "p", id, id, &f.project, |l| {
+                launched_envs.push(l.spec.env.get(OUTPUTS_ENV).cloned());
+                launched_dirs.push(l.spec.command.clone());
+                let briefing =
+                    std::fs::read_to_string(&l.spec.env[crate::context::CONTEXT_ENV]).unwrap();
+                launched_briefings.push(briefing);
+                Ok(format!("worker-{id}"))
+            })
+            .unwrap();
+            assert_eq!(run.jobs[0].state, JobState::Running);
+        }
+        // Each task gets its own outputs folder under <git-common-dir>/patchbay/outputs/<id>
+        // and the task briefing with the iOS simulator hint.
+        let out1 = launched_envs[0].as_deref().unwrap();
+        assert!(Path::new(out1).is_dir());
+        assert!(out1.ends_with("qt-1"));
+        assert!(launched_briefings[0].contains("$PATCHBAY_OUTPUTS"));
+        assert!(launched_briefings[0].contains("xcrun simctl io booted"));
+    }
+
+    #[test]
+    fn team_report_validates_and_stores_outputs_and_records_delivered_turn() {
+        let f = Fixture::new();
+        ctl(
+            &f,
+            Control::Catalog {
+                presets: vec![f.team.lead.preset.clone()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+            },
+        )
+        .unwrap();
+        f.cmd(Command::Request {
+            id: "qt-out".into(),
+            action: "startTask".into(),
+            settings: serde_json::json!({ "instructions": "Take screenshot" }),
+        })
+        .unwrap();
+        f.cmd(Command::DelegateShared {
+            id: "qt-out".into(),
+            assignments: vec![assignment("qt-out", ResultKind::Task, &[])],
+            worktree: None,
+        })
+        .unwrap();
+        let run = launch(&f.dir, "p", "qt-out", "qt-out", &f.project, |_| {
+            Ok("worker-qt".into())
+        })
+        .unwrap();
+        let job_req_id = run.jobs[0].request_id.clone();
+        let mut worker = session(&f.dir, "worker-qt");
+        worker.request_ids = vec![job_req_id.clone()];
+        let records = vec![f.lead.clone(), worker.clone()];
+        let worker_launch = LaunchContext {
+            generation: Some(1),
+            project_id: "p".into(),
+            task: None,
+            agent_session: "worker-qt".into(),
+            role: Role::Component,
+        };
+
+        // Missing file is rejected naming the path.
+        let missing = f.dir.join("does-not-exist.png").display().to_string();
+        let err = command(
+            &f.dir,
+            &f.project,
+            &worker_launch,
+            &records,
+            Command::Report {
+                summary: "Captured".into(),
+                outputs: vec![missing.clone()],
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&missing),
+            "error should name missing path: {err}"
+        );
+
+        // Relative path is rejected.
+        assert!(
+            command(
+                &f.dir,
+                &f.project,
+                &worker_launch,
+                &records,
+                Command::Report {
+                    summary: "Captured".into(),
+                    outputs: vec!["relative.png".into()],
+                },
+            )
+            .is_err()
+        );
+
+        // Existing regular file succeeds and stores outputs + reported_ms.
+        let out_dir = outputs_dir(&f.dir, "qt-out").unwrap();
+        let file_path = out_dir.join("screen.png");
+        std::fs::write(&file_path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let abs = file_path.display().to_string();
+        command(
+            &f.dir,
+            &f.project,
+            &worker_launch,
+            &records,
+            Command::Report {
+                summary: "Captured home screen".into(),
+                outputs: vec![abs.clone()],
+            },
+        )
+        .unwrap();
+        let saved_run = read(&f.dir, "p", "qt-out").unwrap();
+        assert_eq!(saved_run.jobs[0].state, JobState::Complete);
+        assert_eq!(saved_run.jobs[0].outputs, vec![abs.clone()]);
+        assert!(saved_run.jobs[0].reported_ms.is_some());
+        assert!(job_done(&saved_run.jobs[0]));
+
+        // Deliver the report to the lead, then reconcile with a new lead turn -> delivered_turn is set.
+        let mut lead = f.lead.clone();
+        lead.snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .since_ms = 100;
+        deliver(&f.dir, "p", &f.team.id, std::slice::from_ref(&lead), |_| {
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        let report_msg = f
+            .state()
+            .messages
+            .into_iter()
+            .find(|m| m.id == format!("report-{job_req_id}"))
+            .unwrap();
+        assert_eq!(report_msg.state, DeliveryState::Delivered);
+        assert_eq!(report_msg.delivered_turn, None);
+
+        // Lead begins turn2 at since_ms = 200 -> reconcile records delivered_turn = "turn2".
+        lead.snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .turn_id = Some("turn2".into());
+        lead.snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .since_ms = 200;
+        reconcile(&f.dir, "p", std::slice::from_ref(&lead), false).unwrap();
+        let report_msg = f
+            .state()
+            .messages
+            .into_iter()
+            .find(|m| m.id == format!("report-{job_req_id}"))
+            .unwrap();
+        assert_eq!(report_msg.delivered_turn.as_deref(), Some("turn2"));
+
+        // A later lead turn (turn3) does not overwrite the already-recorded delivered_turn.
+        lead.snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .turn_id = Some("turn3".into());
+        lead.snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .since_ms = 300;
+        reconcile(&f.dir, "p", std::slice::from_ref(&lead), false).unwrap();
+        let report_msg = f
+            .state()
+            .messages
+            .into_iter()
+            .find(|m| m.id == format!("report-{job_req_id}"))
+            .unwrap();
+        assert_eq!(report_msg.delivered_turn.as_deref(), Some("turn2"));
+    }
+
+    #[test]
+    fn quick_task_report_marks_other_chat_after_new_chat_clears_active_chat() {
+        let f = Fixture::new();
+        f.cmd(Command::Request {
+            id: "qt-newchat".into(),
+            action: "startTask".into(),
+            settings: serde_json::json!({ "instructions": "Export summary" }),
+        })
+        .unwrap();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::RequestState {
+                id: "qt-newchat".into(),
+                state: WorkflowState::Starting,
+                result: None,
+                passive: false,
+                follow: None,
+                chat_id: Some("chat-a".into()),
+                chat_title: Some("Promo".into()),
+                prompt_id: None,
+            },
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        f.cmd(Command::DelegateShared {
+            id: "qt-newchat".into(),
+            assignments: vec![assignment("qt-newchat", ResultKind::Task, &[])],
+            worktree: None,
+        })
+        .unwrap();
+        let run = launch(&f.dir, "p", "qt-newchat", "qt-newchat", &f.project, |_| {
+            Ok("worker-newchat".into())
+        })
+        .unwrap();
+        let job_req_id = run.jobs[0].request_id.clone();
+        let mut worker = session(&f.dir, "worker-newchat");
+        worker.request_ids = vec![job_req_id.clone()];
+        let records = vec![f.lead.clone(), worker.clone()];
+        let worker_launch = LaunchContext {
+            generation: Some(1),
+            project_id: "p".into(),
+            task: None,
+            agent_session: "worker-newchat".into(),
+            role: Role::Component,
+        };
+
+        // Simulate switching to a brand new chat (active_chat becomes None).
+        modify(&f.dir, |s| {
+            s.teams[0].active_chat = None;
+            Ok(())
+        })
+        .unwrap();
+
+        command(
+            &f.dir,
+            &f.project,
+            &worker_launch,
+            &records,
+            Command::Report {
+                summary: "Exported".into(),
+                outputs: vec![],
+            },
+        )
+        .unwrap();
+        let report_msg = f
+            .state()
+            .messages
+            .into_iter()
+            .find(|m| m.id == format!("report-{job_req_id}"))
+            .unwrap();
+        assert!(
+            report_msg
+                .text
+                .starts_with("Task qt-newchat finished (from another chat 'Promo'):"),
+            "unexpected report text: {}",
+            report_msg.text
+        );
     }
 }

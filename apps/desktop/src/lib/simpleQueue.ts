@@ -7,6 +7,7 @@ import {
   forceable,
   compactSettleAt,
   composerCommand,
+  isControlCommand,
   forcedSettleAt,
   followDeliveries,
   isSending,
@@ -30,12 +31,16 @@ export function enqueuePrompt(key: string, incoming: QueuedPrompt) {
     (queued.sessionId !== incoming.sessionId || queued.generation !== incoming.generation)
   )
     throw new Error('Cancel the queued message for the earlier agent before queueing another.')
-  // Merged into one prompt, a command would swallow the other message as its arguments.
-  if (composerCommand(incoming.draft) || (queued && composerCommand(queued.draft)))
+  // Merged into one prompt, a control command would swallow the other message as its arguments.
+  if (
+    isControlCommand(composerCommand(incoming.draft)) ||
+    (queued && isControlCommand(composerCommand(queued.draft)))
+  )
     throw new Error('Commands are not queued: send it once the agent’s turn ends.')
   useSimpleUi.getState().patch(key, {
     queued: {
       ...incoming,
+      quick: queued?.quick || incoming.quick || undefined,
       text: [queued?.text, incoming.text].filter(Boolean).join('\n\n'),
       ...appendDraft(queued ?? { draft: '', mentions: [] }, incoming),
     },

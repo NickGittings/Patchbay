@@ -40,9 +40,12 @@ import { useSimpleUi, EMPTY_SIMPLE_UI } from '../lib/simpleUi'
 import {
   CLEAR_COMMAND,
   COMPACT_COMMAND,
+  QUICK_COMMAND,
   commandCandidates,
   compactSettleAt,
   composerCommand,
+  isControlCommand,
+  quickTaskText,
   composerStatus,
   resumeRecipient,
   type ComposerCommand,
@@ -158,6 +161,7 @@ export default function SimpleComposer({
   const setCommandError = (text: string) => setErrorResult({ key: scopeKey, text, command: true })
   const [caret, setCaret] = useState(0)
   const [attaching, setAttaching] = useState(0)
+  const [quickMode, setQuickMode] = useState(false)
   const shownScope = useRef(scopeKey)
   useEffect(() => {
     shownScope.current = scopeKey
@@ -292,13 +296,15 @@ export default function SimpleComposer({
   const query = ui.mentions.some((m) => caret > m.start && caret <= m.end)
     ? null
     : ui.draft.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/)
-  // `/clear` resets the lead, so it is offered only while the lead (or nobody yet) is selected;
-  // `/compact` needs a running Claude agent with a conversation to compact.
+  // `/clear` resets the lead; `/compact` needs a running Claude agent; `/quick` runs a quick task.
   const typedCommands = query
     ? []
     : commandCandidates(ui.draft, caret).filter((c) =>
-        // Mid-turn `/compact` would only be refused, so it is offered at a ready prompt.
-        c.command === CLEAR_COMMAND ? !!clearLead && leadSelected : compactable && ready,
+        c.command === QUICK_COMMAND
+          ? true
+          : c.command === CLEAR_COMMAND
+            ? !!clearLead && leadSelected
+            : compactable && ready,
       )
   const mentionListId = useId()
   const queryKey = JSON.stringify([
@@ -400,14 +406,14 @@ export default function SimpleComposer({
       list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight + 4
   }, [selectedIndex, queryKey, listOpen])
   // The service applies the same provider, turn and approval checks.
-  // A command waits for a ready prompt: a working turn would read it as plain input.
+  // A control command waits for a ready prompt: a working turn would read it as plain input.
   const canForce =
     !autoActive &&
     running &&
     !ready &&
     s.serviceConnected &&
     forceable(state) &&
-    !composerCommand(ui.draft)
+    !isControlCommand(composerCommand(ui.draft))
   const asking = running && state?.status?.agent?.state === 'needsInput'
   /** `/clear` is the lead's context reset, which confirms first; nothing reaches the terminal. */
   const clearLeadContext = () => {
@@ -441,18 +447,23 @@ export default function SimpleComposer({
       if (force || !ready || useSimpleUi.getState().worktrees[scopeKey]?.queued)
         return setCommandError('Wait for the agent’s turn and any queued message before /compact.')
     }
+    const isQuick = !isControlCommand(command) && (quickMode || command === QUICK_COMMAND)
+    if (command === QUICK_COMMAND && !quickTaskText(typed ?? ui.draft)) {
+      return setCommandError('/quick needs a task after it, for example /quick take a screenshot.')
+    }
     if (ui.unconfirmed || submitting.current || !(force ? canForce : status.sendable) || !s.project)
       return
     const original = typed ?? ui.draft
     const projectId = s.project.id,
-      // A matched command is sent trimmed, so the provider reads it as one.
-      draft = command ? original.trim() : original,
-      mentions = command || typed !== undefined ? [] : [...ui.mentions],
+      // A matched control command is sent trimmed, so the provider reads it as one.
+      draft = isControlCommand(command) ? original.trim() : original,
+      mentions = isControlCommand(command) || typed !== undefined ? [] : [...ui.mentions],
       // What the draft held at send time, which is cleared only if still unchanged.
       originalMentions = typed !== undefined ? [] : [...ui.mentions]
     const mountedEpoch = lifecycle.current
     const initialGeneration = state?.generation
-    const text = transmittedText(draft, mentions, useStore.getState().stories)
+    const rawText = transmittedText(draft, mentions, useStore.getState().stories)
+    const text = isQuick ? quickTaskText(rawText) : rawText
     if (!text.trim()) {
       if (mentions.length) {
         logSimple(projectId, task, {
@@ -481,7 +492,9 @@ export default function SimpleComposer({
           mentions,
           stage: recordStage(recipient),
           atMs: Date.now(),
+          ...(isQuick ? { quick: true } : {}),
         })
+        if (quickMode) setQuickMode(false)
       } catch (error) {
         setError(String(error))
         return
@@ -591,8 +604,8 @@ export default function SimpleComposer({
         leadDeliveryPending(projectId, task, sid, generation)
       ) {
         check()
-        // Queued, a command would merge with the next message into one prompt.
-        if (command)
+        // Queued, a control command would merge with the next message into one prompt.
+        if (isControlCommand(command))
           throw new Error(
             `Wait for the agent’s turn and any pending delivery before ${command}. Your draft was kept.`,
           )
@@ -604,7 +617,9 @@ export default function SimpleComposer({
           mentions,
           stage: recordStage(target!),
           atMs: Date.now(),
+          ...(isQuick ? { quick: true } : {}),
         })
+        if (quickMode) setQuickMode(false)
         return
       }
       await sendToSession({
@@ -615,9 +630,11 @@ export default function SimpleComposer({
         text,
         mentions: componentMentions(mentions),
         stage: recordStage(target!),
+        quick: isQuick,
         force,
         current: stillCurrent,
       })
+      if (quickMode) setQuickMode(false)
       const latest = useSimpleUi.getState().worktrees[scopeKey]
       if (
         latest?.draft === original &&
@@ -635,7 +652,15 @@ export default function SimpleComposer({
   }
   const mention = ({ id, label, story, command }: MentionCandidate) => {
     if (command) {
-      // Picking a command runs it, as the providers' own menus do.
+      if (command === QUICK_COMMAND) {
+        const next = `${QUICK_COMMAND} `
+        patch({ draft: next, mentions: [] })
+        setCaret(next.length)
+        input.current?.focus()
+        requestAnimationFrame(() => input.current?.setSelectionRange(next.length, next.length))
+        return
+      }
+      // Picking a control command runs it, as the providers' own menus do.
       patch({ draft: command, mentions: [] })
       setCaret(command.length)
       if (command === CLEAR_COMMAND || status.sendable) void send(false, command)
@@ -688,13 +713,20 @@ export default function SimpleComposer({
       stage: message.stage,
       mentions: message.mentions,
       atMs: message.atMs,
+      ...(message.quick ? { quick: true } : {}),
     })
     // The lead read the notes that message carried.
     void settleLeadNotes(s.project.id, task, message.noteIds ?? [])
     const latest = useSimpleUi.getState().worktrees[scopeKey]
     const matches =
       !!latest &&
-      sentFromDraft(message.text, latest.draft, latest.mentions, useStore.getState().stories)
+      sentFromDraft(
+        message.text,
+        latest.draft,
+        latest.mentions,
+        useStore.getState().stories,
+        message.quick,
+      )
     if (manual) {
       clearUnconfirmedSubmission(message)
       setError('')
@@ -915,6 +947,18 @@ export default function SimpleComposer({
             ? `${identity.title} · ${ui.connection ?? status.label}`
             : (ui.connection ?? status.label)}
         </span>
+        <button
+          type="button"
+          className={`chat-quick-chip${quickMode ? ' active' : ''}`}
+          aria-pressed={quickMode}
+          title="Send as a quick one-off task (skips planning and stages; shows produced files inline)"
+          onClick={() => {
+            setQuickMode((on) => !on)
+            input.current?.focus()
+          }}
+        >
+          Quick
+        </button>
         {canInterrupt && (
           <button
             disabled={pending}
@@ -952,8 +996,10 @@ export default function SimpleComposer({
           title={attaching ? 'Attaching image…' : undefined}
           onClick={() => void send()}
         >
-          {/* Commands never queue: they wait for a ready prompt. */}
-          {status.action === 'queue' && !composerCommand(ui.draft) ? 'Queue' : 'Send'}
+          {/* Control commands never queue: they wait for a ready prompt. */}
+          {status.action === 'queue' && !isControlCommand(composerCommand(ui.draft))
+            ? 'Queue'
+            : 'Send'}
         </button>
       </div>
       {drafted && provider && (status.notice === 'missing' || status.notice === 'failed') && (

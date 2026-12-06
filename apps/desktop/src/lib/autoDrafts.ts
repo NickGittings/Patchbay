@@ -1,5 +1,5 @@
 import {
-  AGENT_ROLES,
+  AUTO_AGENT_ROLES,
   type AgentRole,
   type AutoStage,
   type AutoRun,
@@ -77,7 +77,9 @@ export function replacementAutoDraft(run: AutoRun, stoppedRunId: string): AutoDr
     mode: run.merge.mode,
     cleanup: run.merge.cleanup,
     destination: run.merge.destinationBranch || undefined,
-    picked: Object.fromEntries(AGENT_ROLES.map((role) => [role, run.agents?.[role] ?? run.device])),
+    picked: Object.fromEntries(
+      AUTO_AGENT_ROLES.map((role) => [role, run.agents?.[role] ?? run.device]),
+    ),
     reviewers: run.reviewers ?? [run.agents?.review ?? run.device],
     scanners: run.scanners ?? [],
     workers: run.workers ?? [],

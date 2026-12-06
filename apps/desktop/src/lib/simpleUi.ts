@@ -23,6 +23,7 @@ export interface QueuedPrompt {
   mentions: Mention[]
   stage: import('./simple').SimpleStage
   atMs: number
+  quick?: boolean
 }
 export interface SimpleUi {
   unconfirmed?: {
@@ -32,6 +33,7 @@ export interface SimpleUi {
     stage: import('./simple').SimpleStage
     mentions: string[]
     atMs: number
+    quick?: boolean
     /** The recipient's turn when the message was written (`null` for none): only a later turn's prompt can confirm it. */
     previousTurnId?: string | null
     /** Lead notes the message carried, settled once it counts as sent. */

@@ -10,6 +10,10 @@ import {
   type TimelineItem,
 } from './simple'
 import { shortTitle } from './shortTitle'
+import { stripQuickPrefix } from './simpleComposer'
+import type { ChatTeam } from './chatTeams'
+import type { ProviderRun } from './orchestration'
+import { LEAD_RECIPIENT } from '../types'
 
 /**
  * A project's saved Chat conversations. One is active at a time (`SimpleState.chatId`), so the
@@ -34,6 +38,10 @@ export interface SavedLead {
   presetName: string
   adapter?: AgentProvider | null
 }
+export interface SavedUnread {
+  count: number
+  lastMs: number
+}
 export interface SavedChat {
   id: string
   /** The user's name for it; otherwise its first message names it. */
@@ -42,10 +50,12 @@ export interface SavedChat {
   updatedMs: number
   /** The lead that last held it, to resume its provider conversation. */
   lead?: SavedLead
-  /** The user's messages and the lead's replies, up to its last save. */
+  /** The user's messages, produced task file records, and the lead's replies, up to its last save. */
   entries: SimpleEntry[]
-  /** Saves already folded in (handoff ids and clears), so a retry appends nothing twice. */
+  /** Saves already folded in (handoff ids, clears, and task results), so a retry appends nothing twice. */
   archivedFor: string[]
+  /** Background task results that landed while another chat was open; cleared when opened. */
+  unread?: SavedUnread
 }
 interface ChatHistoryDocument {
   version: typeof CHAT_HISTORY_VERSION
@@ -69,6 +79,12 @@ const isEntry = (e: unknown): e is SimpleEntry => {
   const entry = e as SimpleEntry
   if (typeof entry.id !== 'string' || !Number.isFinite(entry.atMs)) return false
   if (entry.kind === 'prompt') return typeof entry.text === 'string'
+  if (entry.kind === 'files')
+    return (
+      typeof entry.taskId === 'string' &&
+      Array.isArray(entry.paths) &&
+      entry.paths.every((p) => typeof p === 'string')
+    )
   return (
     entry.kind === 'reply' &&
     typeof entry.text === 'string' &&
@@ -124,6 +140,14 @@ export function restoredChats(value: unknown): SavedChat[] {
             adapter: c.lead.adapter ?? null,
           }
         : undefined
+    const unread =
+      c.unread &&
+      typeof c.unread === 'object' &&
+      Number.isSafeInteger(c.unread.count) &&
+      c.unread.count > 0 &&
+      Number.isFinite(c.unread.lastMs)
+        ? { count: c.unread.count, lastMs: c.unread.lastMs }
+        : undefined
     return [
       {
         id: c.id,
@@ -132,13 +156,26 @@ export function restoredChats(value: unknown): SavedChat[] {
         updatedMs: c.updatedMs,
         lead,
         entries: boundedChatEntries(
-          c.entries
-            .filter(isEntry)
-            .map((e) => (e.kind === 'prompt' ? { ...e, mentions: e.mentions ?? [] } : e)),
+          c.entries.filter(isEntry).map((e) => {
+            if (e.kind === 'prompt') {
+              const { quick, ...rest } = e
+              return {
+                ...rest,
+                mentions: rest.mentions ?? [],
+                ...(quick === true ? { quick: true } : {}),
+              }
+            }
+            if (e.kind === 'reply') {
+              const { turn, ...rest } = e
+              return typeof turn === 'string' && turn ? { ...rest, turn } : rest
+            }
+            return e
+          }),
         ),
         archivedFor: Array.isArray(c.archivedFor)
-          ? c.archivedFor.filter((m) => typeof m === 'string').slice(-32)
+          ? c.archivedFor.filter((m) => typeof m === 'string').slice(-64)
           : [],
+        ...(unread ? { unread } : {}),
       },
     ]
   })
@@ -167,7 +204,12 @@ function parseStoredChats(value: unknown): SavedChat[] {
 /** The title shown in Chat history: the user's, or the first message's first sentence. */
 export function chatTitle(chat: Pick<SavedChat, 'title' | 'entries'>) {
   if (chat.title) return chat.title
-  for (const e of chat.entries) if (e.kind === 'prompt' && e.text.trim()) return shortTitle(e.text)
+  for (const e of chat.entries) {
+    if (e.kind === 'prompt') {
+      const text = stripQuickPrefix(e.text)
+      if (text) return shortTitle(text)
+    }
+  }
   return 'New chat'
 }
 
@@ -246,25 +288,29 @@ function evicted(chats: SavedChat[], active?: string) {
 }
 
 /**
- * What the conversation shows now: the user's messages and its leads' replies after the last
- * clear, including replies not yet written to the log.
+ * What the conversation shows now: the user's messages, produced task outputs, and its leads'
+ * replies after the last clear, including replies not yet written to the log.
  */
 export function liveEntries(
   simple: SimpleState | null | undefined,
   sessions: Record<string, SessionState>,
   leads: ReadonlySet<string>,
+  team?: Pick<ChatTeam, 'id' | 'requests' | 'messages'> | null,
+  runs?: readonly ProviderRun[] | null,
 ): SimpleEntry[] {
   if (!simple) return []
   const after = simple.clearBoundary?.atMs ?? -Infinity
   const logged = simple.log.filter(
     (e) =>
-      e.atMs > after && (e.kind === 'prompt' || (e.kind === 'reply' && leads.has(e.sessionId))),
+      e.atMs > after &&
+      (e.kind === 'prompt' || e.kind === 'files' || (e.kind === 'reply' && leads.has(e.sessionId))),
   )
   const seen = new Set(
     logged.flatMap((e) =>
       e.kind === 'reply' ? [`${e.sessionId}:${e.generation}:${e.sequence}`] : [],
     ),
   )
+  const seenFiles = new Set(logged.flatMap((e) => (e.kind === 'files' ? [e.taskId] : [])))
   const unlogged = [...leads].flatMap((sessionId): SimpleEntry[] => {
     const generation = sessions[sessionId]?.generation
     if (generation === undefined) return []
@@ -282,12 +328,48 @@ export function liveEntries(
               generation,
               sequence: reply.sequence,
               text: reply.text,
+              ...(reply.turn ? { turn: reply.turn } : {}),
             },
           ]
         : [],
     )
   })
-  return [...logged, ...unlogged].toSorted(entryOrder)
+  const taskFiles: SimpleEntry[] =
+    team && runs
+      ? runs
+          .filter((r) => r.chatTeam === team.id)
+          .flatMap((r) => r.jobs)
+          .flatMap((job): SimpleEntry[] => {
+            if (job.resultKind !== 'task' || job.state !== 'complete' || seenFiles.has(job.id))
+              return []
+            const req = team.requests?.find((r) => r.action === 'startTask' && r.id === job.id)
+            if (req?.chatId && simple.chatId && req.chatId !== simple.chatId) return []
+            const atMs = job.reportedMs ?? 0
+            if (atMs <= after) return []
+            const paths = job.outputs ?? []
+            if (!paths.length && !req?.promptId) return []
+            const msg = team.messages.find(
+              (m) =>
+                m.recipient === LEAD_RECIPIENT &&
+                m.assignment === job.id &&
+                (m.id === `report-${job.requestId}` || m.sender === job.id),
+            )
+            return [
+              {
+                id: `files:${job.id}`,
+                kind: 'files',
+                stage: 'build',
+                atMs,
+                taskId: job.id,
+                paths: [...paths],
+                ...(job.summary ? { summary: job.summary } : {}),
+                ...(req?.promptId ? { promptId: req.promptId } : {}),
+                ...(msg?.deliveredTurn ? { deliveredTurn: msg.deliveredTurn } : {}),
+              },
+            ]
+          })
+      : []
+  return [...logged, ...unlogged, ...taskFiles].toSorted(entryOrder)
 }
 
 /** Every session that has led the conversation (`ChatMode`'s timeline leads). */
@@ -337,7 +419,12 @@ export async function archiveChat(
         if (!opening || !chats.some((c) => c.id === opening)) return null
         return chats.map((c) =>
           c.id === opening
-            ? { ...c, updatedMs: nowMs + 1, archivedFor: [...c.archivedFor, mark].slice(-32) }
+            ? {
+                ...c,
+                unread: undefined,
+                updatedMs: nowMs + 1,
+                archivedFor: [...c.archivedFor, mark].slice(-64),
+              }
             : c,
         )
       }
@@ -352,13 +439,86 @@ export async function archiveChat(
           ...(existing?.entries ?? []),
           ...entries.filter((e) => !ids.has(e.id)),
         ]),
-        archivedFor: [...(existing?.archivedFor ?? []), mark].slice(-32),
+        archivedFor: [...(existing?.archivedFor ?? []), mark].slice(-64),
+        ...(existing?.unread && chatId !== opening ? { unread: existing.unread } : {}),
       }
       return [chat, ...chats.filter((c) => c.id !== chatId)].map((c) =>
-        c.id === opening && c.id !== chatId ? { ...c, updatedMs: nowMs + 1 } : c,
+        c.id === opening && c.id !== chatId ? { ...c, unread: undefined, updatedMs: nowMs + 1 } : c,
       )
     },
     opening,
+  )
+}
+
+/**
+ * Append a completed quick-task result (paths and summary only) to the saved chat that asked for
+ * it while another chat is open, and mark that chat unread. Idempotent per `taskId`.
+ */
+export async function appendTaskResultToChat(
+  projectId: string,
+  chatId: string,
+  result: {
+    taskId: string
+    atMs: number
+    paths: string[]
+    summary?: string
+    promptId?: string
+    deliveredTurn?: string
+  },
+) {
+  const mark = `task:${result.taskId}`
+  const cached = useChatHistory.getState().chats[projectId]?.find((c) => c.id === chatId)
+  if (cached?.archivedFor.includes(mark)) return false
+  let appended = false
+  await updateChats(
+    projectId,
+    (chats) => {
+      const existing = chats.find((c) => c.id === chatId)
+      if (!existing || existing.archivedFor.includes(mark)) return null
+      appended = true
+      const entry: SimpleEntry = {
+        id: `files:${result.taskId}`,
+        kind: 'files',
+        stage: 'build',
+        atMs: result.atMs,
+        taskId: result.taskId,
+        paths: [...result.paths],
+        ...(result.summary ? { summary: result.summary } : {}),
+        ...(result.promptId ? { promptId: result.promptId } : {}),
+        ...(result.deliveredTurn ? { deliveredTurn: result.deliveredTurn } : {}),
+      }
+      return chats.map((c) =>
+        c.id === chatId
+          ? {
+              ...c,
+              updatedMs: Math.max(c.updatedMs, result.atMs),
+              entries: boundedChatEntries([...c.entries.filter((e) => e.id !== entry.id), entry]),
+              archivedFor: [...c.archivedFor, mark].slice(-64),
+              unread: {
+                count: (c.unread?.count ?? 0) + 1,
+                lastMs: Math.max(c.unread?.lastMs ?? 0, result.atMs),
+              },
+            }
+          : c,
+      )
+    },
+    chatId,
+  )
+  return appended
+}
+
+/** Clear a saved chat's unread badge when the user opens it. */
+export async function clearChatUnread(projectId: string, chatId: string) {
+  const cached = useChatHistory.getState().chats[projectId]?.find((c) => c.id === chatId)
+  if (cached && !cached.unread) return
+  await updateChats(
+    projectId,
+    (chats) => {
+      const existing = chats.find((c) => c.id === chatId)
+      if (!existing?.unread) return null
+      return chats.map((c) => (c.id === chatId ? { ...c, unread: undefined } : c))
+    },
+    chatId,
   )
 }
 
@@ -373,14 +533,27 @@ export const renameChat = (projectId: string, chatId: string, title: string, act
 export const deleteChat = (projectId: string, chatId: string, active?: string) =>
   updateChats(projectId, (chats) => chats.filter((c) => c.id !== chatId), active)
 
-/** A saved chat's messages as timeline items, ahead of the live conversation. */
+/** A saved chat's messages and task files as timeline items, ahead of the live conversation. */
 export function savedItems(chat: SavedChat | undefined): TimelineItem[] {
   if (!chat) return []
-  const items: Extract<TimelineItem, { kind: 'agent' }>[] = []
+  const items: TimelineItem[] = []
   for (const entry of chat.entries.toSorted(entryOrder)) {
+    if (entry.kind === 'files') {
+      items.push({
+        kind: 'files',
+        id: `${SAVED_ITEM_PREFIX}${chat.id}:${entry.id}`,
+        atMs: entry.atMs,
+        taskId: entry.taskId,
+        paths: entry.paths,
+        summary: entry.summary,
+        promptId: entry.promptId,
+        deliveredTurn: entry.deliveredTurn,
+      })
+      continue
+    }
     const sessionId = entry.sessionId ?? 'you'
     const previous = items.at(-1)
-    if (previous?.sessionId === sessionId) previous.entries.push(entry)
+    if (previous?.kind === 'agent' && previous.sessionId === sessionId) previous.entries.push(entry)
     else
       items.push({
         kind: 'agent',

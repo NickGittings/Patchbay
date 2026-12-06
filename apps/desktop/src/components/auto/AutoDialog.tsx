@@ -5,7 +5,7 @@ import { useContext, useEffect, useId, useMemo, useState } from 'react'
 import ReviewerPicker from '../ReviewerPicker'
 import MergeFields from './MergeFields'
 import { useStore } from '../../store'
-import { AGENT_ROLES, type AutoRun, type AutoStage, type Severity } from '../../types'
+import { AUTO_AGENT_ROLES, type AutoRun, type AutoStage, type Severity } from '../../types'
 import {
   autoSnapshot,
   AutoHooksRequired,
@@ -395,7 +395,7 @@ export default function AutoDialog({
       <div className="auto-disclosures">
         <PanelDetails title="Agents">
           <fieldset className="auto-agents" aria-label="Agents">
-            {AGENT_ROLES.map((stage) =>
+            {AUTO_AGENT_ROLES.map((stage) =>
               stage === 'scan' || stage === 'worker' ? (
                 <div
                   key={stage}

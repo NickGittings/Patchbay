@@ -1,5 +1,6 @@
 import {
   refreshChatTeams,
+  routeCompletedTaskResults,
   useChatTeams,
   controlTeam,
   teamFor,
@@ -22,7 +23,7 @@ export interface ScanReport {
   suggestedWork: string
 }
 export interface ProviderJob {
-  resultKind?: 'report' | 'code'
+  resultKind?: 'report' | 'code' | 'task'
   sharedWorktree?: boolean
   id: string
   preset: string
@@ -39,6 +40,8 @@ export interface ProviderJob {
   base: string | null
   commit: string | null
   summary: string | null
+  outputs?: string[]
+  reportedMs?: number | null
   integratedHead: string | null
 }
 export interface ProviderRun {
@@ -87,7 +90,9 @@ export const startProviderJob = async (project: Project, id: string, job: string
       else await requireProviderAuth({ terminal: target.terminal, project, task: run?.task })
     } catch (e) {
       if (run?.chatTeam) {
-        const team = teamFor(project.projectId!, run.task)
+        const team =
+          useChatTeams.getState().teams[project.projectId!]?.find((t) => t.id === run.chatTeam) ??
+          teamFor(project.projectId!, run.task)
         if (team) await controlTeam(team, { kind: 'block', reason: String(e) })
       } else if (e instanceof ProviderSetupRequired)
         await controlProviderRun(project.projectId!, id, { kind: 'pause' })
@@ -105,7 +110,9 @@ export const startProviderJob = async (project: Project, id: string, job: string
       !String(e).includes('Waiting for coordination') &&
       !String(e).includes('concurrency limit')
     ) {
-      const team = teamFor(project.projectId!, run.task)
+      const team =
+        useChatTeams.getState().teams[project.projectId!]?.find((t) => t.id === run.chatTeam) ??
+        teamFor(project.projectId!, run.task)
       if (team) await controlTeam(team, { kind: 'block', reason: String(e) })
     }
     throw e
@@ -153,7 +160,9 @@ export function readyJobs(run: ProviderRun) {
           (dependency) =>
             dependency.id === id &&
             (dependency.state === 'integrated' ||
-              ((dependency.resultKind === 'report' || dependency.sharedWorktree) &&
+              ((dependency.resultKind === 'report' ||
+                dependency.resultKind === 'task' ||
+                dependency.sharedWorktree) &&
                 dependency.state === 'complete' &&
                 !!dependency.summary)),
         ),
@@ -168,6 +177,7 @@ export async function driveProviderRuns(projectId: string): Promise<ProviderRun[
   try {
     const runs = await providerRuns(projectId)
     useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+    await routeCompletedTaskResults(projectId, useChatTeams.getState().teams[projectId] ?? [], runs)
     const project = projectOf(projectId)
     if (!project) return runs
     for (const run of runs) {
@@ -186,20 +196,28 @@ export async function driveProviderRuns(projectId: string): Promise<ProviderRun[
         )
           continue
       }
-      const team = run.chatTeam ? teamFor(projectId, run.task) : undefined
+      const team = run.chatTeam
+        ? (useChatTeams.getState().teams[projectId]?.find((t) => t.id === run.chatTeam) ??
+          teamFor(projectId, run.task))
+        : undefined
       if (run.chatTeam && (!team || team.state !== 'running' || team.reset)) continue
       const capacity = team
         ? Math.max(
             0,
-            team.limit - run.jobs.filter((j) => ['running', 'launching'].includes(j.state)).length,
+            team.limit -
+              run.jobs.filter(
+                (j) => j.resultKind !== 'task' && ['running', 'launching'].includes(j.state),
+              ).length,
           )
         : Infinity
+      const ready = readyJobs(run)
+      // Task assignments are exempt from the sub-builder concurrency limit.
+      const toLaunch = [
+        ...ready.filter((j) => j.resultKind === 'task'),
+        ...ready.filter((j) => j.resultKind !== 'task').slice(0, capacity),
+      ]
       // Start all independent jobs even if one fails; successful findings/work survive.
-      await Promise.allSettled(
-        readyJobs(run)
-          .slice(0, capacity)
-          .map((job) => startProviderJob(project, run.id, job.id)),
-      )
+      await Promise.allSettled(toLaunch.map((job) => startProviderJob(project, run.id, job.id)))
     }
     if (runs.some((run) => readyJobs(run).length)) await reconcileFreshSessions().catch(() => {})
     return await providerRuns(projectId)

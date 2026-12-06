@@ -18,7 +18,7 @@ use patchbay_core::stories;
 use patchbay_core::tasks::{self, Task, TaskDraft, TaskPatch};
 use patchbay_core::workspace::{self, Workspace};
 use patchbay_core::{config, local_models::LocalModel};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 mod agent_commands;
 mod chat_teams;
 mod layout;
@@ -80,6 +80,8 @@ struct AppState {
     workspace: Mutex<Workspace>,
     workspace_ready: std::sync::atomic::AtomicBool,
     extensions: Arc<Extensions>,
+    /// Canonical paths returned by `chat_output_files`, allowed for Quick Look, Open and Reveal.
+    chat_outputs: Arc<Mutex<HashSet<PathBuf>>>,
 }
 #[derive(Default)]
 struct ProjectAccess {
@@ -3202,8 +3204,12 @@ async fn session_resume(
             }
         };
         // Planners and agents with a plan were handed the repo's plans folder,
-        // which lies under `.git` (and every worktree shares).
+        // which lies under `.git` (and every worktree shares). Quick tasks were handed outputs/.
         roots.extend(root.as_deref().and_then(patchbay_core::plans::existing_dir));
+        roots.extend(
+            root.as_deref()
+                .and_then(patchbay_core::orchestration::existing_outputs_root),
+        );
         session::check_resume(record, &roots).map_err(err)?;
         if let Some(extension_id) = &record.metadata.extension_id {
             extensions.get().allowed(extension_id, None).map_err(err)?;
@@ -3392,6 +3398,297 @@ async fn resolve_path(
     blocking(move || {
         let (roots, _) = navigation_roots(&scoped, task.as_deref(), None)?;
         files::absolute(&roots, Path::new(&path)).map_err(err)
+    })
+    .await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ChatOutputKind {
+    Image,
+    Video,
+    Pdf,
+    Text,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatOutputFile {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asset_path: Option<String>,
+    name: String,
+    extension: String,
+    exists: bool,
+    size: Option<u64>,
+    kind: ChatOutputKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<String>,
+}
+
+const CHAT_OUTPUT_TEXT_LIMIT: u64 = 64 * 1024;
+const CHAT_OUTPUT_PREVIEW_LINES: usize = 20;
+
+fn is_image_magic(bytes: &[u8]) -> bool {
+    // PNG
+    bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        // JPEG
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        // GIF
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        // WebP
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        // HEIC / HEIF
+        || (bytes.len() >= 12
+            && &bytes[4..8] == b"ftyp"
+            && matches!(
+                &bytes[8..12],
+                b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1" | b"heim" | b"heis"
+            ))
+}
+
+fn classify_output_extension(ext: &str) -> ChatOutputKind {
+    match ext {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" => ChatOutputKind::Image,
+        "mp4" | "mov" | "m4v" | "webm" => ChatOutputKind::Video,
+        "pdf" => ChatOutputKind::Pdf,
+        "txt" | "md" | "csv" | "json" | "log" => ChatOutputKind::Text,
+        _ => ChatOutputKind::Other,
+    }
+}
+
+fn output_path_authorized(
+    canon: &Path,
+    allowed_roots: &[PathBuf],
+    recorded_outputs: &HashSet<PathBuf>,
+) -> bool {
+    recorded_outputs.contains(canon) || allowed_roots.iter().any(|root| canon.starts_with(root))
+}
+
+fn stat_chat_output(
+    raw: &str,
+    allowed_roots: &[PathBuf],
+    recorded_outputs: &HashSet<PathBuf>,
+) -> (ChatOutputFile, Option<PathBuf>) {
+    use std::io::Read as _;
+    let path = Path::new(raw);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(raw)
+        .to_string();
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let missing = |kind| {
+        (
+            ChatOutputFile {
+                path: raw.to_string(),
+                asset_path: None,
+                name: name.clone(),
+                extension: extension.clone(),
+                exists: false,
+                size: None,
+                kind,
+                preview: None,
+            },
+            None,
+        )
+    };
+    if !path.is_absolute() {
+        return missing(classify_output_extension(&extension));
+    }
+    let Ok(canon) = std::fs::canonicalize(path) else {
+        return missing(classify_output_extension(&extension));
+    };
+    if !output_path_authorized(&canon, allowed_roots, recorded_outputs) {
+        return missing(classify_output_extension(&extension));
+    }
+    let Ok(meta) = std::fs::metadata(&canon) else {
+        return missing(classify_output_extension(&extension));
+    };
+    if !meta.is_file() {
+        return missing(classify_output_extension(&extension));
+    }
+    let size = meta.len();
+    let mut kind = classify_output_extension(&extension);
+    let mut preview = None;
+    match kind {
+        ChatOutputKind::Image => {
+            let mut header = [0u8; 16];
+            let read = std::fs::File::open(&canon)
+                .and_then(|mut f| f.read(&mut header))
+                .unwrap_or(0);
+            if !is_image_magic(&header[..read]) {
+                kind = ChatOutputKind::Other;
+            }
+        }
+        ChatOutputKind::Text => {
+            if size > CHAT_OUTPUT_TEXT_LIMIT {
+                kind = ChatOutputKind::Other;
+            } else if let Ok(bytes) = std::fs::read(&canon) {
+                if bytes.contains(&0) {
+                    kind = ChatOutputKind::Other;
+                } else {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let lines: Vec<_> = text.lines().take(CHAT_OUTPUT_PREVIEW_LINES).collect();
+                    preview = Some(lines.join("\n"));
+                }
+            }
+        }
+        ChatOutputKind::Video | ChatOutputKind::Pdf | ChatOutputKind::Other => {}
+    }
+    (
+        ChatOutputFile {
+            path: raw.to_string(),
+            asset_path: Some(canon.display().to_string()),
+            name,
+            extension,
+            exists: true,
+            size: Some(size),
+            kind,
+            preview,
+        },
+        Some(canon),
+    )
+}
+
+/// Stat structured task output paths within a project's trusted roots, outputs folder, or
+/// persisted orchestration outputs, allow them on the asset protocol scope, and remember them for
+/// Quick Look, Open and Reveal.
+#[tauri::command]
+async fn chat_output_files(
+    window: WebviewWindow,
+    app: AppHandle,
+    project_id: String,
+    paths: Vec<String>,
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<ChatOutputFile>> {
+    main_only(&window)?;
+    let scoped = state.project(&project_id)?;
+    let mut allowed_roots = scoped.roots();
+    let Some(root) = allowed_roots.first().cloned() else {
+        return Err("Project unavailable; locate its folder first".into());
+    };
+    let allowed = state.chat_outputs.clone();
+    blocking(move || {
+        if let Some(out_root) = patchbay_core::orchestration::existing_outputs_root(&root) {
+            allowed_roots.push(out_root);
+        }
+        if let Ok(task_list) = tasks::list(&root) {
+            for task in task_list {
+                if let Ok(wt) = std::fs::canonicalize(&task.worktree) {
+                    allowed_roots.push(wt);
+                }
+            }
+        }
+        let recorded_outputs: HashSet<PathBuf> =
+            patchbay_core::orchestration::list(&root, &project_id)
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|run| run.jobs)
+                .flat_map(|job| job.outputs)
+                .filter_map(|p| std::fs::canonicalize(Path::new(&p)).ok())
+                .collect();
+        let scope = app.asset_protocol_scope();
+        let mut results = Vec::with_capacity(paths.len().min(200));
+        let mut newly_allowed = Vec::new();
+        for raw in paths.into_iter().take(200) {
+            let (entry, canonical) = stat_chat_output(&raw, &allowed_roots, &recorded_outputs);
+            if let Some(canon) = canonical {
+                let _ = scope.allow_file(&canon);
+                newly_allowed.push(canon);
+            }
+            results.push(entry);
+        }
+        if !newly_allowed.is_empty() {
+            let mut guard = allowed.lock().unwrap();
+            for canon in newly_allowed {
+                guard.insert(canon);
+            }
+        }
+        Ok(results)
+    })
+    .await
+}
+
+fn allowed_chat_output(allowed: &Mutex<HashSet<PathBuf>>, raw: &str) -> CmdResult<PathBuf> {
+    let canon = std::fs::canonicalize(Path::new(raw))
+        .map_err(|_| "File no longer exists or cannot be accessed".to_string())?;
+    let guard = allowed.lock().unwrap();
+    if !guard.contains(&canon) {
+        return Err("Path is not an allowed chat output".into());
+    }
+    Ok(canon)
+}
+
+/// Preview an allowed task output file natively with macOS Quick Look.
+#[tauri::command]
+async fn quick_look(
+    window: WebviewWindow,
+    path: String,
+    state: State<'_, AppState>,
+) -> CmdResult<()> {
+    main_only(&window)?;
+    let allowed = state.chat_outputs.clone();
+    #[cfg(target_os = "macos")]
+    {
+        blocking(move || {
+            let canon = allowed_chat_output(&allowed, &path)?;
+            let mut child = std::process::Command::new("qlmanage")
+                .arg("-p")
+                .arg(&canon)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(err)?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok(())
+        })
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (allowed, path);
+        Err("Quick Look is only available on macOS".into())
+    }
+}
+
+/// Open an allowed task output file in its default application via the opener plugin.
+#[tauri::command]
+async fn chat_output_open(
+    window: WebviewWindow,
+    path: String,
+    state: State<'_, AppState>,
+) -> CmdResult<()> {
+    main_only(&window)?;
+    let allowed = state.chat_outputs.clone();
+    blocking(move || {
+        let canon = allowed_chat_output(&allowed, &path)?;
+        tauri_plugin_opener::open_path(canon, None::<&str>).map_err(err)
+    })
+    .await
+}
+
+/// Reveal an allowed task output file in the file manager via the opener plugin.
+#[tauri::command]
+async fn chat_output_reveal(
+    window: WebviewWindow,
+    path: String,
+    state: State<'_, AppState>,
+) -> CmdResult<()> {
+    main_only(&window)?;
+    let allowed = state.chat_outputs.clone();
+    blocking(move || {
+        let canon = allowed_chat_output(&allowed, &path)?;
+        tauri_plugin_opener::reveal_item_in_dir(canon).map_err(err)
     })
     .await
 }
@@ -3778,6 +4075,10 @@ pub fn run() {
                 chat_teams::chat_team_new_lead,
                 chat_teams::chat_continue,
                 chat_teams::auto_worktree_ownership,
+                chat_output_files,
+                quick_look,
+                chat_output_open,
+                chat_output_reveal,
                 orchestration::provider_runs,
                 orchestration::provider_run_create,
                 orchestration::provider_run_control,
@@ -5133,5 +5434,96 @@ mod quit_tests {
             &serde_json::json!({"stopSessionsOnQuit": "yes"})
         ));
         assert!(!stop_sessions_enabled(&serde_json::Value::Null));
+    }
+}
+
+#[cfg(test)]
+mod chat_output_tests {
+    use super::{ChatOutputKind, stat_chat_output};
+    use std::collections::HashSet;
+
+    #[test]
+    fn stat_chat_output_checks_authorization_magic_bytes_sizes_and_missing_files() {
+        let dir =
+            std::env::temp_dir().join(format!("patchbay-chat-outputs-{}", std::process::id()));
+        let outside = std::env::temp_dir().join(format!(
+            "patchbay-chat-outputs-outside-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let allowed_roots = vec![std::fs::canonicalize(&dir).unwrap()];
+        let recorded = HashSet::new();
+
+        let png = dir.join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let (info, canon) = stat_chat_output(&png.display().to_string(), &allowed_roots, &recorded);
+        assert!(info.exists);
+        assert_eq!(info.kind, ChatOutputKind::Image);
+        assert!(canon.is_some());
+
+        // A file outside allowed roots is rejected unless explicitly recorded as a job output.
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, b"top secret").unwrap();
+        let (info, canon) =
+            stat_chat_output(&secret.display().to_string(), &allowed_roots, &recorded);
+        assert!(!info.exists);
+        assert!(info.preview.is_none());
+        assert!(canon.is_none());
+
+        let recorded_with_secret = HashSet::from([std::fs::canonicalize(&secret).unwrap()]);
+        let (info, canon) = stat_chat_output(
+            &secret.display().to_string(),
+            &allowed_roots,
+            &recorded_with_secret,
+        );
+        assert!(info.exists);
+        assert_eq!(info.preview.as_deref(), Some("top secret"));
+        assert!(canon.is_some());
+
+        let spoofed = dir.join("fake.png");
+        std::fs::write(&spoofed, b"not a real png").unwrap();
+        let (info, _) = stat_chat_output(&spoofed.display().to_string(), &allowed_roots, &recorded);
+        assert!(info.exists);
+        assert_eq!(info.kind, ChatOutputKind::Other);
+
+        let clip = dir.join("clip.mp4");
+        std::fs::write(&clip, b"video").unwrap();
+        let (info, _) = stat_chat_output(&clip.display().to_string(), &allowed_roots, &recorded);
+        assert_eq!(info.kind, ChatOutputKind::Video);
+
+        let pdf = dir.join("doc.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4").unwrap();
+        let (info, _) = stat_chat_output(&pdf.display().to_string(), &allowed_roots, &recorded);
+        assert_eq!(info.kind, ChatOutputKind::Pdf);
+
+        let txt = dir.join("notes.txt");
+        let lines = (1..=25)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&txt, &lines).unwrap();
+        let (info, _) = stat_chat_output(&txt.display().to_string(), &allowed_roots, &recorded);
+        assert_eq!(info.kind, ChatOutputKind::Text);
+        assert_eq!(info.preview.as_deref().unwrap().lines().count(), 20);
+
+        let large_txt = dir.join("big.log");
+        std::fs::write(&large_txt, vec![b'a'; 65 * 1024]).unwrap();
+        let (info, _) =
+            stat_chat_output(&large_txt.display().to_string(), &allowed_roots, &recorded);
+        assert_eq!(info.kind, ChatOutputKind::Other);
+        assert!(info.preview.is_none());
+
+        let missing = dir.join("gone.xlsx");
+        let (info, canon) =
+            stat_chat_output(&missing.display().to_string(), &allowed_roots, &recorded);
+        assert!(!info.exists);
+        assert!(canon.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

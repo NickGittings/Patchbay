@@ -28,6 +28,7 @@ test('chat workflows use the persisted wire values', () => {
   type Request = NonNullable<ChatTeam['requests']>[number]
   expectTypeOf<Request['action']>().toEqualTypeOf<
     | 'startAgent'
+    | 'startTask'
     | 'startPlan'
     | 'startBuild'
     | 'startReview'

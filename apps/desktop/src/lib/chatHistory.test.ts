@@ -3,8 +3,10 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 import { invoke } from '@tauri-apps/api/core'
 import {
   CHAT_LIMIT,
+  appendTaskResultToChat,
   archiveChat,
   chatTitle,
+  clearChatUnread,
   deleteChat,
   liveEntries,
   loadChats,
@@ -231,4 +233,49 @@ test('saved messages group into timeline blocks per speaker', () => {
     ['lead', 2],
     ['other-lead', 2],
   ])
+})
+
+test('appendTaskResultToChat adds paths and summary, marks unread, deduplicates, and clearChatUnread clears it', async () => {
+  saved = {
+    version: 1,
+    chats: [
+      {
+        id: 'promo',
+        title: 'Promo',
+        createdMs: 1,
+        updatedMs: 10,
+        entries: [prompt('p1', 1, '[Quick task] Record a clip')],
+        archivedFor: [],
+      },
+    ],
+  }
+  const appended = await appendTaskResultToChat('p', 'promo', {
+    taskId: 'qt-clip',
+    atMs: 50,
+    paths: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
+    summary: 'Recorded 5s clip',
+    promptId: 'p1',
+  })
+  expect(appended).toBe(true)
+  expect(chats()[0].unread).toEqual({ count: 1, lastMs: 50 })
+  expect(chats()[0].entries.at(-1)).toMatchObject({
+    kind: 'files',
+    taskId: 'qt-clip',
+    paths: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
+    summary: 'Recorded 5s clip',
+    promptId: 'p1',
+  })
+  // Retrying the same taskId does not double-count unread.
+  const again = await appendTaskResultToChat('p', 'promo', {
+    taskId: 'qt-clip',
+    atMs: 50,
+    paths: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
+    summary: 'Recorded 5s clip',
+  })
+  expect(again).toBe(false)
+  expect(chats()[0].unread?.count).toBe(1)
+
+  // Opening the chat clears unread.
+  await clearChatUnread('p', 'promo')
+  expect(chats()[0].unread).toBeUndefined()
 })

@@ -1,5 +1,6 @@
 import {
   AGENT_ROLES,
+  AUTO_AGENT_ROLES,
   type AgentRole,
   type AgentRoles,
   type DeviceManifest,
@@ -16,6 +17,7 @@ export const ROLE_LABELS: Record<AgentRole, string> = {
   review: 'Review',
   fix: 'Fix',
   merge: 'Merge',
+  task: 'Quick tasks',
 }
 
 /** Installed presets assigned to `role`, in order; empty when it has none or all are gone. */
@@ -136,6 +138,7 @@ export function chatRolePresets(devices: DeviceManifest[], roles: AgentRoles): D
       ...roleDevices(devices, roles, 'review'),
       ...assigned(devices, roles, 'fix'),
       roleDevice(devices, roles, 'merge'),
+      ...assigned(devices, roles, 'task'),
     ]),
   ].filter((d): d is DeviceManifest => !!d)
 }
@@ -199,7 +202,7 @@ export function autoRoleAgents(
       : roleDevices(devices, roles, 'worker').map((a) => a.id)
   const agents = {} as Record<AgentRole, string>
   const fallback: Partial<Record<AgentRole, AgentRole>> = { implement: 'plan', fix: 'review' }
-  for (const stage of AGENT_ROLES) {
+  for (const stage of AUTO_AGENT_ROLES) {
     const choiceId = stage === 'review' ? reviewers[0] : picked[stage]
     const choice = choiceId ? installedById.get(choiceId) : undefined
     const after = fallback[stage]

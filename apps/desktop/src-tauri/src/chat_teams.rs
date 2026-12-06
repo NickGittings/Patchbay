@@ -225,6 +225,9 @@ pub async fn chat_team_control(
                         result: Some(chat::STOPPED_BY_USER.into()),
                         passive: true,
                         follow: None,
+                        chat_id: None,
+                        chat_title: None,
+                        prompt_id: None,
                     },
                     &records,
                 );
@@ -372,6 +375,7 @@ pub async fn chat_team_new_lead(
 }
 
 /// Main-window workflow driver uses the same authenticated lead command and durable job IDs.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn chat_team_delegate_shared(
     window: WebviewWindow,
@@ -380,6 +384,7 @@ pub async fn chat_team_delegate_shared(
     id: String,
     request_id: String,
     assignments: Vec<orchestration::AssignmentDraft>,
+    worktree: Option<String>,
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
     crate::main_only(&window)?;
@@ -408,6 +413,7 @@ pub async fn chat_team_delegate_shared(
             chat::Command::DelegateShared {
                 id: request_id,
                 assignments,
+                worktree,
             },
         )
         .map_err(err)
@@ -461,6 +467,7 @@ pub async fn chat_continue(
                         None => scoped.roots(),
                     };
                     roots.extend(patchbay_core::plans::existing_dir(&root));
+                    roots.extend(patchbay_core::orchestration::existing_outputs_root(&root));
                     patchbay_core::session::check_resume(record, &roots).map_err(|e| {
                         ContinuationFailure::new(FailureKind::Access, format!("{e:#}"))
                     })?;

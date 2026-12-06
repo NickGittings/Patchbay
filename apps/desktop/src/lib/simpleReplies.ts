@@ -148,6 +148,7 @@ function write(
         sequence: reply.sequence,
         text: reply.text,
         atMs: reply.atMs,
+        ...(reply.turn ? { turn: reply.turn } : {}),
       })
     }
   }

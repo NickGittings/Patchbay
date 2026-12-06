@@ -27,12 +27,13 @@ export function agentProviderLabel(record: SessionRecord | undefined) {
 }
 
 export type ChatRoleKey =
-  'lead' | 'builder' | 'subBuilder' | 'planner' | 'reviewer' | 'merge' | 'agent'
+  'lead' | 'builder' | 'subBuilder' | 'task' | 'planner' | 'reviewer' | 'merge' | 'agent'
 
 export const ROLE_LABELS: Record<ChatRoleKey, string> = {
   lead: 'Lead',
   builder: 'Builder',
   subBuilder: 'Sub-builder',
+  task: 'Task',
   planner: 'Planner',
   reviewer: 'Reviewer',
   merge: 'Merge agent',
@@ -54,6 +55,22 @@ export function leadsActiveTeam(sid: string, teams: Record<string, readonly Chat
         (t.state === 'running' || t.state === 'paused') &&
         (t.lead.sessionId === sid || t.reset?.nextSession === sid),
     ),
+  )
+}
+
+/** Whether `record` is a Chat team's quick-task worker job. */
+export function teamTaskWorker(
+  record: SessionRecord | undefined,
+  teams: readonly ChatTeam[] = [],
+  runs: readonly ProviderRun[] = [],
+) {
+  return (
+    !!record &&
+    runs.some(
+      (r) =>
+        teams.some((t) => t.id === r.chatTeam) &&
+        r.jobs.some((j) => j.sessionId === record.id && j.resultKind === 'task'),
+    )
   )
 }
 
@@ -96,16 +113,18 @@ function chatRoleKey(
 ): ChatRoleKey {
   return teams.some((t) => t.lead.sessionId === record?.id)
     ? 'lead'
-    : teamWorker(record, teams, runs) || record?.metadata.componentId === WORKER_SCOPE
-      ? 'subBuilder'
-      : record && Object.hasOwn(SCOPE_ROLES, record.metadata.componentId)
-        ? SCOPE_ROLES[record.metadata.componentId]
-        : // Build, Fix and coordinator sessions share the Builder role.
-          record &&
-            record.spec.purpose !== 'chat' &&
-            sessionRole(record.metadata).tone === 'implement'
-          ? 'builder'
-          : 'agent'
+    : teamTaskWorker(record, teams, runs)
+      ? 'task'
+      : teamWorker(record, teams, runs) || record?.metadata.componentId === WORKER_SCOPE
+        ? 'subBuilder'
+        : record && Object.hasOwn(SCOPE_ROLES, record.metadata.componentId)
+          ? SCOPE_ROLES[record.metadata.componentId]
+          : // Build, Fix and coordinator sessions share the Builder role.
+            record &&
+              record.spec.purpose !== 'chat' &&
+              sessionRole(record.metadata).tone === 'implement'
+            ? 'builder'
+            : 'agent'
 }
 
 export function chatIdentity(

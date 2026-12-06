@@ -17,6 +17,7 @@ const DEFAULTS: Record<AgentRole, string> = {
   review: 'the first agent preset',
   fix: 'the reviewer’s agent',
   merge: 'the first agent preset',
+  task: 'the lead’s agent',
 }
 
 /** Global agents per role; dialogs and Auto may override them per run. */
