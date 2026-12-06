@@ -149,7 +149,7 @@
     ;(await chatMenu('Clear lead context')).click()
     const fresh = await until('fresh confirmation', () => confirmDialog('Clear lead context'))
     assert(
-      fresh.textContent.includes('Its provider conversation resets') &&
+      fresh.textContent.includes('This chat is saved to Chat history') &&
         fresh.textContent.includes('Sub-builders and results are retained'),
       'fresh confirmation missing consequences',
     )
