@@ -758,7 +758,8 @@ test.each([
         implement: 'claude',
         review: 'claude',
         fix: 'claude',
-        merge: 'claude',
+        // Unassigned `merge` falls back to the Codex lead's preset.
+        merge: 'codex',
         scan: 'claude',
         worker: 'codex',
       },

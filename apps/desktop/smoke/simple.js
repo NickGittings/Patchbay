@@ -219,11 +219,10 @@
       home().log.some((e) => e.kind === 'prompt' && e.text === 'Command shortcut follow-up @'),
     )
     await until('planner reply', () => chatText().includes('I planned the fixture feature'))
-    assert(!document.querySelector('.chat-stepper'), 'stage strip remains in Chat')
-    assert(
+    await until('planner wrote plan', async () =>
       (await smoke.planRead(projectId, null)).text.includes('Simple fixture plan'),
-      'the planner wrote no plan',
     )
+    assert(!document.querySelector('.chat-stepper'), 'stage strip remains in Chat')
     // The lead reports stages: Chat shows no plan, review, merge or next-step cards.
     assert(!document.querySelector('.simple-step'), 'workflow card remains in Chat')
     assert(!document.querySelector('.simple-result'), 'stage result card remains in Chat')

@@ -317,14 +317,21 @@ export function agentLayout(cards: readonly AgentCard[], columns = Infinity) {
           })),
       )
     : []
+  const minNodeX = positions.reduce((min, p) => Math.min(min, p.x), Infinity)
+  const maxNodeX = positions.reduce((max, p) => Math.max(max, p.x + AGENT_CARD_WIDTH), -Infinity)
+  const minEdgeX = edges.reduce(
+    (min, edge) => Math.min(min, edge.data.spineX, edge.data.trunkX ?? Infinity),
+    Infinity,
+  )
+  // Room `fitView` needs left of the leftmost node so lane spines and the outer trunk stay in view.
+  const leftGutter =
+    positions.length && Number.isFinite(minEdgeX) ? Math.max(0, minNodeX - minEdgeX) : 0
   return {
     positions,
     lanes,
     edges,
-    width: Math.max(
-      lead ? AGENT_CARD_WIDTH : 0,
-      maxRowWidth + (rows.length > 1 ? AGENT_LANE_INDENT : 0),
-    ),
+    leftGutter,
+    width: positions.length ? maxNodeX - Math.min(minNodeX, minEdgeX) : 0,
     height,
   }
 }

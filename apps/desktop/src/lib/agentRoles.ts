@@ -145,12 +145,16 @@ export interface AutoRolePicks {
   reviewers?: string[]
   scanners?: string[]
   workers?: string[]
+  /** Preset to fall back to when a required role has no global assignment (e.g. a Chat lead's). */
+  fallback?: string
 }
 
 /**
- * Resolve every Auto stage preset from explicit picks and global agent roles: uninstalled picks
- * drop back to the role, `implement` falls back to `plan`, `fix` falls back to `review`, and
- * `device` matches `agents.plan`.
+ * Resolve every Auto stage preset from explicit picks and global agent roles: uninstalled single
+ * or review picks drop back to the role (uninstalled scanner/worker picks stay off rather than
+ * turning on unchosen global presets), `implement` falls back to `plan`, `fix` falls back to
+ * `review`, unassigned required roles prefer `picks.fallback` before the first installed preset,
+ * and `device` matches `agents.plan`.
  */
 export function autoRoleAgents(
   devices: DeviceManifest[],
@@ -165,30 +169,42 @@ export function autoRoleAgents(
 } {
   const installed = agentDevices(devices)
   const installedById = new Map(installed.map((a) => [a.id, a]))
-  const pickList = (ids: string[] | undefined, role: AgentRole) => {
-    const kept = ids && [...new Set(ids)].flatMap((id) => (installedById.has(id) ? [id] : []))
-    // Picks whose presets were all removed since give way to the role, as unpicked agents do;
-    // an explicit empty list stays empty (Off).
-    return kept && (kept.length || !ids.length)
-      ? kept
-      : roleDevices(devices, roles, role).map((a) => a.id)
+  const defaultDevice = picks.fallback ? installedById.get(picks.fallback) : undefined
+  const keptOf = (ids: string[]) =>
+    [...new Set(ids)].flatMap((id) => (installedById.has(id) ? [id] : []))
+  const defaultReviewers = () => {
+    const roleReviewers = assigned(devices, roles, 'review')
+    if (roleReviewers.length) return roleReviewers.map((a) => a.id)
+    const fallback = defaultDevice ?? roleDevice(devices, roles, 'review')
+    return fallback ? [fallback.id] : []
   }
   const picked = picks.agents ?? {}
   const pickedReviewers = picks.reviewers ?? (picked.review ? [picked.review] : undefined)
-  const reviewers = pickList(pickedReviewers, 'review')
-  const scanners = pickList(picks.scanners, 'scan')
-  const workers = pickList(picks.workers, 'worker')
+  const keptReviewers = pickedReviewers && keptOf(pickedReviewers)
+  // Reviewer picks whose presets were all removed since give way to the role (Auto requires at
+  // least one reviewer); an explicit empty list stays empty so the dialog can disable Start.
+  const reviewers =
+    keptReviewers && (keptReviewers.length || !pickedReviewers.length)
+      ? keptReviewers
+      : defaultReviewers()
+  // Scanners and sub-builders are opt-in: uninstalled explicit picks stay off instead of starting
+  // global role presets the caller didn't choose.
+  const scanners =
+    picks.scanners !== undefined
+      ? keptOf(picks.scanners)
+      : roleDevices(devices, roles, 'scan').map((a) => a.id)
+  const workers =
+    picks.workers !== undefined
+      ? keptOf(picks.workers)
+      : roleDevices(devices, roles, 'worker').map((a) => a.id)
   const agents = {} as Record<AgentRole, string>
   const fallback: Partial<Record<AgentRole, AgentRole>> = { implement: 'plan', fix: 'review' }
   for (const stage of AGENT_ROLES) {
     const choiceId = stage === 'review' ? reviewers[0] : picked[stage]
     const choice = choiceId ? installedById.get(choiceId) : undefined
     const after = fallback[stage]
-    agents[stage] =
-      (
-        choice ??
-        roleDevice(devices, roles, stage, after ? installedById.get(agents[after]) : undefined)
-      )?.id ?? ''
+    const stageFallback = (after ? installedById.get(agents[after]) : undefined) ?? defaultDevice
+    agents[stage] = (choice ?? roleDevice(devices, roles, stage, stageFallback))?.id ?? ''
   }
   return { device: agents.plan, agents, reviewers, scanners, workers }
 }

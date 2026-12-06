@@ -295,9 +295,10 @@ agents, finished work last). The lead is joined to each agent whose work it star
 assignments, adopted sessions, stage and review agents, and the workflow agents of worktrees its Auto
 runs work in) by a line in that agent's role color that runs down the lead's trunk, across to the
 lane (via an outer gutter left of the widest row for wrapped rows) and down its spine into the card's
-side (`agentTreePath`), so lines never cross a card or join two lanes. A line is still and solid
-unless its agent works, when it flows (unless motion is reduced); it fades for finished work or an
-ended lead. Agents started outside the team
+side (`agentTreePath`), so lines never cross a card or join two lanes (`agentLayout`'s `leftGutter`
+pads `fitView` so spines and the outer trunk stay in view). A line is still and solid
+unless its agent works, when it flows (unless motion is reduced); it fades and dashes for finished
+work or an ended lead. Agents started outside the team
 have no line. Only the team's own lead takes the lead row. Its card stays, receded, after its session
 ends while the team is running or paused, so the team keeps its shape; the tab's count leaves it out. Cards subscribe to their own sessions; the graph rebuilds only
 when membership or job state changes and refits, gliding after the first fit, when the layout or

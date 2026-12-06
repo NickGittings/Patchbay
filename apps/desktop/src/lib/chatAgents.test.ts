@@ -366,16 +366,18 @@ test('lanes wrap into rows that keep cards largest in the canvas and route wrapp
   expect(agentColumns(six, { width: 360, height: 800 })).toBe(1)
   expect(agentColumns(worktrees(2), { width: 0, height: 0 })).toBe(Infinity)
 
-  const { positions, lanes, edges } = agentLayout(six, 3)
+  const { positions, lanes, edges, leftGutter } = agentLayout(six, 3)
   expect(new Set(lanes.map((l) => l.y)).size).toBe(2)
   const firstRowEdge = edges.find((e) => e.target === 'w0')!.data
   const secondRowEdge = edges.find((e) => e.target === 'w3')!.data
   expect(firstRowEdge.trunkX).toBeUndefined()
   expect(secondRowEdge.trunkX).toBeDefined()
   expect(secondRowEdge.topBusY).toBe(firstRowEdge.busY)
-  // The outer trunk sits left of every card and spine, and the second row's bus sits between rows.
+  // The outer trunk sits left of every card and spine, and leftGutter reserves room for it in fitView.
   const leftmostSpine = Math.min(...edges.map((e) => e.data.spineX))
+  const leftmostNode = Math.min(...positions.map((p) => p.x))
   expect(secondRowEdge.trunkX!).toBeLessThan(leftmostSpine)
+  expect(leftGutter).toBe(leftmostNode - secondRowEdge.trunkX!)
   const row0Bottom = Math.max(
     ...positions
       .filter((p) => ['w0', 'w1', 'w2'].includes(p.card.id))

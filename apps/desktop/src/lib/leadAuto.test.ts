@@ -509,6 +509,25 @@ describe('prepare agent role resolution', () => {
     })
   })
 
+  test('falls back to the lead preset when global roles are unassigned', async () => {
+    useStore.setState({ devices: allDevices, agentRoles: {} })
+    project([], undefined, 'lead')
+    const { settings } = await prepare(leadTeam('codex'), request({ settings: {} }))
+    expect(settings).toMatchObject({
+      device: 'codex',
+      agents: {
+        plan: 'codex',
+        implement: 'codex',
+        review: 'codex',
+        fix: 'codex',
+        merge: 'codex',
+      },
+      reviewers: undefined,
+      scanners: [],
+      workers: [],
+    })
+  })
+
   test('rejects unavailable presets named by the lead instead of substituting role defaults', async () => {
     useStore.setState({ devices: allDevices, agentRoles: claudeRoles })
     project([], undefined, 'lead')
@@ -527,6 +546,41 @@ describe('prepare agent role resolution', () => {
     await expect(
       prepare(leadTeam('claude'), request({ settings: { workers: ['missing'] } })),
     ).rejects.toThrow('Agent preset "missing" is unavailable')
+  })
+
+  test('rejects malformed preset fields from the lead instead of falling back silently', async () => {
+    useStore.setState({ devices: allDevices, agentRoles: claudeRoles })
+    project([], undefined, 'lead')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { device: '' } })),
+    ).rejects.toThrow('device must be a non-empty agent preset id')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { device: 42 } })),
+    ).rejects.toThrow('device must be a non-empty agent preset id')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { agents: 'codex' } })),
+    ).rejects.toThrow('agents must be an object')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { agents: { builder: 'codex' } } })),
+    ).rejects.toThrow('Unknown agent role "builder"')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { agents: { plan: '' } } })),
+    ).rejects.toThrow('agents.plan must be a non-empty preset id')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { reviewers: 'codex' } })),
+    ).rejects.toThrow('reviewers must be a list')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { reviewers: [] } })),
+    ).rejects.toThrow('reviewers must include at least one preset id')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { reviewers: ['claude', ''] } })),
+    ).rejects.toThrow('reviewers entries must be non-empty preset ids')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { scanners: 'codex' } })),
+    ).rejects.toThrow('scanners must be a list')
+    await expect(
+      prepare(leadTeam('claude'), request({ settings: { workers: [123] } })),
+    ).rejects.toThrow('workers entries must be non-empty preset ids')
   })
 })
 

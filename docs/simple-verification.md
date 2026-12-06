@@ -17,7 +17,7 @@ The Simple smoke uses disposable agents and worktrees. A planner replies and sav
 Manual checks with `npm run tauri dev` and hooks installed:
 
 - Describe a feature in the main worktree and ask the lead to plan. Check the Markdown replies and saved plan. Create a worktree for the feature and ask its lead to build. Check that older plans appear collapsed.
-- Ask the lead to review, fix findings, review again, and merge. Check the stage strip and merge outcome in Chat. In the regular Review view, verify that you can still change the review preset and base, and open the merge dialog.
+- Ask the lead to review, fix findings, review again, and merge. Check the merge outcome in Chat and the Auto panel's stage strip. In the regular Review view, verify that you can still change the review preset and base, and open the merge dialog.
 - Open the terminal for a stage started by the lead. Check resizing and scrollback after switching to a regular view and back.
 - Trigger a native permission request or AskUserQuestion. Verify the hook message, recipient and automatic drawer; a drawer opened manually stays open when the wait ends. Verify authority with a component pop-out focused.
 - Ask Claude to use AskUserQuestion with two questions, and Codex in Plan mode to use request_user_input (and, outside Plan mode, to ask a clarifying question through request_user_input_async). Verify Chat shows every question and option, Send answer continues the agent without its terminal menu, Answer in terminal brings the menu up, and leaving it unanswered past two minutes falls back to the menu. After updating, reinstall hooks (Codex: trust them again in /hooks).

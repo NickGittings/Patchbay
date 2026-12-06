@@ -199,7 +199,7 @@ test('autoRoleAgents lets explicit picks override roles', () => {
   })
 })
 
-test('autoRoleAgents drops removed presets back to the role', () => {
+test('autoRoleAgents drops removed required picks back to the role and keeps removed scanners/workers off', () => {
   const roles = {
     plan: ['claude'],
     review: ['claude'],
@@ -226,13 +226,40 @@ test('autoRoleAgents drops removed presets back to the role', () => {
       worker: 'codex',
     },
     reviewers: ['claude'],
-    scanners: ['claude'],
-    workers: ['codex'],
+    scanners: [],
+    workers: [],
   })
   // Explicit empty lists stay off even when the role has presets configured.
   expect(autoRoleAgents(devices, roles, { scanners: [], workers: [] })).toMatchObject({
     scanners: [],
     workers: [],
+  })
+})
+
+test('autoRoleAgents uses fallback for unassigned required roles while honoring configured roles', () => {
+  expect(autoRoleAgents(devices, {}, { fallback: 'codex' })).toMatchObject({
+    device: 'codex',
+    agents: {
+      plan: 'codex',
+      implement: 'codex',
+      review: 'codex',
+      fix: 'codex',
+      merge: 'codex',
+    },
+    reviewers: ['codex'],
+    scanners: [],
+    workers: [],
+  })
+  expect(autoRoleAgents(devices, { review: ['claude'] }, { fallback: 'codex' })).toMatchObject({
+    device: 'codex',
+    agents: {
+      plan: 'codex',
+      implement: 'codex',
+      review: 'claude',
+      fix: 'claude',
+      merge: 'codex',
+    },
+    reviewers: ['claude'],
   })
 })
 

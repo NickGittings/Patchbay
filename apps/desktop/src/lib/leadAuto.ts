@@ -1,6 +1,6 @@
 import { projectStateOf, useStore, workspaceOf } from '../store'
-import { type AgentRole, type AutoRun, type Story } from '../types'
-import { assigned, autoRoleAgents, restoredAgents, restoredPresetIds } from './agentRoles'
+import { AGENT_ROLES, type AgentRole, type AutoRun, type Story } from '../types'
+import { assigned, autoRoleAgents } from './agentRoles'
 import { agentDevices } from './plan'
 import { MERGE_APPROVAL_REASON, autoOverrides, defaultAutoEffort } from './autoSettings'
 import {
@@ -178,6 +178,41 @@ const storyComponents = (
 
 const ASK_MERGE = { mode: 'ask', destinationBranch: '' } as const
 
+const nonEmptyPreset = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0
+
+function parsePresetList(
+  name: string,
+  value: unknown,
+  { allowEmpty }: { allowEmpty: boolean },
+): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new Error(`${name} must be a list of agent preset ids`)
+  const ids: string[] = []
+  for (const item of value) {
+    if (!nonEmptyPreset(item)) throw new Error(`${name} entries must be non-empty preset ids`)
+    if (!ids.includes(item)) ids.push(item)
+  }
+  if (!allowEmpty && !ids.length) throw new Error(`${name} must include at least one preset id`)
+  return ids
+}
+
+function parseExplicitAgents(value: unknown): Partial<Record<AgentRole, string>> | undefined {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('agents must be an object mapping roles to preset ids')
+  const known = new Set<string>(AGENT_ROLES)
+  const out: Partial<Record<AgentRole, string>> = {}
+  for (const [role, preset] of Object.entries(value as Record<string, unknown>)) {
+    if (preset === undefined) continue
+    if (!known.has(role))
+      throw new Error(`Unknown agent role "${role}" (expected one of: ${AGENT_ROLES.join(', ')})`)
+    if (!nonEmptyPreset(preset)) throw new Error(`agents.${role} must be a non-empty preset id`)
+    out[role as AgentRole] = preset
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 /** The request's Auto settings, its story and whether it creates a worktree. */
 export async function prepare(team: ChatTeam, request: Workflow) {
   const state = projectStateOf(team.projectId)
@@ -204,22 +239,21 @@ export async function prepare(team: ChatTeam, request: Workflow) {
       : undefined
   const previous = workspaceOf(state, team.task).auto
   const { devices, agentRoles } = useStore.getState()
-  const explicitDevice =
-    typeof requestedDevice === 'string' && requestedDevice ? requestedDevice : undefined
-  const explicitAgents = restoredAgents(requestedAgents)
-  const requestedReviewerIds = restoredPresetIds(requestedReviewers)
-  const requestedScannerIds = Array.isArray(requestedScanners)
-    ? restoredPresetIds(requestedScanners)
-    : undefined
-  const requestedWorkerIds = Array.isArray(requestedWorkers)
-    ? restoredPresetIds(requestedWorkers)
-    : undefined
+  if (requestedDevice !== undefined && !nonEmptyPreset(requestedDevice))
+    throw new Error('device must be a non-empty agent preset id')
+  const explicitDevice = requestedDevice
+  const explicitAgents = parseExplicitAgents(requestedAgents)
+  const requestedReviewerIds = parsePresetList('reviewers', requestedReviewers, {
+    allowEmpty: false,
+  })
+  const requestedScannerIds = parsePresetList('scanners', requestedScanners, { allowEmpty: true })
+  const requestedWorkerIds = parsePresetList('workers', requestedWorkers, { allowEmpty: true })
   const installedIds = new Set(agentDevices(devices).map((d) => d.id))
   const namedPresets = [
     ...new Set([
       ...(explicitDevice ? [explicitDevice] : []),
       ...Object.values(explicitAgents ?? {}),
-      ...requestedReviewerIds,
+      ...(requestedReviewerIds ?? []),
       ...(requestedScannerIds ?? []),
       ...(requestedWorkerIds ?? []),
     ]),
@@ -248,9 +282,10 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     : explicitAgents
   const resolved = autoRoleAgents(devices, agentRoles, {
     agents: pickedAgents,
-    reviewers: requestedReviewerIds.length ? requestedReviewerIds : undefined,
+    reviewers: requestedReviewerIds,
     scanners: requestedScannerIds,
     workers: requestedWorkerIds,
+    fallback: team.lead.preset.id,
   })
   const settings = {
     goal: team.checkpoint.goal,

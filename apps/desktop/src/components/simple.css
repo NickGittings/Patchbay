@@ -921,7 +921,7 @@
   text-overflow: ellipsis;
 }
 .react-flow__node-lane {
-  pointer-events: none;
+  cursor: default;
 }
 /* The lead's line to each agent, in that agent's role color: still unless the agent works, faded
    for finished work. */
@@ -948,9 +948,13 @@
   stroke-dasharray: 6 6;
   animation: agent-edge-flow 0.6s linear infinite;
 }
-.react-flow__edge.agent-edge-finished .react-flow__edge-path,
+.react-flow__edge.agent-edge-finished .react-flow__edge-path {
+  stroke: color-mix(in srgb, var(--role) 25%, transparent);
+  stroke-dasharray: 4 4;
+}
 .react-flow__edge.agent-edge-finished .react-flow__edge-path.agent-edge-active {
   stroke: color-mix(in srgb, var(--role) 25%, transparent);
+  stroke-dasharray: 6 6;
 }
 @keyframes agent-edge-flow {
   to {

@@ -77,16 +77,16 @@ const AgentActions = createContext<{
 
 const nameOf = ({ role, detail }: AgentCard) => (detail ? `${role} ${detail}` : role)
 
-/** Keeps cards clear of the tabs and team status that float over the canvas's top edge. */
-const FIT_VIEW: FitViewOptions = {
+/** Keeps cards and left edge spines/trunks clear of the floating header and canvas edges. */
+const fitViewFor = (leftGutter: number): FitViewOptions => ({
   padding: {
     top: `${AGENT_CANVAS_INSET.top}px`,
     right: `${AGENT_CANVAS_INSET.side}px`,
     bottom: `${AGENT_CANVAS_INSET.bottom}px`,
-    left: `${AGENT_CANVAS_INSET.side}px`,
+    left: `${AGENT_CANVAS_INSET.side + leftGutter}px`,
   },
   maxZoom: 1,
-}
+})
 /** Matches `.agent-details`: its width and its inset from the canvas edge. */
 const DETAILS_WIDTH = 360
 const DETAILS_INSET = 12
@@ -464,7 +464,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   }, [])
   const columns = agentColumns(shown.cards, size)
   const reducedMotion = useReducedMotion()
-  const { positions, lanes, edges } = useMemo(() => {
+  const { positions, lanes, edges, leftGutter } = useMemo(() => {
     const layout = agentLayout(shown.cards, columns)
     // Working agents' lines flow, unless motion is reduced.
     return reducedMotion
@@ -474,6 +474,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
         }
       : layout
   }, [shown.cards, columns, reducedMotion])
+  const fitViewOptions = useMemo(() => fitViewFor(leftGutter), [leftGutter])
   const nodes = useMemo(
     () => [
       ...lanes.map(({ worktree, place, x, y }): LaneFlowNode => ({
@@ -510,10 +511,10 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
       // The first fit lands in place; later ones glide to the new arrangement.
       const duration = fitted.current && !reducedMotion ? 300 : 0
       fitted.current = true
-      void fitView({ ...FIT_VIEW, duration })
+      void fitView({ ...fitViewOptions, duration })
     })
     return () => cancelAnimationFrame(frame)
-  }, [fitView, topology, size, reducedMotion])
+  }, [fitView, fitViewOptions, topology, size, reducedMotion])
   const { setDismissed } = work
   const dismiss = useCallback(
     (job: ProviderJob) => {
@@ -592,7 +593,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           edgeTypes={edgeTypes}
           colorMode="dark"
           fitView
-          fitViewOptions={FIT_VIEW}
+          fitViewOptions={fitViewOptions}
           {...CANVAS_GESTURES}
           onMoveStart={(event) => {
             // Programmatic moves (fits, sliding a card clear of the details) come without an event.
@@ -608,6 +609,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           defaultEdgeOptions={{ style: { strokeWidth: 2 } }}
           onNodeClick={(_, node) => {
             if (node.type === 'agent') actions.select(node.id)
+            else if (selectedRef.current !== undefined) closeSelection()
           }}
           onPaneClick={() => {
             if (selectedRef.current !== undefined) closeSelection()
