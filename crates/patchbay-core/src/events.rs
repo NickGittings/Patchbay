@@ -46,6 +46,12 @@ pub enum TerminalEvent {
         generation: u64,
         activity: crate::status::Activity,
     },
+    /// A turn's tool counts, failures or plan changed (see [`crate::status::TurnProgress`]).
+    Progress {
+        session_id: String,
+        generation: u64,
+        progress: crate::status::TurnProgress,
+    },
     /// What a running session is doing changed (see [`SessionStatus`]).
     Status {
         #[serde(default)]
@@ -65,6 +71,7 @@ impl TerminalEvent {
             | Self::Exited { session_id, .. }
             | Self::Status { session_id, .. }
             | Self::Activity { session_id, .. }
+            | Self::Progress { session_id, .. }
             | Self::Reply { session_id, .. } => session_id,
         }
     }

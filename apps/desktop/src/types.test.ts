@@ -8,9 +8,13 @@ import {
   retask,
   sessionId,
   sessionTask,
+  type ActivityKind,
   type AgentProvider,
   type OwnerKind,
+  type PlanStep,
+  type TerminalEvent,
   type TerminalSpec,
+  type TurnProgress,
 } from './types'
 import { AGENT_PROVIDERS } from './lib/providers'
 
@@ -21,6 +25,25 @@ test('adapters use core wire names', () => {
   >()
   expectTypeOf<(typeof AGENT_PROVIDERS)[number]>().toEqualTypeOf<AgentProvider>()
   expect(AGENT_PROVIDERS).toEqual(['claude', 'codex', 'antigravity', 'muse'])
+})
+
+// Mirrors final_journal_drain_emits_activity_and_serializes_it_in_the_snapshot in pty.rs and
+// ActivityKind / PlanStatus in status.rs (protocol 34).
+test('turn progress uses the core wire spellings', () => {
+  expectTypeOf<ActivityKind>().toEqualTypeOf<'explore' | 'edit' | 'command' | 'task' | 'other'>()
+  expectTypeOf<PlanStep['status']>().toEqualTypeOf<'pending' | 'inProgress' | 'completed'>()
+  const event = {
+    type: 'progress',
+    sessionId: 's',
+    generation: 1,
+    progress: {
+      turn: 'turn',
+      counts: { explore: 1, edit: 0, command: 0, task: 0, other: 0 },
+      failed: 0,
+      plan: [{ text: 'Read the code', status: 'inProgress' }],
+    },
+  } satisfies TerminalEvent
+  expectTypeOf(event.progress).toMatchTypeOf<TurnProgress>()
 })
 
 // Mirrors persisted_chat_workflows_and_owners_round_trip_with_existing_wire_values in chat.rs.

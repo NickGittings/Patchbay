@@ -44,7 +44,9 @@ pub use briefing::with_pending_briefing;
 // checkout moves it, and answers `ActionStopGroup` with what stopped (`GroupStop`).
 // Protocol 33 adds `ResumeConversation`, replacing a retained slot's run with an earlier
 // provider conversation for Chat history and answering with `ChatResume`.
-pub const PROTOCOL: u32 = 33;
+// Protocol 34 adds per-turn progress (`TerminalEvent::Progress`, `Snapshot.progress`): tool
+// counts by kind, failures and the agent's plan.
+pub const PROTOCOL: u32 = 34;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -1289,6 +1291,7 @@ impl Service {
                 notice: s.notice.clone(),
                 status: s.status.clone(),
                 activity: s.activity.clone(),
+                progress: s.progress.clone(),
                 replies: s.replies.clone(),
                 ..*s
             })
@@ -1329,6 +1332,11 @@ impl Service {
                 .or_else(|| s.replies.last().map(|r| r.sequence)),
             activity: if include_activity {
                 s.activity.clone()
+            } else {
+                Vec::new()
+            },
+            progress: if include_activity {
+                s.progress.clone()
             } else {
                 Vec::new()
             },
@@ -3126,6 +3134,22 @@ fn trim_history(history: &mut Vec<Snapshot>) {
         snapshot.keep_tail(PERSISTED_OUTPUT);
     }
 }
+/// What an event is counted as in the service's event ring: roughly its serialized size.
+fn event_size(event: &TerminalEvent) -> usize {
+    match event {
+        TerminalEvent::Output { data, .. } => data.len() * 4 + 512,
+        // Every tool call re-sends its turn's whole plan: count it, as output is counted.
+        TerminalEvent::Progress { progress, .. } => {
+            progress.plan.as_ref().map_or(0, |plan| {
+                plan.iter()
+                    .map(|step| step.text.len() + step.active.as_ref().map_or(0, String::len))
+                    .sum::<usize>()
+                    * 4
+            }) + 1024
+        }
+        _ => 1024,
+    }
+}
 impl EventSink for Service {
     fn emit(&self, event: TerminalEvent) {
         // Called by the PTY threads, sometimes under a backlog lock: never read
@@ -3151,10 +3175,7 @@ impl EventSink for Service {
         if let TerminalEvent::Exited { session_id, .. } = &event {
             self.exited.lock().unwrap().push(session_id.clone());
         }
-        let size = match &event {
-            TerminalEvent::Output { data, .. } => data.len() * 4 + 512,
-            _ => 1024,
-        };
+        let size = event_size(&event);
         let mut events = self.events.lock().unwrap();
         events.end += 1;
         let envelope = Envelope {
@@ -3325,6 +3346,29 @@ fn serve_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_events_are_counted_with_their_plan() {
+        use crate::status::{PlanStatus, PlanStep, TurnProgress};
+        let progress = |plan| TerminalEvent::Progress {
+            session_id: "s".into(),
+            generation: 1,
+            progress: TurnProgress {
+                turn: Some("turn".into()),
+                plan,
+                ..TurnProgress::default()
+            },
+        };
+        let step = PlanStep {
+            text: "x".repeat(200),
+            active: Some("y".repeat(200)),
+            status: PlanStatus::Pending,
+        };
+        assert_eq!(event_size(&progress(None)), 1024);
+        assert_eq!(
+            event_size(&progress(Some(vec![step; 30]))),
+            30 * 400 * 4 + 1024
+        );
+    }
     #[test]
     #[ignore = "manual release-mode performance measurement"]
     fn backend_performance_measurements() {
@@ -6985,6 +7029,7 @@ mod tests {
             exited_ms: Some(1),
             status: crate::status::SessionStatus::default(),
             activity: Vec::new(),
+            progress: Vec::new(),
             replies: Vec::new(),
             last_reply: None,
             notice: None,
@@ -7535,6 +7580,7 @@ for line in sys.stdin:
             exited_ms: None,
             status: crate::status::SessionStatus::default(),
             activity: Vec::new(),
+            progress: Vec::new(),
             replies: Vec::new(),
             last_reply: None,
             notice: None,

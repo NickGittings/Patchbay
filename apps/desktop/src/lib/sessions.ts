@@ -4,7 +4,7 @@ import { launchedRun, logLaunch } from './simpleActions'
 import { requireProviderAuth } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
 import { hydrateReplies, persistChangedReplies, persistReplies } from './simpleReplies'
-import { hydrateActivity } from './activity'
+import { addProgress, hydrateActivity, hydrateProgress } from './activity'
 import { stopAndWait } from './stopAndWait'
 import { sessionFromSnapshot } from './sessionState'
 import { listen } from '@tauri-apps/api/event'
@@ -1108,6 +1108,7 @@ export function handleTerminalEvent(e: TerminalEvent, { output = true } = {}) {
       s.setSession(e.sessionId, {
         ...s.sessions[e.sessionId],
         activity: hydrateActivity(s.sessions[e.sessionId], e.generation),
+        progress: hydrateProgress(s.sessions[e.sessionId], e.generation),
         replies: hydrateReplies(s.sessions[e.sessionId], e.generation),
         generation: e.generation,
         running: false,
@@ -1158,6 +1159,18 @@ export function handleTerminalEvent(e: TerminalEvent, { output = true } = {}) {
       })
       break
     }
+    case 'progress': {
+      const prev = s.sessions[e.sessionId]
+      // Like activity, progress can be the first event of a run this window sees.
+      const fresh = prev?.generation !== e.generation
+      s.setSession(e.sessionId, {
+        ...(fresh ? {} : prev),
+        generation: e.generation,
+        running: fresh || prev.running,
+        progress: addProgress(prev, e.generation, e.progress),
+      })
+      break
+    }
     case 'status': {
       const prev = s.sessions[e.sessionId]
       // Exited runs still get status (stopped, seen); it never revives one.
@@ -1168,6 +1181,7 @@ export function handleTerminalEvent(e: TerminalEvent, { output = true } = {}) {
         status: e.status,
         chatStartup: e.chatStartup,
         activity: hydrateActivity(prev, e.generation),
+        progress: hydrateProgress(prev, e.generation),
         replies: hydrateReplies(prev, e.generation),
       })
       break
@@ -1310,6 +1324,7 @@ function sameSession(a: SessionState | undefined, b: SessionState) {
     a.disconnected === undefined &&
     JSON.stringify(a.status) === JSON.stringify(b.status) &&
     JSON.stringify(a.activity) === JSON.stringify(b.activity) &&
+    JSON.stringify(a.progress) === JSON.stringify(b.progress) &&
     JSON.stringify(a.replies) === JSON.stringify(b.replies)
   )
 }

@@ -6,9 +6,17 @@ import type { SimpleEntry } from '../lib/simple'
 import { useChatIdentity } from '../lib/chatIdentity'
 import { chatReplyId } from '../lib/chatNavigation'
 import { useStore } from '../store'
-import { activityLabel, replyTurn, turnLength, turnStartMs, turnSteps } from '../lib/activity'
+import {
+  activityLabel,
+  replyTurn,
+  turnLength,
+  turnProgress,
+  turnStartMs,
+  turnSteps,
+} from '../lib/activity'
 import { useClockNow } from '../lib/clock'
-import type { Activity, SessionRecord } from '../types'
+import type { SessionRecord } from '../types'
+import ChatActions from './ChatActions'
 import Markdown from './findings/Markdown'
 import SimpleStatus from './SimpleStatus'
 import MessageMeta from './MessageMeta'
@@ -33,8 +41,10 @@ export default function SimpleAgent({
   const edited = latest ? changes.bySession.get(sessionId) : undefined
   const busy = working || (session?.running && session.status?.agent?.state === 'working')
   const identity = useChatIdentity(record)
-  // What the agent is doing now, from its hooks, so progress doesn't need its terminal.
-  const steps = latest && busy ? turnSteps(session) : []
+  // What the agent is doing now, from its hooks, so progress doesn't need its terminal. Until a
+  // queued prompt's turn starts, the agent's turn id still names the finished turn: show none.
+  const steps =
+    latest && busy && session?.status?.agent?.state === 'working' ? turnSteps(session) : []
   const current = steps.at(-1)
   return (
     <article className="simple-agent" data-session={sessionId} data-role={identity.roleKey}>
@@ -70,7 +80,8 @@ export default function SimpleAgent({
         ) : entry.kind === 'reply' ? (
           <div className="simple-reply" data-chat-entry={chatReplyId(entry)} key={entry.id}>
             <MessageMeta atMs={entry.atMs} text={entry.text} />
-            <TurnSteps
+            <ReplyActions
+              session={session}
               cwd={record?.spec.cwd}
               {...replyTurn(session, entry, promptBefore(entries, index))}
             />
@@ -84,31 +95,34 @@ export default function SimpleAgent({
         </button>
       )}
       {latest && busy && (
-        <div className="simple-working health-working" role="status">
-          <span className="status-dot" aria-hidden />
-          <p>
-            {current ? activityLabel(current, record?.spec.cwd) : 'Working…'}
-            {session?.status?.agent?.state === 'working' && (
-              <TurnTimer
-                sinceMs={turnStartMs(
-                  promptBefore(entries, entries.length),
-                  steps,
-                  session.status.agent.sinceMs,
-                )}
-              />
-            )}
-          </p>
-          {steps.length > 1 && (
-            <details className="simple-steps">
-              <summary>{steps.length} steps</summary>
-              <ol>
-                {steps.map((step) => (
-                  <li key={step.sequence}>{activityLabel(step, record?.spec.cwd)}</li>
-                ))}
-              </ol>
-            </details>
-          )}
-        </div>
+        <>
+          <div className="simple-working health-working" role="status">
+            <span className="status-dot" aria-hidden />
+            <p>
+              {current ? activityLabel(current, record?.spec.cwd) : 'Working…'}
+              {session?.status?.agent?.state === 'working' && (
+                <TurnTimer
+                  sinceMs={turnStartMs(
+                    promptBefore(entries, entries.length),
+                    steps,
+                    session.status.agent.sinceMs,
+                  )}
+                />
+              )}
+            </p>
+          </div>
+          <ChatActions
+            working
+            steps={steps}
+            progress={
+              // Until the new turn starts, the agent's turn id still names the finished one.
+              session?.status?.agent?.state === 'working'
+                ? turnProgress(session, session.status.agent.turnId ?? null)
+                : undefined
+            }
+            cwd={record?.spec.cwd}
+          />
+        </>
       )}
     </article>
   )
@@ -125,28 +139,15 @@ function promptBefore(entries: SimpleEntry[], index: number) {
 }
 
 /** What a finished turn did, folded under its reply so the work stays visible. */
-function TurnSteps({
-  steps,
-  durationMs,
-  cwd,
-}: {
-  steps: Activity[]
-  durationMs?: number
+function ReplyActions({
+  session,
+  turn,
+  ...props
+}: ReturnType<typeof replyTurn> & {
+  session: Parameters<typeof turnProgress>[0]
   cwd?: string
 }) {
-  const time = durationMs === undefined ? undefined : turnLength(durationMs)
-  if (!steps.length) return time ? <p className="simple-turn-time">Worked for {time}</p> : null
-  const summary = `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}${time ? ` · ${time}` : ''}`
-  return (
-    <details className="simple-steps simple-turn-steps">
-      <summary>{summary}</summary>
-      <ol>
-        {steps.map((step) => (
-          <li key={step.sequence}>{activityLabel(step, cwd)}</li>
-        ))}
-      </ol>
-    </details>
-  )
+  return <ChatActions {...props} progress={turnProgress(session, turn)} />
 }
 
 /** How long the current turn has run; only this leaf subscribes to the clock. */

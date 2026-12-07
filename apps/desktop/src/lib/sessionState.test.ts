@@ -38,3 +38,29 @@ test('bootstrap readiness belongs to the snapshot generation', () => {
   ).toBe('pending')
   expect(sessionFromSnapshot(previous, snapshot(3, true), undefined).chatStartup).toBeUndefined()
 })
+
+test('progress comes from the snapshot and merges with live progress of the same run', () => {
+  const entry = (turn: string, explore: number) => ({
+    turn,
+    counts: { explore, edit: 0, command: 0, task: 0, other: 0 },
+    failed: 0,
+    plan: null,
+  })
+  const first = sessionFromSnapshot(
+    undefined,
+    { ...snapshot(1, true), progress: [entry('a', 2)] },
+    undefined,
+  )
+  expect(first.progress).toEqual([entry('a', 2)])
+  // A live entry newer than the snapshot's stays.
+  const live = { ...first, progress: [entry('a', 5)] }
+  expect(
+    sessionFromSnapshot(
+      live,
+      { ...snapshot(1, true), progress: [entry('a', 2), entry('b', 1)] },
+      undefined,
+    ).progress,
+  ).toEqual([entry('a', 5), entry('b', 1)])
+  // A newer run starts over, and a snapshot from before protocol 34 has none.
+  expect(sessionFromSnapshot(live, snapshot(2, true), undefined).progress).toEqual([])
+})

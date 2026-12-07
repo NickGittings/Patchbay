@@ -1189,6 +1189,33 @@ test('snapshot/live activity races deduplicate by sequence and new generations d
   expect(useStore.getState().sessions[sid].activity?.map((a) => a.sequence)).toEqual([1])
 })
 
+test('live progress replaces its turn, keeps the newest twenty turns and resets per run', () => {
+  const sid = sessionId('web', 'dev', null, 'p')
+  const event = (turn: string, explore: number, generation = 3) => ({
+    type: 'progress' as const,
+    sessionId: sid,
+    generation,
+    progress: {
+      turn,
+      counts: { explore, edit: 0, command: 0, task: 0, other: 0 },
+      failed: 0,
+      plan: explore > 1 ? [{ text: 'Read', status: 'inProgress' as const }] : null,
+    },
+  })
+  handleTerminalEvent(event('a', 1))
+  handleTerminalEvent(event('a', 2))
+  for (let i = 0; i < 20; i++) handleTerminalEvent(event(`t${i}`, 1))
+  let progress = useStore.getState().sessions[sid].progress
+  expect(progress).toHaveLength(20)
+  expect(progress?.[0].turn).toBe('t0')
+  handleTerminalEvent(event('t19', 2))
+  progress = useStore.getState().sessions[sid].progress
+  expect(progress?.at(-1)?.plan?.[0].text).toBe('Read')
+  expect(useStore.getState().sessions[sid].running).toBe(true)
+  handleTerminalEvent(event('b', 1, 4))
+  expect(useStore.getState().sessions[sid].progress?.map((p) => p.turn)).toEqual(['b'])
+})
+
 test.each([false, true])(
   'first activity starts an unknown run and preserves a known exit (known: %s)',
   (known) => {

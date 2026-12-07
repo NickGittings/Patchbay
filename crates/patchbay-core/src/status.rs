@@ -64,18 +64,135 @@ pub struct Reply {
     pub text: String,
 }
 
+/// What a tool does, for grouping a turn's steps. Mirrored in desktop `types.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActivityKind {
+    Explore,
+    Edit,
+    Command,
+    Task,
+    Other,
+}
+
+impl ActivityKind {
+    /// Classify a canonical tool name (providers' names are canonicalized by the hooks).
+    #[must_use]
+    pub fn of(tool: &str) -> Self {
+        match tool {
+            "Read" | "Grep" | "Glob" | "LS" | "WebFetch" | "WebSearch" => Self::Explore,
+            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Self::Edit,
+            "Bash" => Self::Command,
+            "Task" | "Agent" => Self::Task,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// Accepted tool activity for one process generation. Mirrored in desktop `types.ts`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Activity {
     pub sequence: u64,
     pub at_ms: u64,
     pub tool: String,
-    #[serde(default)]
+    pub kind: ActivityKind,
     pub file_target: bool,
     pub target: Option<String>,
     pub turn: Option<String>,
 }
+
+impl<'de> Deserialize<'de> for Activity {
+    /// Older journals and snapshots carry no `kind`: classify their tool.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            sequence: u64,
+            at_ms: u64,
+            tool: String,
+            #[serde(default)]
+            kind: Option<ActivityKind>,
+            #[serde(default)]
+            file_target: bool,
+            target: Option<String>,
+            turn: Option<String>,
+        }
+        let wire = Wire::deserialize(d)?;
+        Ok(Self {
+            kind: wire.kind.unwrap_or_else(|| ActivityKind::of(&wire.tool)),
+            sequence: wire.sequence,
+            at_ms: wire.at_ms,
+            tool: wire.tool,
+            file_target: wire.file_target,
+            target: wire.target,
+            turn: wire.turn,
+        })
+    }
+}
+
+/// Where a step of the agent's own plan stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlanStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// One step of the agent's plan (Claude `TodoWrite`, Codex `update_plan`). Mirrored in `types.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanStep {
+    pub text: String,
+    /// What the step reads as while in progress (Claude's `activeForm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<String>,
+    pub status: PlanStatus,
+}
+
+/// Tool counts of one turn, by kind. Never capped, unlike the retained activity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActivityCounts {
+    pub explore: u32,
+    pub edit: u32,
+    pub command: u32,
+    pub task: u32,
+    pub other: u32,
+}
+
+impl ActivityCounts {
+    fn add(&mut self, kind: ActivityKind) {
+        let count = match kind {
+            ActivityKind::Explore => &mut self.explore,
+            ActivityKind::Edit => &mut self.edit,
+            ActivityKind::Command => &mut self.command,
+            ActivityKind::Task => &mut self.task,
+            ActivityKind::Other => &mut self.other,
+        };
+        *count = count.saturating_add(1);
+    }
+}
+
+/// A turn's progress: every accepted tool by kind, failures and the agent's latest plan.
+/// Mirrored in desktop `types.ts`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnProgress {
+    pub turn: Option<String>,
+    #[serde(default)]
+    pub counts: ActivityCounts,
+    #[serde(default)]
+    pub failed: u32,
+    #[serde(default)]
+    pub plan: Option<Vec<PlanStep>>,
+}
+
+/// Turns whose progress a generation retains, matching its reply window.
+pub const PROGRESS_TURNS: usize = 20;
+/// Tool events whose activity a generation retains.
+pub const ACTIVITY_LIMIT: usize = 50;
 
 /// The agent's latest self-reported state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,6 +559,9 @@ pub struct Tracker {
     hook_sequence: u64,
     activity: std::collections::VecDeque<Activity>,
     pending_activity: Vec<Activity>,
+    progress: std::collections::VecDeque<TurnProgress>,
+    /// Progress entries changed since the last event delivery.
+    pending_progress: Vec<TurnProgress>,
     replies: std::collections::VecDeque<Reply>,
     /// Accepted replies not yet delivered, each with the sequence of the reply before it.
     pending_replies: Vec<(Option<u64>, Reply)>,
@@ -578,6 +698,40 @@ impl Tracker {
     /// Activity accepted since the last event delivery.
     pub fn drain_activity(&mut self) -> Vec<Activity> {
         std::mem::take(&mut self.pending_activity)
+    }
+
+    /// Retained per-turn progress, oldest first.
+    #[must_use]
+    pub fn progress(&self) -> Vec<TurnProgress> {
+        self.progress.iter().cloned().collect()
+    }
+
+    /// Progress entries changed since the last event delivery, each in its latest form once.
+    pub fn drain_progress(&mut self) -> Vec<TurnProgress> {
+        std::mem::take(&mut self.pending_progress)
+    }
+
+    /// Update the progress entry of `turn`, starting one (and dropping the oldest past
+    /// [`PROGRESS_TURNS`]) when it has none, and queue it for delivery.
+    fn update_progress(&mut self, turn: Option<&String>, change: impl FnOnce(&mut TurnProgress)) {
+        let index = if let Some(index) = self.progress.iter().rposition(|p| p.turn.as_ref() == turn)
+        {
+            index
+        } else {
+            self.progress.push_back(TurnProgress {
+                turn: turn.cloned(),
+                ..TurnProgress::default()
+            });
+            if self.progress.len() > PROGRESS_TURNS {
+                self.progress.pop_front();
+            }
+            self.progress.len() - 1
+        };
+        let entry = &mut self.progress[index];
+        change(entry);
+        let entry = entry.clone();
+        self.pending_progress.retain(|p| p.turn != entry.turn);
+        self.pending_progress.push(entry);
     }
 
     /// Retained replies, oldest first.
@@ -795,19 +949,41 @@ impl Tracker {
             && state == AgentState::Working
             && let Some(tool) = &event.tool
         {
+            let kind = ActivityKind::of(tool);
             let activity = Activity {
                 sequence: event.sequence,
                 at_ms: event.at_ms,
                 tool: tool.clone(),
+                kind,
                 file_target: event.file_target,
                 target: event.target.clone(),
                 turn: event.turn.clone(),
             };
             self.activity.push_back(activity.clone());
-            if self.activity.len() > 50 {
+            if self.activity.len() > ACTIVITY_LIMIT {
                 self.activity.pop_front();
             }
             self.pending_activity.push(activity);
+            // Turnless providers' tools would all pile into one entry spanning every turn.
+            if event.turn.is_some() {
+                let plan = event.plan.clone();
+                self.update_progress(event.turn.as_ref(), |progress| {
+                    progress.counts.add(kind);
+                    if plan.is_some() {
+                        progress.plan = plan;
+                    }
+                });
+            }
+        }
+        // A tool the user interrupted did not fail.
+        if event.event == hook_event::POST_TOOL_USE_FAILURE
+            && !event.interrupt
+            && state == AgentState::Working
+            && event.turn.is_some()
+        {
+            self.update_progress(event.turn.as_ref(), |progress| {
+                progress.failed = progress.failed.saturating_add(1);
+            });
         }
         // Only the accepted, successful end of a Codex or Antigravity turn releases startup. Earlier
         // guards reject stale generations, nested conversations and retired turns.
@@ -1602,7 +1778,9 @@ mod tests {
             tool: None,
             file_target: false,
             usage_limit: false,
+            interrupt: false,
             questions: None,
+            plan: None,
             target: None,
             at_ms: sequence * 100,
             event: event.into(),
@@ -2560,6 +2738,136 @@ mod tests {
         tracker.on_output(b"working animation", 210);
         assert!(tracker.status(210).active);
         assert!(!tracker.status(10_000).active);
+    }
+    /// Pinned to desktop `activity.ts` `KINDS`: change both together.
+    #[test]
+    fn tools_classify_into_the_kinds_the_desktop_mirrors() {
+        use ActivityKind::{Command, Edit, Explore, Other, Task};
+        for (tool, kind) in [
+            ("Read", Explore),
+            ("Grep", Explore),
+            ("Glob", Explore),
+            ("LS", Explore),
+            ("WebFetch", Explore),
+            ("WebSearch", Explore),
+            ("Edit", Edit),
+            ("Write", Edit),
+            ("MultiEdit", Edit),
+            ("NotebookEdit", Edit),
+            ("Bash", Command),
+            ("Task", Task),
+            ("Agent", Task),
+            ("read_file", Other),
+            ("TodoWrite", Other),
+        ] {
+            assert_eq!(ActivityKind::of(tool), kind, "{tool}");
+        }
+    }
+    #[test]
+    fn an_interrupted_tool_is_not_counted_as_a_failure() {
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        tracker.on_hook(hook("SessionStart", None, 1), 100);
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn"), 2), 200);
+        let mut tool = hook("PreToolUse", Some("turn"), 3);
+        tool.tool = Some("Bash".into());
+        tracker.on_hook(tool, 300);
+        let mut interrupted = hook("PostToolUseFailure", Some("turn"), 4);
+        interrupted.interrupt = true;
+        tracker.on_hook(interrupted, 400);
+        assert_eq!(tracker.progress()[0].failed, 0);
+        tracker.on_hook(hook("PostToolUseFailure", Some("turn"), 5), 500);
+        assert_eq!(tracker.progress()[0].failed, 1);
+    }
+    #[test]
+    fn turn_progress_counts_past_the_activity_window_and_keeps_failures_and_plans() {
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        tracker.on_hook(hook("SessionStart", None, 1), 100);
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn"), 2), 200);
+        let tool = |sequence, name: &str| {
+            let mut e = hook("PreToolUse", Some("turn"), sequence);
+            e.tool = Some(name.into());
+            e
+        };
+        for seq in 3..63 {
+            let name =
+                ["Read", "Edit", "Bash", "Task", "TodoWrite"][usize::try_from(seq).unwrap() % 5];
+            let mut e = tool(seq, name);
+            if name == "TodoWrite" {
+                e.plan = Some(vec![PlanStep {
+                    text: format!("step {seq}"),
+                    active: None,
+                    status: PlanStatus::InProgress,
+                }]);
+            }
+            tracker.on_hook(e, seq * 100);
+        }
+        tracker.on_hook(hook("PostToolUseFailure", Some("turn"), 63), 6300);
+        let mut other_turn = hook("PostToolUseFailure", Some("other"), 64);
+        other_turn.tool = Some("Bash".into());
+        tracker.on_hook(other_turn, 6400);
+        assert_eq!(tracker.activity().len(), ACTIVITY_LIMIT);
+        assert_eq!(tracker.activity()[0].kind, ActivityKind::Task);
+        let progress = tracker.progress();
+        assert_eq!(progress.len(), 1);
+        assert_eq!(progress[0].turn.as_deref(), Some("turn"));
+        assert_eq!(
+            progress[0].counts,
+            ActivityCounts {
+                explore: 12,
+                edit: 12,
+                command: 12,
+                task: 12,
+                other: 12
+            }
+        );
+        assert_eq!(progress[0].failed, 1);
+        assert_eq!(progress[0].plan.as_ref().unwrap()[0].text, "step 59");
+        // Each change is delivered, but one turn only once per drain in its latest form.
+        assert_eq!(tracker.drain_progress(), progress);
+        assert!(tracker.drain_progress().is_empty());
+        // A tool without a plan keeps the turn's last plan.
+        tracker.on_hook(tool(65, "Read"), 6500);
+        assert_eq!(
+            tracker.drain_progress()[0].plan.as_ref().unwrap()[0].text,
+            "step 59"
+        );
+        // Older journals' activity has no kind and classifies its tool.
+        let legacy: Activity = serde_json::from_str(
+            r#"{"sequence":1,"atMs":1,"tool":"Grep","target":null,"turn":null}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.kind, ActivityKind::Explore);
+    }
+    #[test]
+    fn turnless_tools_keep_activity_but_no_progress() {
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        tracker.on_hook(hook("SessionStart", None, 1), 100);
+        tracker.on_hook(hook("UserPromptSubmit", None, 2), 200);
+        let mut e = hook("PreToolUse", None, 3);
+        e.tool = Some("Read".into());
+        tracker.on_hook(e, 300);
+        assert_eq!(tracker.activity().len(), 1);
+        assert!(tracker.progress().is_empty());
+        assert!(tracker.drain_progress().is_empty());
+    }
+    #[test]
+    fn turn_progress_keeps_the_newest_twenty_turns() {
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        tracker.on_hook(hook("SessionStart", None, 1), 100);
+        let mut seq = 2;
+        for turn in 0..25 {
+            let id = format!("turn-{turn}");
+            tracker.on_hook(hook("UserPromptSubmit", Some(&id), seq), seq * 100);
+            let mut e = hook("PreToolUse", Some(&id), seq + 1);
+            e.tool = Some("Bash".into());
+            tracker.on_hook(e, (seq + 1) * 100);
+            seq += 2;
+        }
+        let progress = tracker.progress();
+        assert_eq!(progress.len(), PROGRESS_TURNS);
+        assert_eq!(progress[0].turn.as_deref(), Some("turn-5"));
+        assert_eq!(progress.last().unwrap().turn.as_deref(), Some("turn-24"));
+        assert!(progress.iter().all(|p| p.counts.command == 1));
     }
     #[test]
     fn accepted_activity_uses_journal_identity_rejects_stale_events_and_retains_fifty() {

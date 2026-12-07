@@ -1,6 +1,12 @@
 import { expect, test } from 'vitest'
 import {
+  actionRows,
   activityFile,
+  activityKind,
+  condensedRows,
+  hydrateProgress,
+  planSummary,
+  turnProgress,
   newestWrite,
   agentRole,
   componentActivity,
@@ -12,7 +18,7 @@ import {
   turnStartMs,
   writeActivity,
 } from './activity'
-import type { Activity, SessionRecord } from '../types'
+import type { Activity, SessionRecord, TurnProgress } from '../types'
 const activity = (sequence = 1, target = 'src/lib.rs', tool = 'Edit'): Activity => ({
   sequence,
   atMs: 1000,
@@ -360,4 +366,186 @@ test('a running turn counts from its prompt or first step, not its last state ch
   expect(turnStartMs(undefined, [step], 900)).toBe(300)
   expect(turnStartMs(400, [step], 900)).toBe(300)
   expect(turnStartMs(undefined, [], 900)).toBe(900)
+})
+
+const step = (sequence: number, tool: string, target: string | null = null): Activity => ({
+  sequence,
+  atMs: sequence,
+  tool,
+  target,
+  turn: 't',
+  fileTarget: ['Read', 'Edit', 'Write'].includes(tool),
+})
+const progress = (
+  counts: Partial<TurnProgress['counts']>,
+  extra: Partial<TurnProgress> = {},
+): TurnProgress => ({
+  turn: 't',
+  counts: { explore: 0, edit: 0, command: 0, task: 0, other: 0, ...counts },
+  failed: 0,
+  plan: null,
+  ...extra,
+})
+
+test('action rows merge consecutive steps of a kind and name what they touched', () => {
+  const steps = [
+    step(1, 'Read', '/task/src/a.ts'),
+    step(2, 'Read', '/task/src/b.ts'),
+    step(3, 'Read', '/task/src/a.ts'),
+    step(4, 'Read', '/task/src/c.ts'),
+    step(5, 'Grep', 'TODO'),
+    step(6, 'Bash', 'git status -sb'),
+    step(7, 'Edit', '/task/src/a.ts'),
+    step(8, 'Write', '/task/src/d.ts'),
+    step(9, 'Bash', 'npm test'),
+    step(10, 'Bash', 'npm run lint'),
+    step(11, 'Task', 'Review'),
+    step(12, 'TodoWrite'),
+    step(13, 'Custom', 'x'),
+    step(14, 'Custom', 'y'),
+  ]
+  const rows = actionRows(steps, '/task')
+  expect(rows.map((r) => r.label)).toEqual([
+    'Explored 3 files (src/a.ts, src/b.ts, +1)',
+    'Searched (TODO)',
+    'Ran (git status -sb)',
+    'Edited 2 files (src/a.ts, src/d.ts)',
+    'Ran 2 commands (npm test, npm run lint)',
+    'Ran (Review)',
+    'Updated the plan',
+    'Used Custom 2 times (x, y)',
+  ])
+  expect(rows.map((r) => r.kind)).toEqual([
+    'explore',
+    'explore',
+    'command',
+    'edit',
+    'command',
+    'task',
+    'other',
+    'other',
+  ])
+  expect(rows[0].items).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts'])
+  expect(rows.some((r) => r.running)).toBe(false)
+  // While working, only the last row is in progress and reads in the present tense.
+  const working = actionRows(steps.slice(0, 6), '/task', { working: true })
+  expect(working.map((r) => [r.label, r.running])).toEqual([
+    ['Explored 3 files (src/a.ts, src/b.ts, +1)', false],
+    ['Searched (TODO)', false],
+    ['Running (git status -sb)', true],
+  ])
+  // Core's kind wins over the tool's name.
+  expect(actionRows([{ ...step(1, 'shell', 'ls'), kind: 'command' }], undefined)[0].kind).toBe(
+    'command',
+  )
+})
+
+test('a long turn keeps its ends and folds the middle into counts, failures included', () => {
+  const tools = ['Read', 'Edit', 'Bash', 'Read', 'Edit', 'Bash', 'Task', 'Read', 'Edit']
+  const rows = actionRows(
+    tools.map((tool, i) => step(i + 1, tool, `f${i}`)),
+    undefined,
+  )
+  const short = condensedRows(rows.slice(0, 6))
+  expect([short.head.length, short.middle, short.tail.length]).toEqual([3, undefined, 3])
+  // Without progress, the folded rows are counted.
+  const local = condensedRows(rows)
+  expect(local.head.map((r) => r.steps[0].sequence)).toEqual([1, 2, 3])
+  expect(local.tail.map((r) => r.steps[0].sequence)).toEqual([7, 8, 9])
+  expect(local.middle?.label).toBe('\u2026 3 more actions (1 read, 1 edit, 1 command)')
+  expect(local.middle?.rows.map((r) => r.steps[0].sequence)).toEqual([4, 5, 6])
+  // With progress, steps older than the retained window still count, and failures show.
+  const counted = condensedRows(
+    rows,
+    progress({ explore: 95, edit: 39, command: 24, task: 1 }, { failed: 5 }),
+  )
+  expect(counted.middle?.label).toBe(
+    '\u2026 153 more actions (93 reads, 37 edits, 23 commands: 5 failed)',
+  )
+  expect(counted.middle?.hidden).toBe(153)
+  // A short turn with a failure still says so.
+  expect(
+    condensedRows(rows.slice(0, 2), progress({ explore: 1, edit: 1 }, { failed: 1 })).middle?.label,
+  ).toBe('1 failed')
+  // A short turn's uncounted steps are older than its rows, so they read as earlier.
+  const older = condensedRows(rows.slice(0, 1), progress({ explore: 2 })).middle
+  expect([older?.label, older?.earlier]).toEqual(['\u2026 1 earlier action (1 read)', true])
+  expect(counted.middle?.earlier).toBe(false)
+})
+
+test('a plan summary counts done steps and names the one in progress', () => {
+  expect(planSummary(null)).toBeUndefined()
+  expect(planSummary([])).toBeUndefined()
+  expect(
+    planSummary([
+      { text: 'Read', status: 'completed' },
+      { text: 'Run tests', active: 'Running tests', status: 'inProgress' },
+      { text: 'Fix', status: 'pending' },
+    ]),
+  ).toEqual({ done: 1, total: 3, label: '1/3 steps', current: 'Running tests' })
+  expect(planSummary([{ text: 'Fix', status: 'inProgress' }])?.current).toBe('Fix')
+  expect(planSummary([{ text: 'Fix', status: 'completed' }])).toEqual({
+    done: 1,
+    total: 1,
+    label: '1/1 steps',
+    current: undefined,
+  })
+})
+
+test('progress merges by turn, keeps the newer entry and the newest twenty, and resets per run', () => {
+  const entry = (turn: string, explore: number, failed = 0) =>
+    progress({ explore }, { turn, failed })
+  const previous = { generation: 2, running: true, progress: [entry('a', 3), entry('b', 1)] }
+  // An older snapshot entry does not replace a newer live one; a newer one does.
+  expect(hydrateProgress(previous, 2, [entry('a', 2), entry('b', 1, 1), entry('c', 1)])).toEqual([
+    entry('a', 3),
+    entry('b', 1, 1),
+    entry('c', 1),
+  ])
+  expect(hydrateProgress(previous, 3, [entry('c', 1)])).toEqual([entry('c', 1)])
+  expect(hydrateProgress(previous, 1, [entry('c', 1)])).toEqual(previous.progress)
+  const many = Array.from({ length: 25 }, (_, i) => entry(`t${i}`, 1))
+  expect(hydrateProgress(undefined, 1, many).map((p) => p.turn)).toEqual(
+    many.slice(5).map((p) => p.turn),
+  )
+  // A snapshot taken before a live turn started keeps that turn as the newest, under the cap.
+  const full = { generation: 1, running: true, progress: [...many.slice(5), entry('x', 1)] }
+  expect(hydrateProgress(full, 1, many.slice(5)).map((p) => p.turn)).toEqual(
+    [...many.slice(6), entry('x', 1)].map((p) => p.turn),
+  )
+  // A newer snapshot that dropped an old live turn does not bring it back.
+  const old = { generation: 1, running: true, progress: [entry('o', 1), ...many.slice(5)] }
+  expect(hydrateProgress(old, 1, [...many.slice(5), entry('n', 1)]).map((p) => p.turn)).toEqual(
+    [...many.slice(6), entry('n', 1)].map((p) => p.turn),
+  )
+  expect(
+    hydrateProgress({ generation: 1, running: true, progress: [entry('x', 1)] }, 1, many).at(-1)
+      ?.turn,
+  ).toBe('x')
+  expect(turnProgress(previous, 'b')).toEqual(entry('b', 1))
+  expect(turnProgress(previous, undefined)).toBeUndefined()
+  expect(turnProgress({ progress: [progress({}, { turn: null })] }, null)).toBeUndefined()
+})
+
+// Pinned to `status::ActivityKind::of`'s table in core: change both together.
+test('kind-less steps classify their tool as core does', () => {
+  const kinds = {
+    Read: 'explore',
+    Grep: 'explore',
+    Glob: 'explore',
+    LS: 'explore',
+    WebFetch: 'explore',
+    WebSearch: 'explore',
+    Edit: 'edit',
+    Write: 'edit',
+    MultiEdit: 'edit',
+    NotebookEdit: 'edit',
+    Bash: 'command',
+    Task: 'task',
+    Agent: 'task',
+    read_file: 'other',
+    TodoWrite: 'other',
+  }
+  for (const [tool, kind] of Object.entries(kinds))
+    expect(activityKind(step(1, tool)), tool).toBe(kind)
 })

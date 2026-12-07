@@ -289,6 +289,15 @@ impl Backlog {
                     });
                 }
             }
+            for progress in self.tracker.drain_progress() {
+                if self.running {
+                    sink.emit(TerminalEvent::Progress {
+                        session_id: id.to_owned(),
+                        generation: self.generation,
+                        progress,
+                    });
+                }
+            }
         }
     }
 
@@ -342,6 +351,9 @@ pub struct Snapshot {
     pub status: SessionStatus,
     #[serde(default)]
     pub activity: Vec<crate::status::Activity>,
+    /// Per-turn tool counts, failures and plans, newest 20 turns.
+    #[serde(default)]
+    pub progress: Vec<crate::status::TurnProgress>,
     #[serde(default)]
     pub replies: Vec<crate::status::Reply>,
     /// Sequence of the latest reply. Session lists leave `replies` out and carry only this,
@@ -1331,6 +1343,7 @@ impl PtyManager {
             exited_ms: backlog.exited_ms,
             status,
             activity: backlog.tracker.activity(),
+            progress: backlog.tracker.progress(),
             last_reply: backlog.tracker.last_reply(),
             replies: if include_replies {
                 backlog.tracker.replies()
@@ -2863,12 +2876,16 @@ JSON
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn serialized_progress(snapshot: &Snapshot) -> serde_json::Value {
+        serde_json::to_value(snapshot).unwrap()["progress"][0].clone()
+    }
+
     #[test]
     fn final_journal_drain_emits_activity_and_serializes_it_in_the_snapshot() {
         let pty = Arc::new(PtyManager::new());
         let sink = Arc::new(Collect::default());
         let command = r#"printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence":1,"atMs":1,"event":"UserPromptSubmit","conversation":"conversation","turn":"turn","prompt":null,"message":null}' "$PATCHBAY_REPORT_GENERATION" > "$PATCHBAY_REPORT_DIR/00000000000000000001.json"
-printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence":2,"atMs":2,"event":"PreToolUse","conversation":"conversation","turn":"turn","prompt":null,"message":null,"tool":"Read","target":"src/lib.rs","fileTarget":true}' "$PATCHBAY_REPORT_GENERATION" > "$PATCHBAY_REPORT_DIR/00000000000000000002.json"
+printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence":2,"atMs":2,"event":"PreToolUse","conversation":"conversation","turn":"turn","prompt":null,"message":null,"tool":"Read","target":"src/lib.rs","fileTarget":true,"plan":[{"text":"Read the code","status":"inProgress"}]}' "$PATCHBAY_REPORT_GENERATION" > "$PATCHBAY_REPORT_DIR/00000000000000000002.json"
 printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence":3,"atMs":3,"event":"Stop","conversation":"conversation","turn":"turn","reply":"Final assistant reply","prompt":null,"message":null}' "$PATCHBAY_REPORT_GENERATION" > "$PATCHBAY_REPORT_DIR/00000000000000000003.json"
 "#;
         pty.spawn(
@@ -2910,6 +2927,15 @@ printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence
         assert_eq!(serialized["activity"][0]["sequence"], 2);
         let restored: Snapshot = serde_json::from_value(serialized).unwrap();
         assert_eq!(restored.activity, snapshot.activity);
+        assert_eq!(snapshot.progress.len(), 1);
+        assert_eq!(snapshot.progress[0].counts.explore, 1);
+        assert_eq!(
+            snapshot.progress[0].plan.as_ref().unwrap()[0].text,
+            "Read the code"
+        );
+        assert_eq!(serialized_progress(&snapshot)["counts"]["explore"], 1);
+        assert_eq!(restored.progress, snapshot.progress);
+        assert_eq!(summary.progress, snapshot.progress);
         assert_eq!(restored.replies, snapshot.replies);
         let events = sink.0.lock().unwrap();
         let activity = events
@@ -2923,6 +2949,24 @@ printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence
             .position(|e| matches!(e, TerminalEvent::Exited { .. }))
             .unwrap();
         assert!(activity < exit);
+        let progress = events
+            .iter()
+            .find_map(|e| match e {
+                TerminalEvent::Progress { progress, .. } => Some(progress),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(progress, &snapshot.progress[0]);
+        let wire = serde_json::to_value(TerminalEvent::Progress {
+            session_id: "s".into(),
+            generation: 1,
+            progress: progress.clone(),
+        })
+        .unwrap();
+        assert_eq!(wire["type"], "progress");
+        assert_eq!(wire["sessionId"], "s");
+        assert_eq!(wire["progress"]["turn"], "turn");
+        assert_eq!(wire["progress"]["plan"][0]["status"], "inProgress");
         let reply = events
             .iter()
             .position(|e| matches!(e, TerminalEvent::Reply { .. }))
@@ -2955,7 +2999,9 @@ printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence
                 tool: (event == "PreToolUse").then(|| "Read".into()),
                 file_target: true,
                 usage_limit: false,
+                interrupt: false,
                 questions: None,
+                plan: None,
                 target: Some("src/lib.rs".into()),
                 prompt: None,
                 reply: None,

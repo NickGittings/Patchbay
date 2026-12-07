@@ -27,7 +27,8 @@ import {
 } from 'react'
 import { useStore } from '../store'
 import type { SessionRecord, SessionState } from '../types'
-import { activityLabel, turnSteps } from '../lib/activity'
+import { turnProgress, turnSteps } from '../lib/activity'
+import ChatActions from './ChatActions'
 import {
   AGENT_CANVAS_INSET,
   AGENT_CARD_HEIGHT,
@@ -346,7 +347,8 @@ function AgentDetails({
   dismiss: (job: ProviderJob) => void
 }) {
   const session = useStore((s) => (card.sessionId ? s.sessions[card.sessionId] : undefined))
-  const steps = session?.status?.agent?.state === 'working' ? turnSteps(session) : []
+  const working = session?.status?.agent?.state === 'working'
+  const steps = working ? turnSteps(session) : []
   const reply = session?.replies?.at(-1)?.text
   // Focus follows the panel, so Escape and the keyboard work from the moment it opens.
   const panel = useRef<HTMLElement>(null)
@@ -374,12 +376,14 @@ function AgentDetails({
       </header>
       {card.detail && <p>{card.detail}</p>}
       {card.place && <p className="agent-details-place">Works in {card.place}</p>}
-      {steps.length > 0 && (
-        <ol>
-          {steps.map((step) => (
-            <li key={step.sequence}>{activityLabel(step, card.record?.spec.cwd)}</li>
-          ))}
-        </ol>
+      {working && (
+        <ChatActions
+          working
+          showLone
+          steps={steps}
+          progress={turnProgress(session, session?.status?.agent?.turnId ?? null)}
+          cwd={card.record?.spec.cwd}
+        />
       )}
       {card.job && team ? (
         <JobDetails

@@ -237,19 +237,45 @@ const card = (extra: Partial<AgentCard>) => extra as AgentCard
 
 test('the snippet leads with what most needs saying', () => {
   const working = running({
-    activity: [1, 2, 3, 4].map((sequence) => ({
-      sequence,
-      atMs: sequence,
-      tool: 'Custom',
-      target: `step ${sequence}`,
-      turn: null,
+    activity: [
+      ['Read', 'a'],
+      ['Read', 'b'],
+      ['Grep', 'TODO'],
+      ['Bash', 'npm test'],
+      ['Edit', 'c'],
+    ].map(([tool, target], index) => ({
+      sequence: index + 1,
+      atMs: index + 1,
+      tool,
+      target,
+      turn: 't',
     })),
-    status: { agent: { state: 'working' } } as SessionState['status'],
+    status: { agent: { state: 'working', turnId: 't' } } as SessionState['status'],
   })
   expect(agentSnippet(card({}), working)).toEqual([
-    'Custom step 4',
-    'Custom step 3',
-    'Custom step 2',
+    'Editing (c)',
+    'Ran (npm test)',
+    'Searched (TODO)',
+  ])
+  // The plan leads, on one line.
+  const planning = running({
+    ...working,
+    progress: [
+      {
+        turn: 't',
+        counts: { explore: 3, edit: 1, command: 1, task: 0, other: 1 },
+        failed: 0,
+        plan: [
+          { text: 'Read', status: 'completed' },
+          { text: 'Edit', active: 'Editing the code', status: 'inProgress' },
+        ],
+      },
+    ],
+  })
+  expect(agentSnippet(card({}), planning)).toEqual([
+    '1/2 steps · Editing the code',
+    'Editing (c)',
+    'Ran (npm test)',
   ])
   const asking = running({
     status: { agent: { state: 'needsInput', message: 'Allow this?' } } as SessionState['status'],

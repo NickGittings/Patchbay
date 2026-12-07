@@ -1021,6 +1021,7 @@ mod tests {
                     ..Default::default()
                 },
                 activity: vec![],
+                progress: vec![],
                 replies: vec![],
                 last_reply: None,
                 notice: None,

@@ -143,21 +143,92 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.simple-steps summary {
-  cursor: pointer;
+/* A turn's grouped actions and the agent's plan, under the working line or folded in a reply. */
+.chat-actions {
+  margin: -8px 0 16px 14px;
+  color: var(--muted);
   font-size: var(--text-sm);
 }
-.simple-steps ol {
+.chat-actions-done {
+  margin: 4px 0;
+}
+.chat-actions-done summary {
+  cursor: pointer;
+}
+.chat-action-rows,
+.chat-plan ol {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-action-rows li,
+.chat-plan li,
+.chat-action-list li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-action-marker,
+.chat-plan-marker {
+  display: inline-block;
+  width: 1.4em;
+  font-size: 0.8em;
+}
+.chat-action-row[data-kind='explore'] .chat-action-marker {
+  color: var(--running);
+}
+.chat-action-row[data-kind='edit'] .chat-action-marker {
+  color: var(--ok);
+}
+.chat-action-row[data-kind='command'] .chat-action-marker {
+  color: var(--input);
+}
+.chat-action-row[data-kind='task'] .chat-action-marker {
+  color: var(--task);
+}
+.chat-action-row[data-kind='other'] .chat-action-marker {
+  color: var(--faint);
+}
+.chat-action-row[data-running] {
+  color: var(--text);
+}
+.chat-action-toggle {
+  padding: 0 0 0 1.4em;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  font: inherit;
+  cursor: pointer;
+}
+.chat-action-toggle:hover {
+  color: var(--text);
+}
+.chat-action-list .chat-action-toggle {
+  padding: 0;
+}
+.chat-action-list ol {
   max-height: 200px;
   margin: 4px 0 0;
   padding-left: 24px;
   overflow: auto;
-  font-size: var(--text-sm);
 }
-.simple-steps li {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.chat-plan {
+  margin-top: 8px;
+}
+.chat-plan header {
+  color: var(--text);
+}
+.chat-plan li[data-status='completed'] {
+  color: var(--faint);
+}
+.chat-plan li[data-status='completed'] .chat-plan-marker {
+  color: var(--ok);
+}
+.chat-plan li[data-status='inProgress'] {
+  color: var(--text);
+}
+.chat-plan li[data-status='inProgress'] .chat-plan-marker {
+  color: var(--accent);
 }
 .simple-terminal-drawer {
   /* The pane's terminal area is `flex: 1` around an absolute host, so it needs a flex parent. */
@@ -802,6 +873,18 @@
   margin: 4px 0;
   padding-left: 18px;
 }
+.agent-details .chat-actions {
+  margin: 4px 0;
+}
+.agent-details .chat-action-row {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-details .chat-action-rows,
+.agent-details .chat-plan ol {
+  padding-left: 0;
+}
 .agent-card {
   display: flex;
   flex-direction: column;
@@ -975,11 +1058,6 @@
   font-size: var(--text-sm);
 }
 p.simple-turn-time,
-.simple-turn-steps {
-  margin: 4px 0;
-  color: var(--muted);
-}
-
 /* Which role, worktree and branch another agent's question comes from. */
 .chat-worktree-chip {
   display: inline-block;

@@ -1,5 +1,5 @@
 import type { SessionRecord, SessionState } from '../types'
-import { activityLabel, turnSteps } from './activity'
+import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
 import { failedJob, workerSession, workerStatus } from './chatProgress'
 import { chatIdentity, ROLE_LABELS, type ChatRoleKey } from './chatIdentity'
 import type { ChatTeam } from './chatTeams'
@@ -178,8 +178,15 @@ export function agentSnippet(
     ]
   if (job && failedJob(job)) return [firstLine(job.error) ?? 'Failed']
   if (agent?.state === 'working') {
-    const steps = turnSteps(session).slice(-3).toReversed()
-    return steps.length ? steps.map((step) => activityLabel(step, record?.spec.cwd)) : ['Working…']
+    // As in Chat: the plan's progress on one line, then the newest grouped actions.
+    const plan = planSummary(turnProgress(session, agent.turnId ?? null)?.plan)
+    const planLine = plan && `${plan.label}${plan.current ? ` · ${plan.current}` : ''}`
+    const rows = actionRows(turnSteps(session), record?.spec.cwd, { working: true })
+      .slice(planLine ? -2 : -3)
+      .toReversed()
+      .map((row) => row.label)
+    const lines = planLine ? [planLine, ...rows] : rows
+    return lines.length ? lines : ['Working…']
   }
   const instructions = firstLine(job?.instructions)
   if (job && ['complete', 'integrated'].includes(job.state) && job.summary)

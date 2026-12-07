@@ -5261,6 +5261,7 @@ mod tests {
                     TerminalEvent::Started { .. }
                     | TerminalEvent::Status { .. }
                     | TerminalEvent::Activity { .. }
+                    | TerminalEvent::Progress { .. }
                     | TerminalEvent::Reply { .. } => {}
                 }
             }

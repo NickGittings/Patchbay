@@ -692,14 +692,32 @@ export interface DeviceManifest {
   source: string
 }
 
+/** `status::ActivityKind`: what a tool does, for grouping a turn's steps. */
+export type ActivityKind = 'explore' | 'edit' | 'command' | 'task' | 'other'
 /** `status::Activity`; journal sequence is stable across live delivery and hydration. */
 export interface Activity {
   sequence: number
   atMs: number
   tool: string
+  /** Absent from services before protocol 34; `activityKind` classifies the tool then. */
+  kind?: ActivityKind
   fileTarget?: boolean
   target: string | null
   turn: string | null
+}
+/** `status::PlanStep`: one step of the agent's own plan (`TodoWrite`, `update_plan`). */
+export interface PlanStep {
+  text: string
+  /** What the step reads as while in progress (Claude's `activeForm`). */
+  active?: string | null
+  status: 'pending' | 'inProgress' | 'completed'
+}
+/** `status::TurnProgress`: a turn's tool counts by kind (never capped), failures and plan. */
+export interface TurnProgress {
+  turn: string | null
+  counts: Record<ActivityKind, number>
+  failed: number
+  plan: PlanStep[] | null
 }
 /** `status::Reply`; scoped to a session process generation. */
 export interface Reply {
@@ -718,6 +736,7 @@ export type TerminalEvent = (
       reply: Reply
     }
   | { type: 'activity'; sessionId: string; generation: number; activity: Activity }
+  | { type: 'progress'; sessionId: string; generation: number; progress: TurnProgress }
   | {
       type: 'started'
       chatStartup?: 'pending' | 'ready' | null
@@ -821,6 +840,7 @@ export interface TerminalSnapshot {
   replies?: Reply[]
   lastReply?: number | null
   activity?: Activity[]
+  progress?: TurnProgress[]
   /** Original launch folder for this incarnation; absent in legacy history. */
   launchDirectory?: string | null
   truncated: boolean
@@ -848,6 +868,8 @@ export interface SessionState {
   chatStartup?: 'pending' | 'ready' | null
   replies?: Reply[]
   activity?: Activity[]
+  /** Per-turn progress of this run, newest 20 turns. */
+  progress?: TurnProgress[]
   /** Process incarnation, available even before the start timestamp is hydrated. */
   generation?: number
   disconnected?: boolean

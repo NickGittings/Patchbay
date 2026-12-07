@@ -5,10 +5,13 @@ import {
   REVIEW_SCOPE,
   TASK_ROOT_SCOPE,
   type Activity,
+  type ActivityKind,
   type Component,
+  type PlanStep,
   type SessionRecord,
   type SessionState,
   type Task,
+  type TurnProgress,
 } from '../types'
 import { hydrateJournal } from './journal'
 export const hydrateActivity = hydrateJournal('activity', 50)
@@ -244,14 +247,19 @@ const VERBS: Record<string, string> = {
  */
 export function activityLabel(activity: Activity, cwd?: string) {
   const verb = VERBS[activity.tool]
+  const target = activityTarget(activity, cwd)
+  if (!target) return verb ? `${verb}…` : activity.tool
+  return `${verb ?? activity.tool} ${target}`
+}
+/** What a step acts on as Chat names it: files relative to the agent's folder, else as reported. */
+function activityTarget(activity: Activity, cwd?: string) {
   let target = activity.target?.trim() ?? ''
   if (target && activity.fileTarget && cwd && absolute(target)) {
     const file = normalizedPath(target)
     const base = normalizedPath(cwd)
     if (inside(file, base) && file !== base) target = relativeTo(file, base)
   }
-  if (!target) return verb ? `${verb}…` : activity.tool
-  return `${verb ?? activity.tool} ${target}`
+  return target
 }
 /**
  * The steps of the turn a session is working on, oldest first: those reported under its current
@@ -273,7 +281,7 @@ export function replyTurn(
   session: Pick<SessionState, 'activity' | 'replies' | 'generation'> | undefined,
   reply: { generation: number; sequence: number; atMs: number },
   promptAtMs?: number,
-): { steps: Activity[]; durationMs?: number } {
+): { steps: Activity[]; durationMs?: number; turn?: string | null } {
   const turn =
     session?.generation === reply.generation
       ? session.replies?.find((r) => r.sequence === reply.sequence)?.turn
@@ -286,7 +294,11 @@ export function replyTurn(
   const starts = [promptAtMs, steps[0]?.atMs].filter(
     (ms): ms is number => ms !== undefined && ms <= reply.atMs,
   )
-  return { steps, durationMs: starts.length ? reply.atMs - Math.min(...starts) : undefined }
+  return {
+    steps,
+    turn,
+    durationMs: starts.length ? reply.atMs - Math.min(...starts) : undefined,
+  }
 }
 
 /** A turn's length: "42s", "3m 12s", "1h 4m". */
@@ -309,4 +321,266 @@ export function turnStartMs(
 ) {
   const starts = [promptAtMs, steps[0]?.atMs].filter((ms): ms is number => ms !== undefined)
   return starts.length ? Math.min(...starts) : stateSinceMs
+}
+
+/** Turns whose progress a run keeps, as core does (`status::PROGRESS_TURNS`). */
+export const PROGRESS_TURNS = 20
+/** Every progress field's tool kinds, in display order. */
+export const ACTIVITY_KINDS: readonly ActivityKind[] = [
+  'explore',
+  'edit',
+  'command',
+  'task',
+  'other',
+]
+
+const KINDS: Record<string, ActivityKind> = {
+  Read: 'explore',
+  Grep: 'explore',
+  Glob: 'explore',
+  LS: 'explore',
+  WebFetch: 'explore',
+  WebSearch: 'explore',
+  Edit: 'edit',
+  Write: 'edit',
+  MultiEdit: 'edit',
+  NotebookEdit: 'edit',
+  Bash: 'command',
+  Task: 'task',
+  Agent: 'task',
+}
+/**
+ * A step's kind: core's (`status::ActivityKind`), else its tool classified the same way. Keep
+ * `KINDS` in step with `ActivityKind::of`; hooks already rename Codex/Gemini file tools.
+ */
+export const activityKind = (activity: Activity): ActivityKind =>
+  activity.kind ?? KINDS[activity.tool] ?? 'other'
+
+const progressTotal = (p: TurnProgress) =>
+  ACTIVITY_KINDS.reduce((sum, kind) => sum + (p.counts?.[kind] ?? 0), 0) + (p.failed ?? 0)
+
+/**
+ * Merge a snapshot's progress with what this window holds of the same run, by turn. Every change
+ * of an entry adds a step or a failure, so the entry with the larger total is the newer; ties
+ * take the incoming one. A newer run's progress replaces the older run's, and only the newest
+ * `PROGRESS_TURNS` turns stay.
+ */
+export function hydrateProgress(
+  previous: SessionState | undefined,
+  generation: number,
+  incoming: readonly TurnProgress[] = [],
+): TurnProgress[] {
+  if (previous?.generation !== undefined && previous.generation > generation)
+    return previous.progress ?? []
+  const live = previous?.generation === generation ? (previous.progress ?? []) : []
+  const merged = incoming.map((entry) => {
+    const known = live.find((p) => p.turn === entry.turn)
+    return known && progressTotal(known) > progressTotal(entry) ? known : entry
+  })
+  // Keep turns oldest first, so the cap drops the oldest: a live-only turn goes where it stood
+  // among the shared ones, and every live turn is newer than a snapshot that shares none.
+  const shared = new Set(incoming.map((p) => p.turn))
+  const firstShared = live.findIndex((p) => shared.has(p.turn))
+  let front = 0
+  live.forEach((entry, i) => {
+    if (shared.has(entry.turn)) return
+    if (firstShared === -1) merged.push(entry)
+    else if (i < firstShared) merged.splice(front++, 0, entry)
+    else merged.splice(merged.findIndex((p) => p.turn === live[i - 1].turn) + 1, 0, entry)
+  })
+  return merged.slice(-PROGRESS_TURNS)
+}
+
+/**
+ * Add one live `progress` event: it replaces its turn's entry unless that one is ahead, or
+ * becomes the newest turn. A newer run starts over; an older run's event changes nothing.
+ */
+export function addProgress(
+  previous: SessionState | undefined,
+  generation: number,
+  entry: TurnProgress,
+): TurnProgress[] {
+  if (previous?.generation !== undefined && previous.generation > generation)
+    return previous.progress ?? []
+  const merged = previous?.generation === generation ? [...(previous.progress ?? [])] : []
+  const index = merged.findIndex((p) => p.turn === entry.turn)
+  if (index === -1) merged.push(entry)
+  else if (progressTotal(entry) >= progressTotal(merged[index])) merged[index] = entry
+  return merged.slice(-PROGRESS_TURNS)
+}
+
+/** A turn's progress from the session's retained window, as `replyTurn` finds a reply's turn. */
+export function turnProgress(
+  session: Pick<SessionState, 'progress'> | undefined,
+  turn: string | null | undefined,
+): TurnProgress | undefined {
+  // Core keeps progress only for identified turns; a turnless reply shows just its duration.
+  if (turn == null) return undefined
+  return session?.progress?.findLast((p) => p.turn === turn)
+}
+
+/** Explore steps split further, so reads, searches and fetches read as what they were. */
+type RowGroup =
+  'read' | 'search' | 'fetch' | 'edit' | 'command' | 'task' | 'plan' | `other:${string}`
+const PLAN_TOOLS = ['TodoWrite', 'update_plan']
+function rowGroup(activity: Activity): RowGroup {
+  const kind = activityKind(activity)
+  if (kind === 'explore') {
+    if (['Grep', 'Glob', 'WebSearch'].includes(activity.tool)) return 'search'
+    if (activity.tool === 'WebFetch') return 'fetch'
+    return 'read'
+  }
+  if (kind === 'other')
+    return PLAN_TOOLS.includes(activity.tool) ? 'plan' : `other:${activity.tool}`
+  return kind
+}
+
+/** Past and present verbs, and the noun counting several items, per group. */
+const ROW_WORDS: Record<string, { done: string; running: string; noun?: [string, string] }> = {
+  read: { done: 'Explored', running: 'Reading', noun: ['file', 'files'] },
+  search: { done: 'Searched', running: 'Searching', noun: ['pattern', 'patterns'] },
+  fetch: { done: 'Fetched', running: 'Fetching', noun: ['page', 'pages'] },
+  edit: { done: 'Edited', running: 'Editing', noun: ['file', 'files'] },
+  command: { done: 'Ran', running: 'Running', noun: ['command', 'commands'] },
+  task: { done: 'Ran', running: 'Running', noun: ['task', 'tasks'] },
+  plan: { done: 'Updated the plan', running: 'Updating the plan' },
+}
+
+/** Consecutive steps of one kind as Chat shows them: "Explored 6 files (a, b, +4)". */
+export interface ActionRow {
+  kind: ActivityKind
+  label: string
+  /** Every item the row names, for its tooltip. */
+  items: string[]
+  steps: Activity[]
+  /** The step in progress: only the last row of a working turn. */
+  running: boolean
+}
+
+/** Items a row names before folding the rest into "+k". */
+const ROW_ITEMS = 2
+
+/**
+ * A turn's steps, oldest first, merged into rows of consecutive steps of the same kind. Files are
+ * named relative to `cwd`, and counted once each; commands, searches and tasks count every run.
+ * While `working`, the last row is the step in progress ("Running", "Reading", ...).
+ */
+export function actionRows(
+  steps: readonly Activity[],
+  cwd: string | undefined,
+  { working = false }: { working?: boolean } = {},
+): ActionRow[] {
+  const groups: { group: RowGroup; steps: Activity[] }[] = []
+  for (const step of steps) {
+    const group = rowGroup(step)
+    const last = groups.at(-1)
+    if (last?.group === group) last.steps.push(step)
+    else groups.push({ group, steps: [step] })
+  }
+  return groups.map(({ group, steps }, index) => {
+    const running = working && index === groups.length - 1
+    const targets = steps.map((s) => activityTarget(s, cwd)).filter(Boolean)
+    const items = [...new Set(targets)]
+    const files = group === 'read' || group === 'edit'
+    const count = files ? items.length : steps.length
+    const words = ROW_WORDS[group]
+    let verb: string
+    let counted = ''
+    if (words) {
+      verb = running ? words.running : words.done
+      if (words.noun && count > 1) counted = ` ${count} ${words.noun[1]}`
+      else if (group === 'task' && !items.length) counted = ' a task'
+    } else {
+      const tool = steps[0].tool
+      verb = running ? `Using ${tool}` : `Used ${tool}`
+      if (steps.length > 1) counted = ` ${steps.length} times`
+    }
+    const shown = items.slice(0, ROW_ITEMS)
+    const more = items.length - shown.length
+    const list =
+      group === 'plan' || !shown.length ? '' : ` (${shown.join(', ')}${more ? `, +${more}` : ''})`
+    return {
+      kind: activityKind(steps[0]),
+      label: `${verb}${counted}${list}`,
+      items,
+      steps,
+      running,
+    }
+  })
+}
+
+/** Rows kept at each end of a long turn. */
+const CONDENSED_ENDS = 3
+const COUNT_NOUNS: Record<ActivityKind, [string, string]> = {
+  explore: ['read', 'reads'],
+  edit: ['edit', 'edits'],
+  command: ['command', 'commands'],
+  task: ['task', 'tasks'],
+  other: ['other step', 'other steps'],
+}
+
+/** A long turn's rows with its middle folded into one summary row. */
+export interface CondensedRows {
+  head: ActionRow[]
+  /** "… 159 more actions (95 reads, 39 edits, 24 commands, 1 task: 5 failed)", if any. */
+  middle?: { label: string; rows: ActionRow[]; hidden: number; earlier: boolean }
+  tail: ActionRow[]
+}
+
+const zeroCounts = (): Record<ActivityKind, number> => ({
+  explore: 0,
+  edit: 0,
+  command: 0,
+  task: 0,
+  other: 0,
+})
+
+/**
+ * Keep a turn's first and last rows and fold the middle into a count by kind. With `progress`,
+ * the counts are the turn's (which core never caps) minus the steps the shown rows hold, so
+ * steps older than the retained window still count; its failures are named too.
+ */
+export function condensedRows(
+  rows: readonly ActionRow[],
+  progress?: Pick<TurnProgress, 'counts' | 'failed'>,
+): CondensedRows {
+  const long = rows.length > CONDENSED_ENDS * 2
+  const head = rows.slice(0, CONDENSED_ENDS)
+  const tail = rows.slice(CONDENSED_ENDS).slice(long ? -CONDENSED_ENDS : undefined)
+  const folded = long ? rows.slice(CONDENSED_ENDS, -CONDENSED_ENDS) : []
+  const counts = zeroCounts()
+  if (progress) {
+    for (const kind of ACTIVITY_KINDS) counts[kind] = progress.counts?.[kind] ?? 0
+    for (const row of [...head, ...tail]) for (const step of row.steps) counts[activityKind(step)]--
+  } else {
+    for (const row of folded) for (const step of row.steps) counts[activityKind(step)]++
+  }
+  const parts = ACTIVITY_KINDS.filter((kind) => counts[kind] > 0).map(
+    (kind) => `${counts[kind]} ${COUNT_NOUNS[kind][counts[kind] === 1 ? 0 : 1]}`,
+  )
+  const hidden = ACTIVITY_KINDS.reduce((sum, kind) => sum + Math.max(0, counts[kind]), 0)
+  const failed = progress?.failed ?? 0
+  if (!hidden && !failed) return { head, tail }
+  const detail = `${parts.join(', ')}${failed ? `${parts.length ? ': ' : ''}${failed} failed` : ''}`
+  // A short turn folds no rows, so every hidden step predates the retained window: say so and
+  // show it before the rows rather than between them.
+  const earlier = !long && hidden > 0
+  const noun = hidden === 1 ? 'action' : 'actions'
+  const label = hidden
+    ? `\u2026 ${hidden} ${earlier ? 'earlier' : 'more'} ${noun} (${detail})`
+    : `${failed} failed`
+  return { head, middle: { label, rows: folded, hidden, earlier }, tail }
+}
+
+/** A plan's progress: "4/6 steps", and the step in progress as it reads while running. */
+export function planSummary(plan: readonly PlanStep[] | null | undefined) {
+  if (!plan?.length) return undefined
+  const done = plan.filter((s) => s.status === 'completed').length
+  const step = plan.find((s) => s.status === 'inProgress')
+  return {
+    done,
+    total: plan.length,
+    label: `${done}/${plan.length} steps`,
+    current: step ? step.active || step.text : undefined,
+  }
 }

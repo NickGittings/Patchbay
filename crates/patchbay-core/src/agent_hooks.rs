@@ -78,6 +78,57 @@ pub struct HookEvent {
     /// A failed turn the provider attributes to account usage or rate limits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub usage_limit: bool,
+    /// A tool failure the user caused by interrupting the tool (Claude `is_interrupt`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupt: bool,
+    /// The agent's plan, from Claude `TodoWrite` or Codex `update_plan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Vec<crate::status::PlanStep>>,
+}
+
+/// Plan steps kept from one plan tool call, and characters per step text.
+pub const PLAN_STEPS: usize = 30;
+const PLAN_CHARS: usize = 200;
+
+/// The plan a `TodoWrite` (`todos[{content, activeForm, status}]`) or `update_plan`
+/// (`plan[{step, status}]`) call carries, bounded. Unknown statuses read as pending.
+fn plan_steps(tool: &str, input: &Value) -> Option<Vec<crate::status::PlanStep>> {
+    use crate::status::{PlanStatus, PlanStep};
+    let (list, text_key) = match tool {
+        "TodoWrite" => ("todos", "content"),
+        "update_plan" => ("plan", "step"),
+        _ => return None,
+    };
+    let bounded = |s: &str| -> String { s.trim().chars().take(PLAN_CHARS).collect() };
+    let steps = input
+        .get("tool_input")?
+        .get(list)?
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let text = bounded(item.get(text_key)?.as_str()?);
+            if text.is_empty() {
+                return None;
+            }
+            let active = item
+                .get("activeForm")
+                .and_then(Value::as_str)
+                .map(bounded)
+                .filter(|s| !s.is_empty());
+            let status = match item.get("status").and_then(Value::as_str) {
+                Some("in_progress") => PlanStatus::InProgress,
+                Some("completed") => PlanStatus::Completed,
+                _ => PlanStatus::Pending,
+            };
+            Some(PlanStep {
+                text,
+                active,
+                status,
+            })
+        })
+        .take(PLAN_STEPS)
+        .collect();
+    Some(steps)
 }
 
 /// Questions relayed from one question tool call, and options per question.
@@ -818,8 +869,13 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
                 input.get("error").and_then(Value::as_str),
                 Some("rate_limit" | "billing_error")
             ),
+        interrupt: event == hook_event::POST_TOOL_USE_FAILURE
+            && input.get("is_interrupt").and_then(Value::as_bool) == Some(true),
         questions: (event == hook_event::PRE_TOOL_USE)
             .then(|| questions(input))
+            .flatten(),
+        plan: (event == hook_event::PRE_TOOL_USE)
+            .then(|| plan_steps(input.get("tool_name")?.as_str()?, input))
             .flatten(),
         target: file_path
             .map(|s| s.chars().take(4096).collect())
@@ -2105,6 +2161,19 @@ mod tests {
         }
     }
     #[test]
+    fn claude_tool_failures_mark_user_interrupts() {
+        for (interrupt, expected) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!(null), false),
+        ] {
+            let input = json!({"hook_event_name":"PostToolUseFailure","session_id":"12345678-session",
+                "prompt_id":"12345678-prompt","tool_name":"Bash","is_interrupt":interrupt});
+            let event = normalize(Adapter::Claude, &input).unwrap();
+            assert_eq!(event.interrupt, expected, "{interrupt}");
+        }
+    }
+    #[test]
     fn claude_stop_failures_report_only_account_limits() {
         for (error, expected) in [
             ("rate_limit", true),
@@ -2186,6 +2255,59 @@ mod tests {
         let hooks = fixture.0.join("hooks.json");
         std::fs::write(&hooks, "{}").unwrap();
         assert!(inspect(Adapter::Codex, Some(&hooks)).unwrap().disabled);
+    }
+    #[test]
+    fn plan_tools_carry_bounded_steps_with_their_status() {
+        use crate::status::{PlanStatus, PlanStep};
+        let todos: Vec<Value> = (0..40)
+            .map(|i| {
+                let status = ["completed", "in_progress", "pending", "blocked"][i % 4];
+                json!({"content": format!("Step {i}"), "activeForm": format!("Doing {i}"), "status": status})
+            })
+            .collect();
+        let input = json!({"hook_event_name":"PreToolUse","session_id":"12345678-conversation","turn_id":"12345678-turn","tool_name":"TodoWrite","tool_input":{"todos": todos}});
+        let plan = normalize(Adapter::Claude, &input).unwrap().plan.unwrap();
+        assert_eq!(plan.len(), PLAN_STEPS);
+        assert_eq!(
+            plan[..4],
+            [
+                PlanStep {
+                    text: "Step 0".into(),
+                    active: Some("Doing 0".into()),
+                    status: PlanStatus::Completed
+                },
+                PlanStep {
+                    text: "Step 1".into(),
+                    active: Some("Doing 1".into()),
+                    status: PlanStatus::InProgress
+                },
+                PlanStep {
+                    text: "Step 2".into(),
+                    active: Some("Doing 2".into()),
+                    status: PlanStatus::Pending
+                },
+                // Unknown statuses read as pending.
+                PlanStep {
+                    text: "Step 3".into(),
+                    active: Some("Doing 3".into()),
+                    status: PlanStatus::Pending
+                },
+            ]
+        );
+        let input = json!({"hook_event_name":"PreToolUse","session_id":"12345678-conversation","turn_id":"12345678-turn","tool_name":"update_plan","tool_input":{"plan":[{"step":"界🦀".repeat(150),"status":"in_progress"},{"step":"  ","status":"pending"},{"step":"Test","status":"completed"}]}});
+        let plan = normalize(Adapter::Codex, &input).unwrap().plan.unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].text.chars().count(), 200);
+        assert_eq!(plan[0].active, None);
+        assert_eq!(plan[0].status, PlanStatus::InProgress);
+        assert_eq!(plan[1].text, "Test");
+        // Other tools and other events carry no plan.
+        let mut input = input;
+        input["tool_name"] = json!("Read");
+        assert!(normalize(Adapter::Codex, &input).unwrap().plan.is_none());
+        input["tool_name"] = json!("update_plan");
+        input["hook_event_name"] = json!("PostToolUse");
+        assert!(normalize(Adapter::Codex, &input).unwrap().plan.is_none());
     }
     #[test]
     fn tool_activity_extracts_paths_without_inference_and_caps_unicode_commands() {
