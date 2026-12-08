@@ -82,6 +82,12 @@ test('legacy state migrates to its active task and task layouts survive reopenin
   expect(useStore.getState().highlighted).toEqual(['web'])
   expect(useStore.getState().panels.split.a).toBe(40)
 })
+test('restoring a layout drops the retired Plan view split', () => {
+  const restored = restoredLayout({
+    panels: { 'PlanView-1': { a: 65, b: 35 }, 'PlanView-2': { c: 60, d: 40 } },
+  })
+  expect(restored.panels).toEqual({ 'PlanView-2': { c: 60, d: 40 } })
+})
 test('assigned project checkout has one workspace and unavailable tasks cannot activate', () => {
   const s = useStore.getState()
   s.setTasks([

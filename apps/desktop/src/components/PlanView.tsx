@@ -14,6 +14,7 @@ import {
   proposalRead,
 } from '../lib/ipc'
 import { launchBuild } from '../lib/launchStage'
+import { CHAT_DEFAULT_SIZE } from '../lib/panelLayout'
 import { nearbyIds, plannersElsewhere, planTerminals } from '../lib/plan'
 import { planDrafts } from '../lib/planDrafts'
 import { usePlanningSelection, usePlanningTask } from '../lib/planningScope'
@@ -34,6 +35,7 @@ import {
 } from '../types'
 import Canvas from './Canvas'
 import PersistedGroup from './PersistedGroup'
+import { useCollapsed } from '../lib/useCollapsed'
 import PlanDocument from './PlanDocument'
 import PlanSteps from './PlanSteps'
 import PlannerPicker from './PlannerPicker'
@@ -45,6 +47,8 @@ import WorkFeedback from './WorkFeedback'
 import './plan.css'
 
 const EMPTY_PLANNING_WORKSPACE = emptyTaskWorkspace()
+const PLAN_TERMINAL_PANEL = 'PlanView-terminal'
+const PLAN_SIDE_MIN_SIZE = '280px'
 
 function PlusIcon() {
   return (
@@ -209,6 +213,9 @@ export default function PlanView() {
     terminals.find((t) => t.id === planRole) ??
     terminals[0]
   const sid = active ? plannerSessionId(active.id, project?.id, task) : undefined
+  // The terminal panel stays mounted and collapses without a planner: react-resizable-panels
+  // can't add a panel to a mounted group, and the saved split must keep naming both panels.
+  const terminalPanel = useCollapsed(PLAN_TERMINAL_PANEL, !!(active && sid))
   const session = sid ? sessions[sid] : undefined
   const plannerPlan = latestPlan(session)
   const records = useStore((s) => s.sessionRecords)
@@ -483,339 +490,359 @@ export default function PlanView() {
       : 'Belongs to this worktree.'
 
   return (
-    <PersistedGroup layoutId="PlanView-1" orientation="vertical" className="workspace">
-      <Panel id="PlanView-pane-1" defaultSize="45" minSize="20">
+    <PersistedGroup layoutId="PlanView-2" orientation="horizontal" className="workspace">
+      <Panel id="PlanView-canvas" defaultSize={`${100 - CHAT_DEFAULT_SIZE}`} minSize="30">
         <Canvas />
       </Panel>
-      <Separator className="separator horizontal" />
-      <Panel id="PlanView-pane-2" defaultSize="55" minSize="20">
+      <Separator className="separator" />
+      <Panel
+        id="PlanView-side"
+        defaultSize={`${CHAT_DEFAULT_SIZE}`}
+        // The inspector's controls need about 280px; a percentage alone squeezes them in narrow
+        // windows.
+        minSize={PLAN_SIDE_MIN_SIZE}
+      >
         <div className="plan-dock">
-          <aside className="plan-inspector" ref={inspectorRef}>
-            <ProviderRunsPanel kind="scan" />
+          <PersistedGroup layoutId="PlanView-side" orientation="vertical">
+            <Panel id="PlanView-inspector" defaultSize="45" minSize="15">
+              <aside className="plan-inspector" ref={inspectorRef}>
+                <ProviderRunsPanel kind="scan" />
 
-            <section className="plan-card plan-header-card">
-              <div className="plan-segmented" role="group" aria-label="Planning scope">
-                <button
-                  type="button"
-                  className="plan-segment"
-                  data-scope="worktree"
-                  aria-pressed={task !== PROJECT_DRAFT}
-                  title={taskTitle ?? 'Main worktree'}
-                  onClick={() => selectDraft(false)}
-                >
-                  This worktree
-                </button>
-                <button
-                  type="button"
-                  className="plan-segment"
-                  data-scope="draft"
-                  aria-pressed={task === PROJECT_DRAFT}
-                  onClick={() => selectDraft(true)}
-                >
-                  Project draft
-                </button>
-              </div>
-              {planStory && (
-                <div className="plan-story-chip">
-                  <span className="plan-story-label">Story</span>
-                  <span className="plan-story-title">
-                    {stories.find((s) => s.id === planStory)?.title ?? planStory}
-                  </span>
-                  <button
-                    type="button"
-                    className="plan-chip-remove"
-                    aria-label="Dismiss story"
-                    title="Dismiss story"
-                    onClick={() =>
-                      projectId &&
-                      useStore
-                        .getState()
-                        .patchTask(projectId, task, { planStory: null, planStoryTerminal: null })
-                    }
-                  >
-                    <CloseIcon />
-                  </button>
-                </div>
-              )}
-              <div className="plan-header-overflow">
-                <span className="plan-scope-name" title={scopeName}>
-                  {scopeName}
-                </span>
-                <button
-                  type="button"
-                  className="plan-new-worktree"
-                  title={
-                    task === PROJECT_DRAFT
-                      ? 'Transfer this draft and its history into a new worktree. Finish or stop its planner first.'
-                      : 'Create a new worktree'
-                  }
-                  onClick={() =>
-                    seedNewTask(
-                      (created, pid) => {
-                        if (planStory) void linkStory(pid, planStory, created.id)
-                      },
-                      { copyPlan: task === PROJECT_DRAFT, components: highlighted },
-                    )
-                  }
-                >
-                  <PlusIcon />
-                  <span>New worktree</span>
-                </button>
-              </div>
-            </section>
-
-            <div className="plan-action-block">
-              <div className="plan-implement">
-                {task === PROJECT_DRAFT ? (
-                  retryTask ? (
+                <section className="plan-card plan-header-card">
+                  <div className="plan-segmented" role="group" aria-label="Planning scope">
                     <button
                       type="button"
-                      className="primary plan-primary-btn"
-                      disabled={implementing}
-                      onClick={async () => {
-                        setImplementing(true)
-                        try {
-                          await transferProjectDraft(projectId!, retryTask)
-                          setPendingTransfer(undefined)
-                          setHandoffResult(undefined)
-                          useStore.getState().setActiveTask(retryTask)
-                        } catch (e) {
-                          setHandoffResult({ key: handoffKey, error: workError(e) })
-                        } finally {
-                          setImplementing(false)
-                        }
-                      }}
+                      className="plan-segment"
+                      data-scope="worktree"
+                      aria-pressed={task !== PROJECT_DRAFT}
+                      title={taskTitle ?? 'Main worktree'}
+                      onClick={() => selectDraft(false)}
                     >
-                      Retry transfer to worktree
+                      This worktree
                     </button>
-                  ) : (
-                    <p className="plan-draft-hint">
-                      Create a worktree to build this project draft.
-                    </p>
-                  )
-                ) : (
-                  <button
-                    type="button"
-                    className={
-                      stage?.state.step === 'planReady'
-                        ? 'primary plan-primary-btn'
-                        : 'plan-primary-btn'
-                    }
-                    disabled={implementing || proposalBusy || !!autoHold || !active}
-                    onClick={() => void implement()}
-                  >
-                    {implementing
-                      ? implementLabel
-                      : `Implement in ${taskTitle ?? 'main worktree'} →`}
-                  </button>
-                )}
-              </div>
-              {autoHold && <WorkFeedback error={autoHold} />}
-              {handoffError && handoffError.message !== autoHold?.message && (
-                <WorkFeedback error={handoffError} />
-              )}
-              {elsewhere.map((planner) => (
-                <p className="plan-elsewhere" role="status" key={planner.id}>
-                  <span className="plan-elsewhere-dot" aria-hidden="true" />
-                  <span className="plan-elsewhere-text">
-                    {planner.name} is planning in {worktreeChip(tasks, planner.task).label}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      selectDraft(false)
-                      useStore.getState().setActiveTask(planner.task)
-                    }}
-                  >
-                    Show
-                  </button>
-                </p>
-              ))}
-            </div>
+                    <button
+                      type="button"
+                      className="plan-segment"
+                      data-scope="draft"
+                      aria-pressed={task === PROJECT_DRAFT}
+                      onClick={() => selectDraft(true)}
+                    >
+                      Project draft
+                    </button>
+                  </div>
+                  {planStory && (
+                    <div className="plan-story-chip">
+                      <span className="plan-story-label">Story</span>
+                      <span className="plan-story-title">
+                        {stories.find((s) => s.id === planStory)?.title ?? planStory}
+                      </span>
+                      <button
+                        type="button"
+                        className="plan-chip-remove"
+                        aria-label="Dismiss story"
+                        title="Dismiss story"
+                        onClick={() =>
+                          projectId &&
+                          useStore.getState().patchTask(projectId, task, {
+                            planStory: null,
+                            planStoryTerminal: null,
+                          })
+                        }
+                      >
+                        <CloseIcon />
+                      </button>
+                    </div>
+                  )}
+                  <div className="plan-header-overflow">
+                    <span className="plan-scope-name" title={scopeName}>
+                      {scopeName}
+                    </span>
+                    <button
+                      type="button"
+                      className="plan-new-worktree"
+                      title={
+                        task === PROJECT_DRAFT
+                          ? 'Transfer this draft and its history into a new worktree. Finish or stop its planner first.'
+                          : 'Create a new worktree'
+                      }
+                      onClick={() =>
+                        seedNewTask(
+                          (created, pid) => {
+                            if (planStory) void linkStory(pid, planStory, created.id)
+                          },
+                          { copyPlan: task === PROJECT_DRAFT, components: highlighted },
+                        )
+                      }
+                    >
+                      <PlusIcon />
+                      <span>New worktree</span>
+                    </button>
+                  </div>
+                </section>
 
-            <section className="plan-card plan-focus-card" aria-label="Focus">
-              <div className="plan-section-header">
-                <h3 className="plan-section-heading">Focus</h3>
-                <button
-                  type="button"
-                  className="plan-text-btn"
-                  disabled={highlighted.length === 0}
-                  onClick={clearHighlights}
-                >
-                  Clear
-                </button>
-              </div>
-              <p className="plan-focus-summary">
-                {highlighted.length
-                  ? `${highlighted.length} ${highlighted.length === 1 ? 'component' : 'components'} · ${nearby.size} nearby`
-                  : 'Whole project — click components to focus the plan.'}
-              </p>
-              {highlighted.length > 0 && (
-                <div className="plan-focus-chips">
-                  {highlighted.map((id) => {
-                    const node = nodes.find((n) => n.id === id)
-                    if (!node) return null
-                    return (
-                      <span key={id} className="plan-focus-chip">
-                        <span
-                          className="kind-dot"
-                          style={{ background: KIND_COLOR[node.data.kind] }}
-                        />
-                        <span className="plan-focus-chip-name">{node.data.name}</span>
+                <div className="plan-action-block">
+                  <div className="plan-implement">
+                    {task === PROJECT_DRAFT ? (
+                      retryTask ? (
                         <button
                           type="button"
-                          className="plan-chip-remove"
-                          onClick={() => toggleHighlight(id)}
-                          aria-label={`Remove ${node.data.name} from planner scope`}
-                          title={`Remove ${node.data.name}`}
+                          className="primary plan-primary-btn"
+                          disabled={implementing}
+                          onClick={async () => {
+                            setImplementing(true)
+                            try {
+                              await transferProjectDraft(projectId!, retryTask)
+                              setPendingTransfer(undefined)
+                              setHandoffResult(undefined)
+                              useStore.getState().setActiveTask(retryTask)
+                            } catch (e) {
+                              setHandoffResult({ key: handoffKey, error: workError(e) })
+                            } finally {
+                              setImplementing(false)
+                            }
+                          }}
                         >
-                          <CloseIcon />
+                          Retry transfer to worktree
                         </button>
-                      </span>
-                    )
-                  })}
-                </div>
-              )}
-            </section>
-
-            {proposal && (
-              <section className="plan-card proposed-scope" aria-label="Proposed scope">
-                <div className="plan-section-header">
-                  <h3 className="plan-section-heading">Proposed scope</h3>
-                  <span className="plan-badge">
-                    {proposal.assignments.length}{' '}
-                    {proposal.assignments.length === 1 ? 'component' : 'components'}
-                  </span>
-                </div>
-                {proposal.assignments.length > 0 && (
-                  <dl className="plan-assignments">
-                    {proposal.assignments.map((entry) => (
-                      <div className="plan-assignment" key={entry.componentId}>
-                        <dt>
-                          {nodes.find((n) => n.id === entry.componentId)?.data.name ??
-                            entry.componentId}
-                        </dt>
-                        <dd>{entry.assignment}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                )}
-                {proposal.plan.trim() && (
-                  <div className="plan-proposal-plan">
-                    <PlanDocument value={proposal.plan} readOnly />
+                      ) : (
+                        <p className="plan-draft-hint">
+                          Create a worktree to build this project draft.
+                        </p>
+                      )
+                    ) : (
+                      <button
+                        type="button"
+                        className={
+                          stage?.state.step === 'planReady'
+                            ? 'primary plan-primary-btn'
+                            : 'plan-primary-btn'
+                        }
+                        disabled={implementing || proposalBusy || !!autoHold || !active}
+                        onClick={() => void implement()}
+                      >
+                        {implementing
+                          ? implementLabel
+                          : `Implement in ${taskTitle ?? 'main worktree'} →`}
+                      </button>
+                    )}
                   </div>
-                )}
-                <div className="plan-proposal-footer">
-                  <button
-                    type="button"
-                    className="primary plan-primary-btn"
-                    disabled={proposalBusy || task === PROJECT_DRAFT}
-                    onClick={() => void applyProposal()}
-                  >
-                    {proposalBusy ? 'Applying…' : 'Apply selection'}
-                  </button>
-                  <p className="plan-proposal-hint">
-                    Saves this plan and assignments to the active worktree and selects its
-                    components.
-                  </p>
+                  {autoHold && <WorkFeedback error={autoHold} />}
+                  {handoffError && handoffError.message !== autoHold?.message && (
+                    <WorkFeedback error={handoffError} />
+                  )}
+                  {elsewhere.map((planner) => (
+                    <p className="plan-elsewhere" role="status" key={planner.id}>
+                      <span className="plan-elsewhere-dot" aria-hidden="true" />
+                      <span className="plan-elsewhere-text">
+                        {planner.name} is planning in {worktreeChip(tasks, planner.task).label}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectDraft(false)
+                          useStore.getState().setActiveTask(planner.task)
+                        }}
+                      >
+                        Show
+                      </button>
+                    </p>
+                  ))}
                 </div>
-              </section>
-            )}
-            {proposalError && <p className="plan-error-banner">{proposalError}</p>}
 
-            {plannerPlan?.length ? (
-              <div className="plan-card plan-checklist-card">
-                <h3 className="plan-section-heading">Planner progress</h3>
-                <PlanSteps plan={plannerPlan} label="Planner steps" />
-              </div>
-            ) : null}
+                <section className="plan-card plan-focus-card" aria-label="Focus">
+                  <div className="plan-section-header">
+                    <h3 className="plan-section-heading">Focus</h3>
+                    <button
+                      type="button"
+                      className="plan-text-btn"
+                      disabled={highlighted.length === 0}
+                      onClick={clearHighlights}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <p className="plan-focus-summary">
+                    {highlighted.length
+                      ? `${highlighted.length} ${highlighted.length === 1 ? 'component' : 'components'} · ${nearby.size} nearby`
+                      : 'Whole project — click components to focus the plan.'}
+                  </p>
+                  {highlighted.length > 0 && (
+                    <div className="plan-focus-chips">
+                      {highlighted.map((id) => {
+                        const node = nodes.find((n) => n.id === id)
+                        if (!node) return null
+                        return (
+                          <span key={id} className="plan-focus-chip">
+                            <span
+                              className="kind-dot"
+                              style={{ background: KIND_COLOR[node.data.kind] }}
+                            />
+                            <span className="plan-focus-chip-name">{node.data.name}</span>
+                            <button
+                              type="button"
+                              className="plan-chip-remove"
+                              onClick={() => toggleHighlight(id)}
+                              aria-label={`Remove ${node.data.name} from planner scope`}
+                              title={`Remove ${node.data.name}`}
+                            >
+                              <CloseIcon />
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
+                </section>
 
-            <section className="plan-card plan-file" aria-label="Saved plan">
-              <PlanDocument
-                title="Saved plan"
-                subtitle={scopeSubtitle}
-                value={shownPlan}
-                onChange={editPlan}
-                editable
-                editing={planEditing}
-                onEditingChange={(editing) => {
-                  // The shown plan may predate the planner's latest write (reads settle for a
-                  // second), so editing without a draft starts from a fresh read; the editor
-                  // stays disabled until it lands, keeping edits based on the current file.
-                  if (editing && planKey && !planDrafts.has(planKey) && !saving.current) loadPlan()
-                  setPlanEditing(editing)
-                }}
-                busy={planBusy}
-                readOnly={planCut || planStale}
-                fitRef={inspectorRef}
-                edited={planEdited}
-                overwrite={overwrite}
-                hint={planHint}
-                emptyText="No plan yet. Ask the planner, or write one."
-                onClear={() => editPlan('')}
-                onReload={loadPlan}
-                onSave={() => void savePlan()}
-              />
-            </section>
+                {proposal && (
+                  <section className="plan-card proposed-scope" aria-label="Proposed scope">
+                    <div className="plan-section-header">
+                      <h3 className="plan-section-heading">Proposed scope</h3>
+                      <span className="plan-badge">
+                        {proposal.assignments.length}{' '}
+                        {proposal.assignments.length === 1 ? 'component' : 'components'}
+                      </span>
+                    </div>
+                    {proposal.assignments.length > 0 && (
+                      <dl className="plan-assignments">
+                        {proposal.assignments.map((entry) => (
+                          <div className="plan-assignment" key={entry.componentId}>
+                            <dt>
+                              {nodes.find((n) => n.id === entry.componentId)?.data.name ??
+                                entry.componentId}
+                            </dt>
+                            <dd>{entry.assignment}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                    {proposal.plan.trim() && (
+                      <div className="plan-proposal-plan">
+                        <PlanDocument value={proposal.plan} readOnly />
+                      </div>
+                    )}
+                    <div className="plan-proposal-footer">
+                      <button
+                        type="button"
+                        className="primary plan-primary-btn"
+                        disabled={proposalBusy || task === PROJECT_DRAFT}
+                        onClick={() => void applyProposal()}
+                      >
+                        {proposalBusy ? 'Applying…' : 'Apply selection'}
+                      </button>
+                      <p className="plan-proposal-hint">
+                        Saves this plan and assignments to the active worktree and selects its
+                        components.
+                      </p>
+                    </div>
+                  </section>
+                )}
+                {proposalError && <p className="plan-error-banner">{proposalError}</p>}
 
-            <details
-              className="plan-disclosure plan-context"
-              open={contextOpen}
-              onToggle={(e) => setContextOpen(e.currentTarget.open)}
-            >
-              <summary className="plan-disclosure-summary">
-                <span className="plan-chevron" aria-hidden="true">
-                  <ChevronIcon />
-                </span>
-                <span className="plan-section-heading">Planner context</span>
-              </summary>
-              <div className="plan-disclosure-body">
-                <pre className="plan-context-pre">{context}</pre>
-              </div>
-            </details>
-          </aside>
+                {plannerPlan?.length ? (
+                  <div className="plan-card plan-checklist-card">
+                    <h3 className="plan-section-heading">Planner progress</h3>
+                    <PlanSteps plan={plannerPlan} label="Planner steps" />
+                  </div>
+                ) : null}
 
-          {active && sid && (
-            <div className="terminal-dock planner-terminal">
-              <div className="tabs">
-                <PlannerPicker
-                  terminals={terminals}
-                  activeId={active.id}
-                  task={task}
-                  onPick={setActiveId}
-                />
-                <span className="spacer" />
-                <span className="tab-actions">
-                  <StatusLabel status={terminalStatus(active.kind, session)} />
-                  <TerminalControl
-                    kind={active.kind}
-                    componentId={PLAN_SCOPE}
-                    terminalId={active.id}
-                    sid={sid}
-                    session={session}
-                    task={task}
-                    restarting={restarting}
-                    onRestart={restart}
+                <section className="plan-card plan-file" aria-label="Saved plan">
+                  <PlanDocument
+                    title="Saved plan"
+                    subtitle={scopeSubtitle}
+                    value={shownPlan}
+                    onChange={editPlan}
+                    editable
+                    editing={planEditing}
+                    onEditingChange={(editing) => {
+                      // The shown plan may predate the planner's latest write (reads settle for a
+                      // second), so editing without a draft starts from a fresh read; the editor
+                      // stays disabled until it lands, keeping edits based on the current file.
+                      if (editing && planKey && !planDrafts.has(planKey) && !saving.current)
+                        loadPlan()
+                      setPlanEditing(editing)
+                    }}
+                    busy={planBusy}
+                    readOnly={planCut || planStale}
+                    fitRef={inspectorRef}
+                    edited={planEdited}
+                    overwrite={overwrite}
+                    hint={planHint}
+                    emptyText="No plan yet. Ask the planner, or write one."
+                    onClear={() => editPlan('')}
+                    onReload={loadPlan}
+                    onSave={() => void savePlan()}
                   />
-                </span>
-              </div>
-              {stale && (
-                <div className="planner-stale" role="status">
-                  <span className="planner-stale-dot" aria-hidden="true" />
-                  <span className="planner-stale-text">Highlights changed — restart to apply</span>
-                  <button
-                    type="button"
-                    className="planner-stale-action"
-                    disabled={restarting}
-                    onClick={() => void restart()}
-                  >
-                    {restarting ? 'Restarting…' : 'Restart'}
-                  </button>
+                </section>
+
+                <details
+                  className="plan-disclosure plan-context"
+                  open={contextOpen}
+                  onToggle={(e) => setContextOpen(e.currentTarget.open)}
+                >
+                  <summary className="plan-disclosure-summary">
+                    <span className="plan-chevron" aria-hidden="true">
+                      <ChevronIcon />
+                    </span>
+                    <span className="plan-section-heading">Planner context</span>
+                  </summary>
+                  <div className="plan-disclosure-body">
+                    <pre className="plan-context-pre">{context}</pre>
+                  </div>
+                </details>
+              </aside>
+            </Panel>
+
+            <Separator
+              className={`separator horizontal ${active && sid ? '' : 'hidden'}`}
+              disabled={!(active && sid)}
+            />
+            <Panel id={PLAN_TERMINAL_PANEL} defaultSize="55" minSize="20" {...terminalPanel.props}>
+              {active && sid && (
+                <div className="terminal-dock planner-terminal">
+                  <div className="tabs">
+                    <PlannerPicker
+                      terminals={terminals}
+                      activeId={active.id}
+                      task={task}
+                      onPick={setActiveId}
+                    />
+                    <span className="spacer" />
+                    <span className="tab-actions">
+                      <StatusLabel status={terminalStatus(active.kind, session)} />
+                      <TerminalControl
+                        kind={active.kind}
+                        componentId={PLAN_SCOPE}
+                        terminalId={active.id}
+                        sid={sid}
+                        session={session}
+                        task={task}
+                        restarting={restarting}
+                        onRestart={restart}
+                      />
+                    </span>
+                  </div>
+                  {stale && (
+                    <div className="planner-stale" role="status">
+                      <span className="planner-stale-dot" aria-hidden="true" />
+                      <span className="planner-stale-text">
+                        Highlights changed — restart to apply
+                      </span>
+                      <button
+                        type="button"
+                        className="planner-stale-action"
+                        disabled={restarting}
+                        onClick={() => void restart()}
+                      >
+                        {restarting ? 'Restarting…' : 'Restart'}
+                      </button>
+                    </div>
+                  )}
+                  <TerminalPane key={sid} componentId={PLAN_SCOPE} terminal={active} task={task} />
                 </div>
               )}
-              <TerminalPane key={sid} componentId={PLAN_SCOPE} terminal={active} task={task} />
-            </div>
-          )}
+            </Panel>
+          </PersistedGroup>
         </div>
       </Panel>
     </PersistedGroup>

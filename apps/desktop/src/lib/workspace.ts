@@ -176,8 +176,12 @@ export function restoredLayout(
     const v = layout.viewport as ProjectState['viewport']
     if (v && [v.x, v.y, v.zoom].every(Number.isFinite) && v.zoom > 0) out.viewport = v
   }
-  if (layout.panels && typeof layout.panels === 'object')
-    out.panels = layout.panels as ProjectState['panels']
+  if (layout.panels && typeof layout.panels === 'object') {
+    // Plan view's split moved to `PlanView-2` when the inspector and planner went beside the
+    // canvas; the old vertical split's sizes would never be read again.
+    const { 'PlanView-1': _retired, ...panels } = layout.panels as ProjectState['panels']
+    out.panels = panels
+  }
   if (layout.planStartedWith && typeof layout.planStartedWith === 'object')
     out.planStartedWith = layout.planStartedWith as Record<string, string>
   if (!nested)

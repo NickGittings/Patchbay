@@ -46,6 +46,7 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
 vi.mock('react-resizable-panels', () => ({
   Panel: ({ children }: { children?: unknown }) => children ?? null,
   Separator: () => null,
+  usePanelRef: () => ({ current: null }),
 }))
 vi.mock('./PersistedGroup', () => ({
   default: ({ children }: { children?: unknown }) => children ?? null,
