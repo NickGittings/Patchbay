@@ -23,7 +23,6 @@ export interface QueuedPrompt {
   mentions: Mention[]
   stage: import('./simple').SimpleStage
   atMs: number
-  quick?: boolean
 }
 export interface SimpleUi {
   unconfirmed?: {
@@ -33,7 +32,6 @@ export interface SimpleUi {
     stage: import('./simple').SimpleStage
     mentions: string[]
     atMs: number
-    quick?: boolean
     /** The recipient's turn when the message was written (`null` for none): only a later turn's prompt can confirm it. */
     previousTurnId?: string | null
     /** Lead notes the message carried, settled once it counts as sent. */
@@ -60,6 +58,14 @@ export interface SimpleUi {
   /** Chat history fills Chat, listing saved chats or previewing one (`preview`). Not persisted. */
   history?: { preview?: string }
   inputRequest?: string
+  /** Last send/command error for the composer, shown in ChatStatusTray. Not persisted. */
+  composerError?: {
+    text: string
+    kind?: import('./chatTeams').ChatFailureKind
+    command?: boolean
+  }
+  /** Provider whose usage was spent on the last send attempt. Not persisted. */
+  limitTried?: string | null
 }
 
 /**
@@ -231,6 +237,8 @@ export function forgetSimpleUi(
 }
 
 export const EMPTY_SIMPLE_UI = emptySimpleUi()
+/** Window event asking ChatStatusTray to expand and focus a hidden control (e.g. a worker Retry button). */
+export const REVEAL_TRAY_ROW_EVENT = 'patchbay:reveal-tray-row'
 /** Shows a session in Chat's terminal drawer until the user hides it. */
 export function pinChatTerminal(key: string, id: string, generation: number | undefined) {
   useSimpleUi.getState().patch(key, {

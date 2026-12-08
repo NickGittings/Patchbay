@@ -9,11 +9,13 @@ import TerminalPane from './TerminalPane'
 export default function ChatTerminalPanel({
   record,
   maximized,
+  closing,
   toggleMaximized,
   close,
 }: {
   record: SessionRecord
   maximized: boolean
+  closing?: boolean
   toggleMaximized: () => void
   close: () => void
 }) {
@@ -22,6 +24,7 @@ export default function ChatTerminalPanel({
     <section
       className="simple-terminal-drawer chat-terminal-panel"
       data-maximized={maximized || undefined}
+      data-closing={closing || undefined}
       aria-label={`${identity.role} terminal`}
     >
       <header>

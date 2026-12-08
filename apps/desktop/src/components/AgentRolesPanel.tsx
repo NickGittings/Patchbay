@@ -92,7 +92,8 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
         <p className="hint">
           Off: the lead answers you directly, reads the code itself and starts agents to make
           changes. On: the lead proposes stories and runs plan → build → review stages, handing all
-          work, questions included, to agents. Applies with your next message.
+          work, questions included, to agents. Also available from the Workflow toggle in the Chat
+          composer. Applies with your next message.
         </p>
       </SettingsSection>
       <ChatWorkerSettings />

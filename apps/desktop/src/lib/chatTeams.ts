@@ -62,8 +62,6 @@ export interface TeamMessage {
   generation: number | null
   /** Waits for the recipient's next coordination delivery instead of starting a turn. */
   passive?: boolean
-  /** The lead turn this inbox message was delivered into, once observed by core. */
-  deliveredTurn?: string | null
 }
 export interface ChatTeam {
   scopes?: Record<string, { generation: number; components: string[]; paths?: string[] }>
@@ -100,8 +98,6 @@ export interface ChatTeam {
     chatId?: string | null
     /** Display title of the owning chat, for cross-chat summaries. */
     chatTitle?: string | null
-    /** The quick prompt that triggered a `startTask` request, when there is one. */
-    promptId?: string | null
   }[]
   checkpoint: {
     goal: string
@@ -179,8 +175,6 @@ export type TeamControl =
       chatId?: string
       /** Owning chat's display title for cross-chat summaries. */
       chatTitle?: string
-      /** Owning quick prompt for a `startTask` request. */
-      promptId?: string
     }
   | { kind: 'pause' | 'resume' | 'stop' }
   | { kind: 'block'; reason: string }
@@ -1104,26 +1098,18 @@ export async function routeCompletedTaskResults(
         if (job.resultKind !== 'task' || job.state !== 'complete') continue
         const req = team.requests?.find((r) => r.action === 'startTask' && r.id === job.id)
         if (!req?.chatId || req.chatId === openChatId) continue
-        const msg = team.messages.find(
-          (m) =>
-            m.recipient === LEAD_RECIPIENT &&
-            m.assignment === job.id &&
-            (m.id === `report-${job.requestId}` || m.sender === job.id),
-        )
         await appendTaskResultToChat(projectId, req.chatId, {
           taskId: job.id,
           atMs: job.reportedMs ?? Date.now(),
           paths: job.outputs ?? [],
           summary: job.summary ?? undefined,
-          promptId: req.promptId ?? undefined,
-          deliveredTurn: msg?.deliveredTurn ?? undefined,
         }).catch(() => {})
       }
     }
   }
 }
 
-/** Resolve the open chat's identity and latest unlinked quick prompt for a new `startTask` request. */
+/** Resolve the open chat's identity for a new `startTask` request. */
 function openChatTaskContext(team: ChatTeam) {
   const state = projectStateOf(team.projectId)
   if (!state) return {}
@@ -1141,18 +1127,12 @@ function openChatTaskContext(team: ChatTeam) {
   const prompts = (simple?.log ?? []).filter(
     (e): e is Extract<SimpleEntry, { kind: 'prompt' }> => e.kind === 'prompt' && e.atMs > after,
   )
-  const latestPrompt = prompts.at(-1)
-  const linkedPrompts = new Set(
-    (team.requests ?? []).flatMap((r) => (r.promptId ? [r.promptId] : [])),
-  )
-  const promptId =
-    latestPrompt?.quick && !linkedPrompts.has(latestPrompt.id) ? latestPrompt.id : undefined
   const title = saved
     ? chatTitle(saved)
     : prompts.length
       ? chatTitle({ entries: prompts })
       : undefined
-  return { chatId, chatTitle: title, promptId }
+  return { chatId, chatTitle: title }
 }
 
 /** Claim durably before invoking existing workflow controls. Lost replies are never replayed. */

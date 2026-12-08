@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useStore } from '../store'
 import { retryOnAgent, type ChatTeam } from '../lib/chatTeams'
 import { useClockNow } from '../lib/clock'
@@ -8,13 +9,26 @@ import { selectPanel, useRail } from '../lib/rail'
 import type { SessionRecord } from '../types'
 import { workerSession } from '../lib/chatProgress'
 import { useTeamAction, useTeamWork } from '../lib/useTeamWork'
+import { MenuItem } from './Menu'
 
-type Props = { team: ChatTeam; openTerminal: (record: SessionRecord) => void }
+export interface CoordinationTrayRow {
+  id: string
+  priority: number
+  tone: 'error' | 'warning' | 'info'
+  role?: 'alert' | 'status'
+  className?: string
+  content: ReactNode
+  /** Plain-text fallback for screen-reader announcements when `content` holds interactive widgets. */
+  announcement?: string
+  actions?: ReactNode
+  overflow?: ReactNode
+  overflowLabel?: string
+}
 
 export const showSettings = () => useRail.setState({ settings: 'roles' })
 export const showSessions = () => selectPanel('sessions')
 
-/** Offers the other agent presets for a failed assignment. */
+/** Offers the other agent presets for a failed assignment (used by Agents canvas). */
 export function RetryOnAgent({
   team,
   job,
@@ -55,83 +69,175 @@ export function RetryOnAgent({
   )
 }
 
-/**
- * Problems that need the user, shown in the chat itself and announced as they appear: failed and
- * input-waiting workers, coordination errors and unconfirmed deliveries. Routine status stays in
- * the Agents tab.
- */
-export function ChatCoordinationAlerts({ team, openTerminal }: Props) {
-  const records = useStore((s) => s.sessionRecords)
-  const work = useTeamWork(team)
-  const { act, run, busy, error } = useTeamAction(team)
-  const { teamError, requests, messages } = work.issues
-  const terminal = (job: ProviderJob) => workerSession(job, records, team.projectId)
-  if (
-    !work.failures.length &&
-    !work.asking.length &&
-    !teamError &&
-    !team.reset?.error &&
-    !requests.length &&
-    !messages.length &&
-    !error
+/** Overflow menu items for retrying a failed sub-builder on another agent preset. */
+function RetryOnAgentMenuItems({
+  team,
+  job,
+  busy,
+  run,
+}: {
+  team: ChatTeam
+  job: ProviderJob
+  busy: boolean
+  run: (action: () => Promise<unknown>) => Promise<void>
+}) {
+  const devices = useStore((s) => s.devices)
+  const usage = useUsage((s) => s.usage)
+  const presets = planTerminals(devices).filter((t) => t.command !== job.terminal.command)
+  const now = useClockNow(
+    presets.flatMap((t) => presetExhausted(usage, t, 0)).map((w) => w.window.resetsAtMs),
   )
-    return null
+  if (job.state !== 'failed' || !presets.length) return null
   return (
-    <div className="chat-coordination" aria-label="Work alerts">
-      {work.failures.map((job) => (
-        <p role="alert" key={job.id}>
-          {job.terminal.name} · failed{job.error && <> · {job.error}</>}{' '}
-          <button
-            id={job.id}
-            disabled={busy}
-            onClick={() => void act({ kind: 'retry', assignment: job.id })}
-          >
-            Retry work
-          </button>
-          <RetryOnAgent team={team} job={job} busy={busy} run={run} />
-          <button onClick={showSettings}>Agent settings</button>
-        </p>
-      ))}
-      {work.asking.map((job) => {
-        const record = terminal(job)
+    <>
+      {presets.map((t) => {
+        const exhausted = presetExhausted(usage, t, now).length > 0
         return (
-          <p role="alert" key={job.id}>
-            {job.terminal.name} · awaiting input{' '}
-            <button disabled={!record} onClick={() => record && openTerminal(record)}>
-              View Sub-builder terminal
-            </button>
-          </p>
+          <MenuItem
+            key={t.id}
+            disabled={busy || exhausted}
+            title={exhausted ? `${t.name} is at its usage limit` : undefined}
+            onClick={() => void run(() => retryOnAgent(team, job.id, t))}
+          >
+            Retry with {t.name}
+          </MenuItem>
         )
       })}
-      {team.reset?.error && <p role="alert">{team.reset.error}</p>}
-      {teamError && <p role="alert">{team.error}</p>}
-      {requests.length > 0 && (
-        <p role="alert">
-          Couldn’t confirm whether a request from the lead started. Check Sessions before asking
-          again. <button onClick={showSessions}>Open Sessions</button>
-        </p>
-      )}
-      {messages.map((m) => (
-        <div role="alert" key={m.id}>
-          Message delivery was not confirmed. Inspect the recipient’s terminal before retrying.{' '}
-          <button onClick={showSessions}>Open Sessions</button>
-          <button
-            disabled={busy}
-            onClick={() => void act({ kind: 'resolveDelivery', id: m.id, delivered: true })}
-          >
-            Mark delivered
-          </button>
+    </>
+  )
+}
+
+/**
+ * Coordination alerts formatted as status-tray rows. Each uncertain team message gets its own row
+ * so retrying or marking delivered acts only on that message.
+ */
+export function useCoordinationTrayRows(
+  team: ChatTeam | undefined,
+  openTerminal: (record: SessionRecord) => void,
+  conversationScope?: string,
+) {
+  const records = useStore((s) => s.sessionRecords)
+  const work = useTeamWork(team)
+  const { act, run, busy, error } = useTeamAction(team, conversationScope)
+  const { teamError, requests, messages } = work.issues
+  const terminal = (job: ProviderJob) =>
+    team ? workerSession(job, records, team.projectId) : undefined
+
+  const rows: CoordinationTrayRow[] = []
+  if (!team) return { rows, busy }
+
+  for (const job of work.failures) {
+    rows.push({
+      id: `coord-failure:${job.id}`,
+      priority: 20,
+      tone: 'error',
+      role: 'alert',
+      content: (
+        <>
+          {job.terminal.name} · failed{job.error && <> · {job.error}</>}
+        </>
+      ),
+      actions: (
+        <button
+          id={job.id}
+          disabled={busy}
+          onClick={() => void act({ kind: 'retry', assignment: job.id })}
+        >
+          Retry work
+        </button>
+      ),
+      overflowLabel: `More options for ${job.terminal.name}`,
+      overflow: (
+        <>
+          <RetryOnAgentMenuItems team={team} job={job} busy={busy} run={run} />
+          <MenuItem onClick={showSettings}>Agent settings</MenuItem>
+        </>
+      ),
+    })
+  }
+  for (const job of work.asking) {
+    const record = terminal(job)
+    rows.push({
+      id: `coord-asking:${job.id}`,
+      priority: 40,
+      tone: 'warning',
+      role: 'alert',
+      content: <>{job.terminal.name} · awaiting input</>,
+      actions: (
+        <button disabled={!record} onClick={() => record && openTerminal(record)}>
+          View Sub-builder terminal
+        </button>
+      ),
+    })
+  }
+  if (team.reset?.error) {
+    rows.push({
+      id: 'coord-reset-error',
+      priority: 22,
+      tone: 'error',
+      role: 'alert',
+      content: team.reset.error,
+    })
+  }
+  if (teamError) {
+    rows.push({
+      id: 'coord-team-error',
+      priority: 24,
+      tone: 'error',
+      role: 'alert',
+      content: team.error,
+    })
+  }
+  if (requests.length > 0) {
+    rows.push({
+      id: 'coord-uncertain-requests',
+      priority: 45,
+      tone: 'warning',
+      role: 'alert',
+      content:
+        'Couldn’t confirm whether a request from the lead started. Check Sessions before asking again.',
+      actions: <button onClick={showSessions}>Open Sessions</button>,
+    })
+  }
+  for (const m of messages) {
+    rows.push({
+      id: `coord-unconfirmed:${m.id}`,
+      priority: 35,
+      tone: 'warning',
+      role: 'alert',
+      content:
+        'Message delivery was not confirmed. Inspect the recipient’s terminal before retrying.',
+      actions: (
+        <>
           <button
             disabled={busy}
             onClick={() => void act({ kind: 'resolveDelivery', id: m.id, delivered: false })}
           >
             Retry delivery
           </button>
-        </div>
-      ))}
-      {error && <p role="alert">{error}</p>}
-    </div>
-  )
+          <button
+            disabled={busy}
+            onClick={() => void act({ kind: 'resolveDelivery', id: m.id, delivered: true })}
+          >
+            Mark delivered
+          </button>
+        </>
+      ),
+      overflowLabel: 'More delivery options',
+      overflow: <MenuItem onClick={showSessions}>Open Sessions</MenuItem>,
+    })
+  }
+  if (error) {
+    rows.push({
+      id: 'coord-action-error',
+      priority: 25,
+      tone: 'error',
+      role: 'alert',
+      content: error,
+    })
+  }
+
+  return { rows, busy }
 }
 
 /** Short instructions read in full; long ones show their first line until expanded. */

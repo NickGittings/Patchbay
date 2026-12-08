@@ -244,7 +244,7 @@ test('appendTaskResultToChat adds paths and summary, marks unread, deduplicates,
         title: 'Promo',
         createdMs: 1,
         updatedMs: 10,
-        entries: [prompt('p1', 1, '[Quick task] Record a clip')],
+        entries: [prompt('p1', 1, 'Record a clip')],
         archivedFor: [],
       },
     ],
@@ -254,7 +254,6 @@ test('appendTaskResultToChat adds paths and summary, marks unread, deduplicates,
     atMs: 50,
     paths: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
     summary: 'Recorded 5s clip',
-    promptId: 'p1',
   })
   expect(appended).toBe(true)
   expect(chats()[0].unread).toEqual({ count: 1, lastMs: 50 })
@@ -263,7 +262,6 @@ test('appendTaskResultToChat adds paths and summary, marks unread, deduplicates,
     taskId: 'qt-clip',
     paths: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
     summary: 'Recorded 5s clip',
-    promptId: 'p1',
   })
   // Retrying the same taskId does not double-count unread.
   const again = await appendTaskResultToChat('p', 'promo', {
@@ -278,4 +276,13 @@ test('appendTaskResultToChat adds paths and summary, marks unread, deduplicates,
   // Opening the chat clears unread.
   await clearChatUnread('p', 'promo')
   expect(chats()[0].unread).toBeUndefined()
+})
+
+test('chatTitle strips legacy [Quick task] prefixes from saved prompts', () => {
+  expect(
+    chatTitle({
+      title: '',
+      entries: [prompt('p1', 1, '[Quick task] Capture home screenshot')],
+    }),
+  ).toBe('Capture home screenshot')
 })

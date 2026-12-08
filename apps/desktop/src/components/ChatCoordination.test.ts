@@ -5,7 +5,7 @@ import type { ChatTeam } from '../lib/chatTeams'
 import type { ProviderJob } from '../lib/orchestration'
 import { simpleKey } from '../lib/simpleUi'
 import { teamFlags, useTeamWork } from '../lib/useTeamWork'
-import { ChatCoordinationAlerts } from './ChatCoordination'
+import { useCoordinationTrayRows } from './ChatCoordination'
 
 const state = vi.hoisted(() => ({ jobs: [] as ProviderJob[], dismissed: [] as string[] }))
 vi.mock('../store', () => {
@@ -30,6 +30,31 @@ function Flags({ team }: { team: ChatTeam; openTerminal?: unknown }) {
   const work = useTeamWork(team)
   const { flagged, details } = teamFlags(work, team)
   return createElement('span', null, [work.jobs.length, flagged, ...details].join(', '))
+}
+
+/** Test harness rendering `useCoordinationTrayRows` output directly. */
+function Alerts({
+  team,
+  openTerminal,
+}: {
+  team: ChatTeam
+  openTerminal: Parameters<typeof useCoordinationTrayRows>[1]
+}) {
+  const { rows } = useCoordinationTrayRows(team, openTerminal)
+  if (!rows.length) return null
+  return createElement(
+    'div',
+    null,
+    rows.map((row) =>
+      createElement(
+        'div',
+        { key: row.id },
+        createElement('p', { className: 'chat-tray-text', role: row.role }, row.content),
+        row.actions,
+        row.overflow,
+      ),
+    ),
+  )
 }
 
 test.each([
@@ -60,9 +85,10 @@ test.each([
   expect(html).toContain(retryable ? '2, 1, 1 failed' : '2, 0')
   expect(html.includes('1 failed')).toBe(retryable)
   // A failure is raised in the chat itself, with its recovery actions, wherever the user is.
-  const alerts = renderToStaticMarkup(createElement(ChatCoordinationAlerts, props))
+  const alerts = renderToStaticMarkup(createElement(Alerts, props))
   if (retryable) {
-    expect(alerts).toContain(`<p role="alert">Codex · failed · ${error}`)
+    expect(alerts).toContain(`Codex · failed · ${error}`)
+    expect(alerts).toContain('role="alert"')
     expect(alerts).toContain('Retry work')
     expect(alerts).toContain('Agent settings')
   } else {
@@ -72,7 +98,7 @@ test.each([
 
 test('the tab flags team errors and treats the restart notice as informational', () => {
   state.jobs = []
-  const render = (error: string, component: typeof ChatCoordinationAlerts = Flags) =>
+  const render = (error: string, component: typeof Alerts = Flags) =>
     renderToStaticMarkup(
       createElement(component, {
         openTerminal: vi.fn(),
@@ -86,16 +112,16 @@ test('the tab flags team errors and treats the restart notice as informational',
       }),
     )
   expect(render('Paused after restart')).toContain('0, 0')
-  expect(render('Paused after restart', ChatCoordinationAlerts)).toBe('')
+  expect(render('Paused after restart', Alerts)).toBe('')
   expect(render('launch failed')).toContain('1 coordination issue')
-  expect(render('launch failed', ChatCoordinationAlerts)).toContain(
-    '<p role="alert">launch failed</p>',
+  expect(render('launch failed', Alerts)).toContain(
+    '<p class="chat-tray-text" role="alert">launch failed</p>',
   )
 })
 
 test('failed lead requests stay with the lead; an unconfirmed one asks the user to check', () => {
   state.jobs = []
-  const render = (component: typeof ChatCoordinationAlerts, ...requestStates: string[]) =>
+  const render = (component: typeof Alerts, ...requestStates: string[]) =>
     renderToStaticMarkup(
       createElement(component, {
         openTerminal: vi.fn(),
@@ -114,9 +140,9 @@ test('failed lead requests stay with the lead; an unconfirmed one asks the user 
       }),
     )
   expect(render(Flags, 'failed')).toContain('0, 0')
-  expect(render(ChatCoordinationAlerts, 'failed')).toBe('')
+  expect(render(Alerts, 'failed')).toBe('')
   expect(render(Flags, 'uncertain')).toContain('1 coordination issue')
-  const alert = render(ChatCoordinationAlerts, 'failed', 'uncertain', 'uncertain')
+  const alert = render(Alerts, 'failed', 'uncertain', 'uncertain')
   expect(alert.match(/role="alert"/g)).toHaveLength(1)
   expect(alert.match(/<button\b/g)).toHaveLength(1)
   expect(alert).toContain('Couldn’t confirm whether a request from the lead started')
@@ -151,9 +177,25 @@ test('a dismissed failure clears the badge while a fresh attempt still flags it'
   const html = render()
   expect(html).toContain('0, 0')
   expect(html).not.toContain('1 failed')
-  expect(
-    renderToStaticMarkup(createElement(ChatCoordinationAlerts, { team, openTerminal: vi.fn() })),
-  ).toBe('')
+  expect(renderToStaticMarkup(createElement(Alerts, { team, openTerminal: vi.fn() }))).toBe('')
   state.jobs = [{ ...failed, requestId: 'attempt-2' }]
   expect(render()).toContain('1 failed')
+})
+
+test('each unconfirmed team delivery renders its own row instead of resolving in bulk', () => {
+  state.jobs = []
+  state.dismissed = []
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    task: null,
+    state: 'running',
+    messages: [
+      { id: 'msg-1', state: 'uncertain' },
+      { id: 'msg-2', state: 'uncertain' },
+    ],
+  } as unknown as ChatTeam
+  const html = renderToStaticMarkup(createElement(Alerts, { team, openTerminal: vi.fn() }))
+  expect(html.match(/Mark delivered/g)).toHaveLength(2)
+  expect(html.match(/Retry delivery/g)).toHaveLength(2)
 })

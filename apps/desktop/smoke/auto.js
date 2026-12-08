@@ -479,9 +479,7 @@
       'Auto-only Stop work outcome',
       () =>
         state().auto?.status === 'stopped' &&
-        document
-          .querySelector('[aria-label="Work command results"]')
-          ?.textContent.includes('Auto stopped'),
+        document.querySelector('.chat-status-tray')?.textContent.includes('Auto stopped'),
     )
     await smoke.report(
       'PASS Auto: review → fix → review → approval → merge → done; native Codex P-tag conversion and process exit, authoritative turns, scoped commit, attention, verified Git outcome, delayed presets, paused restore, autonomous recovery from a missing plan, background description planning/implementation/affected validation and automatic merge without switching worktrees or views, an in-place run on main from plan to Done against its Start commit, paused-run replacement setup, and Chat Stop work for Auto alone',

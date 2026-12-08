@@ -1468,9 +1468,8 @@ test('startTask dispatches with resultKind task when Sub-builders is off and fal
           kind: 'prompt',
           sessionId: 'lead',
           generation: 1,
-          text: '[Quick task] Take screenshot',
+          text: 'Take screenshot',
           mentions: [],
-          quick: true,
         },
       ],
     },
@@ -1525,7 +1524,6 @@ test('startTask dispatches with resultKind task when Sub-builders is off and fal
     id: 'qt-1',
     state: 'starting',
     chatId: 'chat-main',
-    promptId: 'qp-1',
   })
 
   const delegated = vi
@@ -1575,9 +1573,8 @@ test('a completed task result for a non-open chat lands in that SavedChat with u
               stage: 'plan',
               kind: 'prompt',
               sessionId: 'lead',
-              text: '[Quick task] Record a clip',
+              text: 'Record a clip',
               mentions: [],
-              quick: true,
             },
           ],
           archivedFor: [],
@@ -1596,7 +1593,6 @@ test('a completed task result for a non-open chat lands in that SavedChat with u
         result: 'Task accepted',
         chatId: 'chat-promo',
         chatTitle: 'Promo',
-        promptId: 'p-promo',
       },
     ],
   })
@@ -1655,6 +1651,5 @@ test('a completed task result for a non-open chat lands in that SavedChat with u
     taskId: 'qt-clip',
     paths: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
     summary: 'Recorded 5s clip',
-    promptId: 'p-promo',
   })
 })

@@ -2,7 +2,7 @@ import { useContext } from 'react'
 import { SimpleChangesContext } from './stories/simpleChanges'
 import { pinChatTerminal, simpleKey, type SimpleDiff } from '../lib/simpleUi'
 import { LEAD_HOME_TASK } from '../lib/chatHome'
-import type { SimpleEntry } from '../lib/simple'
+import { displayPromptText, type SimpleEntry } from '../lib/simple'
 import { useChatIdentity } from '../lib/chatIdentity'
 import { chatReplyId } from '../lib/chatNavigation'
 import { useStore } from '../store'
@@ -27,6 +27,7 @@ export default function SimpleAgent({
   entries,
   latest,
   working,
+  isLead,
   openFile,
 }: {
   record?: SessionRecord
@@ -34,6 +35,7 @@ export default function SimpleAgent({
   entries: SimpleEntry[]
   latest: boolean
   working: boolean
+  isLead?: boolean
   openFile: (file: SimpleDiff) => void
 }) {
   const session = useStore((s) => s.sessions[sessionId])
@@ -41,51 +43,77 @@ export default function SimpleAgent({
   const edited = latest ? changes.bySession.get(sessionId) : undefined
   const busy = working || (session?.running && session.status?.agent?.state === 'working')
   const identity = useChatIdentity(record)
+  const leadAuthor = isLead ?? identity.roleKey === 'lead'
+  const hasReply = entries.some((entry) => entry.kind === 'reply')
   // What the agent is doing now, from its hooks, so progress doesn't need its terminal. Until a
   // queued prompt's turn starts, the agent's turn id still names the finished turn: show none.
   const steps =
     latest && busy && session?.status?.agent?.state === 'working' ? turnSteps(session) : []
   const current = steps.at(-1)
+  const openAgentTerminal = () => {
+    const s = useStore.getState()
+    // The drawer belongs to the conversation, wherever the focus is.
+    pinChatTerminal(simpleKey(s.project?.id, LEAD_HOME_TASK), sessionId, session?.generation)
+  }
   return (
-    <article className="simple-agent" data-session={sessionId} data-role={identity.roleKey}>
-      <header>
-        <strong className="chat-role">{identity.role}</strong>
-        {identity.detail && <span className="chat-role-detail">{identity.detail}</span>}
-        {latest && <SimpleStatus sessions={[session]} />}
-        {record && (
-          <button
-            aria-label={`View ${identity.role} terminal`}
-            title={`View ${identity.role} terminal`}
-            onClick={() => {
-              const s = useStore.getState()
-              // The drawer belongs to the conversation, wherever the focus is.
-              pinChatTerminal(
-                simpleKey(s.project?.id, LEAD_HOME_TASK),
-                sessionId,
-                session?.generation,
-              )
-            }}
-          >
-            Terminal
-          </button>
-        )}
-      </header>
+    <article
+      className="simple-agent"
+      data-session={sessionId}
+      data-role={identity.roleKey}
+      data-lead={leadAuthor || undefined}
+    >
+      {!leadAuthor ? (
+        <header className="simple-agent-header">
+          <strong className="chat-role">{identity.role}</strong>
+          {latest && <SimpleStatus sessions={[session]} />}
+          {record && !hasReply && (
+            <button
+              type="button"
+              className="message-meta-action"
+              aria-label={`View ${identity.role} terminal`}
+              title={`View ${identity.role} terminal`}
+              onClick={openAgentTerminal}
+            >
+              Terminal
+            </button>
+          )}
+        </header>
+      ) : (
+        latest && (
+          <div className="simple-agent-status">
+            <SimpleStatus sessions={[session]} />
+          </div>
+        )
+      )}
       {entries.map((entry, index) =>
         entry.kind === 'prompt' ? (
           <div className="simple-prompt" data-chat-entry={entry.id} key={entry.id}>
-            <strong>You</strong>
-            <MessageMeta atMs={entry.atMs} text={entry.text} />
-            <pre>{entry.text}</pre>
+            <div className="simple-prompt-bubble">
+              <pre>{displayPromptText(entry.text)}</pre>
+            </div>
+            <MessageMeta atMs={entry.atMs} text={displayPromptText(entry.text)} />
           </div>
         ) : entry.kind === 'reply' ? (
           <div className="simple-reply" data-chat-entry={chatReplyId(entry)} key={entry.id}>
-            <MessageMeta atMs={entry.atMs} text={entry.text} />
             <ReplyActions
               session={session}
               cwd={record?.spec.cwd}
               {...replyTurn(session, entry, promptBefore(entries, index))}
             />
             <Markdown text={entry.text} />
+            <MessageMeta atMs={entry.atMs} text={entry.text}>
+              {record && (
+                <button
+                  type="button"
+                  className="message-meta-action"
+                  aria-label={`View ${identity.role} terminal`}
+                  title={`View ${identity.role} terminal`}
+                  onClick={openAgentTerminal}
+                >
+                  Terminal
+                </button>
+              )}
+            </MessageMeta>
           </div>
         ) : null,
       )}

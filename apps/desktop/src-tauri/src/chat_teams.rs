@@ -227,7 +227,6 @@ pub async fn chat_team_control(
                         follow: None,
                         chat_id: None,
                         chat_title: None,
-                        prompt_id: None,
                     },
                     &records,
                 );

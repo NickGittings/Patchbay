@@ -1,7 +1,5 @@
 import { expect, test } from 'vitest'
 import {
-  boundedSimpleLog,
-  clearedSimple,
   simplePanelLayout,
   withoutHierarchy,
   relatedSession,
@@ -424,25 +422,4 @@ test('retained workflow facts stay bounded and keep the first planning boundary'
 test('a restart keeps which saved chat the conversation continues', () => {
   expect(restoredSimple({ startedMs: 1, log: [], chatId: 'stories' })?.chatId).toBe('stories')
   expect(restoredSimple({ startedMs: 1, log: [], chatId: 7 })?.chatId).toBeUndefined()
-})
-
-test('quick prompts keep quick: true across restore, bounding, and are hidden by clear', () => {
-  const quickPrompt = {
-    id: 'qp-1',
-    kind: 'prompt' as const,
-    stage: 'plan' as const,
-    atMs: 10,
-    sessionId: 'lead',
-    generation: 1,
-    text: '[Quick task] Take a screenshot',
-    mentions: [],
-    quick: true,
-  }
-  const restored = restoredSimple({ startedMs: 0, log: [quickPrompt] })
-  expect(restored?.log[0]).toMatchObject({ id: 'qp-1', quick: true })
-  const bounded = boundedSimpleLog(restored!.log)
-  expect(bounded[0]).toMatchObject({ id: 'qp-1', quick: true })
-  const cleared = clearedSimple(restored!, {}, 20)
-  expect(cleared.log).toEqual([])
-  expect(cleared.clearBoundary?.atMs).toBe(20)
 })

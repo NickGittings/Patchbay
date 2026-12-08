@@ -89,15 +89,17 @@ export function useChatModeWorkflow({
   // the conversation (`chat.key`) for its lead's reset, which its composer and menu then wait on.
   const run = async (action: string, fn: () => Promise<void>, scope = key) => {
     const lock = scope
-    if (pendingActions.has(lock)) return
+    if (pendingActions.has(lock)) return false
     pendingActions.add(lock)
     useSimpleUi.getState().patch(scope, { pendingWorkflow: true })
     setPendingResult({ key: scope, action })
     setFailure(undefined, scope)
     try {
       await fn()
+      return true
     } catch (e) {
       setFailure(e, scope)
+      return false
     } finally {
       pendingActions.delete(lock)
       useSimpleUi.getState().patch(scope, { pendingWorkflow: false })
@@ -127,29 +129,30 @@ export function useChatModeWorkflow({
       !useSimpleUi.getState().worktrees[chat.key]?.pendingAction
     )
   }
-  const startFresh = async (confirmationKey: string | undefined, completed: () => void) => {
+  const canChangeChat = () => !!chat.team && canConfirm(chat.key)
+  /** Save this chat and start a new one: Clear lead context, without its confirmation. */
+  const newChat = () => {
     const lead = chat.team
-    if (!lead || !canConfirm(confirmationKey)) return
-    await run(
+    if (!lead || !canConfirm(chat.key)) return Promise.resolve(false)
+    return run(
       'reset',
       async () => {
         await resetLead(lead)
-        completed()
       },
       chat.key,
     )
   }
-  /** Save this chat and start a new one: Clear lead context, without its confirmation. */
-  const newChat = () => {
-    const lead = chat.team
-    if (!lead || !canConfirm(chat.key)) return
-    return run('reset', () => resetLead(lead).then(() => {}), chat.key)
-  }
   /** Save this chat and reopen a saved one. */
   const openChat = (saved: SavedChat) => {
     const lead = chat.team
-    if (!lead || !canConfirm(chat.key)) return
-    return run('reset', () => openSavedChat(lead, saved).then(() => {}), chat.key)
+    if (!lead || !canConfirm(chat.key)) return Promise.resolve(false)
+    return run(
+      'reset',
+      async () => {
+        await openSavedChat(lead, saved)
+      },
+      chat.key,
+    )
   }
   const handoffAgent = () => {
     const state = useStore.getState()
@@ -257,7 +260,7 @@ export function useChatModeWorkflow({
     handoffAgent: handoffAgent(),
     cancelAutoQueue,
     interruptAutoHandoff,
-    startFresh,
+    canChangeChat,
     newChat,
     openChat,
     openAuto,

@@ -5,6 +5,8 @@ import { discardHeld, heldRequests, resumeHeld } from '../lib/chatWork'
 import { workError } from '../lib/workBlocker'
 import { worktreeChip } from '../lib/worktreeLabel'
 import type { WorkflowAction } from '../types'
+import type { CoordinationTrayRow } from './ChatCoordination'
+import { MenuItem } from './Menu'
 
 const ACTIONS: Record<WorkflowAction, string> = {
   startAgent: 'Sub-builder',
@@ -49,79 +51,79 @@ function heldSummary(
 }
 
 /**
- * Lead requests that hadn't started when work paused, stopped or Patchbay restarted. Nothing runs
- * them until the user chooses: Resume queues them again (continuing work first), Discard drops
- * them and tells the lead with its next message.
+ * Lead requests that hadn't started when work paused, stopped or Patchbay restarted, formatted as
+ * status-tray rows. Nothing runs them until the user chooses.
  */
-export function ChatLeftoverWork({
-  team,
-  projectBranch,
-}: {
-  team: ChatTeam
-  projectBranch?: string
-}) {
+export function useLeftoverTrayRows(
+  team: ChatTeam | undefined,
+  projectBranch?: string,
+  conversationScope?: string,
+): CoordinationTrayRow[] {
   const tasks = useStore((s) => s.tasks)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<Error>()
-  const held = heldRequests(team)
-  if (!held.length) return null
+  const errorScope = `${team?.id ?? ''}:${conversationScope ?? ''}`
+  const [errorState, setErrorState] = useState<{ scope: string; error?: Error }>({ scope: '' })
+  const error = errorState.scope === errorScope ? errorState.error : undefined
+  const held = team ? heldRequests(team) : []
+  if (!team || !held.length) return []
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true)
-    setError(undefined)
+    setErrorState({ scope: errorScope })
     try {
       await action()
     } catch (e) {
-      setError(workError(e))
+      setErrorState({ scope: errorScope, error: workError(e) })
     } finally {
       setBusy(false)
     }
   }
   const ids = held.map((r) => r.id)
-  return (
-    <div className="chat-coordination chat-leftover" aria-label="Leftover work">
-      <p role="status">
-        <strong>Leftover work</strong>{' '}
-        {team.state === 'running'
-          ? 'held from when work paused or stopped'
-          : `waiting from before work ${team.state === 'stopped' ? 'stopped' : 'paused'}`}
-        . Nothing runs until you choose.
-      </p>
-      <ul>
-        {held.map((request) => {
-          const { action, what, where } = heldSummary(request, team, tasks, projectBranch)
-          return (
-            <li key={request.id}>
-              <span>
-                {action}
-                {what && <> · {what}</>} · <span className="chat-leftover-where">{where}</span>
-              </span>
-              <button
-                disabled={busy}
-                onClick={() => void act(() => resumeHeld(team, [request.id]))}
-              >
-                Resume
-              </button>
-              <button
-                disabled={busy}
-                onClick={() => void act(() => discardHeld(team, [request.id]))}
-              >
-                Discard
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      {held.length > 1 && (
-        <p>
-          <button disabled={busy} onClick={() => void act(() => resumeHeld(team, ids))}>
-            Resume all
+  const rows: CoordinationTrayRow[] = held.map((request, index) => {
+    const { action, what, where } = heldSummary(request, team, tasks, projectBranch)
+    return {
+      id: `leftover:${request.id}`,
+      priority: 55,
+      tone: 'warning',
+      role: 'status',
+      className: 'chat-leftover',
+      content: (
+        <>
+          Leftover work: {action}
+          {what && <> · {what}</>} · <span className="chat-leftover-where">{where}</span>
+        </>
+      ),
+      actions: (
+        <>
+          <button disabled={busy} onClick={() => void act(() => resumeHeld(team, [request.id]))}>
+            Resume
           </button>
-          <button disabled={busy} onClick={() => void act(() => discardHeld(team, ids))}>
-            Discard all
+          <button disabled={busy} onClick={() => void act(() => discardHeld(team, [request.id]))}>
+            Discard
           </button>
-        </p>
-      )}
-      {error && <p role="alert">{error.message}</p>}
-    </div>
-  )
+        </>
+      ),
+      overflowLabel: 'More leftover work options',
+      overflow:
+        held.length > 1 && index === 0 ? (
+          <>
+            <MenuItem disabled={busy} onClick={() => void act(() => resumeHeld(team, ids))}>
+              Resume all ({held.length})
+            </MenuItem>
+            <MenuItem disabled={busy} onClick={() => void act(() => discardHeld(team, ids))}>
+              Discard all
+            </MenuItem>
+          </>
+        ) : undefined,
+    }
+  })
+  if (error) {
+    rows.push({
+      id: 'leftover-error',
+      priority: 27,
+      tone: 'error',
+      role: 'alert',
+      content: error.message,
+    })
+  }
+  return rows
 }

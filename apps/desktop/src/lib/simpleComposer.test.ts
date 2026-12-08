@@ -3,9 +3,12 @@ import {
   commandCandidates,
   compactSettleAt,
   composerCommand,
+  composerSendAction,
+  composerStatus,
+  composerStatusSeverity,
   COMPACT_MAX_MS,
   COMPACT_SETTLE_MS,
-  composerStatus,
+  normalStatus,
   resumeRecipient,
   deliverPrompt,
   editedMentions,
@@ -220,9 +223,6 @@ test('story tokens name their item and its details follow the message once', () 
   expect(sentFromDraft(sent, draft, mentions, planned)).toBe(true)
   expect(sentFromDraft(sent, `${draft}!`, mentions, planned)).toBe(false)
   expect(sentFromDraft('x', 'x', [])).toBe(true)
-  expect(sentFromDraft('[Quick task] take a shot', 'take a shot', [], [], true)).toBe(true)
-  expect(sentFromDraft('[Quick task] take a shot', '/quick take a shot', [], [], true)).toBe(true)
-  expect(sentFromDraft('[Quick task] take a shot', 'something else', [], [], true)).toBe(false)
 })
 test('readiness needs a running prompt with a hook-confirmed end of turn', () => {
   expect(promptReady(ready())).toBe(true)
@@ -311,10 +311,7 @@ test('composer commands match only the exact command and complete from a leading
   expect(composerCommand('/compact keep the API notes')).toBe('/compact')
   expect(composerCommand('/compacted')).toBeUndefined()
   expect(composerCommand('please /clear')).toBeUndefined()
-  expect(composerCommand('/quick take a screenshot')).toBe('/quick')
-  expect(composerCommand('/quicker')).toBeUndefined()
-  expect(commandCandidates('/', 1).map((c) => c.command)).toEqual(['/quick', '/clear', '/compact'])
-  expect(commandCandidates('/q', 2).map((c) => c.command)).toEqual(['/quick'])
+  expect(commandCandidates('/', 1).map((c) => c.command)).toEqual(['/clear', '/compact'])
   expect(commandCandidates('/co', 3).map((c) => c.command)).toEqual(['/compact'])
   expect(commandCandidates('/clear', 6).map((c) => c.command)).toEqual(['/clear'])
   expect(commandCandidates('/x', 2)).toEqual([])
@@ -813,4 +810,91 @@ test('overlapping authority holds hand authority back only when the last one end
   expect(terminalAttach).toHaveBeenCalledWith('held', true)
   expect(terminalDetach).toHaveBeenCalledOnce()
   expect(terminalDetach).toHaveBeenCalledWith('held')
+})
+
+test('normalStatus hides resting and working states while exposing startup and problems', () => {
+  for (const label of [
+    undefined,
+    '',
+    'Ready',
+    'Agent is working',
+    'Send to start or resume',
+    'Ready to start chat',
+    'Send to reconnect',
+  ]) {
+    expect(normalStatus(label)).toBe(true)
+    expect(composerStatusSeverity(label)).toBe('normal')
+  }
+  for (const label of [
+    'Starting Lead · Codex…',
+    'Waiting for ready prompt…',
+    'Checking agent status integration…',
+    'Connecting…',
+    'Restoring context…',
+    'Waiting for the agent',
+  ]) {
+    expect(normalStatus(label)).toBe(false)
+    expect(composerStatusSeverity(label)).toBe('info')
+  }
+  expect(normalStatus('Session service disconnected')).toBe(false)
+  expect(composerStatusSeverity('Session service disconnected')).toBe('error')
+  for (const label of [
+    'Answer in terminal',
+    'Not confirmed ready: Interrupt to send',
+    'Chat needs agent status integration',
+    'Chat can’t message this agent',
+    'Pause work from the ••• menu to resume manual coding',
+    'Choose an available Chat agent in Settings',
+  ]) {
+    expect(normalStatus(label)).toBe(false)
+    expect(composerStatusSeverity(label)).toBe('warning')
+  }
+})
+
+test('composerSendAction switches cleanly between send, queue, and stop', () => {
+  const base = {
+    hasDraft: true,
+    sendable: true,
+    action: 'send' as const,
+    command: undefined,
+    canInterrupt: false,
+    pending: false,
+    unconfirmed: false,
+    attaching: false,
+  }
+  expect(composerSendAction(base)).toEqual({ mode: 'send', disabled: false })
+  expect(composerSendAction({ ...base, action: 'queue' })).toEqual({
+    mode: 'queue',
+    disabled: false,
+  })
+  // Control commands wait for ready instead of queueing.
+  expect(composerSendAction({ ...base, action: 'queue', command: '/clear' })).toEqual({
+    mode: 'send',
+    disabled: false,
+  })
+  // Empty draft with an interruptible turn becomes Stop.
+  expect(composerSendAction({ ...base, hasDraft: false, canInterrupt: true })).toEqual({
+    mode: 'stop',
+    disabled: false,
+  })
+  expect(
+    composerSendAction({ ...base, hasDraft: false, canInterrupt: true, pending: true }),
+  ).toEqual({
+    mode: 'stop',
+    disabled: true,
+  })
+  // Empty draft while idle stays disabled Send.
+  expect(composerSendAction({ ...base, hasDraft: false })).toEqual({
+    mode: 'send',
+    disabled: true,
+  })
+  // Unconfirmed delivery or attaching image disables send/queue.
+  expect(composerSendAction({ ...base, unconfirmed: true })).toEqual({
+    mode: 'send',
+    disabled: true,
+  })
+  expect(composerSendAction({ ...base, action: 'queue', attaching: true })).toEqual({
+    mode: 'queue',
+    disabled: true,
+  })
 })

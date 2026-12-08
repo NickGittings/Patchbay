@@ -60,9 +60,6 @@ pub struct Message {
     /// Waits for the recipient's next turn instead of starting one.
     #[serde(default)]
     pub passive: bool,
-    /// The lead turn this inbox message was delivered into, once observed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivered_turn: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,12 +69,6 @@ pub struct Delivery {
     pub ready_since: u64,
     pub ids: Vec<String>,
     pub text: String,
-    /// The recipient's turn before this batch was written, so reconcile can detect the new turn.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous_turn: Option<String>,
-    /// The turn this batch landed in, once observed during reconcile.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -270,9 +261,6 @@ pub struct WorkflowRequest {
     /// Display title of the owning chat, for cross-chat summaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_title: Option<String>,
-    /// The quick prompt that triggered a `startTask` request, when there is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -542,9 +530,6 @@ pub enum Control {
         /// Owning chat's title for cross-chat task relays.
         #[serde(default, rename = "chatTitle")]
         chat_title: Option<String>,
-        /// Owning quick prompt for a `startTask` request.
-        #[serde(default, rename = "promptId")]
-        prompt_id: Option<String>,
     },
     Pause,
     Block {
@@ -1019,7 +1004,6 @@ fn append(
         state: DeliveryState::Pending,
         generation: None,
         passive: false,
-        delivered_turn: None,
     });
     Ok(())
 }
@@ -1485,22 +1469,12 @@ pub fn command(
                                 .map(String::from)
                         })
                         .flatten();
-                    let prompt_id = (action == WorkflowAction::StartTask)
-                        .then(|| {
-                            settings
-                                .get("promptId")
-                                .and_then(serde_json::Value::as_str)
-                                .filter(|s| !s.is_empty())
-                                .map(String::from)
-                        })
-                        .flatten();
                     t.requests.push(WorkflowRequest {
                         id,
                         council_run: None,
                         follow: None,
                         chat_id,
                         chat_title,
-                        prompt_id,
                         council: (action == WorkflowAction::StartCouncilReview).then(|| {
                             (
                                 t.council.clone(),
@@ -2260,7 +2234,6 @@ pub fn control(
                     follow: None,
                     chat_id: None,
                     chat_title: None,
-                    prompt_id: None,
                     council: Some((
                         t.council.clone(),
                         t.presets
@@ -2279,7 +2252,6 @@ pub fn control(
                 follow,
                 chat_id,
                 chat_title,
-                prompt_id,
             } => {
                 ensure!(
                     !matches!(
@@ -2381,11 +2353,6 @@ pub fn control(
                         && request.chat_title.is_none()
                     {
                         request.chat_title = Some(title);
-                    }
-                    if let Some(pid) = prompt_id.filter(|s| !s.is_empty())
-                        && request.prompt_id.is_none()
-                    {
-                        request.prompt_id = Some(pid);
                     }
                 }
                 if let Some(outcome) = state.settled_label() {
@@ -2835,7 +2802,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
 
 - You talk to the user. The user talks only to you: present coherent updates and final answers in this conversation, and never ask the user to relay worker messages.
 - You work in one of two modes, set by the user's Patchbay workflow setting: `team.workflow` in `agent team` is `false` for Chat mode and `true` for Workflow mode. Chat mode applies until `agent team`, a handoff's `Mode:` line or a Patchbay note says otherwise; the newest of those wins.
-- Quick tasks, in both modes: screenshots, clips, documents, exports and other one-off jobs that aren't feature work go to `startTask`, whether or not sub-builders are on. Don't plan, review or stage them. A message prefixed with `[Quick task]` goes straight to `startTask` without asking or proposing stories. When the result arrives, relay its summary in a sentence or two, because Chat shows its files under your reply. If the result came from another chat, mention it in one line (for example "Task from 'Promo' finished: 1 video").
+- Quick tasks, in both modes: screenshots, clips, documents, exports and other one-off jobs that aren't feature work go to `startTask`, whether or not sub-builders are on. Don't plan, review or stage them. When the result arrives, relay its summary in a sentence or two, because Chat shows its files under your reply. If the result came from another chat, mention it in one line (for example "Task from 'Promo' finished: 1 video").
 - Stage requests, in both modes:
   - Plan: when the user asks for a plan, request `startPlan` with their request as `goal`. When it completes, read the plan file its result names (`$PATCHBAY_PLAN_FILE` for the project folder; each worktree's plan sits beside it as `<task id>.md`) and summarize the plan. Do not build it unless asked. When you start it, tell the user which worktree and branch the planner runs in, since their Plan view may show another one.
   - Build: build a saved plan with `startBuild`.
@@ -3305,53 +3272,6 @@ pub(super) fn restore(s: &mut Store, project: &str) {
         }
     }
 }
-/// Record the lead turn each delivered inbox batch landed in, so Chat can attribute
-/// the lead's relay reply to the exact task result that woke it.
-fn attribute_delivered_turns(t: &mut Team, r: &Record) {
-    for d in &mut t.deliveries {
-        if d.recipient != LEAD_RECIPIENT || d.generation != t.lead.generation || d.turn.is_some() {
-            continue;
-        }
-        let has_unattributed = d.ids.iter().any(|id| {
-            t.messages.iter().any(|m| {
-                m.id == *id && m.state == DeliveryState::Delivered && m.delivered_turn.is_none()
-            })
-        });
-        if !has_unattributed {
-            continue;
-        }
-        let turn = r.snapshot.as_ref().and_then(|snap| {
-            snap.replies
-                .iter()
-                .find(|reply| {
-                    reply.at_ms >= d.ready_since
-                        && reply.turn.is_some()
-                        && reply.turn != d.previous_turn
-                })
-                .and_then(|reply| reply.turn.clone())
-                .or_else(|| {
-                    let agent = snap.status.agent.as_ref()?;
-                    (agent.since_ms >= d.ready_since
-                        && agent.turn_id.is_some()
-                        && agent.turn_id != d.previous_turn)
-                        .then(|| agent.turn_id.clone())
-                        .flatten()
-                })
-        });
-        if let Some(turn) = turn {
-            d.turn = Some(turn.clone());
-            for m in &mut t.messages {
-                if d.ids.contains(&m.id)
-                    && m.state == DeliveryState::Delivered
-                    && m.delivered_turn.is_none()
-                {
-                    m.delivered_turn = Some(turn.clone());
-                }
-            }
-        }
-    }
-}
-
 /// Reconciliation runs outside Chat's lifecycle. Restarts pause before launching or delivering.
 pub fn reconcile(
     root: &Path,
@@ -3592,7 +3512,6 @@ pub fn reconcile(
                     t.last_compaction_ms = compact;
                     t.recovery = true;
                 }
-                attribute_delivered_turns(&mut t, r);
                 let knows_modes = r.briefing_backup.as_deref().is_some_and(has_current_role)
                     || t.messages.iter().any(|m| {
                         m.recipient == LEAD_RECIPIENT && m.text.contains(CHAT_MODE_HEADING)
@@ -4283,24 +4202,12 @@ fn deliver_at(
                     m.generation = Some(generation);
                 }
             }
-            if recipient == LEAD_RECIPIENT {
-                attribute_delivered_turns(&mut t, r);
-            }
-            let previous_turn = r.snapshot.as_ref().and_then(|s| {
-                s.status
-                    .agent
-                    .as_ref()
-                    .and_then(|a| a.turn_id.clone())
-                    .or_else(|| s.replies.iter().rev().find_map(|reply| reply.turn.clone()))
-            });
             let delivery = Delivery {
                 recipient: recipient.clone(),
                 generation,
                 ready_since,
                 ids: ids.clone(),
                 text: text.clone(),
-                previous_turn,
-                turn: None,
             };
             t.deliveries.retain(|d| d.recipient != recipient);
             t.deliveries.push(delivery);
@@ -5037,7 +4944,6 @@ mod tests {
             follow: None,
             chat_id: None,
             chat_title: None,
-            prompt_id: None,
         };
         let apply = |change| {
             control(
@@ -5088,7 +4994,6 @@ mod tests {
                 follow: None,
                 chat_id: None,
                 chat_title: None,
-                prompt_id: None,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -5223,7 +5128,6 @@ mod tests {
             follow: None,
             chat_id: None,
             chat_title: None,
-            prompt_id: None,
         });
         let complete = || {
             control(
@@ -5253,7 +5157,6 @@ mod tests {
             follow: None,
             chat_id: None,
             chat_title: None,
-            prompt_id: None,
         });
         complete().unwrap();
         assert!(f.state().finished.tasks.contains("done"));
@@ -5427,7 +5330,7 @@ mod tests {
         assert!(rule.contains("For investigation use `startTask`"));
         assert!(rule.contains("Never do the work yourself"));
         assert!(instructions.contains("Quick tasks, in both modes:"));
-        assert!(instructions.contains("`[Quick task]`"));
+        assert!(!instructions.contains("[Quick task]"));
         assert!(instructions.contains("`startTask` settings:"));
     }
 
@@ -5475,7 +5378,6 @@ mod tests {
             follow: None,
             chat_id: None,
             chat_title: None,
-            prompt_id: None,
         };
         let apply = |change| {
             control(
@@ -5524,7 +5426,6 @@ mod tests {
             follow,
             chat_id: None,
             chat_title: None,
-            prompt_id: None,
         };
         let apply = |change| {
             control(
@@ -5590,7 +5491,6 @@ mod tests {
                 follow: None,
                 chat_id: None,
                 chat_title: None,
-                prompt_id: None,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -5722,7 +5622,6 @@ mod tests {
             follow: None,
             chat_id: None,
             chat_title: None,
-            prompt_id: None,
         };
         control(
             &f.dir,
@@ -8497,7 +8396,6 @@ mod tests {
                 follow: None,
                 chat_id: None,
                 chat_title: None,
-                prompt_id: None,
             },
         )
     }
@@ -8547,7 +8445,6 @@ mod tests {
                 follow: None,
                 chat_id: None,
                 chat_title: None,
-                prompt_id: None,
             },
         )
         .unwrap();
@@ -8957,7 +8854,6 @@ mod tests {
                     follow: None,
                     chat_id: None,
                     chat_title: None,
-                    prompt_id: None
                 },
             )
             .is_err()
@@ -9312,7 +9208,7 @@ mod tests {
     }
 
     #[test]
-    fn start_task_runs_without_sub_builders_skips_limit_and_keeps_chat_and_prompt_ids() {
+    fn start_task_runs_without_sub_builders_skips_limit_and_keeps_chat_id() {
         let f = Fixture::new();
         // Turn sub-builders off (no worker role) and clear checkpoint goal.
         ctl(
@@ -9327,7 +9223,7 @@ mod tests {
         .unwrap();
         assert!(!sub_builders_enabled(&f.state()));
 
-        // startTask request is accepted and preserves chatId / promptId.
+        // startTask request is accepted and preserves chatId.
         let team = f
             .cmd(Command::Request {
                 id: "qt-1".into(),
@@ -9335,8 +9231,7 @@ mod tests {
                 settings: serde_json::json!({
                     "instructions": "Take a screenshot",
                     "chatId": "chat-a",
-                    "chatTitle": "Home",
-                    "promptId": "prompt-1"
+                    "chatTitle": "Home"
                 }),
             })
             .unwrap();
@@ -9344,9 +9239,8 @@ mod tests {
         assert_eq!(req.action, WorkflowAction::StartTask);
         assert_eq!(req.chat_id.as_deref(), Some("chat-a"));
         assert_eq!(req.chat_title.as_deref(), Some("Home"));
-        assert_eq!(req.prompt_id.as_deref(), Some("prompt-1"));
 
-        // Control::RequestState also fills chatId / promptId when not in settings.
+        // Control::RequestState also fills chatId when not in settings.
         f.cmd(Command::Request {
             id: "qt-2".into(),
             action: "startTask".into(),
@@ -9363,14 +9257,12 @@ mod tests {
                 follow: None,
                 chat_id: Some("chat-b".into()),
                 chat_title: Some("Exports".into()),
-                prompt_id: Some("prompt-2".into()),
             },
         )
         .unwrap();
         let req2 = team.requests.iter().find(|r| r.id == "qt-2").unwrap();
         assert_eq!(req2.chat_id.as_deref(), Some("chat-b"));
         assert_eq!(req2.chat_title.as_deref(), Some("Exports"));
-        assert_eq!(req2.prompt_id.as_deref(), Some("prompt-2"));
 
         // Shared task delegation succeeds even with sub-builders off and no checkpoint.
         f.cmd(Command::DelegateShared {
@@ -9420,7 +9312,7 @@ mod tests {
     }
 
     #[test]
-    fn team_report_validates_and_stores_outputs_and_records_delivered_turn() {
+    fn team_report_validates_and_stores_outputs() {
         let f = Fixture::new();
         ctl(
             &f,
@@ -9515,81 +9407,6 @@ mod tests {
         assert_eq!(saved_run.jobs[0].outputs, vec![abs.clone()]);
         assert!(saved_run.jobs[0].reported_ms.is_some());
         assert!(job_done(&saved_run.jobs[0]));
-
-        // Deliver the report to the lead, then reconcile with a new lead turn -> delivered_turn is set.
-        let mut lead = f.lead.clone();
-        lead.snapshot
-            .as_mut()
-            .unwrap()
-            .status
-            .agent
-            .as_mut()
-            .unwrap()
-            .since_ms = 100;
-        deliver(&f.dir, "p", &f.team.id, std::slice::from_ref(&lead), |_| {
-            Ok(serde_json::Value::Null)
-        })
-        .unwrap();
-        let report_msg = f
-            .state()
-            .messages
-            .into_iter()
-            .find(|m| m.id == format!("report-{job_req_id}"))
-            .unwrap();
-        assert_eq!(report_msg.state, DeliveryState::Delivered);
-        assert_eq!(report_msg.delivered_turn, None);
-
-        // Lead begins turn2 at since_ms = 200 -> reconcile records delivered_turn = "turn2".
-        lead.snapshot
-            .as_mut()
-            .unwrap()
-            .status
-            .agent
-            .as_mut()
-            .unwrap()
-            .turn_id = Some("turn2".into());
-        lead.snapshot
-            .as_mut()
-            .unwrap()
-            .status
-            .agent
-            .as_mut()
-            .unwrap()
-            .since_ms = 200;
-        reconcile(&f.dir, "p", std::slice::from_ref(&lead), false).unwrap();
-        let report_msg = f
-            .state()
-            .messages
-            .into_iter()
-            .find(|m| m.id == format!("report-{job_req_id}"))
-            .unwrap();
-        assert_eq!(report_msg.delivered_turn.as_deref(), Some("turn2"));
-
-        // A later lead turn (turn3) does not overwrite the already-recorded delivered_turn.
-        lead.snapshot
-            .as_mut()
-            .unwrap()
-            .status
-            .agent
-            .as_mut()
-            .unwrap()
-            .turn_id = Some("turn3".into());
-        lead.snapshot
-            .as_mut()
-            .unwrap()
-            .status
-            .agent
-            .as_mut()
-            .unwrap()
-            .since_ms = 300;
-        reconcile(&f.dir, "p", std::slice::from_ref(&lead), false).unwrap();
-        let report_msg = f
-            .state()
-            .messages
-            .into_iter()
-            .find(|m| m.id == format!("report-{job_req_id}"))
-            .unwrap();
-        assert_eq!(report_msg.delivered_turn.as_deref(), Some("turn2"));
     }
 
     #[test]
@@ -9613,7 +9430,6 @@ mod tests {
                 follow: None,
                 chat_id: Some("chat-a".into()),
                 chat_title: Some("Promo".into()),
-                prompt_id: None,
             },
             std::slice::from_ref(&f.lead),
         )

@@ -19,21 +19,14 @@ import {
   simpleKey,
   useSimpleUi,
   type SimpleDiff,
+  type SimpleUi,
 } from '../lib/simpleUi'
 import { chatRolePresets } from '../lib/agentRoles'
-import {
-  missingHooks,
-  sessionReportedHooks,
-  openIntegrations,
-  useAgentHooksInstalled,
-  usePresetProviders,
-  type HookProvider,
-} from '../lib/agentHooks'
+import { sessionReportedHooks, usePresetProviders } from '../lib/agentHooks'
 import { chatRecipient, chatAutoActive, chatInputRequests, withOfferedQuestions } from '../lib/chat'
 import { listenAgentQuestions, useAgentQuestions, watchQuestions } from '../lib/agentQuestions'
 import { teamJobs, workerSession, workerStatus } from '../lib/chatProgress'
-import { availableWork, workSelection, type WorkCommand } from '../lib/chatWork'
-import { ChatLeftoverWork } from './ChatLeftoverWork'
+import { availableWork, workSelection } from '../lib/chatWork'
 import { worktreeLabel } from '../lib/workBlocker'
 import WorkFeedback from './WorkFeedback'
 import { useChatModeWorkflow } from '../lib/useChatModeWorkflow'
@@ -43,23 +36,15 @@ import { reviewPrune } from '../lib/ipc'
 import { focusTerminal } from '../lib/terminals'
 import { useRail } from '../lib/rail'
 import ChatModeTimeline from './ChatModeTimeline'
-import { ChatCoordinationAlerts } from './ChatCoordination'
+import ChatStatusTray, { type ComposerRetryHandle, type TrayRow } from './ChatStatusTray'
 import SimpleComposer from './SimpleComposer'
 import ChatTerminalPanel from './ChatTerminalPanel'
-import ChatAgentPicker from './ChatAgentPicker'
-import ChatLimitNotice from './ChatLimitNotice'
 import Dialog from './Dialog'
 import Menu, { MenuItem, MenuSeparator } from './Menu'
 import ChatHistoryPanel, { ChatHistoryButton } from './ChatHistory'
-import { liveEntries, savedItems, savedLeads, useChatHistory } from '../lib/chatHistory'
+import { chatTitle, liveEntries, savedItems, savedLeads, useChatHistory } from '../lib/chatHistory'
 import './auto/auto.css'
 import './simple.css'
-
-const WORK_PENDING: Record<WorkCommand, string> = {
-  pause: 'Pausing work',
-  continue: 'Continuing work',
-  stop: 'Stopping work',
-}
 
 export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimpleData> }) {
   const s = useStore(
@@ -80,16 +65,30 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const { source, files: changed, error } = reader
   const stage = useStageModel(reader)!
   const { key, team, ui, model } = stage
-  const [confirm, setConfirm] = useState<
-    | { kind: 'fresh'; key: string }
-    | {
-        kind: 'stop'
-        key: string
-        selection: ReturnType<typeof workSelection>
-        tree?: string
-        branch?: string | null
-      }
-  >()
+  const [confirm, setConfirm] = useState<{
+    kind: 'stop'
+    key: string
+    selection: ReturnType<typeof workSelection>
+    tree?: string
+    branch?: string | null
+  }>()
+  const [clearedUndo, setClearedUndo] = useState<{
+    key: string
+    previousChatId?: string
+    beforeHandoffId?: string
+    resolvedHandoffId?: string
+  }>()
+  const [closingTerminal, setClosingTerminal] = useState(false)
+  const [closingHistory, setClosingHistory] = useState(false)
+  const closeTerminalTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const closeHistoryTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(
+    () => () => {
+      clearTimeout(closeTerminalTimer.current)
+      clearTimeout(closeHistoryTimer.current)
+    },
+    [],
+  )
   const projectId = s.project?.id ?? '',
     task = s.activeTask
   // One conversation per project: the lead lives in the project folder, and the worktree picker
@@ -116,9 +115,11 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         { projectId, task: chatTask, path: s.project?.root ?? '' },
       )
     : model
-  if (confirm && confirm.key !== (confirm.kind === 'stop' ? key : chatKey)) setConfirm(undefined)
+  if (confirm && confirm.key !== key) setConfirm(undefined)
+  if (clearedUndo && clearedUndo.key !== chatKey) setClearedUndo(undefined)
   const closeConfirm = () => setConfirm(undefined)
   const chatRef = useRef<HTMLDivElement>(null)
+  const composerActionsRef = useRef<ComposerRetryHandle | null>(null)
   // Pause, Continue and Stop work control the lead's team only in the project folder; in another
   // worktree they control its Auto run, never the lead's other work. A worktree's own lead from
   // before one lead per project stays controllable there until it retires.
@@ -257,12 +258,14 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       if (e.target instanceof Element && e.target.closest('.xterm')) return
       if (
         document.querySelector(
-          'dialog[open], [role="dialog"], [role="alertdialog"], .extension-overlay',
+          'dialog[open], [role="dialog"]:not([aria-hidden="true"]):not([hidden]), [role="alertdialog"]:not([aria-hidden="true"]):not([hidden]), .extension-overlay',
         )
       )
         return
       e.preventDefault()
       e.stopPropagation()
+      clearTimeout(closeHistoryTimer.current)
+      setClosingHistory(false)
       const ui = useSimpleUi.getState()
       const current = ui.worktrees[chatKey]?.history
       if (!current) openChatHistory(chatKey)
@@ -289,15 +292,13 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   // A reopened chat's saved messages come first; its live conversation continues below them.
   const openChat = savedChats?.find((c) => c.id === chatSimple?.chatId)
   for (const id of savedLeads(openChat)) leads.add(id)
-  // Only the user and the lead talk, plus structured task files and collapsible quick tasks.
+  // Only the user and the lead talk, plus structured task files.
   const items = leadThread({
     conversation: chatModel.items,
     leads,
     saved: savedItems(openChat),
     team: chatTeam,
     runs: allRuns,
-    sessions: s.sessions,
-    records: s.sessionRecords,
     simple: chatSimple,
     openChatId: chatSimple?.chatId,
   })
@@ -314,7 +315,17 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       : `${chatIdentity(record, allTeams, allRuns).role} · ${
           worktreeChip(s.tasks, record.metadata.task, projectBranch).label
         }`
+  const cancelCloseTerminal = () => {
+    clearTimeout(closeTerminalTimer.current)
+    setClosingTerminal(false)
+  }
+  const cancelCloseHistory = () => {
+    clearTimeout(closeHistoryTimer.current)
+    setClosingHistory(false)
+  }
   const openWorkerTerminal = (record: SessionRecord) => {
+    cancelCloseTerminal()
+    cancelCloseHistory()
     pinChatTerminal(chatKey, record.id, s.sessions[record.id]?.generation)
     focusTerminal(record.id)
   }
@@ -322,21 +333,155 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     requestAnimationFrame(() =>
       chatRef.current?.querySelector<HTMLTextAreaElement>('.simple-composer textarea')?.focus(),
     )
-  const closeTerminal = () => {
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const finishCloseTerminal = (expected?: {
+    key: string
+    session: SimpleUi['terminalSession']
+  }) => {
+    clearTimeout(closeTerminalTimer.current)
+    setClosingTerminal(false)
+    if (expected) {
+      const live = useSimpleUi.getState().worktrees[expected.key]
+      // Another action pinned or opened a terminal while the exit animation was running: keep it.
+      if (!live || live.terminal === 'closed' || live.terminalSession !== expected.session) return
+    }
     useSimpleUi
       .getState()
       .patch(chatKey, { terminal: 'closed', terminalSession: undefined, terminalMaximized: false })
-    focusComposer()
+    if (!useSimpleUi.getState().worktrees[chatKey]?.history) focusComposer()
+  }
+  const closeTerminal = (immediate = false) => {
+    if (immediate || reducedMotion()) return finishCloseTerminal()
+    const snapshot = {
+      key: chatKey,
+      session: useSimpleUi.getState().worktrees[chatKey]?.terminalSession,
+    }
+    setClosingTerminal(true)
+    clearTimeout(closeTerminalTimer.current)
+    closeTerminalTimer.current = setTimeout(() => finishCloseTerminal(snapshot), 150)
   }
   // History takes Chat's place as a maximized terminal does, and the two never show together.
   const history = chatUi.history
   const terminalShown = drawerShown && !history
-  const closeHistory = () => {
+  const finishCloseHistory = (expected?: { key: string; history: SimpleUi['history'] }) => {
+    clearTimeout(closeHistoryTimer.current)
+    setClosingHistory(false)
+    const live = useSimpleUi.getState().worktrees[expected?.key ?? chatKey]
+    if (expected && (!live || live.history !== expected.history)) return
     useSimpleUi.getState().patch(chatKey, { history: undefined })
-    if (chatUi.terminal === 'input' && drawerRecord) focusTerminal(drawerRecord.id)
-    else focusComposer()
+    const next = useSimpleUi.getState().worktrees[chatKey]
+    if (next?.terminal === 'input' && drawerRecord) focusTerminal(drawerRecord.id)
+    else if (!next || next.terminal === 'closed') focusComposer()
   }
-  const toggleHistory = () => (history ? closeHistory() : openChatHistory(chatKey))
+  const closeHistory = (immediate = false) => {
+    if (immediate || reducedMotion()) return finishCloseHistory()
+    const snapshot = {
+      key: chatKey,
+      history: useSimpleUi.getState().worktrees[chatKey]?.history,
+    }
+    setClosingHistory(true)
+    clearTimeout(closeHistoryTimer.current)
+    closeHistoryTimer.current = setTimeout(() => finishCloseHistory(snapshot), 150)
+  }
+  const toggleHistory = () => {
+    if (history && !closingHistory) closeHistory()
+    else {
+      cancelCloseHistory()
+      openChatHistory(chatKey)
+    }
+  }
+  /** Clear lead context immediately (recoverable via History) and offer an undo tray row. */
+  const clearLeadNow = () => {
+    if (!chatTeam) return
+    if (
+      chatTeam.reset ||
+      pending ||
+      chatUi.pendingAction ||
+      chatUi.pendingWorkflow ||
+      !workflow.canChangeChat()
+    )
+      return 'Wait for the current action to finish before clearing the lead’s context.'
+    const hadContent = items.length > 0 || !!openChat
+    const undo = hadContent
+      ? {
+          key: chatKey,
+          previousChatId: chatSimple?.chatId,
+          beforeHandoffId: chatSimple?.coordinationHandoff,
+        }
+      : undefined
+    if (history) closeHistory(true)
+    useSimpleUi.getState().patch(chatKey, { composerError: undefined })
+    setClearedUndo(undo)
+    void workflow.newChat().then((ok) => {
+      if (!ok && undo) setClearedUndo((cur) => (cur === undo ? undefined : cur))
+    })
+    return undefined
+  }
+  const hasNewPromptAfterClear =
+    !!clearedUndo?.resolvedHandoffId &&
+    items.some((i) => i.kind === 'agent' && i.entries.some((e) => e.kind === 'prompt'))
+  if (clearedUndo) {
+    const currentHandoff = chatSimple?.coordinationHandoff
+    if (
+      !clearedUndo.resolvedHandoffId &&
+      currentHandoff &&
+      currentHandoff !== clearedUndo.beforeHandoffId
+    ) {
+      setClearedUndo({ ...clearedUndo, resolvedHandoffId: currentHandoff })
+    } else if (
+      clearedUndo.resolvedHandoffId &&
+      (currentHandoff !== clearedUndo.resolvedHandoffId || hasNewPromptAfterClear)
+    ) {
+      setClearedUndo(undefined)
+    }
+  }
+  const resolvedHandoffId =
+    clearedUndo && clearedUndo.key === chatKey
+      ? (clearedUndo.resolvedHandoffId ??
+        (chatSimple?.coordinationHandoff &&
+        chatSimple.coordinationHandoff !== clearedUndo.beforeHandoffId
+          ? chatSimple.coordinationHandoff
+          : undefined))
+      : undefined
+  const archivedPreviousChat =
+    clearedUndo && resolvedHandoffId && !hasNewPromptAfterClear
+      ? savedChats?.find(
+          (c) => c.id === (clearedUndo.previousChatId ?? `chat-${resolvedHandoffId}`),
+        )
+      : undefined
+  const undoRows: TrayRow[] = archivedPreviousChat
+    ? [
+        {
+          id: 'context-cleared-undo',
+          priority: 70,
+          tone: 'info',
+          role: 'status',
+          content: 'Context cleared',
+          actions: (
+            <>
+              <button
+                type="button"
+                disabled={!!chatChangeBlocked}
+                onClick={() => {
+                  setClearedUndo(undefined)
+                  void workflow.openChat(archivedPreviousChat)
+                }}
+              >
+                Reopen previous chat
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                title="Dismiss"
+                onClick={() => setClearedUndo(undefined)}
+              >
+                ×
+              </button>
+            </>
+          ),
+        },
+      ]
+    : []
   const waitingAgents = history
     ? [
         ...new Set([
@@ -347,6 +492,13 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         ]),
       ]
     : []
+  const currentTitle = chatTitle({
+    title: openChat?.title,
+    entries: [
+      ...(openChat?.entries ?? []),
+      ...liveEntries(chatSimple, s.sessions, leads, chatTeam, allRuns),
+    ],
+  })
   return (
     <div
       className="simple-chat"
@@ -354,102 +506,102 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       data-history-open={!!history || undefined}
       ref={chatRef}
     >
-      <header>
-        <strong>Chat</strong>
-        <ChatAgentPicker key={chatKey} records={chatModel.records} task={chatTask} />
+      <header className="chat-header">
         <ChatHistoryButton
           projectId={projectId}
           activeId={chatSimple?.chatId}
+          title={currentTitle}
           shown={!!history}
           toggle={toggleHistory}
         />
-        <button onClick={workflow.openAuto}>Auto mode</button>
-        <Menu label="•••" triggerLabel="Chat menu" caret={false} align="right" portal>
-          {workItems.length > 0 && (
-            <>
-              {workItems.map(({ command, selection, label }) => (
-                <MenuItem
-                  key={command}
-                  disabled={workBlocked}
-                  onClick={() => {
-                    if (command !== 'stop') void workflow.work(command)
-                    else
-                      setConfirm({
-                        kind: 'stop',
-                        key,
-                        selection,
-                        tree: workflow.tree,
-                        branch: source?.branch,
-                      })
-                  }}
-                >
-                  {label}
-                </MenuItem>
-              ))}
-              <MenuSeparator />
-            </>
-          )}
-          {chatTeam && (
-            <MenuItem
-              disabled={!!chatTeam.reset || !!chatUi.pendingAction || !!chatUi.pendingWorkflow}
-              title="Reset the lead’s provider context. Sub-builders and a concise work handoff are retained."
-              onClick={() => setConfirm({ kind: 'fresh', key: chatKey })}
+        <div className="chat-header-actions">
+          <button
+            type="button"
+            className="chat-header-icon"
+            disabled={!!chatChangeBlocked}
+            aria-label="New chat"
+            title={chatChangeBlocked ?? 'New chat'}
+            onClick={() => {
+              if (history) closeHistory(true)
+              setClearedUndo(undefined)
+              useSimpleUi.getState().patch(chatKey, { composerError: undefined })
+              void workflow.newChat()
+            }}
+          >
+            <svg
+              aria-hidden="true"
+              width={15}
+              height={15}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
             >
-              Clear lead context
-            </MenuItem>
-          )}
-          {recipient &&
-            s.sessions[recipient.id]?.running &&
-            (chatTeam || !chatAutoActive(chatAuto?.status)) && (
-              <MenuItem
-                disabled={!!chatUi.pendingAction}
-                title="Ends this agent’s process. Send a message to start it again."
-                onClick={() => void stopTerminal(recipient.id)}
-              >
-                Stop {identity.role}
-              </MenuItem>
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+          <Menu label="•••" triggerLabel="Chat menu" caret={false} align="right" portal>
+            <MenuItem onClick={workflow.openAuto}>Hand off to Auto…</MenuItem>
+            <MenuSeparator />
+            {workItems.length > 0 && (
+              <>
+                {workItems.map(({ command, selection, label }) => (
+                  <MenuItem
+                    key={command}
+                    disabled={workBlocked}
+                    onClick={() => {
+                      if (command !== 'stop') void workflow.work(command)
+                      else
+                        setConfirm({
+                          kind: 'stop',
+                          key,
+                          selection,
+                          tree: workflow.tree,
+                          branch: source?.branch,
+                        })
+                    }}
+                  >
+                    {label}
+                  </MenuItem>
+                ))}
+                <MenuSeparator />
+              </>
             )}
-          <MenuItem onClick={() => useRail.setState({ settings: 'roles' })}>
-            Agent settings
-          </MenuItem>
-        </Menu>
-      </header>
-      {chatTeam && confirm?.kind === 'fresh' && (
-        <Dialog
-          title="Clear lead context"
-          className="centered confirm-dialog"
-          onClose={closeConfirm}
-          footer={
-            <>
-              <button autoFocus onClick={closeConfirm}>
-                Cancel
-              </button>
-              <button
-                className="danger"
+            {chatTeam && (
+              <MenuItem
                 disabled={
                   !!chatTeam.reset ||
                   !!pending ||
                   !!chatUi.pendingAction ||
                   !!chatUi.pendingWorkflow
                 }
+                title="Reset the lead’s provider context. Sub-builders and a concise work handoff are retained."
                 onClick={() => {
-                  const target = confirm.key
-                  void workflow.startFresh(target, () => {
-                    setConfirm((value) => (value?.key === target ? undefined : value))
-                  })
+                  void clearLeadNow()
                 }}
               >
-                Clear context
-              </button>
-            </>
-          }
-        >
-          <p>
-            Clear the lead’s context? This chat is saved to Chat history and the lead starts a new
-            conversation with a concise handoff. Sub-builders and results are retained.
-          </p>
-        </Dialog>
-      )}
+                Clear lead context
+              </MenuItem>
+            )}
+            {recipient &&
+              s.sessions[recipient.id]?.running &&
+              (chatTeam || !chatAutoActive(chatAuto?.status)) && (
+                <MenuItem
+                  disabled={!!chatUi.pendingAction}
+                  title="Ends this agent’s process. Send a message to start it again."
+                  onClick={() => void stopTerminal(recipient.id)}
+                >
+                  Stop {identity.role}
+                </MenuItem>
+              )}
+            <MenuItem onClick={() => useRail.setState({ settings: 'roles' })}>
+              Agent settings
+            </MenuItem>
+          </Menu>
+        </div>
+      </header>
       {confirm?.kind === 'stop' && (
         <Dialog
           title="Stop work"
@@ -553,47 +705,11 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           {failure && <WorkFeedback error={failure} />}
         </Dialog>
       )}
-      {Object.hasOwn(WORK_PENDING, pending) && (
-        <p className="chat-coordination" role="status">
-          {WORK_PENDING[pending as WorkCommand]} in {worktreeLabel(workTarget)}…
-        </p>
-      )}
-      {workflow.workOutcomes.length > 0 && (
-        <div className="chat-coordination" aria-label="Work command results">
-          {workflow.workOutcomes.map(({ target, result }) => (
-            <div key={target}>
-              {typeof result === 'string' ? (
-                <p role="status">
-                  {target ? `${target} ${result} in ${worktreeLabel(workTarget)}.` : result}
-                </p>
-              ) : (
-                <WorkFeedback error={result} label={target} />
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-      {mergeGateError && (
-        <div className="chat-coordination">
-          <p className="auto-callout" data-tone="attention" role="status">
-            Couldn’t check merge status: {mergeGateError}
-          </p>
-        </div>
-      )}
-      {chatTeam && (
-        <ChatCoordinationAlerts
-          key={chatTeam.id}
-          team={chatTeam}
-          openTerminal={openWorkerTerminal}
-        />
-      )}
-      <ChatLimitNotice records={chatModel.records} task={chatTask} />
-      <ActivityHooksNotice providers={hookProviders} reporting={reporting} />
-      {error && <p role="alert">{error}</p>}
       <ChatModeTimeline
         scopeKey={chatKey}
         model={chatModel}
         items={items}
+        leads={leads}
         questionLabel={questionLabel}
         busyAgent={
           // The focused worktree's flow doesn't know the lead, which runs in the project folder.
@@ -612,8 +728,10 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         terminal={chatUi.terminal}
         failure={workflow.autoPrompt ? undefined : failure}
         openDiff={openDiff}
+        onPickExample={(prompt) => {
+          composerActionsRef.current?.fillPrompt(prompt)
+        }}
       />
-      {chatTeam && <ChatLeftoverWork team={chatTeam} projectBranch={projectBranch} />}
       {history && waitingAgents.length > 0 && (
         <div className="chat-history-attention" role="status">
           <span>
@@ -621,7 +739,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
               ? `${waitingAgents[0]} needs your input.`
               : `${waitingAgents.join(', ')} need your input.`}
           </span>
-          <button className="primary" onClick={closeHistory}>
+          <button className="primary" onClick={() => closeHistory()}>
             Answer in chat
           </button>
         </div>
@@ -635,26 +753,53 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           blocked={chatChangeBlocked}
           focusRequest={switcherRequest}
           preview={history.preview}
+          closing={closingHistory}
           setPreview={(preview) =>
             useSimpleUi.getState().patch(chatKey, { history: preview ? { preview } : {} })
           }
           openDiff={openDiff}
-          newChat={() => void workflow.newChat()}
+          newChat={() => {
+            setClearedUndo(undefined)
+            useSimpleUi.getState().patch(chatKey, { composerError: undefined })
+            void workflow.newChat()
+          }}
           open={(chat) => {
-            closeHistory()
+            setClearedUndo(undefined)
+            useSimpleUi.getState().patch(chatKey, { composerError: undefined })
+            closeHistory(true)
             void workflow.openChat(chat)
           }}
-          close={closeHistory}
+          close={() => closeHistory()}
         />
       )}
+      <ChatStatusTray
+        scopeKey={chatKey}
+        conversationScope={`${chatTeam?.id ?? ''}:${chatSimple?.chatId ?? ''}:${chatSimple?.coordinationHandoff ?? ''}`}
+        task={chatTask}
+        workTarget={workTarget}
+        records={chatModel.records}
+        team={chatTeam}
+        projectBranch={projectBranch}
+        hookProviders={hookProviders}
+        reporting={reporting}
+        pendingWork={pending}
+        workOutcomes={workflow.workOutcomes}
+        mergeGateError={mergeGateError}
+        readerError={error}
+        extraRows={undoRows}
+        hidden={!!history || (terminalShown && !!chatUi.terminalMaximized)}
+        openTerminal={openWorkerTerminal}
+        composerActionsRef={composerActionsRef}
+      />
       {terminalShown && drawerRecord && (
         <ChatTerminalPanel
           record={drawerRecord}
           maximized={!!chatUi.terminalMaximized}
+          closing={closingTerminal}
           toggleMaximized={() =>
             useSimpleUi.getState().patch(chatKey, { terminalMaximized: !chatUi.terminalMaximized })
           }
-          close={closeTerminal}
+          close={() => closeTerminal()}
         />
       )}
       <SimpleComposer
@@ -664,19 +809,14 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         records={chatModel.records}
         terminalRecord={drawerRecord}
         hidden={drawerShown || !!history}
-        clearLead={
-          chatTeam
-            ? () => {
-                if (chatTeam.reset || chatUi.pendingAction || chatUi.pendingWorkflow)
-                  return 'Wait for the current action to finish before clearing the lead’s context.'
-                setConfirm({ kind: 'fresh', key: chatKey })
-              }
-            : undefined
-        }
+        actionsRef={composerActionsRef}
+        clearLead={chatTeam ? clearLeadNow : undefined}
         openTerminal={(record: SessionRecord) => {
           // A drawer whose session is gone shows nothing, so the toggle opens it in one click.
-          const closing = drawerShown && drawerRecord?.id === record.id
+          const closing = drawerShown && drawerRecord?.id === record.id && !closingTerminal
           if (closing) return closeTerminal()
+          cancelCloseTerminal()
+          cancelCloseHistory()
           useSimpleUi.getState().patch(chatKey, {
             history: undefined,
             terminal: 'user',
@@ -690,26 +830,5 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         }}
       />
     </div>
-  )
-}
-
-/** Activity lists and map pulses come from hooks: says so while a chat agent's provider lacks them. */
-function ActivityHooksNotice({
-  providers,
-  reporting,
-}: {
-  providers: HookProvider[]
-  reporting: ReadonlySet<HookProvider>
-}) {
-  const hooks = useAgentHooksInstalled(providers)
-  const missing = missingHooks(providers, hooks, reporting)
-  if (!missing) return null
-  return (
-    <p className="simple-hook-notice">
-      {missing.check === false
-        ? 'Live tool activity needs Agent status integration.'
-        : 'Agent status integration couldn’t be checked, so live tool activity may be missing.'}{' '}
-      <button onClick={() => openIntegrations(missing.provider)}>Set up…</button>
-    </p>
   )
 }

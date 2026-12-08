@@ -1,27 +1,25 @@
 import WorkFeedback from './WorkFeedback'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect } from 'react'
 import { useStore } from '../store'
 import { useChatFollow } from '../lib/useChatFollow'
 import { chatReplyId } from '../lib/chatNavigation'
 import { SAVED_ITEM_PREFIX } from '../lib/chatHistory'
+import { terminalStatus } from '../lib/display'
 import { sections, type thread, type TimelineItem, type SimpleState } from '../lib/simple'
 import type { SimpleFlow } from '../lib/simpleFlow'
-import { pinChatTerminal, simpleKey, type SimpleDiff, type SimpleUi } from '../lib/simpleUi'
-import { LEAD_HOME_TASK } from '../lib/chatHome'
-import { summarizeOutputPaths } from '../lib/chatOutputs'
-import { stripQuickPrefix } from '../lib/simpleComposer'
+import type { SimpleDiff, SimpleUi } from '../lib/simpleUi'
 import type { SessionRecord } from '../types'
 import SimpleAgent from './SimpleAgent'
 import ChatQuestion from './ChatQuestion'
-import ChatFiles, { ChatFileThumbnails } from './ChatFiles'
-import MessageMeta from './MessageMeta'
-import Markdown from './findings/Markdown'
+import ChatFiles from './ChatFiles'
 import type { chatInputRequests } from '../lib/chat'
 
 interface TimelineProps {
   scopeKey: string
   model: ReturnType<typeof thread>
   items: TimelineItem[]
+  /** Sessions that have led this conversation (rendered without non-lead pills or rules). */
+  leads: ReadonlySet<string>
   /** For a question from an agent other than the lead: its role, worktree and branch. */
   questionLabel?: (record: SessionRecord) => string | undefined
   /** The conversation's agent that is working, when it isn't the focused worktree's. */
@@ -35,11 +33,26 @@ interface TimelineProps {
   terminal: SimpleUi['terminal']
   failure?: Error
   openDiff: (file: SimpleDiff) => void
+  /** Fill the composer from an empty-state example prompt. */
+  onPickExample?: (prompt: string) => void
 }
+
+const EMPTY_EXAMPLES: { label: string; prompt: string }[] = [
+  {
+    label: 'Explain how this repository is organized',
+    prompt: 'Explain how this repository is organized and where the main entry points live.',
+  },
+  {
+    label: 'Plan a feature or bug fix',
+    prompt: 'Plan ',
+  },
+]
+
 export default function ChatModeTimeline({
   scopeKey: key,
   model,
   items,
+  leads,
   questionLabel,
   busyAgent,
   state,
@@ -50,9 +63,26 @@ export default function ChatModeTimeline({
   terminal,
   failure,
   openDiff,
+  onPickExample,
 }: TimelineProps) {
   const inputKey = JSON.stringify(questions)
-  const grouped = sections(items, model.records)
+  // A lead whose session exists but hasn't talked yet gets an entry-less block that only shows its
+  // status (Idle, Starting…). Keep the empty state for those unless the agent is working, needs
+  // input, or exited/crashed, or a pending question/failure needs to be shown.
+  const workingId = busyAgent ?? state.busyAgent?.id
+  const statusOnly = items.filter(
+    (i): i is Extract<TimelineItem, { kind: 'agent' }> => i.kind === 'agent' && !i.entries.length,
+  )
+  const statusOnlyActive = useStore((s) =>
+    statusOnly.some((i) => {
+      if (i.sessionId === workingId) return true
+      const health = terminalStatus('agent', s.sessions[i.sessionId]).health
+      return health === 'working' || health === 'fail' || health === 'input'
+    }),
+  )
+  const empty =
+    items.length === statusOnly.length && !statusOnlyActive && !questions.length && !failure
+  const grouped = sections(empty ? [] : items, model.records)
   // What can grow the thread as shown (only the user and the lead talk), without serializing its records or
   // reply texts on every render.
   const replies = items.flatMap((item) =>
@@ -67,11 +97,7 @@ export default function ChatModeTimeline({
               ]
             : [],
         )
-      : item.kind === 'quickTask'
-        ? [item.promptReply, item.relayReply].flatMap((entry) =>
-            entry ? [{ id: chatReplyId(entry), atMs: entry.atMs }] : [],
-          )
-        : [],
+      : [],
   )
   const contentKey = JSON.stringify([
     items.map((i) =>
@@ -79,9 +105,7 @@ export default function ChatModeTimeline({
         ? `${i.id}:${i.entries.length}`
         : i.kind === 'files'
           ? `${i.id}:${i.paths.length}`
-          : i.kind === 'quickTask'
-            ? `${i.id}:${i.running}:${i.status ?? ''}:${i.files.length}:${!!i.promptReply}:${!!i.relayReply}`
-            : `${i.id}:${i.atMs}`,
+          : `${i.id}:${i.atMs}`,
     ),
     state.step,
     inputKey,
@@ -106,10 +130,27 @@ export default function ChatModeTimeline({
   return (
     <>
       <div className="simple-thread" ref={threadRef} onScroll={onScroll}>
-        {!items.length && (
-          <p className="simple-narration">
-            Describe what you want to build or change. Your lead starts with your first message.
-          </p>
+        {empty && (
+          <div className="chat-empty-state">
+            <h2 className="chat-empty-headline">What are we building?</h2>
+            <p className="chat-empty-subtitle">
+              Your lead plans, delegates, and reviews across the repository.
+            </p>
+            {onPickExample && (
+              <div className="chat-empty-examples">
+                {EMPTY_EXAMPLES.map((example) => (
+                  <button
+                    key={example.label}
+                    type="button"
+                    className="chat-empty-example"
+                    onClick={() => onPickExample(example.prompt)}
+                  >
+                    <span>{example.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
         {grouped.map((section, sectionIndex) => {
           const content = section.items.map((item) => {
@@ -128,15 +169,13 @@ export default function ChatModeTimeline({
                   entries={item.entries}
                   latest={latest}
                   working={!saved && (busyAgent ?? state.busyAgent?.id) === item.sessionId}
+                  isLead={saved || leads.has(item.sessionId)}
                   openFile={(file) => openDiff(file)}
                 />
               )
             }
             if (item.kind === 'files') {
               return <ChatFiles key={item.id} paths={item.paths} />
-            }
-            if (item.kind === 'quickTask') {
-              return <QuickTaskGroup key={item.id} item={item} />
             }
             // Chat shows no stage cards; the lead reports plans, reviews and merges.
             return null
@@ -183,102 +222,5 @@ export default function ChatModeTimeline({
         </div>
       )}
     </>
-  )
-}
-
-function QuickTaskGroup({ item }: { item: Extract<TimelineItem, { kind: 'quickTask' }> }) {
-  const [open, setOpen] = useState(item.running || !!item.failed)
-  const userToggled = useRef(false)
-  const prevRunning = useRef(item.running)
-  useEffect(() => {
-    if (prevRunning.current && !item.running && !item.failed && !userToggled.current) {
-      setOpen(false)
-    } else if (!prevRunning.current && item.running && !userToggled.current) {
-      setOpen(true)
-    }
-    prevRunning.current = item.running
-  }, [item.running, item.failed])
-
-  const filesSummary = summarizeOutputPaths(item.files)
-  const detail = item.running
-    ? (item.status ?? 'Running…')
-    : item.failed
-      ? 'Failed'
-      : filesSummary || 'Done'
-
-  const openTaskTerminal = () => {
-    if (!item.taskSessionId) return
-    const s = useStore.getState()
-    pinChatTerminal(
-      simpleKey(s.project?.id, LEAD_HOME_TASK),
-      item.taskSessionId,
-      s.sessions[item.taskSessionId]?.generation,
-    )
-  }
-
-  return (
-    <details
-      className="quick-task-group"
-      data-running={item.running || undefined}
-      data-failed={!!item.failed || undefined}
-      open={open}
-      onToggle={(e) => {
-        const next = e.currentTarget.open
-        if (next !== open) {
-          userToggled.current = true
-          setOpen(next)
-        }
-      }}
-    >
-      <summary className="quick-task-summary">
-        <span className="quick-task-badge">Quick task</span>
-        <span className="quick-task-title">{item.title}</span>
-        <span className="quick-task-detail">· {detail}</span>
-        {!open && item.files.length > 0 && <ChatFileThumbnails paths={item.files} />}
-      </summary>
-      <div className="quick-task-body">
-        {item.prompt && (
-          <div className="simple-prompt" data-chat-entry={item.prompt.id}>
-            <strong>You</strong>
-            <MessageMeta atMs={item.prompt.atMs} text={item.prompt.text} />
-            <pre>{stripQuickPrefix(item.prompt.text) || item.prompt.text}</pre>
-          </div>
-        )}
-        {item.promptReply && (
-          <div className="simple-reply" data-chat-entry={chatReplyId(item.promptReply)}>
-            <MessageMeta atMs={item.promptReply.atMs} text={item.promptReply.text} />
-            <Markdown text={item.promptReply.text} />
-          </div>
-        )}
-        {item.running && (
-          <div className="quick-task-status health-working" role="status">
-            <span className="status-dot" aria-hidden />
-            <span>{item.status ?? 'Running quick task…'}</span>
-            {item.taskSessionId && (
-              <button type="button" onClick={openTaskTerminal}>
-                Terminal
-              </button>
-            )}
-          </div>
-        )}
-        {item.failed && (
-          <div className="quick-task-failed" role="alert">
-            <span>{item.failed}</span>
-            {item.taskSessionId && (
-              <button type="button" onClick={openTaskTerminal}>
-                Terminal
-              </button>
-            )}
-          </div>
-        )}
-        {item.files.length > 0 && <ChatFiles paths={item.files} />}
-        {item.relayReply && (
-          <div className="simple-reply" data-chat-entry={chatReplyId(item.relayReply)}>
-            <MessageMeta atMs={item.relayReply.atMs} text={item.relayReply.text} />
-            <Markdown text={item.relayReply.text} />
-          </div>
-        )}
-      </div>
-    </details>
   )
 }

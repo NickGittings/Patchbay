@@ -104,10 +104,10 @@
     })
     state().patchTask(projectId, null, { simple: { ...state().simple, selectedAgent: first.id } })
     await until('selected identity', () =>
-      document.querySelector('.chat-recipient')?.textContent.includes('First agent'),
+      document.querySelector('.chat-lead-pill')?.textContent.includes('First agent'),
     )
     assert(
-      document.querySelector('.chat-agent-picker').textContent.includes('First agent'),
+      document.querySelector('.chat-lead-pill').textContent.includes('First agent'),
       'question changed selected agent',
     )
     await until('question names its originating agent', () =>
@@ -124,9 +124,8 @@
         mentions: [],
       },
     })
-    const auto = button('Auto mode', document.querySelector('.simple-chat header'))
+    const auto = await chatMenu('Hand off to Auto…')
     assert(auto && !auto.disabled, 'Chat Auto hid its handoff blocker')
-    auto.focus()
     click(auto)
     const handoff = await until('queued handoff blocker', () => confirmDialog('Hand off to Auto'))
     assert(button('Cancel queued message', handoff), 'No queued-message recovery')
@@ -134,8 +133,7 @@
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
     )
     await until('Escape dismisses handoff', () => !confirmDialog('Hand off to Auto'))
-    assert(document.activeElement === auto, 'Auto handoff did not return focus')
-    click(auto)
+    click(await chatMenu('Hand off to Auto…'))
     click(
       button(
         'Cancel queued message',

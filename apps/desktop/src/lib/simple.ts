@@ -55,14 +55,14 @@ interface EntryBase {
 }
 export type SimpleEntry = EntryBase &
   (
-    | { kind: 'prompt'; text: string; mentions: string[]; quick?: boolean }
+    | { kind: 'prompt'; text: string; mentions: string[] }
     | {
         kind: 'reply'
         sessionId: string
         generation: number
         sequence: number
         text: string
-        /** Provider turn identity, retained so quick-task grouping survives reply window rollover. */
+        /** Provider turn identity, when reported. */
         turn?: string | null
       }
     | {
@@ -70,8 +70,6 @@ export type SimpleEntry = EntryBase &
         taskId: string
         paths: string[]
         summary?: string
-        promptId?: string
-        deliveredTurn?: string
         text?: string
       }
     | {
@@ -474,10 +472,6 @@ export function restoredSimple(value: unknown): SimpleState | null {
       })
       .map((entry) => {
         if (entry.kind === 'action') return restoredAction(entry)
-        if (entry.kind === 'prompt') {
-          const { quick, ...rest } = entry
-          return quick === true ? { ...rest, quick: true } : rest
-        }
         if (entry.kind === 'reply') {
           const { turn, ...rest } = entry
           return typeof turn === 'string' && turn ? { ...rest, turn } : rest
@@ -663,27 +657,22 @@ export type TimelineItem =
       taskId: string
       paths: string[]
       summary?: string
-      promptId?: string
-      deliveredTurn?: string
     }
-  | {
-      kind: 'quickTask'
-      id: string
-      atMs: number
-      title: string
-      running: boolean
-      status?: string
-      failed?: string
-      taskId?: string
-      taskSessionId?: string
-      prompt?: Extract<SimpleEntry, { kind: 'prompt' }>
-      promptReply?: Extract<SimpleEntry, { kind: 'reply' }>
-      files: string[]
-      relayReply?: Extract<SimpleEntry, { kind: 'reply' }>
-      summary?: string
-      leadRecord?: SessionRecord
-      leadSessionId?: string
-    }
+
+const LEGACY_QUICK_PREFIX = '[Quick task]'
+
+/** Strip the legacy `[Quick task]` prefix from previously saved prompts for titles and bubbles. */
+export function displayPromptText(text: string): string {
+  const trimmed = text.trimStart()
+  if (
+    trimmed.startsWith(LEGACY_QUICK_PREFIX) &&
+    /^\s/.test(trimmed.slice(LEGACY_QUICK_PREFIX.length))
+  ) {
+    const body = trimmed.slice(LEGACY_QUICK_PREFIX.length).trimStart()
+    if (body) return body
+  }
+  return text
+}
 
 const actionText = (entry: Extract<SimpleEntry, { kind: 'action' }>) =>
   ({
@@ -883,8 +872,6 @@ export function thread(snapshot: SimpleSnapshot, worktree: SimpleWorktree) {
         taskId: entry.taskId,
         paths: entry.paths,
         summary: entry.summary,
-        promptId: entry.promptId,
-        deliveredTurn: entry.deliveredTurn,
       })
       continue
     }

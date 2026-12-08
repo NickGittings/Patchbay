@@ -170,7 +170,7 @@
     const queueObserver = new MutationObserver(() => {
       queuedShown ||= !!document.querySelector('.simple-queued')
     })
-    queueObserver.observe(document.querySelector('.simple-composer'), {
+    queueObserver.observe(document.querySelector('.simple-chat'), {
       childList: true,
       subtree: true,
     })
@@ -198,16 +198,22 @@
       () => state().sessions[firstPrompt.sessionId]?.status?.agent?.state === 'working',
     )
     input(document.querySelector('[aria-label="Message agent"]'), 'Immediate fixture follow-up')
-    click(
-      await until('Send anyway enabled mid-turn', () => {
-        const b = button('Send anyway')
-        return b && !b.disabled && b
+    await until('Send now shortcut enabled mid-turn', () => {
+      const b = button('Queue')
+      return b && !b.disabled && b.title.includes('send now')
+    })
+    document.querySelector('[aria-label="Message agent"]').dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
       }),
     )
     await until('forced prompt delivered', () =>
       home().log.some((e) => e.kind === 'prompt' && e.text === 'Immediate fixture follow-up'),
     )
-    assert(!document.querySelector('.simple-queued'), 'Send anyway queued instead of sending')
+    assert(!document.querySelector('.simple-queued'), 'Send now queued instead of sending')
     input(document.querySelector('[aria-label="Message agent"]'), 'Command shortcut follow-up @')
     await until('command mention options', () =>
       document.querySelector('.simple-composer [role="option"]'),
@@ -621,7 +627,10 @@
       'Do not answer the permission dialog',
     )
     // Nothing may send a chat prompt into the permission dialog.
-    await until('force unavailable during input wait', () => !button('Send anyway'))
+    await until(
+      'force unavailable during input wait',
+      () => !button('Queue')?.title.includes('send now'),
+    )
     assert(button('Queue') && !button('Queue').disabled, 'input wait cannot queue a follow-up')
     input(document.querySelector('[aria-label="Message agent"]'), '')
     const drawer = question.querySelector('.xterm')

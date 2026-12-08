@@ -93,7 +93,7 @@
     await until('persistent agent', () => team()?.lead.sessionId)
     const lead = team().lead.sessionId
     assert(
-      document.querySelector('.chat-recipient').textContent.includes('Lead · Codex'),
+      document.querySelector('.chat-lead-pill')?.getAttribute('aria-label') === 'Lead: Team agent',
       'Composer does not identify the durable lead',
     )
     const jobs = () =>
@@ -142,55 +142,31 @@
     await until('worker drawer', () => document.querySelector('.simple-terminal-drawer'))
     assert(state().simple.selectedAgent === lead, 'opening worker changed composer recipient')
     assert(
-      document.querySelector('.chat-recipient').textContent.includes('Lead · Codex'),
+      document.querySelector('.chat-lead-pill')?.getAttribute('aria-label') === 'Lead: Team agent',
       'worker replaced lead identity',
     )
-    // Fresh conversation is a separate, cancellable operation with no eager reset.
-    ;(await chatMenu('Clear lead context')).click()
-    const fresh = await until('fresh confirmation', () => confirmDialog('Clear lead context'))
-    assert(
-      fresh.textContent.includes('This chat is saved to Chat history') &&
-        fresh.textContent.includes('Sub-builders and results are retained'),
-      'fresh confirmation missing consequences',
-    )
+    // Clear lead context runs immediately (recoverable via History + undo tray row) and stays
+    // guarded while another composer action is pending.
     const unchangedGeneration = team().lead.generation
     const teamKey = smoke.simpleKey(projectId, null)
     smoke.simpleUi.getState().patch(teamKey, { pendingAction: true })
-    await until('fresh action guarded', () => button('Clear context', fresh).disabled)
-    button('Clear context', fresh).click()
+    const guardedClear = await chatMenu('Clear lead context')
+    await until('fresh action guarded', () => guardedClear.disabled)
+    guardedClear.click()
     assert(team().lead.generation === unchangedGeneration, 'pending action bypassed fresh guard')
+    document.querySelector('[aria-label="Chat menu"]')?.click()
+    await until('chat menu closed', () => !document.querySelector('[role="menu"]'))
     smoke.simpleUi.getState().patch(teamKey, { pendingAction: false })
-    button('Cancel', fresh).click()
-    await until('fresh cancelled', () => !confirmDialog('Clear lead context'))
-    assert(team().lead.generation === unchangedGeneration, 'cancel reset provider context')
-    ;(await chatMenu('Clear lead context')).click()
-    await until('confirmation before worktree switch', () => confirmDialog('Clear lead context'))
-    await smoke.createTask({
-      title: 'Fresh confirmation scope',
-      branch: 'fresh-confirmation-scope',
-      components: ['app'],
-    })
-    await until(
-      'other fresh scope',
-      () => state().activeTask && document.querySelector('.simple-chat'),
-    )
-    assert(!confirmDialog('Clear lead context'), 'worktree inherited fresh confirmation')
-    state().setActiveTask(null)
-    await until('return from fresh scope', () => !state().activeTask && agentCount() > 0)
-    assert(!confirmDialog('Clear lead context'), 'return reopened fresh confirmation')
     const originalGeneration = team().lead.generation
-    await chatMenu('Clear lead context')
-    ;(
-      await until('clear conversation enabled', () => {
-        const b = button('Clear lead context')
-        return b && !b.disabled && b
-      })
-    ).click()
-    button(
-      'Clear context',
-      await until('fresh confirmation again', () => confirmDialog('Clear lead context')),
-    ).click()
+    ;(await chatMenu('Clear lead context')).click()
+    assert(!confirmDialog('Clear lead context'), 'Clear lead context opened a confirmation dialog')
     await until('new lead conversation', () => team()?.lead.generation > originalGeneration)
+    await until(
+      'clear undo tray row',
+      () =>
+        document.querySelector('.chat-status-tray')?.textContent.includes('Context cleared') &&
+        button('Reopen previous chat', document.querySelector('.chat-status-tray')),
+    )
     state().setChatMode(false)
     state().setView('implementation')
     await until('worker results retained in background', () => jobs().every((j) => j.summary))
@@ -276,20 +252,21 @@
         .textContent.includes('I gathered the existing agent'),
     )
     assert(jobs().length === 2, 'Gathering information launched a duplicate worker')
-    const leadHeader = await until('Lead message header', () =>
-      document.querySelector(`.simple-agent[data-session="${team().lead.sessionId}"] header`),
+    const leadBlock = await until('Lead reply block', () =>
+      document.querySelector(`.simple-agent[data-session="${team().lead.sessionId}"][data-lead]`),
     )
     assert(
-      leadHeader.querySelector('.chat-role')?.textContent === 'Lead' &&
-        leadHeader.querySelector('.chat-role-detail')?.textContent === 'Codex · Team agent' &&
-        button('View Lead terminal', leadHeader),
-      'Message header mixed the Lead role, provider or preset',
+      !leadBlock.querySelector('.chat-role') &&
+        !leadBlock.querySelector('.chat-role-detail') &&
+        button('View Lead terminal', leadBlock),
+      'Lead reply still rendered non-lead pill/detail or missed hover Terminal control',
     )
     assert(
-      document.querySelector('.chat-recipient').textContent.includes('Lead · Codex · Team agent'),
+      document.querySelector('.chat-lead-pill')?.textContent.includes('Team agent'),
       'Composer omitted the selected preset',
     )
-    // `/clear` is Clear lead context: it confirms, and nothing reaches the lead's terminal.
+    // `/clear` is Clear lead context: runs immediately without a dialog, and nothing reaches the
+    // lead's terminal; while another action is pending, it refuses and keeps the draft.
     const composer = document.querySelector('[aria-label="Message agent"]')
     input(composer, '/c')
     const commands = await until('command list', () =>
@@ -300,14 +277,14 @@
       !commands.querySelector('[aria-label^="/compact"]'),
       'the command list offered /compact for a Codex lead',
     )
+    const generationBeforeClear = team().lead.generation
     commands.querySelector('[aria-label^="/clear"]').click()
-    const cleared = await until('clear command confirmation', () =>
-      confirmDialog('Clear lead context'),
-    )
     assert(!composer.value, '/clear stayed in the draft')
-    button('Cancel', cleared).click()
-    await until('clear command cancelled', () => !confirmDialog('Clear lead context'))
-    assert(!team().reset && jobs().every((j) => j.summary), 'cancelled /clear reset the lead')
+    await until('clear command reset lead', () => team()?.lead.generation > generationBeforeClear)
+    assert(
+      jobs().every((j) => j.summary),
+      '/clear dropped sub-builder results',
+    )
     await smoke.createTask({ title: 'Other chat', branch: 'other-chat', components: ['app'] })
     await until('other worktree', () => state().activeTask !== null)
     // One lead per project: another worktree's focus keeps the project's conversation and lead,

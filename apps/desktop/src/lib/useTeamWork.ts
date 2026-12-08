@@ -86,20 +86,26 @@ export function teamFlags(work: TeamWork, team: ChatTeam | undefined) {
   }
 }
 
-export function useTeamAction(team: ChatTeam) {
-  const [error, setError] = useState('')
+export function useTeamAction(team: ChatTeam | undefined, scope?: string) {
+  const errorScope = `${team?.id ?? ''}:${scope ?? ''}`
+  const [errorState, setErrorState] = useState<{ scope: string; text: string }>({
+    scope: '',
+    text: '',
+  })
   const [busy, setBusy] = useState(false)
+  const error = errorState.scope === errorScope ? errorState.text : ''
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true)
-    setError('')
+    setErrorState({ scope: errorScope, text: '' })
     try {
       await action()
     } catch (e) {
-      setError(String(e))
+      setErrorState({ scope: errorScope, text: String(e) })
     } finally {
       setBusy(false)
     }
   }
-  const act = (control: Parameters<typeof controlTeam>[1]) => run(() => controlTeam(team, control))
+  const act = (control: Parameters<typeof controlTeam>[1]) =>
+    team ? run(() => controlTeam(team, control)) : Promise.resolve()
   return { act, run, busy, error }
 }

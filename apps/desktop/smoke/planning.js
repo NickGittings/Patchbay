@@ -15,7 +15,9 @@
     if (!ok) throw new Error(message)
   }
   const button = (text, root = document) =>
-    [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === text)
+    [...root.querySelectorAll('button')].find(
+      (b) => b.textContent.trim() === text || b.getAttribute('aria-label') === text,
+    )
   const input = (el, value) => {
     assert(el, 'missing input')
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
@@ -154,7 +156,7 @@
       () => document.querySelectorAll('.simple-usage-warning').length === 2,
     )
     assert(
-      document.querySelector('.simple-composer-controls button').disabled === false,
+      document.querySelector('.chat-terminal-toggle').disabled === false,
       'usage disabled terminal access',
     )
     await until(

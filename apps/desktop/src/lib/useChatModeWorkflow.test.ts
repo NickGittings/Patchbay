@@ -96,19 +96,18 @@ test('a pending reset blocks another reset in the same worktree and releases the
       reject = fail
     }),
   )
-  const completed = vi.fn()
   const team = makeTeam(null)
-  const first = render({ team }).startFresh(context.key, completed)
-  await render({ team }).startFresh(context.key, completed)
+  const first = render({ team }).newChat()
+  expect(render({ team }).canChangeChat()).toBe(false)
+  await expect(render({ team }).newChat()).resolves.toBe(false)
   expect(resetLead).toHaveBeenCalledOnce()
   reject(new Error('reset failed'))
-  await first
+  await expect(first).resolves.toBe(false)
   await idle()
   expect(render({ team }).failure?.message).toBe('reset failed')
-  expect(completed).not.toHaveBeenCalled()
-  await render({ team }).startFresh(context.key, completed)
+  expect(render({ team }).canChangeChat()).toBe(true)
+  await expect(render({ team }).newChat()).resolves.toBe(true)
   expect(resetLead).toHaveBeenCalledTimes(2)
-  expect(completed).toHaveBeenCalledOnce()
 })
 
 test('a stale Stop confirmation leaves both worktrees untouched after switching', async () => {
@@ -133,12 +132,15 @@ test('a stale Stop confirmation leaves both worktrees untouched after switching'
 
 test('Clear lead context resets the project’s lead whichever worktree is in focus', async () => {
   const team = makeTeam(null)
-  const completed = vi.fn()
   useStore.setState({ activeTask: other.task })
-  // A confirmation made for another conversation never resets this lead.
-  await render({ ...other, team }).startFresh(other.key, completed)
+  // A different conversation's chat key cannot confirm a reset for this project.
+  expect(
+    render({ ...other, team, chat: { ...context.chat, key: other.key } }).canChangeChat(),
+  ).toBe(false)
+  await expect(
+    render({ ...other, team, chat: { ...context.chat, key: other.key } }).newChat(),
+  ).resolves.toBe(false)
   expect(resetLead).not.toHaveBeenCalled()
-  await render({ ...other, team }).startFresh(context.key, completed)
+  await expect(render({ ...other, team }).newChat()).resolves.toBe(true)
   expect(resetLead).toHaveBeenCalledExactlyOnceWith(team)
-  expect(completed).toHaveBeenCalledOnce()
 })

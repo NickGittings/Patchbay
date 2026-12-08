@@ -231,7 +231,7 @@ export default function StoryBoard() {
     if (target.closest('input, textarea, select, [contenteditable], .story-editor')) return
     if (
       document.querySelector(
-        'dialog[open], [role="dialog"], [role="alertdialog"], .extension-overlay',
+        'dialog[open], [role="dialog"]:not([aria-hidden="true"]):not([hidden]), [role="alertdialog"]:not([aria-hidden="true"]):not([hidden]), .extension-overlay',
       )
     )
       return

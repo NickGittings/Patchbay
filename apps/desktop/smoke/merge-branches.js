@@ -19,7 +19,9 @@
       return box.width > 0 && box.height > 0
     })
   const button = (text, root = document) =>
-    [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === text)
+    [...root.querySelectorAll('button')].find(
+      (b) => b.textContent.trim() === text || b.getAttribute('aria-label') === text,
+    )
   const smoke = await until('smoke hooks', () => window.__patchbaySmoke)
   if (new URLSearchParams(location.search).has('component')) return
   const state = () => smoke.store.getState()

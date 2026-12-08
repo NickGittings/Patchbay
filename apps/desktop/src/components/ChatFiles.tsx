@@ -55,28 +55,7 @@ function useOutputFiles(paths: readonly string[]) {
   return state.key === key ? state.files : []
 }
 
-/** Compact image thumbnails shown inside a collapsed Quick task summary row. */
-export function ChatFileThumbnails({ paths }: { paths: readonly string[] }) {
-  const imagePaths = paths.filter((p) => outputKindByExtension(p) === 'image').slice(0, 4)
-  const files = useOutputFiles(imagePaths)
-  const existing = files.filter((f) => f.exists && f.kind === 'image')
-  if (!existing.length) return null
-  return (
-    <span className="quick-task-thumbs" aria-hidden>
-      {existing.map((file) => (
-        <img
-          key={file.path}
-          className="quick-task-thumb"
-          src={assetUrl(file)}
-          alt=""
-          loading="lazy"
-        />
-      ))}
-    </span>
-  )
-}
-
-/** Inline previews and file action cards for structured quick-task outputs. */
+/** Inline previews and file action cards for structured task outputs. */
 export default function ChatFiles({ paths }: { paths: readonly string[] }) {
   const files = useOutputFiles(paths)
   const [expanded, setExpanded] = useState<ChatOutputFile>()

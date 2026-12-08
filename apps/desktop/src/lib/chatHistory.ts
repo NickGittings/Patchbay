@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import type { AgentProvider, SessionState } from '../types'
 import {
   boundedSimpleLog,
+  displayPromptText,
   entryOrder,
   visibleReply,
   type SimpleEntry,
@@ -10,10 +11,8 @@ import {
   type TimelineItem,
 } from './simple'
 import { shortTitle } from './shortTitle'
-import { stripQuickPrefix } from './simpleComposer'
 import type { ChatTeam } from './chatTeams'
 import type { ProviderRun } from './orchestration'
-import { LEAD_RECIPIENT } from '../types'
 
 /**
  * A project's saved Chat conversations. One is active at a time (`SimpleState.chatId`), so the
@@ -157,14 +156,7 @@ export function restoredChats(value: unknown): SavedChat[] {
         lead,
         entries: boundedChatEntries(
           c.entries.filter(isEntry).map((e) => {
-            if (e.kind === 'prompt') {
-              const { quick, ...rest } = e
-              return {
-                ...rest,
-                mentions: rest.mentions ?? [],
-                ...(quick === true ? { quick: true } : {}),
-              }
-            }
+            if (e.kind === 'prompt') return { ...e, mentions: e.mentions ?? [] }
             if (e.kind === 'reply') {
               const { turn, ...rest } = e
               return typeof turn === 'string' && turn ? { ...rest, turn } : rest
@@ -206,7 +198,7 @@ export function chatTitle(chat: Pick<SavedChat, 'title' | 'entries'>) {
   if (chat.title) return chat.title
   for (const e of chat.entries) {
     if (e.kind === 'prompt') {
-      const text = stripQuickPrefix(e.text)
+      const text = displayPromptText(e.text).trim()
       if (text) return shortTitle(text)
     }
   }
@@ -347,13 +339,7 @@ export function liveEntries(
             const atMs = job.reportedMs ?? 0
             if (atMs <= after) return []
             const paths = job.outputs ?? []
-            if (!paths.length && !req?.promptId) return []
-            const msg = team.messages.find(
-              (m) =>
-                m.recipient === LEAD_RECIPIENT &&
-                m.assignment === job.id &&
-                (m.id === `report-${job.requestId}` || m.sender === job.id),
-            )
+            if (!paths.length) return []
             return [
               {
                 id: `files:${job.id}`,
@@ -363,8 +349,6 @@ export function liveEntries(
                 taskId: job.id,
                 paths: [...paths],
                 ...(job.summary ? { summary: job.summary } : {}),
-                ...(req?.promptId ? { promptId: req.promptId } : {}),
-                ...(msg?.deliveredTurn ? { deliveredTurn: msg.deliveredTurn } : {}),
               },
             ]
           })
@@ -451,7 +435,7 @@ export async function archiveChat(
 }
 
 /**
- * Append a completed quick-task result (paths and summary only) to the saved chat that asked for
+ * Append a completed task result (paths and summary only) to the saved chat that asked for
  * it while another chat is open, and mark that chat unread. Idempotent per `taskId`.
  */
 export async function appendTaskResultToChat(
@@ -462,8 +446,6 @@ export async function appendTaskResultToChat(
     atMs: number
     paths: string[]
     summary?: string
-    promptId?: string
-    deliveredTurn?: string
   },
 ) {
   const mark = `task:${result.taskId}`
@@ -484,8 +466,6 @@ export async function appendTaskResultToChat(
         taskId: result.taskId,
         paths: [...result.paths],
         ...(result.summary ? { summary: result.summary } : {}),
-        ...(result.promptId ? { promptId: result.promptId } : {}),
-        ...(result.deliveredTurn ? { deliveredTurn: result.deliveredTurn } : {}),
       }
       return chats.map((c) =>
         c.id === chatId
@@ -546,8 +526,6 @@ export function savedItems(chat: SavedChat | undefined): TimelineItem[] {
         taskId: entry.taskId,
         paths: entry.paths,
         summary: entry.summary,
-        promptId: entry.promptId,
-        deliveredTurn: entry.deliveredTurn,
       })
       continue
     }

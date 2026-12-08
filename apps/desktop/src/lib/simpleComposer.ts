@@ -22,13 +22,8 @@ import { providerLabel } from './providers'
 export const CLEAR_COMMAND = '/clear'
 /** The provider's own compaction, typed into the selected agent's terminal. */
 export const COMPACT_COMMAND = '/compact'
-/** Sends a quick one-off task directly to the lead's `startTask` handler. */
-export const QUICK_COMMAND = '/quick'
-/** Transmitted prefix for quick task prompts (toggled by the Quick chip or `/quick`). */
-export const QUICK_TASK_PREFIX = '[Quick task]'
 /** Commands the composer runs itself, offered when the draft starts with `/`. */
 export const COMPOSER_COMMANDS = [
-  { command: QUICK_COMMAND, label: 'Run a quick task' },
   { command: CLEAR_COMMAND, label: 'Clear lead context' },
   { command: COMPACT_COMMAND, label: 'Compact the lead’s context' },
 ] as const
@@ -36,7 +31,7 @@ export type ComposerCommand = (typeof COMPOSER_COMMANDS)[number]['command']
 
 /**
  * The command a draft consists of, else `undefined`: `/clear` (anything after it is refused, never
- * sent), `/compact` followed by summary instructions, or `/quick` followed by a quick task request.
+ * sent) or `/compact` followed by summary instructions.
  */
 export function composerCommand(draft: string): ComposerCommand | undefined {
   const text = draft.trim()
@@ -45,37 +40,12 @@ export function composerCommand(draft: string): ComposerCommand | undefined {
     return CLEAR_COMMAND
   if (text.startsWith(COMPACT_COMMAND) && /^(\s|$)/.test(text.slice(COMPACT_COMMAND.length)))
     return COMPACT_COMMAND
-  if (text.startsWith(QUICK_COMMAND) && /^(\s|$)/.test(text.slice(QUICK_COMMAND.length)))
-    return QUICK_COMMAND
   return undefined
 }
 
 /** Whether a command controls the provider/composer rather than sending a user task message. */
 export const isControlCommand = (cmd: ComposerCommand | undefined) =>
   cmd === CLEAR_COMMAND || cmd === COMPACT_COMMAND
-
-/** Strip a leading `/quick` prefix, returning the prompt body. */
-export function stripQuickCommand(draft: string): string {
-  const trimmed = draft.trimStart()
-  if (trimmed.startsWith(QUICK_COMMAND) && /^(\s|$)/.test(trimmed.slice(QUICK_COMMAND.length)))
-    return trimmed.slice(QUICK_COMMAND.length).trimStart()
-  return draft
-}
-
-/** Prefix transmitted text with `[Quick task]` once. */
-export function quickTaskText(text: string): string {
-  const body = stripQuickCommand(text).trim()
-  if (!body) return ''
-  return body.startsWith(QUICK_TASK_PREFIX) ? body : `${QUICK_TASK_PREFIX} ${body}`
-}
-
-/** Strip `[Quick task]` from a prompt for display titles. */
-export function stripQuickPrefix(text: string): string {
-  const trimmed = text.trim()
-  return trimmed.startsWith(QUICK_TASK_PREFIX)
-    ? trimmed.slice(QUICK_TASK_PREFIX.length).trimStart()
-    : trimmed
-}
 
 /** The commands matching a draft that is still being typed as one, else none. */
 export function commandCandidates(draft: string, caret: number) {
@@ -167,11 +137,9 @@ export function sentFromDraft(
   draft: string,
   mentions: readonly Mention[],
   stories: readonly Story[] = [],
-  quick = false,
 ) {
-  const format = (value: string) => (quick ? quickTaskText(value) : value)
-  if (sent === format(transmittedText(draft, mentions, stories))) return true
-  const body = format(transmittedText(draft, mentions, stories, false))
+  if (sent === transmittedText(draft, mentions, stories)) return true
+  const body = transmittedText(draft, mentions, stories, false)
   return mentions.some((m) => m.kind === 'story') && sent.startsWith(body.trimEnd() + REFERENCES)
 }
 /** Preserve structured token identity across edits; overlapping edits turn it back into literal text. */
@@ -391,6 +359,27 @@ export function deliveryConfirmed(
 }
 /** Why chat may ask for status hooks beside the composer: missing, unreadable, or never possible. */
 export type HooksNotice = 'missing' | 'failed' | 'unsupported'
+/** Composer status strings matched by severity and tray-action logic. */
+export const COMPOSER_STATUS = {
+  disconnected: 'Session service disconnected',
+  startingLeadPrefix: 'Starting Lead',
+  waitingForPrompt: 'Waiting for ready prompt…',
+  ready: 'Ready',
+  unsupportedAgent: 'Chat can’t message this agent',
+  checkingHooks: 'Checking agent status integration…',
+  needsHooks: 'Chat needs agent status integration',
+  sendToStart: 'Send to start or resume',
+  answerInTerminal: 'Answer in terminal',
+  working: 'Agent is working',
+  interruptToSend: 'Not confirmed ready: Interrupt to send',
+  waitingForAgent: 'Waiting for the agent',
+  pauseAuto: 'Pause work from the ••• menu to resume manual coding',
+  sendToReconnect: 'Send to reconnect',
+  readyToStart: 'Ready to start chat',
+  chooseAgent: 'Choose an available Chat agent in Settings',
+  connecting: 'Connecting…',
+  restoringContext: 'Restoring context…',
+} as const
 /**
  * The composer's primary action and status for a nonempty draft. Agents whose hooks confirm the
  * turn (working, asking for input, or a submission not yet acknowledged) queue until their next
@@ -417,19 +406,19 @@ export function composerStatus({
   ready: boolean
 }): { label: string; sendable: boolean; action: 'send' | 'queue' | 'none'; notice?: HooksNotice } {
   if (!connected || (session?.running && (session.disconnected || session.interrupted)))
-    return { label: 'Session service disconnected', sendable: false, action: 'none' }
+    return { label: COMPOSER_STATUS.disconnected, sendable: false, action: 'none' }
   if (session?.running && session.chatStartup === 'pending')
     return {
-      label: `Starting Lead · ${providerLabel(provider ?? 'codex')}…`,
+      label: `${COMPOSER_STATUS.startingLeadPrefix} · ${providerLabel(provider ?? 'codex')}…`,
       sendable: false,
       action: 'none',
     }
-  if (pending) return { label: 'Waiting for ready prompt…', sendable: false, action: 'none' }
+  if (pending) return { label: COMPOSER_STATUS.waitingForPrompt, sendable: false, action: 'none' }
   const running = !!session?.running
-  if (running && ready) return { label: 'Ready', sendable: true, action: 'send' }
+  if (running && ready) return { label: COMPOSER_STATUS.ready, sendable: true, action: 'send' }
   if (provider === null)
     return {
-      label: 'Chat can’t message this agent',
+      label: COMPOSER_STATUS.unsupportedAgent,
       sendable: false,
       action: 'none',
       notice: 'unsupported',
@@ -443,26 +432,26 @@ export function composerStatus({
       : installed === 'failed'
         ? 'failed'
         : undefined
-  const needsHooks = 'Chat needs agent status integration'
   if (!running) {
     if (provider === undefined || installed === undefined)
-      return { label: 'Checking agent status integration…', sendable: false, action: 'none' }
-    if (installed !== true) return { label: needsHooks, sendable: false, action: 'none', notice }
-    return { label: 'Send to start or resume', sendable: true, action: 'send' }
+      return { label: COMPOSER_STATUS.checkingHooks, sendable: false, action: 'none' }
+    if (installed !== true)
+      return { label: COMPOSER_STATUS.needsHooks, sendable: false, action: 'none', notice }
+    return { label: COMPOSER_STATUS.sendToStart, sendable: true, action: 'send' }
   }
   // Only a hook-confirmed turn reports its end; Esc or an answered prompt leaves no hook to wait on.
   const queueable = !!agent?.authoritative && agent.state !== 'ended'
   return {
     label:
       agent?.state === 'needsInput'
-        ? 'Answer in terminal'
+        ? COMPOSER_STATUS.answerInTerminal
         : queueable
-          ? 'Agent is working'
+          ? COMPOSER_STATUS.working
           : !reporting && installed === false
-            ? needsHooks
+            ? COMPOSER_STATUS.needsHooks
             : agent
-              ? 'Not confirmed ready: Interrupt to send'
-              : 'Waiting for the agent',
+              ? COMPOSER_STATUS.interruptToSend
+              : COMPOSER_STATUS.waitingForAgent,
     sendable: queueable,
     action: queueable ? 'queue' : 'none',
     notice,
@@ -621,6 +610,50 @@ export function clearUnconfirmedSubmission({
   if (lastSubmission(sessionId, generation)?.atMs === atMs) submitted.delete(sessionId)
 }
 
+/**
+ * Resolve an unconfirmed composer message as sent: logs the prompt, settles its lead notes,
+ * clears the submission stamp when resolved manually, and clears the draft if it still matches.
+ */
+export function resolveUnconfirmedSent(
+  scopeKey: string,
+  projectId: string,
+  task: string | null,
+  manual = false,
+) {
+  const message = useSimpleUi.getState().worktrees[scopeKey]?.unconfirmed
+  if (!message || !projectId || isSending(message.sessionId)) return false
+  logSimple(projectId, task, {
+    kind: 'prompt',
+    sessionId: message.sessionId,
+    generation: message.generation,
+    text: message.text,
+    stage: message.stage,
+    mentions: message.mentions,
+    atMs: message.atMs,
+  })
+  void settleLeadNotes(projectId, task, message.noteIds ?? [])
+  const latest = useSimpleUi.getState().worktrees[scopeKey]
+  const matches =
+    !!latest &&
+    sentFromDraft(message.text, latest.draft, latest.mentions, useStore.getState().stories)
+  if (manual) clearUnconfirmedSubmission(message)
+  useSimpleUi.getState().patch(scopeKey, {
+    unconfirmed: undefined,
+    ...(manual ? { composerError: undefined } : {}),
+    ...(matches ? { draft: '', mentions: [] } : {}),
+  })
+  return true
+}
+
+/** Clear an unconfirmed composer reservation while keeping the draft for an explicit retry. */
+export function resolveUnconfirmedRetry(scopeKey: string) {
+  const message = useSimpleUi.getState().worktrees[scopeKey]?.unconfirmed
+  if (!message || isSending(message.sessionId)) return false
+  clearUnconfirmedSubmission(message)
+  useSimpleUi.getState().patch(scopeKey, { unconfirmed: undefined, composerError: undefined })
+  return true
+}
+
 /** Shared delivery for the composer and background queues, including chats no longer selected. */
 export async function sendToSession({
   projectId,
@@ -630,7 +663,6 @@ export async function sendToSession({
   text,
   mentions,
   stage,
-  quick = false,
   force = false,
   current,
 }: {
@@ -641,7 +673,6 @@ export async function sendToSession({
   text: string
   mentions: string[]
   stage: SimpleStage
-  quick?: boolean
   force?: boolean
   current?: () => SendContext | undefined
 }) {
@@ -674,7 +705,6 @@ export async function sendToSession({
             text: message,
             stage,
             mentions,
-            ...(quick ? { quick: true } : {}),
             // deliverPrompt stamped this submission immediately before calling write.
             atMs: lastSubmission(sid, generation)!.atMs,
             previousTurnId: useStore.getState().sessions[sid]?.status?.agent?.turnId ?? null,
@@ -726,9 +756,115 @@ export async function sendToSession({
     atMs: lastSubmission(sid, generation)?.atMs,
     text,
     mentions,
-    ...(quick ? { quick: true } : {}),
   })
   persistReplies(sid, generation, useStore.getState().sessions[sid]?.replies ?? [])
+}
+
+/** Status labels that describe a normal resting or working state and stay hidden in the composer. */
+const NORMAL_STATUSES: ReadonlySet<string> = new Set([
+  COMPOSER_STATUS.ready,
+  COMPOSER_STATUS.working,
+  COMPOSER_STATUS.sendToStart,
+  COMPOSER_STATUS.readyToStart,
+  COMPOSER_STATUS.sendToReconnect,
+])
+
+/** Status labels for transient startup or connection progress, kept quiet beside the send button. */
+const INFO_STATUSES: ReadonlySet<string> = new Set([
+  COMPOSER_STATUS.waitingForPrompt,
+  COMPOSER_STATUS.checkingHooks,
+  COMPOSER_STATUS.connecting,
+  COMPOSER_STATUS.restoringContext,
+  COMPOSER_STATUS.waitingForAgent,
+])
+
+/** Whether a composer status string represents a normal state that should stay hidden. */
+export function normalStatus(label: string | undefined): boolean {
+  return !label || NORMAL_STATUSES.has(label)
+}
+
+/**
+ * Severity of a non-normal composer status string:
+ * - `'normal'`: hidden resting/working state
+ * - `'info'`: transient startup or connection progress
+ * - `'warning'`: user action needed (e.g. input wait, hooks setup, Auto active, interrupt needed)
+ * - `'error'`: hard connectivity failure
+ */
+export function composerStatusSeverity(
+  label: string | undefined,
+): 'normal' | 'info' | 'warning' | 'error' {
+  if (normalStatus(label)) return 'normal'
+  if (label === COMPOSER_STATUS.disconnected) return 'error'
+  if (label?.startsWith(COMPOSER_STATUS.startingLeadPrefix) || (label && INFO_STATUSES.has(label)))
+    return 'info'
+  return 'warning'
+}
+
+/** Composer status when Auto owns the worktree or no recipient session exists yet. */
+export function idleComposerStatus({
+  autoActive,
+  hasTeam,
+  hasProject,
+  hasPreset,
+  pending,
+  connected,
+}: {
+  autoActive: boolean
+  hasTeam: boolean
+  hasProject: boolean
+  hasPreset: boolean
+  pending: boolean
+  connected: boolean
+}) {
+  return {
+    label: autoActive
+      ? COMPOSER_STATUS.pauseAuto
+      : hasTeam
+        ? COMPOSER_STATUS.sendToReconnect
+        : hasProject && hasPreset
+          ? COMPOSER_STATUS.readyToStart
+          : COMPOSER_STATUS.chooseAgent,
+    sendable: !autoActive && !pending && hasProject && connected && (hasTeam || hasPreset),
+    action: 'none' as const,
+    notice: undefined,
+  }
+}
+
+export type ComposerSendMode = 'send' | 'queue' | 'stop'
+
+/**
+ * Primary circular composer button mode and disabled state:
+ * - Draft present, agent working → `queue` (unless the draft is a control command like `/clear`).
+ * - Draft present, agent ready → `send`.
+ * - Empty draft, agent working and interruptible → `stop`.
+ * - Otherwise → disabled `send`.
+ */
+export function composerSendAction({
+  hasDraft,
+  sendable,
+  action,
+  command,
+  canInterrupt,
+  pending,
+  unconfirmed,
+  attaching,
+}: {
+  hasDraft: boolean
+  sendable: boolean
+  action: 'send' | 'queue' | 'none'
+  command: ComposerCommand | undefined
+  canInterrupt: boolean
+  pending: boolean
+  unconfirmed: boolean
+  attaching: boolean
+}): { mode: ComposerSendMode; disabled: boolean } {
+  if (!hasDraft) {
+    if (canInterrupt) return { mode: 'stop', disabled: pending }
+    return { mode: 'send', disabled: true }
+  }
+  const disabled = unconfirmed || !sendable || attaching
+  if (action === 'queue' && !isControlCommand(command)) return { mode: 'queue', disabled }
+  return { mode: 'send', disabled }
 }
 
 /** The image files among pasted or dropped items, in order. */

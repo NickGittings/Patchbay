@@ -40,7 +40,6 @@ export function enqueuePrompt(key: string, incoming: QueuedPrompt) {
   useSimpleUi.getState().patch(key, {
     queued: {
       ...incoming,
-      quick: queued?.quick || incoming.quick || undefined,
       text: [queued?.text, incoming.text].filter(Boolean).join('\n\n'),
       ...appendDraft(queued ?? { draft: '', mentions: [] }, incoming),
     },

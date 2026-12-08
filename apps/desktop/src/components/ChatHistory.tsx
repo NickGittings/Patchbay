@@ -30,15 +30,18 @@ function useOtherChats(projectId: string, activeId: string | undefined) {
   return { chats, others, unread }
 }
 
-/** Chat's History header button: shows or hides the History view, with an unread dot. */
+/** Chat's header title button: shows the current chat's title and opens or closes History. */
 export function ChatHistoryButton({
   projectId,
   activeId,
+  title,
   shown,
   toggle,
 }: {
   projectId: string
   activeId: string | undefined
+  /** Current chat's title, shown as the button label. */
+  title?: string
   shown: boolean
   toggle: () => void
 }) {
@@ -46,16 +49,23 @@ export function ChatHistoryButton({
   useEffect(() => {
     if (projectId) void loadChats(projectId).catch(() => {})
   }, [projectId])
+  const label = title || 'New chat'
   return (
     <button
-      className={shown ? 'active' : ''}
+      type="button"
+      className={`chat-header-title${shown ? ' active' : ''}`}
       aria-pressed={shown}
       title={`Chat history (${SHORTCUT})`}
-      aria-label={unread > 0 ? `Chat history (${unread} unread)` : 'Chat history'}
+      aria-label={
+        unread > 0 ? `${label} — Chat history (${unread} unread)` : `${label} — Chat history`
+      }
       onClick={toggle}
     >
       <span className="chat-history-trigger-label">
-        History
+        <span className="chat-header-title-text">{label}</span>
+        <span className="chat-header-caret" aria-hidden>
+          ▾
+        </span>
         {unread > 0 && <span className="chat-history-dot" aria-hidden />}
       </span>
     </button>
@@ -76,6 +86,7 @@ export default function ChatHistoryPanel({
   blocked,
   focusRequest,
   preview,
+  closing,
   setPreview,
   openDiff,
   newChat,
@@ -93,6 +104,7 @@ export default function ChatHistoryPanel({
   focusRequest: number
   /** The saved chat shown read-only, if one is. */
   preview: string | undefined
+  closing?: boolean
   setPreview: (id: string | undefined) => void
   openDiff: (file: SimpleDiff) => void
   newChat: () => void
@@ -140,6 +152,7 @@ export default function ChatHistoryPanel({
   return (
     <section
       className="chat-history-panel"
+      data-closing={closing || undefined}
       aria-label={previewed ? `Saved chat: ${chatTitle(previewed)}` : 'Chat history'}
       onKeyDown={onKeyDown}
     >
@@ -456,6 +469,7 @@ function ChatPreview({
               entries={item.entries}
               latest={false}
               working={false}
+              isLead
               openFile={openDiff}
             />
           ) : item.kind === 'files' ? (

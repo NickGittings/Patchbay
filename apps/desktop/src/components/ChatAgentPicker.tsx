@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import type { SessionRecord } from '../types'
 import { agentDevices } from '../lib/plan'
@@ -24,6 +24,8 @@ export default function ChatAgentPicker({
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState('')
   const [error, setError] = useState('')
+  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const recipient = chatRecipient(records, simpleOf(s, task)?.selectedAgent)
   const preset = defaultChatPreset(
     s.devices,
@@ -42,6 +44,35 @@ export default function ChatAgentPicker({
     !!team?.reset ||
     chatAutoActive(autoOf(s, task)?.status) ||
     (!team && (!!ui.queued || leadBusy))
+  const currentName = recipient?.metadata.name ?? preset?.name ?? 'Unavailable'
+  const currentPresetId = recipient?.metadata.device ?? preset?.id
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false)
+        setConfirming('')
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        const hadFocus = !!rootRef.current?.contains(document.activeElement)
+        setOpen(false)
+        setConfirming('')
+        if (hadFocus) triggerRef.current?.focus()
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open])
+
   const change = async (id: string) => {
     setConfirming('')
     if (!id || disabled || !projectId) return
@@ -53,58 +84,107 @@ export default function ChatAgentPicker({
     }
     try {
       await changeChatAgent(projectId, task, id)
+      useSimpleUi.getState().patch(key, { composerError: undefined })
       setOpen(false)
     } catch (e) {
       setError(String(e))
+      // Keep the popover visible if the user closed it while switching, so the failure isn't hidden.
+      setOpen(true)
     }
   }
+
+  const pick = (id: string) => {
+    if (disabled) return
+    // Clicking the already-active lead preset is a no-op; close instead of restarting the lead.
+    if (lead && id === currentPresetId) {
+      setOpen(false)
+      setConfirming('')
+      return
+    }
+    if (team && leadBusy) setConfirming(id)
+    else void change(id)
+  }
+
   const pending = presets.find((a) => a.id === confirming)
   return (
-    <div className="chat-agent-picker">
-      <span>
-        {lead ? 'Lead' : 'Agent'}: {recipient?.metadata.name ?? preset?.name ?? 'Unavailable'}
-      </span>
-      <button disabled={disabled} aria-expanded={open} onClick={() => setOpen(!open)}>
-        Switch lead…
+    <div className="chat-agent-picker" ref={rootRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="chat-lead-pill"
+        disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`${lead ? 'Lead' : 'Agent'}: ${currentName}`}
+        title={`Switch ${lead ? 'lead' : 'agent'} (${currentName})`}
+        onClick={() => {
+          setOpen((was) => !was)
+          setConfirming('')
+          setError('')
+        }}
+      >
+        <span className="chat-lead-pill-name">{currentName}</span>
+        <span className="chat-lead-caret" aria-hidden>
+          ▾
+        </span>
       </button>
-      {open && (
-        <div className="chat-agent-switch">
-          <p>
-            Switching starts a fresh agent conversation with retained work context and sub-builders.
-          </p>
-          <select
-            aria-label="Switch chat lead"
-            value=""
-            disabled={disabled}
-            onChange={(e) => {
-              if (team && leadBusy) setConfirming(e.target.value)
-              else void change(e.target.value)
-            }}
-          >
-            <option value="" disabled>
-              Choose an agent preset…
-            </option>
-            {presets.map((a) => (
-              <option value={a.id} key={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
-          {pending && (
-            <div role="group" aria-label="Confirm agent switch">
-              <p>
-                This stops the lead’s current turn and drops any question it is waiting on. Files it
-                already wrote stay in the worktree.
-              </p>
-              <button disabled={disabled} onClick={() => void change(pending.id)}>
+      <div
+        className="chat-agent-switch"
+        role={open ? 'dialog' : undefined}
+        aria-label="Switch chat lead"
+        data-open={open || undefined}
+        aria-hidden={!open}
+        inert={!open}
+      >
+        <p className="chat-agent-switch-note">
+          Switching also starts a fresh conversation; any running sub-builders keep going and the
+          new lead picks them up.
+        </p>
+        <div className="chat-agent-switch-list" role="listbox" aria-label="Agent presets">
+          {presets.map((a) => {
+            const current = lead && currentPresetId === a.id
+            return (
+              <button
+                type="button"
+                key={a.id}
+                role="option"
+                aria-selected={current}
+                className={`chat-agent-option${current ? ' active' : ''}`}
+                disabled={disabled}
+                onClick={() => pick(a.id)}
+              >
+                <span className="chat-agent-option-name">{a.name}</span>
+                {current && (
+                  <span className="chat-agent-option-check" aria-hidden>
+                    ✓
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+        {pending && (
+          <div className="chat-agent-confirm" role="group" aria-label="Confirm agent switch">
+            <p>
+              This stops the lead’s current turn and drops any question it is waiting on. Files it
+              already wrote stay in the worktree.
+            </p>
+            <div className="chat-agent-confirm-actions">
+              <button type="button" disabled={disabled} onClick={() => void change(pending.id)}>
                 Stop and switch to {pending.name}
               </button>
-              <button onClick={() => setConfirming('')}>Cancel</button>
+              <button type="button" onClick={() => setConfirming('')}>
+                Cancel
+              </button>
             </div>
-          )}
-        </div>
-      )}
-      {error && <p role="alert">{error}</p>}
+          </div>
+        )}
+        {error && (
+          <p className="chat-agent-switch-error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
     </div>
   )
 }

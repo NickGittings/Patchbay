@@ -3,26 +3,18 @@ import type { ChatFailureKind } from '../lib/chatTeams'
 import { useChatIdentity } from '../lib/chatIdentity'
 import { chatRecipient, chatAutoActive, limitStopped, recipientProvider } from '../lib/chat'
 import { useClockNow } from '../lib/clock'
-import {
-  exhaustedWindows,
-  providerName,
-  resetLabel,
-  resetsIn,
-  useUsage,
-  windowName,
-} from '../lib/usage'
+import { exhaustedWindows, useUsage } from '../lib/usage'
 import { chatPreset, startChatAgent } from '../lib/chatAgent'
+import { chatWorkflowEnabled, setChatWorkflow } from '../lib/chatWorkflowSettings'
 import {
   continueChat,
   leadDeliveryPending,
   refreshChatTeams,
-  settleLeadNotes,
   teamFor,
   useChatTeams,
 } from '../lib/chatTeams'
-import { selectPanel, useRail } from '../lib/rail'
 import { persistReplies } from '../lib/simpleReplies'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
   caretPoint,
   clippingAncestor,
@@ -40,21 +32,21 @@ import { useSimpleUi, EMPTY_SIMPLE_UI } from '../lib/simpleUi'
 import {
   CLEAR_COMMAND,
   COMPACT_COMMAND,
-  QUICK_COMMAND,
   commandCandidates,
   compactSettleAt,
   composerCommand,
-  isControlCommand,
-  quickTaskText,
+  composerSendAction,
   composerStatus,
+  composerStatusSeverity,
+  idleComposerStatus,
+  isControlCommand,
   resumeRecipient,
   type ComposerCommand,
+  type ComposerSendMode,
   sendToSession,
   lastSubmission,
-  clearUnconfirmedSubmission,
   componentMentions,
   editedMentions,
-  sentFromDraft,
   storyToken,
   forceable,
   imageFiles,
@@ -64,21 +56,22 @@ import {
   followDeliveries,
   isSending,
   promptReady,
+  resolveUnconfirmedSent,
   transmittedText,
   waitForPrompt,
   withImages,
 } from '../lib/simpleComposer'
+import { isMac } from '../lib/platform'
+import { confirmAction } from '../lib/confirm'
+import type { ComposerRetryHandle } from './ChatStatusTray'
+import ChatAgentPicker from './ChatAgentPicker'
+import RailIcon from './RailIcon'
+import Menu, { MenuItem } from './Menu'
 import { saveChatAttachment } from '../lib/ipc'
 import { logLaunch, logSimple } from '../lib/simpleActions'
-import {
-  cancelQueued,
-  enqueuePrompt,
-  flushQueued,
-  sendableNow,
-  sendNowOffered,
-} from '../lib/simpleQueue'
-import { refreshSession, reconcileFreshSessions, restartTerminal } from '../lib/sessions'
-import { openIntegrations, useAgentHooksInstalled } from '../lib/agentHooks'
+import { enqueuePrompt, flushQueued } from '../lib/simpleQueue'
+import { refreshSession, reconcileFreshSessions } from '../lib/sessions'
+import { useAgentHooksInstalled } from '../lib/agentHooks'
 import { boardOrder } from '../lib/stories'
 import { warnAfterResume } from '../lib/reservedWorktree'
 import type { StoryKind } from '../types'
@@ -104,6 +97,7 @@ export default function SimpleComposer({
   openTerminal,
   hidden,
   clearLead,
+  actionsRef,
 }: {
   scopeKey: string
   /** The worktree whose conversation this is: Chat's lead lives in the project folder. */
@@ -119,6 +113,8 @@ export default function SimpleComposer({
    * without a coordinated lead.
    */
   clearLead?: () => string | undefined
+  /** Lets ChatStatusTray retry a failed send without lifting composer submission state. */
+  actionsRef?: RefObject<ComposerRetryHandle | null>
 }) {
   const s = useStore(
     useShallow((s) => ({
@@ -144,24 +140,27 @@ export default function SimpleComposer({
   // The drawer renders only its record; one whose session is gone reads as closed.
   const open = ui.terminal !== 'closed' && !!terminalRecord
   const shown = open ? terminalRecord : recipient
-  const identity = useChatIdentity(recipient)
   const terminalIdentity = useChatIdentity(shown)
   const pending =
     !!ui.pendingAction || (!!ui.coordinationReset && team?.reset?.clearHistory !== false)
-  const [errorResult, setErrorResult] = useState<{
-    key: string
-    text: string
-    kind?: ChatFailureKind
-    /** A composer command's own refusal: no connection or settings to fix, so no actions. */
-    command?: boolean
-  }>({ key: '', text: '' })
-  const error = errorResult.key === scopeKey ? errorResult.text : ''
   const setError = (text: string, kind?: ChatFailureKind) =>
-    setErrorResult({ key: scopeKey, text, kind })
-  const setCommandError = (text: string) => setErrorResult({ key: scopeKey, text, command: true })
+    patch({ composerError: text ? { text, kind } : undefined })
+  const setCommandError = (text: string) =>
+    patch({ composerError: text ? { text, command: true } : undefined })
   const [caret, setCaret] = useState(0)
   const [attaching, setAttaching] = useState(0)
-  const [quickMode, setQuickMode] = useState(false)
+  const workflow = useStore((s) => chatWorkflowEnabled(s.workspaceSettings))
+  const [sendMenuAt, setSendMenuAt] = useState<{ x: number; y: number }>()
+  const longPressTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const longPressResetTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const longPressed = useRef(false)
+  useEffect(
+    () => () => {
+      clearTimeout(longPressTimer.current)
+      clearTimeout(longPressResetTimer.current)
+    },
+    [],
+  )
   const shownScope = useRef(scopeKey)
   useEffect(() => {
     shownScope.current = scopeKey
@@ -210,6 +209,25 @@ export default function SimpleComposer({
   }
   const submitting = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
+  // Auto-grow from 1 line to ~40% of the chat panel height, instantly (no transition).
+  useLayoutEffect(() => {
+    const area = input.current
+    if (!area) return
+    const syncHeight = () => {
+      const panel = area.closest<HTMLElement>('.simple-chat')
+      const max = Math.max(88, Math.floor((panel?.clientHeight || window.innerHeight) * 0.4))
+      area.style.height = 'auto'
+      const next = Math.min(area.scrollHeight, max)
+      area.style.height = `${next}px`
+      area.style.overflowY = area.scrollHeight > max ? 'auto' : 'hidden'
+    }
+    syncHeight()
+    const panel = area.closest<HTMLElement>('.simple-chat')
+    if (!panel) return
+    const observer = new ResizeObserver(syncHeight)
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [ui.draft, hidden])
   const lifecycle = useRef(0)
   useEffect(
     () => () => {
@@ -248,18 +266,14 @@ export default function SimpleComposer({
   const usage = useUsage((s) => s.usage)
   const usageNow = useClockNow(exhaustedWindows(usage, provider, 0).map((w) => w.window.resetsAtMs))
   const spent = exhaustedWindows(usage, provider, usageNow)
-  // The provider a send was tried on while its usage was spent. The usage rail and notifications
-  // report a spent window; Chat names one only once the person actually sends to that agent.
-  const [limitTried, setLimitTried] = useState<string | null>(null)
   const spentNow = spent.length > 0
   const usageKnown = usage != null
   useEffect(() => {
     // A reset clears the attempt, so a later exhaustion waits for another send. Missing usage
     // data is no reset.
-    if (usageKnown && !spentNow) setLimitTried(null)
-  }, [usageKnown, spentNow])
-  // A limit-stopped recipient has its own notice with the reset time and recovery actions.
-  const exhausted = limitTried === provider && !limitStopped(state) ? spent : []
+    if (usageKnown && !spentNow && useSimpleUi.getState().worktrees[scopeKey]?.limitTried)
+      useSimpleUi.getState().patch(scopeKey, { limitTried: null })
+  }, [usageKnown, spentNow, scopeKey])
   const hooks = useAgentHooksInstalled(provider ? [provider] : [])
   // Installed hooks, not `authoritative`, which lapses on Esc and is unset until the first hook.
   const installed = provider ? hooks[provider] : undefined
@@ -274,37 +288,23 @@ export default function SimpleComposer({
   const autoActive = !team && chatAutoActive(s.autoStatus)
   const status =
     !recipient || autoActive
-      ? {
-          label: autoActive
-            ? 'Pause work from the ••• menu to resume manual coding'
-            : team
-              ? 'Send to reconnect'
-              : s.project && chatPreset(s.project.id, task)
-                ? 'Ready to start chat'
-                : 'Choose an available Chat agent in Settings',
-          sendable:
-            !autoActive &&
-            !pending &&
-            !!s.project &&
-            s.serviceConnected &&
-            (!!team || !!chatPreset(s.project.id, task)),
-          action: 'none' as const,
-          notice: undefined,
-        }
+      ? idleComposerStatus({
+          autoActive,
+          hasTeam: !!team,
+          hasProject: !!s.project,
+          hasPreset: !!(s.project && chatPreset(s.project.id, task)),
+          pending,
+          connected: s.serviceConnected,
+        })
       : deliveryStatus
-  const drafted = !pending && !!ui.draft.trim()
   const query = ui.mentions.some((m) => caret > m.start && caret <= m.end)
     ? null
     : ui.draft.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/)
-  // `/clear` resets the lead; `/compact` needs a running Claude agent; `/quick` runs a quick task.
+  // `/clear` resets the lead; `/compact` needs a running Claude agent.
   const typedCommands = query
     ? []
     : commandCandidates(ui.draft, caret).filter((c) =>
-        c.command === QUICK_COMMAND
-          ? true
-          : c.command === CLEAR_COMMAND
-            ? !!clearLead && leadSelected
-            : compactable && ready,
+        c.command === CLEAR_COMMAND ? !!clearLead && leadSelected : compactable && ready,
       )
   const mentionListId = useId()
   const queryKey = JSON.stringify([
@@ -415,7 +415,7 @@ export default function SimpleComposer({
     forceable(state) &&
     !isControlCommand(composerCommand(ui.draft))
   const asking = running && state?.status?.agent?.state === 'needsInput'
-  /** `/clear` is the lead's context reset, which confirms first; nothing reaches the terminal. */
+  /** `/clear` resets the lead's context immediately (with History undo); nothing reaches the terminal. */
   const clearLeadContext = () => {
     const blocked = clearLead
       ? clearLead()
@@ -447,10 +447,6 @@ export default function SimpleComposer({
       if (force || !ready || useSimpleUi.getState().worktrees[scopeKey]?.queued)
         return setCommandError('Wait for the agent’s turn and any queued message before /compact.')
     }
-    const isQuick = !isControlCommand(command) && (quickMode || command === QUICK_COMMAND)
-    if (command === QUICK_COMMAND && !quickTaskText(typed ?? ui.draft)) {
-      return setCommandError('/quick needs a task after it, for example /quick take a screenshot.')
-    }
     if (ui.unconfirmed || submitting.current || !(force ? canForce : status.sendable) || !s.project)
       return
     const original = typed ?? ui.draft
@@ -462,8 +458,7 @@ export default function SimpleComposer({
       originalMentions = typed !== undefined ? [] : [...ui.mentions]
     const mountedEpoch = lifecycle.current
     const initialGeneration = state?.generation
-    const rawText = transmittedText(draft, mentions, useStore.getState().stories)
-    const text = isQuick ? quickTaskText(rawText) : rawText
+    const text = transmittedText(draft, mentions, useStore.getState().stories)
     if (!text.trim()) {
       if (mentions.length) {
         logSimple(projectId, task, {
@@ -477,7 +472,8 @@ export default function SimpleComposer({
       return
     }
     setError('')
-    if (provider && exhaustedWindows(usage, provider, Date.now()).length) setLimitTried(provider)
+    if (provider && exhaustedWindows(usage, provider, Date.now()).length)
+      patch({ limitTried: provider })
     if (
       recipient &&
       state?.generation !== undefined &&
@@ -492,9 +488,7 @@ export default function SimpleComposer({
           mentions,
           stage: recordStage(recipient),
           atMs: Date.now(),
-          ...(isQuick ? { quick: true } : {}),
         })
-        if (quickMode) setQuickMode(false)
       } catch (error) {
         setError(String(error))
         return
@@ -617,9 +611,7 @@ export default function SimpleComposer({
           mentions,
           stage: recordStage(target!),
           atMs: Date.now(),
-          ...(isQuick ? { quick: true } : {}),
         })
-        if (quickMode) setQuickMode(false)
         return
       }
       await sendToSession({
@@ -630,11 +622,9 @@ export default function SimpleComposer({
         text,
         mentions: componentMentions(mentions),
         stage: recordStage(target!),
-        quick: isQuick,
         force,
         current: stillCurrent,
       })
-      if (quickMode) setQuickMode(false)
       const latest = useSimpleUi.getState().worktrees[scopeKey]
       if (
         latest?.draft === original &&
@@ -652,14 +642,6 @@ export default function SimpleComposer({
   }
   const mention = ({ id, label, story, command }: MentionCandidate) => {
     if (command) {
-      if (command === QUICK_COMMAND) {
-        const next = `${QUICK_COMMAND} `
-        patch({ draft: next, mentions: [] })
-        setCaret(next.length)
-        input.current?.focus()
-        requestAnimationFrame(() => input.current?.setSelectionRange(next.length, next.length))
-        return
-      }
       // Picking a control command runs it, as the providers' own menus do.
       patch({ draft: command, mentions: [] })
       setCaret(command.length)
@@ -702,373 +684,427 @@ export default function SimpleComposer({
       setError(String((e as { message?: string })?.message ?? e))
     }
   }
-  const markSent = (manual = false) => {
-    const message = useSimpleUi.getState().worktrees[scopeKey]?.unconfirmed
-    if (!message || !s.project || isSending(message.sessionId)) return
-    logSimple(s.project.id, task, {
-      kind: 'prompt',
-      sessionId: message.sessionId,
-      generation: message.generation,
-      text: message.text,
-      stage: message.stage,
-      mentions: message.mentions,
-      atMs: message.atMs,
-      ...(message.quick ? { quick: true } : {}),
-    })
-    // The lead read the notes that message carried.
-    void settleLeadNotes(s.project.id, task, message.noteIds ?? [])
-    const latest = useSimpleUi.getState().worktrees[scopeKey]
-    const matches =
-      !!latest &&
-      sentFromDraft(
-        message.text,
-        latest.draft,
-        latest.mentions,
-        useStore.getState().stories,
-        message.quick,
-      )
-    if (manual) {
-      clearUnconfirmedSubmission(message)
-      setError('')
-    }
-    patch({ unconfirmed: undefined, ...(matches ? { draft: '', mentions: [] } : {}) })
-  }
-  const retryDelivery = () => {
-    const message = useSimpleUi.getState().worktrees[scopeKey]?.unconfirmed
-    if (!message || isSending(message.sessionId)) return
-    clearUnconfirmedSubmission(message)
-    setError('')
-    patch({ unconfirmed: undefined })
-  }
   // The agent's own hook naming the message settles a delivery whose reply was lost.
   const unconfirmedSession = useStore((s) =>
     ui.unconfirmed ? s.sessions[ui.unconfirmed.sessionId] : undefined,
   )
   const confirmed = !!ui.unconfirmed && deliveryConfirmed(ui.unconfirmed, unconfirmedSession)
-  const markSentRef = useRef(markSent)
+  const sendRef = useRef<typeof send | undefined>(undefined)
   useEffect(() => {
-    markSentRef.current = markSent
+    sendRef.current = send
+    if (actionsRef) {
+      actionsRef.current = {
+        retrySend: () => void sendRef.current?.(),
+        fillPrompt: (text) => {
+          const apply = () => {
+            useSimpleUi.getState().patch(scopeKey, { draft: text, mentions: [] })
+            setCaret(text.length)
+            requestAnimationFrame(() => {
+              const area = input.current
+              if (!area) return
+              area.focus()
+              area.setSelectionRange(text.length, text.length)
+            })
+          }
+          const existing = useSimpleUi.getState().worktrees[scopeKey]?.draft.trim() ?? ''
+          if (!existing || existing === text.trim()) {
+            apply()
+            return
+          }
+          void confirmAction({
+            title: 'Replace draft?',
+            message: 'Using this example replaces the message currently in the composer.',
+            confirmLabel: 'Replace draft',
+            destructive: false,
+          }).then((ok) => {
+            if (ok && shownScope.current === scopeKey) apply()
+          })
+        },
+      }
+    }
   })
+  useEffect(
+    () => () => {
+      if (actionsRef) actionsRef.current = null
+    },
+    [actionsRef],
+  )
   // A send still in flight settles its own message; look again once it has finished.
   const [settled, setSettled] = useState(0)
   useEffect(() => followDeliveries(() => setSettled((n) => n + 1)), [])
   const unconfirmedId = ui.unconfirmed?.sessionId
-  const deliveryPending = !!unconfirmedId && isSending(unconfirmedId)
+  const projectId = s.project?.id ?? ''
   useEffect(() => {
-    if (confirmed && unconfirmedId && !isSending(unconfirmedId)) markSentRef.current()
-  }, [confirmed, unconfirmedId, settled])
-  const queuedSession = useStore((s) => (ui.queued ? s.sessions[ui.queued.sessionId] : undefined))
+    if (confirmed && unconfirmedId && !isSending(unconfirmedId))
+      resolveUnconfirmedSent(scopeKey, projectId, task, false)
+  }, [confirmed, unconfirmedId, settled, scopeKey, projectId, task])
+  const hasDraft = !!ui.draft.trim()
+  const sendAction = composerSendAction({
+    hasDraft,
+    sendable: status.sendable,
+    action: status.action,
+    command: composerCommand(ui.draft),
+    canInterrupt,
+    pending,
+    unconfirmed: !!ui.unconfirmed,
+    attaching: attaching > 0,
+  })
+  const forceAvailable =
+    !asking && canForce && !pending && hasDraft && attaching === 0 && !ui.unconfirmed
+  const forceShortcut = isMac ? '⌥↵' : 'Alt+Enter'
+  const sendButtonLabel =
+    sendAction.mode === 'stop' ? 'Stop' : sendAction.mode === 'queue' ? 'Queue' : 'Send'
+  const sendButtonTitle =
+    attaching > 0
+      ? 'Attaching image…'
+      : sendAction.mode === 'stop'
+        ? 'Ends the current turn so you can send; the agent keeps running'
+        : sendAction.mode === 'queue'
+          ? forceAvailable
+            ? `Sends when the turn ends (${forceShortcut} or right-click to send now)`
+            : 'Sends when the turn ends'
+          : 'Send'
+  const activeStatusLabel = ui.connection ?? status.label
+  // Normal states stay hidden; problem states render as rows in ChatStatusTray above the card.
+  const showStatusText = composerStatusSeverity(activeStatusLabel) === 'info'
+  const cancelLongPress = () => {
+    clearTimeout(longPressTimer.current)
+    longPressTimer.current = undefined
+  }
   return (
     <div className="simple-composer" hidden={hidden}>
-      {exhausted.map(({ provider, key, window }) => (
-        <p className="simple-usage-warning" role="status" key={`${provider}:${key}`}>
-          {providerName(provider)} {windowName(key)} usage exhausted (
-          {Math.round(window.usedPercent)}%). Resets {resetLabel(window.resetsAtMs, usageNow)} · in{' '}
-          {resetsIn(window.resetsAtMs, usageNow)}.
-        </p>
-      ))}
-      {ui.queued && (
-        <div className="simple-queued" role="status">
-          <span>
-            {limitStopped(queuedSession)
-              ? 'Queued — this agent stopped at its usage limit. Send now once it resets; switching agents returns this as a draft'
-              : queuedSession?.status?.agent?.state === 'needsInput'
-                ? 'Queued — sends once you answer in the terminal and the agent finishes its turn'
-                : queuedSession?.status?.agent?.authoritative
-                  ? 'Queued — sends when the agent finishes its turn'
-                  : 'Queued — the agent isn’t confirmed working, so this may not send; continue in its terminal or cancel'}
-          </span>
-          {sendNowOffered(queuedSession) && (
-            <button
-              disabled={pending || !s.serviceConnected || !sendableNow(ui.queued, queuedSession)}
-              title={
-                limitStopped(queuedSession)
-                  ? 'Sends to the agent’s prompt once its usage limit resets'
-                  : 'Types into the agent now, even mid-turn'
+      <div className="simple-composer-inner">
+        <div className="simple-composer-card">
+          {ui.mentions.length > 0 && (
+            <div className="simple-mentions">
+              {ui.mentions.map((m) => (
+                <button
+                  key={`${m.start}:${m.id}`}
+                  type="button"
+                  onClick={() => {
+                    const draft = ui.draft.slice(0, m.start) + ui.draft.slice(m.end)
+                    patch({ draft, mentions: editedMentions(ui.draft, draft, ui.mentions) })
+                  }}
+                >
+                  {m.kind === 'story' ? (
+                    <>
+                      <i
+                        className={`story-dot ${s.stories.find((i) => i.id === m.id)?.kind ?? 'story'}`}
+                      />
+                      {s.stories.find((i) => i.id === m.id)?.title ?? m.id}
+                    </>
+                  ) : (
+                    (s.nodes.find((n) => n.id === m.id)?.data.name ?? m.id)
+                  )}{' '}
+                  ×
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="simple-input">
+            <textarea
+              ref={input}
+              rows={1}
+              aria-label="Message agent"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={candidates.length > 0}
+              aria-controls={candidates.length > 0 ? mentionListId : undefined}
+              aria-activedescendant={
+                candidates.length > 0 ? optionId(candidates[selectedIndex]) : undefined
               }
-              onClick={() => void flushQueued(scopeKey, true)}
-            >
-              Send now
-            </button>
-          )}
-          <button onClick={() => cancelQueued(scopeKey)}>Cancel</button>
-        </div>
-      )}
-      <div className="simple-mentions">
-        {ui.mentions.map((m) => (
-          <button
-            key={`${m.start}:${m.id}`}
-            onClick={() => {
-              const draft = ui.draft.slice(0, m.start) + ui.draft.slice(m.end)
-              patch({ draft, mentions: editedMentions(ui.draft, draft, ui.mentions) })
-            }}
-          >
-            {m.kind === 'story' ? (
-              <>
-                <i
-                  className={`story-dot ${s.stories.find((i) => i.id === m.id)?.kind ?? 'story'}`}
-                />
-                {s.stories.find((i) => i.id === m.id)?.title ?? m.id}
-              </>
-            ) : (
-              (s.nodes.find((n) => n.id === m.id)?.data.name ?? m.id)
-            )}{' '}
-            ×
-          </button>
-        ))}
-      </div>
-      <div className="simple-input">
-        <textarea
-          ref={input}
-          aria-label="Message agent"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={candidates.length > 0}
-          aria-controls={candidates.length > 0 ? mentionListId : undefined}
-          aria-activedescendant={
-            candidates.length > 0 ? optionId(candidates[selectedIndex]) : undefined
-          }
-          value={ui.draft}
-          placeholder={`Message ${
-            recipient && team && recipient.id !== team.lead.sessionId ? 'the agent' : 'the lead'
-          }… @component to scope, @story to reference · / for commands · paste images · Shift+Enter for a newline`}
-          onSelect={(e) => {
-            setCaret(e.currentTarget.selectionStart)
-          }}
-          onChange={(e) => {
-            setCaret(e.target.selectionStart)
-            patch({
-              draft: e.target.value,
-              mentions: editedMentions(ui.draft, e.target.value, ui.mentions),
-            })
-          }}
-          onPaste={(e) => {
-            const files = imageFiles(e.clipboardData.files)
-            // Apps that copy text with a picture of it (spreadsheets, documents) paste the text.
-            if (!files.length || e.clipboardData.getData('text/plain')) return
-            e.preventDefault()
-            void attach(files, e.currentTarget)
-          }}
-          onDragOver={(e) => {
-            if (Array.from(e.dataTransfer.items).some((i) => i.type.startsWith('image/')))
-              e.preventDefault()
-          }}
-          onDrop={(e) => {
-            const files = imageFiles(e.dataTransfer.files)
-            if (!files.length) return
-            e.preventDefault()
-            void attach(files, e.currentTarget)
-          }}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
-            const navigation = mentionKey(e.key, selectedIndex, candidates.length)
-            if (navigation) {
-              e.preventDefault()
-              setSelection({ key: queryKey, ...navigation })
-              return
-            }
-            if (e.key !== 'Enter') return
-            if (candidates.length && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
-              e.preventDefault()
-              mention(candidates[selectedIndex])
-            } else if (!e.shiftKey || e.metaKey || e.ctrlKey) {
-              e.preventDefault()
-              if (status.sendable && !attaching) void send()
-            }
-          }}
-        />
-        {listOpen && (
-          <div
-            ref={mentionList}
-            id={mentionListId}
-            role="listbox"
-            aria-label={typedCommands.length ? 'Command' : 'Mention component or story'}
-            className="simple-mention-list"
-            data-placement={placement?.placement ?? 'above'}
-            style={{
-              left: placement?.left ?? 0,
-              top: placement?.top ?? 0,
-              maxHeight: placement?.maxHeight ?? MENTION_MAX_HEIGHT,
-              visibility: placement ? undefined : 'hidden',
-            }}
-          >
-            {candidates.map((n, index) => (
-              <button
-                role="option"
-                tabIndex={-1}
-                id={optionId(n)}
-                aria-selected={index === selectedIndex}
-                aria-label={
-                  n.command
-                    ? `${n.command}: ${n.label}`
-                    : n.story
-                      ? `${n.story} ${n.label}`
-                      : undefined
-                }
-                className={n.command ? 'command-option' : undefined}
-                key={`${n.command ? 'command' : (n.story ?? 'component')}:${n.id}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onMouseMove={(event) => {
-                  const last = pointer.current
-                  const moved =
-                    !Number.isNaN(last.x) && (event.clientX !== last.x || event.clientY !== last.y)
-                  pointer.current = { x: event.clientX, y: event.clientY }
-                  if (moved && index !== selectedIndex)
-                    setSelection({ key: queryKey, index, dismissed: false })
-                }}
-                onClick={() => mention(n)}
-              >
-                {n.command ? (
-                  <>
-                    <span className="mention-command">{n.command}</span>
-                    <span className="mention-detail">{n.label}</span>
-                  </>
-                ) : (
-                  <>
-                    {n.story ? (
-                      <i className={`story-dot ${n.story}`} />
-                    ) : (
-                      <i className="mention-glyph" />
-                    )}
-                    <span className="mention-label">{n.label}</span>
-                    {(n.story || n.id !== n.label) && (
-                      <span className="mention-detail">{n.story ?? n.id}</span>
-                    )}
-                  </>
-                )}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="simple-composer-controls">
-        <span className="chat-recipient" role="status">
-          {recipient
-            ? `${identity.title} · ${ui.connection ?? status.label}`
-            : (ui.connection ?? status.label)}
-        </span>
-        <button
-          type="button"
-          className={`chat-quick-chip${quickMode ? ' active' : ''}`}
-          aria-pressed={quickMode}
-          title="Send as a quick one-off task (skips planning and stages; shows produced files inline)"
-          onClick={() => {
-            setQuickMode((on) => !on)
-            input.current?.focus()
-          }}
-        >
-          Quick
-        </button>
-        {canInterrupt && (
-          <button
-            disabled={pending}
-            title="Ends the current turn so you can send; the agent keeps running"
-            onClick={() => void interrupt()}
-          >
-            Interrupt
-          </button>
-        )}
-        <button
-          className="chat-terminal-toggle"
-          disabled={!recipient && !open}
-          aria-expanded={open}
-          aria-label={`${open ? 'Hide' : 'View'} ${terminalIdentity.role} terminal`}
-          title={`${open ? 'Hide' : 'View'} ${terminalIdentity.role} terminal`}
-          onClick={() => {
-            const record = open ? shown : recipient
-            if (record) openTerminal(record)
-          }}
-        >
-          Terminal
-        </button>
-        {!asking && canForce && (
-          <button
-            disabled={pending || !ui.draft.trim() || attaching > 0}
-            title="Types into the agent now, even mid-turn"
-            onClick={() => void send(true)}
-          >
-            Send anyway
-          </button>
-        )}
-        <button
-          className="primary"
-          disabled={!!ui.unconfirmed || !status.sendable || !ui.draft.trim() || attaching > 0}
-          title={attaching ? 'Attaching image…' : undefined}
-          onClick={() => void send()}
-        >
-          {/* Control commands never queue: they wait for a ready prompt. */}
-          {status.action === 'queue' && !isControlCommand(composerCommand(ui.draft))
-            ? 'Queue'
-            : 'Send'}
-        </button>
-      </div>
-      {drafted && provider && (status.notice === 'missing' || status.notice === 'failed') && (
-        <p className="simple-hook-notice">
-          {status.notice === 'missing'
-            ? 'Chat can message an agent only with Agent status integration.'
-            : 'Agent status integration couldn’t be checked; Chat can message an agent only once its hooks report.'}{' '}
-          <button onClick={() => openIntegrations(provider)}>Set up…</button>
-        </p>
-      )}
-      {drafted && status.notice === 'unsupported' && (
-        <p className="simple-hook-notice">
-          This agent does not report a ready prompt. Continue in its terminal.
-        </p>
-      )}
-      {ui.unconfirmed && (
-        <p role="alert">
-          Message delivery was not confirmed. Chat marks it sent once the agent reports it;
-          otherwise inspect the terminal before retrying.{' '}
-          <button
-            onClick={() => {
-              const record = records.find((r) => r.id === ui.unconfirmed?.sessionId)
-              if (record) openTerminal(record)
-            }}
-          >
-            Inspect terminal
-          </button>
-          <button disabled={deliveryPending} onClick={() => markSent(true)}>
-            Mark sent
-          </button>
-          <button disabled={deliveryPending} onClick={retryDelivery}>
-            Retry delivery
-          </button>
-        </p>
-      )}
-      {error && errorResult.command && <p role="alert">{error}</p>}
-      {error && !errorResult.command && (
-        <p role="alert">
-          {error}{' '}
-          {errorResult.kind === 'access' ? (
-            <button onClick={() => selectPanel('project')}>Folder access</button>
-          ) : (
-            errorResult.kind !== 'authentication' && (
-              <button onClick={() => useRail.setState({ settings: 'roles' })}>
-                Agent settings
-              </button>
-            )
-          )}
-          <button disabled={!!ui.unconfirmed} onClick={() => void send()}>
-            {errorResult.kind === 'authentication' ? 'Sign in and retry' : 'Retry connection'}
-          </button>
-          {!errorResult.kind && recipient && running && !autoActive && (
-            <button
-              disabled={pending || !!ui.unconfirmed}
-              title="Stops this agent’s process and starts it again; its conversation resumes"
-              onClick={() => {
-                setError('')
-                void restartTerminal(
-                  recipient.metadata.componentId,
-                  recipient.metadata.terminalId,
-                  recipient.metadata.task ?? null,
-                )
+              value={ui.draft}
+              placeholder={`Message ${
+                recipient && team && recipient.id !== team.lead.sessionId ? 'the agent' : 'the lead'
+              } — @ to scope, / for commands`}
+              onSelect={(e) => {
+                setCaret(e.currentTarget.selectionStart)
               }}
-            >
-              Restart agent
-            </button>
-          )}
-        </p>
-      )}
+              onChange={(e) => {
+                setCaret(e.target.selectionStart)
+                patch({
+                  draft: e.target.value,
+                  mentions: editedMentions(ui.draft, e.target.value, ui.mentions),
+                })
+              }}
+              onPaste={(e) => {
+                const files = imageFiles(e.clipboardData.files)
+                // Apps that copy text with a picture of it (spreadsheets, documents) paste the text.
+                if (!files.length || e.clipboardData.getData('text/plain')) return
+                e.preventDefault()
+                void attach(files, e.currentTarget)
+              }}
+              onDragOver={(e) => {
+                if (Array.from(e.dataTransfer.items).some((i) => i.type.startsWith('image/')))
+                  e.preventDefault()
+              }}
+              onDrop={(e) => {
+                const files = imageFiles(e.dataTransfer.files)
+                if (!files.length) return
+                e.preventDefault()
+                void attach(files, e.currentTarget)
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                const navigation = mentionKey(e.key, selectedIndex, candidates.length)
+                if (navigation) {
+                  e.preventDefault()
+                  setSelection({ key: queryKey, ...navigation })
+                  return
+                }
+                if (e.key !== 'Enter') return
+                if (forceAvailable && e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+                  e.preventDefault()
+                  void send(true)
+                  return
+                }
+                if (candidates.length && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+                  e.preventDefault()
+                  mention(candidates[selectedIndex])
+                } else if (!e.shiftKey || e.metaKey || e.ctrlKey) {
+                  e.preventDefault()
+                  if (status.sendable && !attaching) void send()
+                }
+              }}
+            />
+            {listOpen && (
+              <div
+                ref={mentionList}
+                id={mentionListId}
+                role="listbox"
+                aria-label={typedCommands.length ? 'Command' : 'Mention component or story'}
+                className="simple-mention-list"
+                data-placement={placement?.placement ?? 'above'}
+                style={{
+                  left: placement?.left ?? 0,
+                  top: placement?.top ?? 0,
+                  maxHeight: placement?.maxHeight ?? MENTION_MAX_HEIGHT,
+                  visibility: placement ? undefined : 'hidden',
+                }}
+              >
+                {candidates.map((n, index) => (
+                  <button
+                    role="option"
+                    tabIndex={-1}
+                    id={optionId(n)}
+                    aria-selected={index === selectedIndex}
+                    aria-label={
+                      n.command
+                        ? `${n.command}: ${n.label}`
+                        : n.story
+                          ? `${n.story} ${n.label}`
+                          : undefined
+                    }
+                    className={n.command ? 'command-option' : undefined}
+                    key={`${n.command ? 'command' : (n.story ?? 'component')}:${n.id}`}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseMove={(event) => {
+                      const last = pointer.current
+                      const moved =
+                        !Number.isNaN(last.x) &&
+                        (event.clientX !== last.x || event.clientY !== last.y)
+                      pointer.current = { x: event.clientX, y: event.clientY }
+                      if (moved && index !== selectedIndex)
+                        setSelection({ key: queryKey, index, dismissed: false })
+                    }}
+                    onClick={() => mention(n)}
+                  >
+                    {n.command ? (
+                      <>
+                        <span className="mention-command">{n.command}</span>
+                        <span className="mention-detail">{n.label}</span>
+                      </>
+                    ) : (
+                      <>
+                        {n.story ? (
+                          <i className={`story-dot ${n.story}`} />
+                        ) : (
+                          <i className="mention-glyph" />
+                        )}
+                        <span className="mention-label">{n.label}</span>
+                        {(n.story || n.id !== n.label) && (
+                          <span className="mention-detail">{n.story ?? n.id}</span>
+                        )}
+                      </>
+                    )}
+                  </button>
+                ))}
+                {typedCommands.length > 0 && (
+                  <div className="mention-footer" aria-hidden="true">
+                    Paste or drop images · Shift+Enter for newline
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="simple-composer-controls">
+            <div className="simple-composer-left">
+              <ChatAgentPicker key={scopeKey} records={records} task={task} />
+              <button
+                type="button"
+                className={`chat-workflow-chip${workflow ? ' active' : ''}`}
+                aria-pressed={workflow}
+                title="Workflow mode: the lead proposes stories and runs plan → build → review stages through agents. Off: a regular chat. Applies with your next message."
+                onClick={() => {
+                  setChatWorkflow(!workflow)
+                  input.current?.focus()
+                }}
+              >
+                Workflow
+              </button>
+              <button
+                type="button"
+                className="chat-terminal-toggle"
+                disabled={!recipient && !open}
+                aria-expanded={open}
+                aria-label={`${open ? 'Hide' : 'View'} ${terminalIdentity.role} terminal`}
+                title={`${open ? 'Hide' : 'View'} ${terminalIdentity.role} terminal`}
+                onClick={() => {
+                  const record = open ? shown : recipient
+                  if (record) openTerminal(record)
+                }}
+              >
+                <RailIcon name="running" size={14} />
+              </button>
+            </div>
+            <div className="simple-composer-right">
+              {showStatusText && (
+                <span className="chat-recipient" role="status">
+                  {activeStatusLabel}
+                </span>
+              )}
+              {canInterrupt && sendAction.mode !== 'stop' && (
+                <button
+                  type="button"
+                  className="chat-send-button stop"
+                  disabled={pending}
+                  aria-label="Interrupt"
+                  title="Ends the current turn so you can send; the agent keeps running"
+                  onClick={() => void interrupt()}
+                >
+                  <SendButtonIcon mode="stop" />
+                </button>
+              )}
+              <button
+                type="button"
+                className={`chat-send-button${sendAction.mode === 'stop' ? ' stop' : ' primary'}`}
+                data-mode={sendAction.mode}
+                disabled={sendAction.disabled}
+                aria-label={sendButtonLabel}
+                title={sendButtonTitle}
+                onContextMenu={(e) => {
+                  if (!forceAvailable) return
+                  e.preventDefault()
+                  setSendMenuAt({ x: e.clientX, y: e.clientY })
+                }}
+                onPointerDown={(e) => {
+                  if (!forceAvailable || e.button !== 0) return
+                  longPressed.current = false
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  cancelLongPress()
+                  longPressTimer.current = setTimeout(() => {
+                    longPressed.current = true
+                    setSendMenuAt({ x: rect.left, y: rect.top })
+                    // Clear the click-suppression flag once the pointer releases anywhere, so
+                    // dragging onto "Send now" never leaves Stop ignoring the next click.
+                    const clearOnRelease = () => {
+                      window.removeEventListener('pointerup', clearOnRelease, true)
+                      window.removeEventListener('pointercancel', clearOnRelease, true)
+                      clearTimeout(longPressResetTimer.current)
+                      longPressResetTimer.current = setTimeout(() => {
+                        longPressed.current = false
+                      }, 0)
+                    }
+                    window.addEventListener('pointerup', clearOnRelease, true)
+                    window.addEventListener('pointercancel', clearOnRelease, true)
+                  }, 450)
+                }}
+                onPointerUp={cancelLongPress}
+                onPointerLeave={cancelLongPress}
+                onPointerCancel={cancelLongPress}
+                onClick={() => {
+                  if (longPressed.current) {
+                    longPressed.current = false
+                    return
+                  }
+                  if (sendAction.mode === 'stop') void interrupt()
+                  else void send()
+                }}
+              >
+                <SendButtonIcon key={sendAction.mode} mode={sendAction.mode} />
+              </button>
+              {forceAvailable && (
+                <Menu
+                  label=""
+                  title="Send options"
+                  portal
+                  above
+                  align="right"
+                  caret={false}
+                  className="chat-send-menu-anchor"
+                  triggerClassName="chat-send-menu-hidden-trigger"
+                  contextRequest={sendMenuAt}
+                >
+                  <MenuItem shortcut={forceShortcut} onClick={() => void send(true)}>
+                    Send now
+                  </MenuItem>
+                </Menu>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
+  )
+}
+
+function SendButtonIcon({ mode }: { mode: ComposerSendMode }) {
+  if (mode === 'stop') {
+    return (
+      <svg
+        className="chat-send-icon"
+        aria-hidden="true"
+        width={13}
+        height={13}
+        viewBox="0 0 16 16"
+        fill="currentColor"
+      >
+        <rect x="3" y="3" width="10" height="10" rx="2" />
+      </svg>
+    )
+  }
+  if (mode === 'queue') {
+    return (
+      <svg
+        className="chat-send-icon"
+        aria-hidden="true"
+        width={14}
+        height={14}
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M3 4h10M3 8h6M12 7v6m0-6-2.5 2.5M12 7l2.5 2.5" />
+      </svg>
+    )
+  }
+  return (
+    <svg
+      className="chat-send-icon"
+      aria-hidden="true"
+      width={14}
+      height={14}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M8 13V3m0 0L4 7m4-4 4 4" />
+    </svg>
   )
 }

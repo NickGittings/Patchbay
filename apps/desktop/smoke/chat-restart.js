@@ -42,7 +42,10 @@
     assert(input, 'Restart lost the draft')
     const submit = await until('send enabled', () =>
       [...document.querySelectorAll('button')].find(
-        (b) => ['Send', 'Queue'].includes(b.textContent.trim()) && !b.disabled,
+        (b) =>
+          (['Send', 'Queue'].includes(b.textContent.trim()) ||
+            ['Send', 'Queue'].includes(b.getAttribute('aria-label'))) &&
+          !b.disabled,
       ),
     )
     submit.click()

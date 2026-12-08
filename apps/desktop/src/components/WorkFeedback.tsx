@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useStore } from '../store'
-import { simpleKey, useSimpleUi } from '../lib/simpleUi'
+import { REVEAL_TRAY_ROW_EVENT, simpleKey, useSimpleUi } from '../lib/simpleUi'
 import { refreshChatTeams } from '../lib/chatTeams'
 import { openWorktreeAuto, WorkBlocker, workError } from '../lib/workBlocker'
 
@@ -51,12 +51,20 @@ export default function WorkFeedback({
             const current = useStore.getState()
             if (current.project?.id !== projectId || current.activeTask !== task) return
             const retry = document.getElementById(recovery.assignment)
-            if (retry) retry.focus()
-            else
+            if (retry?.closest('[inert]')) {
+              window.dispatchEvent(
+                new CustomEvent(REVEAL_TRAY_ROW_EVENT, {
+                  detail: { elementId: recovery.assignment },
+                }),
+              )
+            } else if (retry) {
+              retry.focus()
+            } else {
               useSimpleUi.getState().patch(simpleKey(projectId, task), {
                 agents: true,
                 changes: false,
               })
+            }
           }}
         >
           Open {recovery.name} retry
