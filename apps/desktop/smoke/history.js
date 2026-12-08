@@ -46,11 +46,21 @@
         second.click()
         await until('second historical file selected', () => second.classList.contains('active'))
       }
-      const file = view.querySelector('.change-row')
+      // A working change, not one of the commit's own rows, goes back to the current changes.
+      const file = view.querySelector('.review-list .change-row')
       if (file) {
         file.click()
         await until('working changes restored', () => !view.querySelector('.commit-details'))
+        row.click()
+        await until('commit reopened', () => view.querySelector('.commit-details'))
       }
+      // The details' back control and a second click on the chosen row both close the commit.
+      ;(await until('back to changes', () => view.querySelector('.commit-details-back'))).click()
+      await until('closed by back control', () => !view.querySelector('.commit-details'))
+      row.click()
+      await until('commit chosen again', () => view.querySelector('.commit-details'))
+      row.click()
+      await until('closed by its row', () => !view.querySelector('.commit-details'))
       toggle.click()
       await until('graph collapsed', () => !panel.querySelector('.commit-row'))
       // The open state persists across launches; leave it as other smoke scripts expect.
