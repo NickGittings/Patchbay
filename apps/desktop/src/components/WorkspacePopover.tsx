@@ -6,6 +6,7 @@ import MapSaveStatus from './MapSaveStatus'
 import Menu, { MenuItem } from './Menu'
 import { CloseMenu } from './menuContext'
 import ProjectSwitcher from './ProjectSwitcher'
+import { PLACE_SWITCH_SHORTCUT } from '../lib/recentPlaces'
 import WorktreePicker from './tasks/WorktreePicker'
 
 export default function WorkspacePopover({
@@ -37,6 +38,12 @@ export default function WorkspacePopover({
     >
       <div className="footer-popover-header">
         <strong>{label}</strong>
+        <kbd
+          className="footer-popover-shortcut"
+          title={`${PLACE_SWITCH_SHORTCUT} switches between recent projects and worktrees`}
+        >
+          {PLACE_SWITCH_SHORTCUT}
+        </kbd>
         <button
           className="footer-popover-icon"
           aria-label={`Close ${label.toLowerCase()}`}

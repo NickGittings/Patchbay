@@ -14,6 +14,7 @@ import { offerDependencies } from './dependencies'
 import { arrangeNow } from './arrange'
 import { exportSettings, importSettings } from './settingsBackup'
 import { railViews, selectPanel, selectRailView, useRail } from './rail'
+import { goToPreviousPlace, PLACE_SWITCH_SHORTCUT } from './recentPlaces'
 
 export interface WorkspaceAction {
   id: string
@@ -26,6 +27,7 @@ export function useWorkspaceActions(): WorkspaceAction[] {
   const s = useStore(
     useShallow((state) => ({
       project: state.project,
+      hasProjects: state.projectOrder.length > 0,
       chatMode: state.chatMode,
       view: state.view,
       nodeCount: state.nodes.length,
@@ -161,6 +163,13 @@ export function useWorkspaceActions(): WorkspaceAction[] {
       run: () => showNavigationCanvas(!useStore.getState().storyBoard),
     },
     { id: 'files', title: 'Search files…', group: 'workspace', enabled: true, run: showFileSearch },
+    {
+      id: 'previous-place',
+      title: `Switch to previous project or worktree (${PLACE_SWITCH_SHORTCUT})`,
+      group: 'workspace',
+      enabled: s.hasProjects,
+      run: goToPreviousPlace,
+    },
     ...railViews.map((v): WorkspaceAction => ({
       id: v.id,
       title: `View: ${v.label}`,
