@@ -1,3 +1,4 @@
+import Menu, { MenuItem, MenuSeparator } from '../Menu'
 import PanelSection, { PanelDetails } from '../PanelSection'
 import ValidationAgentSetup from '../ValidationAgentSetup'
 import { taskPassed } from '../../lib/autoSettings'
@@ -24,53 +25,62 @@ export function RunSelect() {
   const declined = useStore((s) => s.validatorDeclined)
   const validated = nodes.filter(hasValidator)
   // Check terminals that could become validators, until the user marks or declines them.
+  // Always offered while components exist: with no terminal to suggest, setup still reaches the
+  // agent that detects run & test commands.
   const setup = !!nodes.length
   void declined
   if (!nodes.length) return null
   return (
-    <select
-      value=""
-      aria-label="Run"
-      onChange={(e) => {
-        const [kind, id] = e.target.value.split(':')
-        if (kind === 'setup') selectPanel('activity')
-        else if (kind === 'start') void runGraphAction({ kind: 'startGroup', groupId: id })
-        else if (kind === 'stop') void stopGroup(id)
-        else void runGraphAction({ kind: 'validateAffected', componentId: id })
-      }}
+    <Menu
+      label="Run"
+      triggerLabel="Run"
+      title="Start or stop a stack, or validate a component"
+      triggerClassName="header-action run-menu-trigger"
+      listClassName="run-menu"
+      portal
     >
-      <option value="" disabled>
-        Run
-      </option>
       {!!groups.length && (
-        <optgroup label="Start stack">
-          {groups.map((g) => (
-            <option key={g.id} value={`start:${g.id}`} disabled={busy}>
-              {g.name}
-            </option>
-          ))}
-        </optgroup>
+        <div className="menu-heading" role="presentation">
+          Start stack
+        </div>
       )}
+      {groups.map((g) => (
+        <MenuItem
+          key={`start:${g.id}`}
+          disabled={busy}
+          onClick={() => void runGraphAction({ kind: 'startGroup', groupId: g.id })}
+        >
+          {g.name}
+        </MenuItem>
+      ))}
       {!!groups.length && (
-        <optgroup label="Stop stack">
-          {groups.map((g) => (
-            <option key={g.id} value={`stop:${g.id}`}>
-              {g.name}
-            </option>
-          ))}
-        </optgroup>
+        <div className="menu-heading" role="presentation">
+          Stop stack
+        </div>
       )}
+      {groups.map((g) => (
+        <MenuItem key={`stop:${g.id}`} onClick={() => void stopGroup(g.id)}>
+          {g.name}
+        </MenuItem>
+      ))}
       {!!validated.length && (
-        <optgroup label="Validate affected">
-          {nodes.map((n) => (
-            <option key={n.id} value={`validate:${n.id}`} disabled={busy}>
-              {n.data.name}
-            </option>
-          ))}
-        </optgroup>
+        <div className="menu-heading" role="presentation">
+          Validate affected
+        </div>
       )}
-      {setup && <option value="setup">Set up validation</option>}
-    </select>
+      {!!validated.length &&
+        nodes.map((n) => (
+          <MenuItem
+            key={`validate:${n.id}`}
+            disabled={busy}
+            onClick={() => void runGraphAction({ kind: 'validateAffected', componentId: n.id })}
+          >
+            {n.data.name}
+          </MenuItem>
+        ))}
+      {setup && (groups.length > 0 || validated.length > 0) && <MenuSeparator />}
+      {setup && <MenuItem onClick={() => selectPanel('activity')}>Set up validation…</MenuItem>}
+    </Menu>
   )
 }
 

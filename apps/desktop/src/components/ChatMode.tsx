@@ -34,6 +34,7 @@ import { useChatIdentity } from '../lib/chatIdentity'
 import { stopTerminal } from '../lib/sessions'
 import { reviewPrune } from '../lib/ipc'
 import { focusTerminal } from '../lib/terminals'
+import { TILES_TRANSITIONING, transitionPanels } from '../lib/panelTransition'
 import { useRail } from '../lib/rail'
 import ChatModeTimeline from './ChatModeTimeline'
 import ChatStatusTray, { type ComposerRetryHandle, type TrayRow } from './ChatStatusTray'
@@ -799,8 +800,15 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           record={drawerRecord}
           maximized={!!chatUi.terminalMaximized}
           closing={closingTerminal}
+          // Grows and shrinks back like Build's terminal tiles.
           toggleMaximized={() =>
-            useSimpleUi.getState().patch(chatKey, { terminalMaximized: !chatUi.terminalMaximized })
+            transitionPanels(
+              () =>
+                useSimpleUi
+                  .getState()
+                  .patch(chatKey, { terminalMaximized: !chatUi.terminalMaximized }),
+              TILES_TRANSITIONING,
+            )
           }
           close={() => closeTerminal()}
         />

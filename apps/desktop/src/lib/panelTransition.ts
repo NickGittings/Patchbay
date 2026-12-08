@@ -4,6 +4,18 @@ import { flushSync } from 'react-dom'
 export const PANELS_TRANSITIONING = 'panels-transitioning'
 /** On the root while the Agents view's details panel slides in or out. */
 export const DETAILS_TRANSITIONING = 'details-transitioning'
+/** On the root while a terminal tile grows to fill its grid or shrinks back into place. */
+export const TILES_TRANSITIONING = 'tiles-transitioning'
+
+/**
+ * A view-transition name for a terminal tile, stable across renders so maximize and restore move
+ * the same tile. Session ids hold characters an identifier can't, so they are hashed.
+ */
+export function tileTransitionName(sid: string) {
+  let hash = 0
+  for (let i = 0; i < sid.length; i++) hash = (Math.imul(hash, 31) + sid.charCodeAt(i)) | 0
+  return `tile-${(hash >>> 0).toString(36)}`
+}
 
 const running = new Map<string, number>()
 

@@ -21,7 +21,11 @@ const addTerminal = vi.fn((_c: string, d: DeviceManifest | null) => {
   apiTerminals.push(t)
   return t.id
 })
-const addTaskComponentTerminal = vi.fn()
+const keptTerminals: string[] = []
+const componentTerminals: { componentId: string; terminalId: string }[] = []
+const addTaskComponentTerminal = vi.fn((componentId: string, terminalId: string) => {
+  componentTerminals.push({ componentId, terminalId })
+})
 const setMaximizedTerminal = vi.fn()
 const setActiveSession = vi.fn()
 const startTerminal = vi.fn(() => Promise.resolve())
@@ -29,6 +33,9 @@ vi.mock('../store', () => ({
   useStore: {
     getState: () => ({
       sessions: {},
+      componentTerminals,
+      keptTerminals,
+      revealed: null,
       rootTerminals,
       nodes,
       addRootTerminal,
@@ -41,7 +48,8 @@ vi.mock('../store', () => ({
   },
 }))
 vi.mock('./sessions', () => ({ startTerminal }))
-const { addTaskTerminal, matching, startTaskAgent } = await import('./implement')
+const { addTaskTerminal, matching, nextCopy, startTaskAgent } = await import('./implement')
+const { sessionId } = await import('../types')
 
 const claude: DeviceManifest = {
   id: 'claude',
@@ -78,10 +86,12 @@ const dev: DeviceManifest = {
   source: 'builtin',
 }
 
-test('a root agent from Add terminal starts like Start agent did', async () => {
+test('a root agent from Add terminal starts another copy beside the one already there', async () => {
   startTerminal.mockClear()
+  addRootTerminal.mockClear()
   await addTaskTerminal('@task', { kind: 'device', device: claude })
-  expect(startTerminal.mock.calls).toEqual([['@task', 'root-agent', 't1']])
+  expect(addRootTerminal).toHaveBeenCalledWith(claude)
+  expect(startTerminal.mock.calls).toEqual([['@task', 'root-new', 't1']])
 })
 
 test('a component preset is saved once, joins the task stopped, and is reused', async () => {
@@ -110,6 +120,40 @@ test('a component agent is saved on the component and starts there', async () =>
   await addTaskTerminal('api', { kind: 'device', device: claude })
   expect(addTaskComponentTerminal).toHaveBeenCalledWith('api', 'api-claude')
   expect(startTerminal.mock.calls).toEqual([['api', 'api-claude', 't1']])
+})
+
+test('adding a component agent again starts a second copy instead of reusing the first', async () => {
+  startTerminal.mockClear()
+  addTerminal.mockClear()
+  await addTaskTerminal('api', { kind: 'device', device: claude })
+  expect(addTerminal).toHaveBeenCalledTimes(1)
+  expect(startTerminal).toHaveBeenCalledTimes(1)
+})
+
+test('adding a component agent reuses a saved copy this task left idle', async () => {
+  componentTerminals.length = 0
+  addTerminal.mockClear()
+  startTerminal.mockClear()
+  await addTaskTerminal('api', { kind: 'device', device: claude })
+  expect(addTerminal).not.toHaveBeenCalled()
+  expect(startTerminal.mock.calls).toEqual([['api', 'api-claude', 't1']])
+})
+
+test('adding a component agent never reuses a copy the task keeps as an exited tile', async () => {
+  componentTerminals.length = 0
+  keptTerminals.push(sessionId('api', 'api-claude', 't1'))
+  addTerminal.mockClear()
+  await addTaskTerminal('api', { kind: 'device', device: claude })
+  keptTerminals.length = 0
+  expect(addTerminal).toHaveBeenCalledTimes(1)
+})
+
+test('copies of a preset are numbered after the names already taken', () => {
+  const named = (name: string): TerminalSpec => ({ id: name, name, kind: 'agent', command: '' })
+  expect(nextCopy(claude, []).name).toBe('Claude')
+  expect(nextCopy(claude, [named('Claude')]).name).toBe('Claude 2')
+  expect(nextCopy(claude, [named('Claude'), named('Claude 2')]).name).toBe('Claude 3')
+  expect(nextCopy(claude, [named('Claude')]).id).toBe('claude')
 })
 
 test('provider setup blocks terminal creation, focus and launch', async () => {

@@ -107,9 +107,3 @@ export function tileLabel(
   }
   return metadata.kind === 'agent' ? sessionRole(metadata).role : undefined
 }
-/** With a maximized terminal, only that one. */
-export function shownTaskTerminals(entries: TaskTerminal[], maximized: string | null) {
-  return entries.some((e) => e.sid === maximized)
-    ? entries.filter((e) => e.sid === maximized)
-    : entries
-}

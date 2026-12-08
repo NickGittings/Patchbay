@@ -31,6 +31,10 @@ const paths: Record<string, string> = {
     'M10 4a2 2 0 1 1 4 0v2h4v4h2a2 2 0 1 1 0 4h-2v6h-5v-2a2 2 0 1 0-4 0v2H4v-6h2a2 2 0 1 0 0-4H4V6h6Z',
   cloud: 'M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 19.5 10 4 4 0 0 1 18 18Z',
   import: 'M12 3v12 m-5-5 5 5 5-5 M4 17v3h16v-3',
+  maximize: 'M14 4h6v6 M20 4l-7 7 M10 20H4v-6 M4 20l7-7',
+  restore: 'M4 14h6v6 M3 21l7-7 M20 10h-6V4 M21 3l-7 7',
+  popout: 'M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6',
+  close: 'M6 6l12 12 M18 6 6 18',
 }
 export default function RailIcon({ name, size = 21 }: { name: string; size?: number }) {
   return (

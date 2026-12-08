@@ -369,15 +369,28 @@
       click(query('button.add-task-terminal-button'))
       return until('add terminal dialog', () => query('[role="dialog"][aria-label="Add terminal"]'))
     }
+    // The dialog's fields are dropdown menus: open one, then choose the option by its key.
+    const fieldOptions = async (dialog, field) => {
+      click(dialog.querySelector(`[data-field="${field}"] .menu-trigger`))
+      return until(`${field} menu`, () => {
+        const items = [...dialog.querySelectorAll('[role="menuitemradio"][data-value]')]
+        return items.length ? items : null
+      })
+    }
+    const pickField = async (dialog, field, key) => {
+      await fieldOptions(dialog, field)
+      const item = await until(`${field} choice ${key}`, () =>
+        [...dialog.querySelectorAll('[role="menuitemradio"][data-value]')].find(
+          (o) => o.dataset.value === key,
+        ),
+      )
+      click(item)
+      await until(`${field} picked`, () => !dialog.querySelector('[role="menuitemradio"]'))
+    }
     const addTerminal = async (target, key) => {
       const dialog = await openAddTerminal()
-      choose(dialog.querySelector('select[aria-label="Where"]'), target)
-      const terminal = dialog.querySelector('select[aria-label="Terminal"]')
-      await until(`terminal choice ${key}`, () =>
-        [...terminal.options].some((o) => o.value === key),
-      )
-      choose(terminal, key)
-      await until('choice picked', () => terminal.value === key)
+      await pickField(dialog, 'Where', target)
+      await pickField(dialog, 'Terminal', key)
       click(query('[role="dialog"][aria-label="Add terminal"] button[type=submit]'))
       await until('dialog closed', () => !query('[role="dialog"][aria-label="Add terminal"]'))
     }
@@ -566,10 +579,12 @@
     state().toggleHighlight('beta')
     state().toggleHighlight('nearby')
     const dialog = await openAddTerminal()
+    const places = await fieldOptions(dialog, 'Where')
     assert(
-      dialog.querySelector('select[aria-label="Where"]').options[0].textContent === 'Project root',
+      places[0].textContent.includes('Project root'),
       'Project root is not first in Add terminal',
     )
+    click(places[0])
     assert(
       dialog.querySelector('button[type=submit]').textContent === 'Start agent',
       'Add terminal does not offer agents first',

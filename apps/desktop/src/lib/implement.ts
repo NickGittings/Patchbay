@@ -41,6 +41,38 @@ export function matching(
   )
 }
 
+/**
+ * The preset named for a new copy beside terminals already using its name: "Claude", then
+ * "Claude 2", "Claude 3", so parallel agents tell apart in their tiles. The preset link stays.
+ */
+export function nextCopy(device: DeviceManifest, terminals: TerminalSpec[]): DeviceManifest {
+  const names = new Set(terminals.map((t) => t.name))
+  if (!names.has(device.name)) return device
+  let n = 2
+  while (names.has(`${device.name} ${n}`)) n++
+  return { ...device, name: `${device.name} ${n}` }
+}
+
+/**
+ * A saved copy of this agent on the component that this task isn't showing and isn't running, so
+ * adding the agent again reuses it instead of saving one more copy to the map for every worktree.
+ */
+function idleCopy(componentId: string, device: DeviceManifest) {
+  const s = useStore.getState()
+  const terminals = s.nodes.find((n) => n.id === componentId)?.data.terminals ?? []
+  return terminals.find((t) => {
+    const sid = sessionId(componentId, t.id, s.activeTask)
+    // Shown in this task as an added, kept (exited) or revealed tile, or running: not idle.
+    return (
+      matching([t], device) &&
+      !s.componentTerminals.some((a) => a.componentId === componentId && a.terminalId === t.id) &&
+      !s.keptTerminals.includes(sid) &&
+      s.revealed?.sid !== sid &&
+      !s.sessions[sid]?.running
+    )
+  })
+}
+
 function focus(componentId: string, terminalId: string, task: string | null) {
   const s = useStore.getState()
   if (task !== s.activeTask) return
@@ -69,22 +101,30 @@ export async function startTaskAgent(
 
 /**
  * Adds a terminal to the active task at the worktree root or in a component. Presets added to a
- * component are saved on the map (reusing a matching one); agents start, other terminals wait.
+ * component are saved on the map, reusing a matching one; an agent reuses a saved copy that's idle
+ * and not in this task, else saves another numbered copy. Agents start, other terminals wait.
  */
 export async function addTaskTerminal(target: string, choice: TaskTerminalChoice) {
   const s = useStore.getState()
   const device = choice.kind === 'device' ? choice.device : null
+  // Adding an agent always adds one more, so several copies of a preset can work side by side;
+  // Start agent elsewhere (startTaskAgent) still reuses the one already there.
+  const agent = device?.kind === 'agent'
   if (target === TASK_ROOT_SCOPE) {
     if (choice.kind === 'saved') return
-    if (device?.kind === 'agent') return startTaskAgent(device)
     if (device) await requireDeviceAuth(device, s.project?.id, s.activeTask)
     if (
       useStore.getState().project?.id !== s.project?.id ||
       useStore.getState().activeTask !== s.activeTask
     )
       throw new Error('The worktree changed. Your terminal selection was kept.')
-    s.addRootTerminal(device ?? CUSTOM)
-    return
+    const current = useStore.getState()
+    const terminalId = current.addRootTerminal(
+      device && agent ? nextCopy(device, current.rootTerminals) : (device ?? CUSTOM),
+    )
+    if (!agent) return
+    focus(TASK_ROOT_SCOPE, terminalId, current.activeTask)
+    return startTerminal(TASK_ROOT_SCOPE, terminalId, current.activeTask)
   }
   const node = s.nodes.find((n) => n.id === target)
   if (!node) return
@@ -94,7 +134,7 @@ export async function addTaskTerminal(target: string, choice: TaskTerminalChoice
       ? node.data.terminals.find((t) => t.id === choice.terminalId)
       : undefined)
   if (preset) {
-    const match = matching(node.data.terminals, preset)
+    const match = agent ? undefined : matching(node.data.terminals, preset)
     if (!match || !s.sessions[sessionId(target, match.id, s.activeTask)]?.running)
       await requireDeviceAuth(preset, s.project?.id, s.activeTask, target)
   }
@@ -103,11 +143,17 @@ export async function addTaskTerminal(target: string, choice: TaskTerminalChoice
     useStore.getState().activeTask !== s.activeTask
   )
     throw new Error('The worktree changed. Your terminal selection was kept.')
+  // Names and idle copies come from the map as it is now, after the auth wait: two quick adds
+  // must not both pick "Claude 2".
+  const terminals = useStore.getState().nodes.find((n) => n.id === target)?.data.terminals ?? []
   const terminalId =
     choice.kind === 'saved'
       ? choice.terminalId
-      : ((device && matching(node.data.terminals, device)?.id) ??
-        s.addTerminal(target, device, false))
+      : agent && device
+        ? (idleCopy(target, device)?.id ??
+          s.addTerminal(target, nextCopy(device, terminals), false))
+        : ((device && matching(node.data.terminals, device)?.id) ??
+          s.addTerminal(target, device, false))
   s.addTaskComponentTerminal(target, terminalId)
   if (device?.kind !== 'agent') return
   const task = s.activeTask

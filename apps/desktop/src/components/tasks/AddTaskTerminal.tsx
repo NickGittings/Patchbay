@@ -4,6 +4,7 @@ import { agentDevices } from '../../lib/plan'
 import { useStore } from '../../store'
 import { TASK_ROOT_SCOPE } from '../../types'
 import Dialog from '../Dialog'
+import Menu, { MenuItem } from '../Menu'
 
 interface Option {
   key: string
@@ -17,18 +18,30 @@ interface Option {
  * of the component's saved terminals, a preset or a custom command.
  */
 export default function AddTaskTerminal() {
-  const [open, setOpen] = useState(false)
+  // The button that opened the dialog, which it opens below; null while closed.
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   return (
     <>
-      <button className="header-action add-task-terminal-button" onClick={() => setOpen(true)}>
+      <button
+        className="header-action add-task-terminal-button"
+        aria-haspopup="dialog"
+        aria-expanded={!!anchor}
+        onClick={(e) => setAnchor(e.currentTarget)}
+      >
         ＋ Add terminal
       </button>
-      {open && <AddTaskTerminalDialog close={() => setOpen(false)} />}
+      {anchor && <AddTaskTerminalDialog anchor={anchor} close={() => setAnchor(null)} />}
     </>
   )
 }
 
-function AddTaskTerminalDialog({ close }: { close: () => void }) {
+function AddTaskTerminalDialog({
+  anchor,
+  close,
+}: {
+  anchor: HTMLElement | null
+  close: () => void
+}) {
   const devices = useStore((s) => s.devices)
   const nodes = useStore((s) => s.nodes)
   const added = useStore((s) => s.componentTerminals)
@@ -94,7 +107,12 @@ function AddTaskTerminalDialog({ close }: { close: () => void }) {
     }
   }
   return (
-    <Dialog title="Add terminal" className="centered add-task-terminal-dialog" onClose={close}>
+    <Dialog
+      title="Add terminal"
+      className="add-task-terminal-dialog"
+      anchor={anchor}
+      onClose={close}
+    >
       <form
         className="task-dialog add-task-terminal"
         onSubmit={(e) => {
@@ -103,41 +121,41 @@ function AddTaskTerminalDialog({ close }: { close: () => void }) {
         }}
       >
         {error && <p role="alert">{error}</p>}
-        <label>
-          Where
-          <select
-            autoFocus
-            aria-label="Where"
-            value={target}
-            onChange={(e) => setTarget(e.target.value)}
-          >
-            <option value={TASK_ROOT_SCOPE}>Project root</option>
-            {nodes.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.data.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Terminal
-          <select
-            aria-label="Terminal"
-            value={chosen?.key ?? ''}
-            onChange={(e) => setPicked(e.target.value)}
-          >
-            {groups.map((g) => (
-              <optgroup key={g.label} label={g.label}>
-                {g.options.map((o) => (
-                  <option key={o.key} value={o.key}>
-                    {o.name}
-                    {o.command && o.command !== o.name.toLowerCase() ? ` — ${o.command}` : ''}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </label>
+        <div className="add-task-terminal-field" data-field="Where">
+          <span aria-hidden>Where</span>
+          <FieldMenu
+            label="Where"
+            value={node?.data.name ?? 'Project root'}
+            groups={[
+              {
+                label: '',
+                options: [
+                  { key: TASK_ROOT_SCOPE, name: 'Project root' },
+                  ...nodes.map((n) => ({ key: n.id, name: n.data.name })),
+                ],
+              },
+            ]}
+            selected={target}
+            onPick={setTarget}
+          />
+        </div>
+        <div className="add-task-terminal-field" data-field="Terminal">
+          <span aria-hidden>Terminal</span>
+          <FieldMenu
+            label="Terminal"
+            value={chosen?.name ?? ''}
+            groups={groups.map((g) => ({
+              label: g.label,
+              options: g.options.map((o) => ({
+                key: o.key,
+                name: o.name,
+                detail: o.command && o.command !== o.name.toLowerCase() ? o.command : '',
+              })),
+            }))}
+            selected={chosen?.key ?? ''}
+            onPick={setPicked}
+          />
+        </div>
         <div className="row">
           <span className="spacer" />
           <button type="button" onClick={close}>
@@ -149,5 +167,64 @@ function AddTaskTerminalDialog({ close }: { close: () => void }) {
         </div>
       </form>
     </Dialog>
+  )
+}
+
+interface FieldOption {
+  key: string
+  name: string
+  detail?: string
+}
+
+/**
+ * A form field's choice as a dropdown that opens below it, growing from the field. A native
+ * <select> on macOS pops up over itself with the current row on the field, so a long list spreads
+ * upward instead of dropping down from where it was pressed.
+ */
+function FieldMenu({
+  label,
+  value,
+  groups,
+  selected,
+  onPick,
+}: {
+  label: string
+  value: string
+  groups: { label: string; options: FieldOption[] }[]
+  selected: string
+  onPick: (key: string) => void
+}) {
+  return (
+    <Menu
+      className="field-menu"
+      triggerClassName="field-menu-trigger"
+      listClassName="field-menu-list"
+      triggerLabel={`${label}: ${value}`}
+      portal
+      label={<span className="field-menu-value">{value}</span>}
+    >
+      {groups.map((g) => [
+        g.label && (
+          <div key={`heading:${g.label}`} className="menu-heading" role="presentation">
+            {g.label}
+          </div>
+        ),
+        ...g.options.map((o) => (
+          <MenuItem
+            key={o.key}
+            radio
+            checked={o.key === selected}
+            data-value={o.key}
+            title={o.detail || undefined}
+            onClick={() => onPick(o.key)}
+          >
+            <span className="field-menu-option">
+              <span>{o.name}</span>
+              {o.detail && <small>{o.detail}</small>}
+            </span>
+          </MenuItem>
+        )),
+      ])}
+    </Menu>
   )
 }

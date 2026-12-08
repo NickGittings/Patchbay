@@ -77,6 +77,8 @@ export function MenuItem({
   const close = useContext(CloseMenu)
   return (
     <button
+      // Choosing an item never submits a form the menu sits in.
+      type="button"
       {...rest}
       role={checked === undefined ? 'menuitem' : radio ? 'menuitemradio' : 'menuitemcheckbox'}
       aria-checked={checked}

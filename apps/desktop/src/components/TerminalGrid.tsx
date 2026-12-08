@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
 import { useClockTick } from '../lib/clock'
 import { useStore } from '../store'
@@ -7,6 +7,9 @@ import StatusLabel from './status/StatusLabel'
 import TerminalPane from './TerminalPane'
 import TerminalControl from './TerminalControl'
 import EmptyState from './EmptyState'
+import RailIcon from './RailIcon'
+import { confirmAction } from '../lib/confirm'
+import { TILES_TRANSITIONING, tileTransitionName, transitionPanels } from '../lib/panelTransition'
 
 /**
  * Shared tiled sessions for the implementation view and component pop-outs.
@@ -32,7 +35,6 @@ export default function TerminalGrid({
   const task = useStore((s) => s.activeTask)
   const [local, setLocal] = useState<string | null>(null)
   const [closing, setClosing] = useState<string | null>(null)
-  const [confirming, setConfirming] = useState<string | null>(null)
   const maximized = onMaximize ? (controlled ?? null) : local
   const setMaximized = onMaximize ?? setLocal
   useClockTick()
@@ -42,13 +44,15 @@ export default function TerminalGrid({
     <div className={`terminal-grid ${solo ? 'has-maximized' : ''}`}>
       {terminals.map((terminal, i) => {
         const sid = sids[i]
-        if (solo && sid !== solo) return null
         const session = sessions[sid]
         const status = terminalStatus(terminal.kind, session)
         return (
           <section
             key={sid}
-            className={`terminal-tile health-${status.health} ${solo ? 'maximized' : ''}`}
+            className={`terminal-tile health-${status.health} ${solo === sid ? 'maximized' : ''}`}
+            // Behind a maximized tile the rest stay mounted, so restoring shows their output at once.
+            hidden={!!solo && solo !== sid}
+            style={{ '--tile-name': tileTransitionName(sid) } as CSSProperties}
           >
             <div className="terminal-tile-header">
               <span className="status-dot" title={statusTitle(status)} />
@@ -64,56 +68,43 @@ export default function TerminalGrid({
                 task={task}
               />
               <button
+                className="tile-icon"
                 title={solo ? 'Show all terminals' : 'Maximize this terminal'}
                 aria-label={solo ? `Restore ${terminal.name}` : `Maximize ${terminal.name}`}
                 aria-pressed={!!solo}
-                onClick={() => setMaximized(solo ? null : sid)}
+                onClick={() =>
+                  transitionPanels(() => setMaximized(solo ? null : sid), TILES_TRANSITIONING)
+                }
               >
-                {solo ? '⤡' : '⤢'}
+                <RailIcon name={solo ? 'restore' : 'maximize'} size={14} />
               </button>
               {onClose && (
                 <button
-                  className="terminal-close"
+                  className="tile-icon terminal-close"
                   title={`Close ${terminal.name}`}
                   aria-label={`Close ${terminal.name}`}
                   disabled={closing !== null}
-                  onClick={() => setConfirming(terminal.id)}
-                >
-                  ×
-                </button>
-              )}
-            </div>
-            {onClose && confirming === terminal.id && (
-              <div
-                className="terminal-close-confirm"
-                role="alertdialog"
-                aria-label={`Remove ${terminal.name}?`}
-              >
-                <p>
-                  Remove {terminal.name} from the saved map? This stops its processes in every
-                  worktree.
-                </p>
-                <button disabled={closing !== null} onClick={() => setConfirming(null)}>
-                  Cancel
-                </button>
-                <button
-                  disabled={closing !== null}
                   onClick={async () => {
+                    if (
+                      !(await confirmAction({
+                        title: `Remove ${terminal.name}`,
+                        message: `Remove ${terminal.name} from the saved map? This stops its processes in every worktree.`,
+                        confirmLabel: 'Remove terminal',
+                      }))
+                    )
+                      return
                     setClosing(sid)
                     try {
-                      if (await onClose(terminal.id)) {
-                        setConfirming(null)
-                        if (maximized === sid) setMaximized(null)
-                      }
+                      if ((await onClose(terminal.id)) && maximized === sid) setMaximized(null)
                     } finally {
                       setClosing(null)
                     }
                   }}
                 >
-                  Remove terminal
+                  <RailIcon name="close" size={14} />
                 </button>
-              </div>
-            )}
+              )}
+            </div>
             <TerminalPane componentId={componentId} terminal={terminal} focus={false} />
           </section>
         )

@@ -308,6 +308,8 @@ export default function Popover({
     >
       <button
         ref={trigger}
+        // Never a form's submit button: a menu inside a form only opens.
+        type="button"
         className={`menu-trigger ${triggerClassName}`}
         aria-haspopup={role}
         aria-expanded={!!open}

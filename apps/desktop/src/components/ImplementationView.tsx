@@ -1,5 +1,5 @@
 import ProviderRunsPanel from './ProviderRunsPanel'
-import { retainedTerminal, shownTaskTerminals, taskTerminals } from '../lib/taskTerminals'
+import { retainedTerminal, taskTerminals } from '../lib/taskTerminals'
 import { useStore } from '../store'
 import { parseSessionId } from '../types'
 import EmptyState from './EmptyState'
@@ -15,7 +15,6 @@ export default function ImplementationView() {
   const componentTerminals = useStore((s) => s.componentTerminals)
   const runtimes = useStore((s) => s.runtimeTerminals)
   const task = useStore((s) => s.activeTask)
-  const maximized = useStore((s) => s.maximizedTerminal)
   const kept = useStore((s) => s.keptTerminals)
   const revealed = useStore((s) => s.revealed)
   const entries = taskTerminals(
@@ -37,7 +36,6 @@ export default function ImplementationView() {
     else if (runtimes[revealed.sid])
       entries.push(retainedTerminal(revealed.sid, runtimes[revealed.sid], nodes))
   }
-  const shown = shownTaskTerminals(entries, maximized)
   return (
     <div className="workspace implementation-view">
       <div className="task-controls row">
@@ -48,8 +46,8 @@ export default function ImplementationView() {
       <ActivityStatus />
       <ProviderRunsPanel kind="implementation" />
       <div className="implementation-terminals">
-        {shown.length ? (
-          <TaskTerminals key={`${projectId}/${task}`} entries={shown} />
+        {entries.length ? (
+          <TaskTerminals key={`${projectId}/${task}`} entries={entries} />
         ) : (
           <EmptyState icon="›_" title="No terminals in this task">
             Start an agent or add a terminal above.
