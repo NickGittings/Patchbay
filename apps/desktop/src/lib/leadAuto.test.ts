@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({ label: 'main' }),
+}))
 vi.mock('../store', async (original) => ({
   ...(await original<typeof import('../store')>()),
   projectStateOf: vi.fn(),
@@ -192,8 +195,9 @@ const request = (patch: Partial<NonNullable<ChatTeam['requests']>[number]>) => (
   result: null,
   ...patch,
 })
-const project = (stories: Story[], auto?: AutoRun, task = 'wt') =>
+const project = (stories: Story[], auto?: AutoRun, task = 'wt', chatMode = false) =>
   vi.mocked(projectStateOf).mockReturnValue({
+    chatMode,
     stories,
     tasks: [{ id: 'wt', branch: 'import' }],
     taskWorkspaces: auto ? { [task]: { auto } } : {},
@@ -581,6 +585,194 @@ describe('prepare agent role resolution', () => {
     await expect(
       prepare(leadTeam('claude'), request({ settings: { workers: [123] } })),
     ).rejects.toThrow('workers entries must be non-empty preset ids')
+  })
+})
+
+describe('prepare Advanced and merge settings', () => {
+  const leadTeam = () =>
+    ({
+      ...team([]),
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    }) as unknown as ChatTeam
+  const prepared = (settings: Record<string, unknown>) => prepare(leadTeam(), request({ settings }))
+  beforeEach(() => {
+    useStore.setState({
+      devices: [
+        {
+          id: 'claude',
+          name: 'claude',
+          category: 'agents',
+          command: 'claude',
+          kind: 'agent',
+          source: 'builtin',
+        },
+      ],
+      agentRoles: {},
+    })
+  })
+
+  test('applies every override the lead names in Chat', async () => {
+    project([], undefined, 'lead', true)
+    const overrides = { maxRounds: 2, severityFloor: 'low', validate: false }
+    const { settings } = await prepared({ overrides })
+    expect(settings.overrides).toEqual(overrides)
+  })
+
+  test('Chat still inherits only the fix budget, under what the lead names', async () => {
+    const previous = run({
+      overrides: { maxRounds: 4, severityFloor: 'critical', validate: false },
+      merge: { mode: 'ask', destinationBranch: 'main' },
+    })
+    project([], previous, 'lead', true)
+    expect((await prepared({})).settings.overrides).toEqual({ maxRounds: 4 })
+    expect((await prepared({ overrides: { validate: true } })).settings.overrides).toEqual({
+      maxRounds: 4,
+      validate: true,
+    })
+  })
+
+  test('regular views inherit all previous overrides under what the lead names', async () => {
+    const previous = run({
+      overrides: { maxRounds: 4, severityFloor: 'critical', validate: false },
+      merge: { mode: 'ask', destinationBranch: 'main' },
+    })
+    project([], previous, 'lead', false)
+    expect((await prepared({ overrides: { validate: true } })).settings.overrides).toEqual({
+      maxRounds: 4,
+      severityFloor: 'critical',
+      validate: true,
+    })
+  })
+
+  test('rejects malformed overrides', async () => {
+    project([], undefined, 'lead', true)
+    await expect(prepared({ overrides: 'thorough' })).rejects.toThrow('overrides takes maxRounds')
+    await expect(prepared({ overrides: { rounds: 2 } })).rejects.toThrow(
+      'Unknown override "rounds"',
+    )
+    await expect(prepared({ overrides: { rounds: null } })).rejects.toThrow(
+      'Unknown override "rounds"',
+    )
+    await expect(prepared({ overrides: { maxRounds: 101 } })).rejects.toThrow('Invalid overrides')
+    await expect(prepared({ overrides: { maxRounds: 1.5 } })).rejects.toThrow('Invalid overrides')
+    await expect(prepared({ overrides: { severityFloor: 'bogus' } })).rejects.toThrow(
+      'Invalid overrides',
+    )
+    await expect(prepared({ overrides: { validate: 'yes' } })).rejects.toThrow('Invalid overrides')
+  })
+
+  test('takes a merge destination and cleanup, preserving omitted fields from the previous run', async () => {
+    project([], undefined, 'lead', true)
+    expect(
+      (await prepared({ merge: { mode: 'ask', destinationBranch: ' dev ', cleanup: 'delete' } }))
+        .settings.merge,
+    ).toEqual({ mode: 'ask', destinationBranch: 'dev', cleanup: 'delete' })
+    expect((await prepared({ merge: { cleanup: 'keep' } })).settings.merge).toEqual({
+      mode: 'ask',
+      destinationBranch: '',
+      cleanup: 'keep',
+    })
+    // Partial merge preserves the previous run's other merge fields.
+    const previous = run({
+      merge: { mode: 'ask', destinationBranch: 'release/1.2', cleanup: 'delete' },
+    })
+    project([], previous, 'lead', true)
+    expect((await prepared({ merge: { cleanup: 'keep' } })).settings.merge).toEqual({
+      mode: 'ask',
+      destinationBranch: 'release/1.2',
+      cleanup: 'keep',
+    })
+    expect((await prepared({ merge: { destinationBranch: 'main' } })).settings.merge).toEqual({
+      mode: 'ask',
+      destinationBranch: 'main',
+      cleanup: 'delete',
+    })
+    // A new worktree does not inherit the lead worktree's previous merge fields.
+    const { invoke } = await import('@tauri-apps/api/core')
+    const shipStory = story({ title: 'Ship', description: '', acceptance: [] })
+    vi.mocked(invoke).mockImplementation(async (cmd) => (cmd === 'story_list' ? [shipStory] : []))
+    project([shipStory], previous, 'lead', true)
+    expect(
+      (await prepared({ story: 's1', newWorktree: true, merge: { cleanup: 'keep' } })).settings
+        .merge,
+    ).toEqual({
+      mode: 'ask',
+      destinationBranch: '',
+      cleanup: 'keep',
+    })
+    await expect(prepared({ merge: { destination: 'dev' } })).rejects.toThrow(
+      'Unknown merge setting "destination"',
+    )
+    await expect(prepared({ merge: { cleanup: 'nuke' } })).rejects.toThrow(
+      'merge.cleanup must be one of',
+    )
+    await expect(prepared({ merge: { mode: 'auto' } })).rejects.toThrow(
+      'Lead-started Auto requires merge approval',
+    )
+    await expect(prepared({ merge: 'ask' })).rejects.toThrow('merge must be an object')
+    await expect(prepared({ merge: { destinationBranch: 3 } })).rejects.toThrow(
+      'merge.destinationBranch must be a non-empty branch name',
+    )
+    await expect(prepared({ merge: { destinationBranch: '   ' } })).rejects.toThrow(
+      'merge.destinationBranch must be a non-empty branch name',
+    )
+  })
+
+  test('validates destinationBranch before creating a worktree and rejects merge for in-place runs', async () => {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const rootTeam = () =>
+      ({
+        ...leadTeam(),
+        task: null,
+      }) as unknown as ChatTeam
+    // Unknown destination branch fails before reserving a branch or saving the request.
+    const shipStory = story({ title: 'Ship', description: '', acceptance: [] })
+    project([shipStory], undefined, '', true)
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'story_list') return [shipStory]
+      if (cmd === 'git_branches') return ['main', 'dev']
+      return []
+    })
+    await expect(
+      startLeadAuto(
+        rootTeam(),
+        request({
+          settings: { story: 's1', newWorktree: true, merge: { destinationBranch: 'typo' } },
+        }),
+      ),
+    ).rejects.toThrow('Unknown merge destination branch "typo"')
+    expect(controlTeam).not.toHaveBeenCalled()
+
+    // In-place project folder run on main rejects explicit merge settings instead of ignoring them.
+    project([], undefined, '', true)
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'git_branches') return ['main']
+      if (cmd === 'git_worktrees')
+        return [{ path: '/p', branch: 'main', head: 'abc', current: true, main: true }]
+      return []
+    })
+    await expect(
+      startLeadAuto(rootTeam(), request({ settings: { merge: { cleanup: 'delete' } } })),
+    ).rejects.toThrow('Auto runs in place in the project folder, with no merge')
+
+    // Destination equal to the current branch fails clearly.
+    await expect(
+      startLeadAuto(rootTeam(), request({ settings: { merge: { destinationBranch: 'main' } } })),
+    ).rejects.toThrow('merge.destinationBranch cannot be the current branch "main"')
+
+    // Project folder on a feature branch with main available accepts explicit merge settings.
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'git_branches') return ['main', 'feature']
+      if (cmd === 'git_worktrees')
+        return [{ path: '/p', branch: 'feature', head: 'abc', current: true, main: true }]
+      return []
+    })
+    await startLeadAuto(
+      rootTeam(),
+      request({ settings: { merge: { destinationBranch: 'main', cleanup: 'delete' } } }),
+    )
+    expect(controlTeam).toHaveBeenCalledOnce()
   })
 })
 

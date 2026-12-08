@@ -1,8 +1,22 @@
 import { projectStateOf, useStore, workspaceOf } from '../store'
-import { AUTO_AGENT_ROLES, type AgentRole, type AutoRun, type Story } from '../types'
+import {
+  AUTO_AGENT_ROLES,
+  SEVERITIES,
+  type AgentRole,
+  type AutoRun,
+  type EffortSettings,
+  type MergeCleanup,
+  type Story,
+} from '../types'
 import { assigned, autoRoleAgents } from './agentRoles'
 import { agentDevices } from './plan'
-import { MERGE_APPROVAL_REASON, autoOverrides, defaultAutoEffort } from './autoSettings'
+import {
+  MAX_ROUNDS,
+  MERGE_APPROVAL_REASON,
+  autoOverrides,
+  defaultAutoEffort,
+  validOverrides,
+} from './autoSettings'
 import {
   PATCHBAY_SENDER,
   controlTeam,
@@ -215,6 +229,96 @@ function parseExplicitAgents(value: unknown): Partial<Record<AgentRole, string>>
   return Object.keys(out).length ? out : undefined
 }
 
+const OVERRIDE_KEYS = ['maxRounds', 'severityFloor', 'validate'] as const
+const OVERRIDES_HELP = `overrides takes maxRounds (0–${MAX_ROUNDS}), severityFloor (${SEVERITIES.join('|')}) and validate (true|false)`
+
+/** The Advanced effort settings the lead named, checked as the Auto dialog's are. */
+function parseOverrides(value: unknown): Partial<EffortSettings> | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(OVERRIDES_HELP)
+  const record = value as Record<string, unknown>
+  const unknown = Object.keys(record).find(
+    (key) => record[key] !== undefined && !(OVERRIDE_KEYS as readonly string[]).includes(key),
+  )
+  if (unknown) throw new Error(`Unknown override "${unknown}": ${OVERRIDES_HELP}`)
+  const entries = Object.entries(record).filter(([, v]) => v !== undefined && v !== null)
+  const overrides = Object.fromEntries(entries) as Partial<EffortSettings>
+  if (!validOverrides(overrides)) throw new Error(`Invalid overrides: ${OVERRIDES_HELP}`)
+  return overrides
+}
+
+const CLEANUPS: readonly MergeCleanup[] = ['ask', 'keep', 'delete']
+const MERGE_KEYS = ['mode', 'destinationBranch', 'cleanup'] as const
+const MERGE_HELP = `merge takes mode (ask), destinationBranch and cleanup (${CLEANUPS.join('|')})`
+
+/** The merge fields the lead named: always merge approval, with optional destination and cleanup. */
+function parseMerge(value: unknown): Partial<AutoRun['merge']> | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value))
+    throw new Error('merge must be an object: {mode: ask, destinationBranch?, cleanup?}')
+  const record = value as Record<string, unknown>
+  const unknown = Object.keys(record).find(
+    (key) => record[key] !== undefined && !(MERGE_KEYS as readonly string[]).includes(key),
+  )
+  if (unknown) throw new Error(`Unknown merge setting "${unknown}": ${MERGE_HELP}`)
+  const { mode, destinationBranch, cleanup } = record
+  if (mode !== undefined && mode !== 'ask')
+    throw new Error('Lead-started Auto requires merge approval')
+  const out: Partial<AutoRun['merge']> = {}
+  if (mode === 'ask') out.mode = 'ask'
+  if (destinationBranch !== undefined) {
+    if (typeof destinationBranch !== 'string' || !destinationBranch.trim())
+      throw new Error('merge.destinationBranch must be a non-empty branch name')
+    out.destinationBranch = destinationBranch.trim()
+  }
+  if (cleanup !== undefined) {
+    if (!CLEANUPS.includes(cleanup as MergeCleanup))
+      throw new Error(`merge.cleanup must be one of: ${CLEANUPS.join(', ')}`)
+    out.cleanup = cleanup as MergeCleanup
+  }
+  return out
+}
+
+/**
+ * Verify the lead's explicit merge settings against Git before creating a worktree or starting
+ * Auto: reject unknown branches before worktree creation, and reject explicit merge settings when
+ * a project-folder run will run in place with no merge.
+ */
+async function validateLeadMerge(
+  team: ChatTeam,
+  state: NonNullable<ReturnType<typeof projectStateOf>>,
+  fresh: ReturnType<typeof newWorktreeSettings>,
+  settings: import('./auto').AutoSettings,
+  explicitMerge: Partial<AutoRun['merge']> | undefined,
+) {
+  if (!explicitMerge) return
+  const branches = await gitBranches(team.projectId)
+  const destination = settings.merge.destinationBranch
+  if (destination && !branches.includes(destination))
+    throw new Error(`Unknown merge destination branch "${destination}"`)
+  if (fresh) return
+  const worktrees = await gitWorktrees(team.projectId)
+  const sourceTask = team.task ? state.tasks.find((t) => t.id === team.task) : undefined
+  const source = team.task
+    ? worktrees.find((w) => w.path === sourceTask?.worktree)
+    : worktrees.find((w) => w.current)
+  if (destination && source?.branch === destination)
+    throw new Error(`merge.destinationBranch cannot be the current branch "${destination}"`)
+  if (!team.task && source) {
+    const { DEFAULT_BRANCHES, defaultMergeDestination, reviewBase } = await import('./reviewGate')
+    const resolvedDestination = destination || defaultMergeDestination(source, worktrees, branches)
+    const branchBase = reviewBase(source, state.tasks, worktrees, branches, {
+      destination: resolvedDestination,
+    })
+    const runsInPlace =
+      !branchBase && (branches.length <= 1 || DEFAULT_BRANCHES.includes(source.branch ?? ''))
+    if (runsInPlace)
+      throw new Error(
+        'Auto runs in place in the project folder, with no merge; omit merge or run in a worktree',
+      )
+  }
+}
+
 /** The request's Auto settings, its story and whether it creates a worktree. */
 export async function prepare(team: ChatTeam, request: Workflow) {
   const state = projectStateOf(team.projectId)
@@ -229,6 +333,8 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     reviewers: requestedReviewers,
     scanners: requestedScanners,
     workers: requestedWorkers,
+    overrides: requestedOverrides,
+    merge: requestedMerge,
     ...requested
   } = request.settings
   const fresh = newWorktreeSettings(newWorktree)
@@ -250,6 +356,8 @@ export async function prepare(team: ChatTeam, request: Workflow) {
   })
   const requestedScannerIds = parsePresetList('scanners', requestedScanners, { allowEmpty: true })
   const requestedWorkerIds = parsePresetList('workers', requestedWorkers, { allowEmpty: true })
+  const explicitOverrides = parseOverrides(requestedOverrides)
+  const explicitMerge = parseMerge(requestedMerge)
   const installedIds = new Set(agentDevices(devices).map((d) => d.id))
   const namedPresets = [
     ...new Set([
@@ -289,12 +397,22 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     workers: requestedWorkerIds,
     fallback: team.lead.preset.id,
   })
+  const baseMerge = fresh ? ASK_MERGE : (previous?.merge ?? ASK_MERGE)
   const settings = {
     goal: team.checkpoint.goal,
     effort: defaultAutoEffort(state.chatMode),
-    // The lead's own run says nothing about where a new story worktree merges.
-    merge: fresh ? ASK_MERGE : (previous?.merge ?? ASK_MERGE),
-    overrides: previous?.overrides,
+    // The lead's own run says nothing about where a new story worktree merges; otherwise a partial
+    // merge inherits the previous run's destination and cleanup, always under merge approval.
+    merge: explicitMerge ? { ...baseMerge, ...explicitMerge, mode: 'ask' } : baseMerge,
+    // Chat inherits only the previous run's fix budget, as its dialog does; what the lead names
+    // applies in full, like the regular views' Advanced settings.
+    overrides:
+      explicitOverrides || previous?.overrides
+        ? {
+            ...autoOverrides(state.chatMode, previous?.overrides),
+            ...explicitOverrides,
+          }
+        : undefined,
     autonomous: previous?.autonomous,
     background: previous?.background,
     resumeOnUsageReset: previous?.resumeOnUsageReset,
@@ -311,8 +429,7 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     workers: resolved.workers,
   } as import('./auto').AutoSettings
   if (settings.merge.mode !== 'ask') throw new Error('Lead-started Auto requires merge approval')
-  settings.overrides = autoOverrides(state.chatMode, settings.overrides)
-  return { state, fresh, story, stories, settings }
+  return { state, fresh, story, stories, settings, explicitMerge }
 }
 
 // Branches chosen for worktrees still being created, so concurrent starts never pick the same one.
@@ -363,7 +480,8 @@ async function stopRefusedRun(team: ChatTeam, request: Workflow, task: string | 
  * result wakes the lead.
  */
 export async function startLeadAuto(team: ChatTeam, request: Workflow) {
-  const { state, fresh, story, stories, settings } = await prepare(team, request)
+  const { state, fresh, story, stories, settings, explicitMerge } = await prepare(team, request)
+  await validateLeadMerge(team, state, fresh, settings, explicitMerge)
   if (!fresh || !story || !stories) {
     const { startAuto } = await import('./auto')
     await startAuto(team.projectId, team.task, settings)

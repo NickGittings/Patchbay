@@ -11,7 +11,15 @@ preserving command permissions. The regular views use Standard effort with Advan
 uses Light effort and applies only the fix budget override, including when a Chat lead inherits
 settings from the previous run. Clearing Fix rounds disables Start until the field has a value.
 Both modes can select either merge setting. A Chat lead's `startAuto` uses the same mode default
-unless the request explicitly sets an effort.
+unless the request explicitly sets an effort. Its `overrides` (`maxRounds`, `severityFloor`,
+`validate`, checked by `leadAuto.ts` `parseOverrides`) apply in full, like the regular views'
+Advanced settings, over the previous run's inherited fix budget; its `merge` layers named
+`destinationBranch` and `cleanup` fields over the previous run (when not creating a worktree),
+always under `mode: ask` (`parseMerge`), rejects unknown keys or missing branches before worktree
+creation, and refuses explicit `merge` settings for in-place project-folder runs
+(`validateLeadMerge`). `AutoPanel` shows the effective fix limit, severity floor and validation
+setting in Activity and details in both modes, and `AutoDialog` reveals Advanced in Chat when
+replacing a stopped run that had `severityFloor` or `validate` overrides.
 
 The existing controller serializes autonomous recovery with launching and scheduling. It recovers
 missing plans, unreadable review artifacts, incomplete stages and interrupted owned sessions.

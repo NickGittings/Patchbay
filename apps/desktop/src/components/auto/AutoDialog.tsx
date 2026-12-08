@@ -237,7 +237,13 @@ export default function AutoDialog({
   const merge: AutoRun['merge'] = inPlaceSnapshot
     ? IN_PLACE_MERGE
     : { mode, destinationBranch: destination, cleanup: cleanupChoice }
-  const runOverrides = autoOverrides(simple, overrides)
+  // Chat hides Advanced by default, but replacing a run that set severity or validation (such as
+  // one started by the lead) keeps those overrides visible and editable instead of dropping them.
+  const showAdvanced =
+    !simple ||
+    (!!draft.replacementFor &&
+      (overrides.severityFloor !== undefined || overrides.validate !== undefined))
+  const runOverrides = autoOverrides(!showAdvanced, overrides)
   const settings = { ...EFFORT[effort], ...runOverrides }
   const decision =
     snapshot &&
@@ -443,7 +449,7 @@ export default function AutoDialog({
             )}
           </fieldset>
         </PanelDetails>
-        {!simple && (
+        {showAdvanced && (
           <PanelDetails title="Advanced">
             <label>
               Lowest severity to fix

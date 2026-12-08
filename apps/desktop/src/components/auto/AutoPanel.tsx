@@ -274,6 +274,7 @@ export default function AutoPanel({
   const superseded = !!stage && !stage.autoCurrent
   const stages = superseded ? stage.stepper : autoStepper(run)
   const tone = STATUS_TONES[run.status]
+  const runEffort = effortSettings(run)
   const stoppable = !['done', 'stopped'].includes(run.status)
   const scheduleKey = JSON.stringify([projectId, task, run.runId, run.status, run.stage])
   return (
@@ -537,7 +538,11 @@ export default function AutoPanel({
                 : run.merge.destinationBranch}
             </dd>
             <dt>Fix round limit</dt>
-            <dd>{effortSettings(run).maxRounds}</dd>
+            <dd>{runEffort.maxRounds}</dd>
+            <dt>Lowest severity to fix</dt>
+            <dd>{runEffort.severityFloor}</dd>
+            <dt>Validate</dt>
+            <dd>{runEffort.validate ? 'On' : 'Off'}</dd>
           </dl>
           <ol className="auto-log">
             {[...run.log].reverse().map((l, i) => (

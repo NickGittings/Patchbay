@@ -176,3 +176,28 @@ test.each([false, true])(
     }
   },
 )
+
+test('Chat Auto dialog hides Advanced normally but keeps it when replacing a run with Advanced overrides', () => {
+  const plain = renderToStaticMarkup(
+    createElement(AutoDialog, { simple: true, onIntegrations: () => {} }),
+  )
+  expect(plain).not.toContain('Lowest severity to fix')
+  expect(plain).not.toContain('Validate after implementation and fixes')
+
+  autoDrafts.set(autoDraftKey(undefined, null), {
+    ...emptyAutoDraft(),
+    replacementFor: 'stopped-run',
+    replacementEffort: 'light',
+    overrides: { maxRounds: 2, severityFloor: 'low', validate: true },
+  })
+  hooks.cursor = 0
+  hooks.states = []
+  const replacement = renderToStaticMarkup(
+    createElement(AutoDialog, { simple: true, onIntegrations: () => {} }),
+  )
+  expect(replacement).toContain('Lowest severity to fix')
+  expect(replacement).toContain('<option value="low" selected="">low</option>')
+  expect(replacement).toContain(
+    '<input type="checkbox" role="switch" checked=""/>Validate after implementation and fixes',
+  )
+})

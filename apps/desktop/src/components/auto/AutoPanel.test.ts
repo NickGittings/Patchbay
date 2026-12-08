@@ -17,7 +17,7 @@ vi.mock('../../store', () => ({
 }))
 vi.mock('../../lib/auto', () => ({
   STAGE_LABELS: { review: 'Review' },
-  effortSettings: () => ({ maxRounds: 2 }),
+  effortSettings: () => ({ maxRounds: 2, severityFloor: 'low', validate: false }),
   inPlace: (run: { baseCommit?: string }) => !!run.baseCommit,
 }))
 vi.mock('../../lib/autoPower', () => ({
@@ -144,6 +144,15 @@ test('the run’s stages read as Chat’s, with fixing as a pass inside Review',
     /data-state="current" title="Fixing"><span>Review<small class="stage-note-hidden"> · Fixing<\/small><\/span>/,
   )
   expect(html).not.toContain('Implement')
+})
+
+test('the run panel shows effective Advanced settings in Simple mode', () => {
+  const html = renderToStaticMarkup(
+    createElement(AutoPanel, { onIntegrations: () => {}, simple: true }),
+  )
+  expect(html).toContain('<dt>Fix round limit</dt><dd>2</dd>')
+  expect(html).toContain('<dt>Lowest severity to fix</dt><dd>low</dd>')
+  expect(html).toContain('<dt>Validate</dt><dd>Off</dd>')
 })
 
 test('a finished run that later work superseded shows that work’s stages', () => {
