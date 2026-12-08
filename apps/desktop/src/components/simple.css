@@ -1781,16 +1781,20 @@ p.simple-turn-time,
 .chat-history-panel[data-closing] {
   animation: chat-history-out var(--dur-exit) var(--ease-in) forwards;
 }
+/* History drops in from above. The clip moves against the slide so the panel's visible top stays
+   at its resting edge and never paints over the header and rows above it. */
 @keyframes chat-history-in {
   from {
     opacity: 0;
-    transform: translateX(-18px);
+    transform: translateY(-10px);
+    clip-path: inset(10px 0 0 0);
   }
 }
 @keyframes chat-history-out {
   to {
     opacity: 0;
-    transform: translateX(-18px);
+    transform: translateY(-10px);
+    clip-path: inset(10px 0 0 0);
   }
 }
 .chat-history-header {

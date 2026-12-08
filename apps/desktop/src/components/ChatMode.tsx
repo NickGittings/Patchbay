@@ -46,6 +46,9 @@ import { chatTitle, liveEntries, savedItems, savedLeads, useChatHistory } from '
 import './auto/auto.css'
 import './simple.css'
 
+/** Matches `--dur-exit`, the length of the drawer's and History's closing animations. */
+const LEAVE_MS = 160
+
 export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimpleData> }) {
   const s = useStore(
     useShallow((s) => ({
@@ -358,7 +361,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     }
     setClosingTerminal(true)
     clearTimeout(closeTerminalTimer.current)
-    closeTerminalTimer.current = setTimeout(() => finishCloseTerminal(snapshot), 150)
+    closeTerminalTimer.current = setTimeout(() => finishCloseTerminal(snapshot), LEAVE_MS)
   }
   // History takes Chat's place as a maximized terminal does, and the two never show together.
   const history = chatUi.history
@@ -381,7 +384,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     }
     setClosingHistory(true)
     clearTimeout(closeHistoryTimer.current)
-    closeHistoryTimer.current = setTimeout(() => finishCloseHistory(snapshot), 150)
+    closeHistoryTimer.current = setTimeout(() => finishCloseHistory(snapshot), LEAVE_MS)
   }
   const toggleHistory = () => {
     if (history && !closingHistory) closeHistory()
