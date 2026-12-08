@@ -105,6 +105,15 @@ test('reset preserves normal-buffer output and appends exit and next-run output 
   expect(terminalText('session').text.trimEnd()).toBe('first\nsecond\nthird\n\nexited\nnext run')
 })
 
+test('terminal text joins a line the terminal wrapped', async () => {
+  seed()
+  const long = `/${'segment/'.repeat(30)}end`
+  output(`root:${long}\r\nnext\r\n`)
+  await drain()
+  expect(observed.terminals[0].cols).toBeLessThan(long.length)
+  expect(terminalText('session').text.trimEnd()).toBe(`root:${long}\nnext`)
+})
+
 test('reset leaves a queued alternate screen and preserves the normal-buffer cursor', async () => {
   seed()
   output('first\r\nsecond\r\n\x1b[?1049hTUI')

@@ -579,10 +579,14 @@ export function terminalText(sessionId: string) {
   const e = registry.get(sessionId)
   if (!e) return { text: '', cols: 0, rows: 0 }
   const buffer = e.term.buffer.active
-  const lines: string[] = []
-  for (let i = 0; i < buffer.length; i++)
-    lines.push(buffer.getLine(i)?.translateToString(true) ?? '')
-  return { text: lines.join('\n'), cols: e.term.cols, rows: e.term.rows }
+  // A row that only continues a wrapped line joins it, so text reads the same at any width.
+  let text = ''
+  for (let i = 0; i < buffer.length; i++) {
+    const line = buffer.getLine(i)
+    if (i > 0 && !line?.isWrapped) text += '\n'
+    text += line?.translateToString(!buffer.getLine(i + 1)?.isWrapped) ?? ''
+  }
+  return { text, cols: e.term.cols, rows: e.term.rows }
 }
 
 /** Dev smoke observations use the real xterm buffer and selection machinery. */
