@@ -33,7 +33,7 @@ enum Cmd {
     },
     /// List local extensions and validation errors.
     Extensions,
-    /// Print subscription usage from local Claude capture and Codex session logs.
+    /// Print subscription usage for configured providers.
     Usage,
     /// Print the component map Patchbay would suggest for a repository.
     Detect {
@@ -76,9 +76,9 @@ fn main() -> Result<()> {
         Cmd::Sessions { command } => sessions(command)?,
         Cmd::Usage => println!(
             "{}",
-            serde_json::to_string_pretty(
-                &patchbay_core::usage::read(patchbay_core::pty::now_ms())
-            )?
+            serde_json::to_string_pretty(&patchbay_core::usage::refresh(
+                patchbay_core::pty::now_ms()
+            ))?
         ),
         Cmd::Extensions => println!("{}", serde_json::to_string_pretty(&registry)?),
         Cmd::Detect { dir } => {

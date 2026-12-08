@@ -47,7 +47,7 @@ Terminal processes and backlogs live in `patchbay-sessiond`, using core's sessio
 
 Per-project backend `ProjectAccess { access, watcher, task_root }` owns trusted roots, external-folder grants, Git watchers, and the active task worktree. Backend dialogs grant access; frontend `sync_roots` can only narrow it. Check canonical paths, exclude locked components from launches/briefings, and replace caller-provided project roots with `AccessSnapshot::trust`. Run filesystem and launch work on blocking workers without holding access locks.
 
-Rust and TypeScript interfaces are mirrored by hand: model fields, commands, events, and shared encodings (`sessionId`, `componentLabel` golden tests) change on both sides together with their paired tests. Core serde models generally use camelCase; Tauri command arguments map frontend camelCase to Rust snake_case. Session IDs are opaque: use recorded `Metadata` and frontend `sessionMetadata`, never parse hashes.
+Every provider needs a usage slot on both sides (core `usage::read_provider`, `lib/usage.ts` `USAGE_SOURCES`); see Rust/TS synchronization. Rust and TypeScript interfaces are mirrored by hand: model fields, commands, events, and shared encodings (`sessionId`, `componentLabel` golden tests) change on both sides together with their paired tests. Core serde models generally use camelCase; Tauri command arguments map frontend camelCase to Rust snake_case. Session IDs are opaque: use recorded `Metadata` and frontend `sessionMetadata`, never parse hashes.
 
 Chat mode and the regular views are two routes through the same work. When changing behavior, labels, or workflow in one, check the other and apply the change to both, preferably through shared code; report any difference you leave in place.
 

@@ -386,6 +386,7 @@ impl AuthManager {
         let mut cache = self.cache.lock().unwrap();
         self.revision.fetch_add(1, Ordering::AcqRel);
         cache.clear();
+        crate::usage::invalidate_antigravity();
     }
     /// Starts a temporary PTY with no briefing, hooks, transcript or persisted metadata.
     pub fn login(
@@ -554,7 +555,7 @@ impl AuthManager {
 }
 /// Remove terminal control sequences and carriage returns. CLIs render differently on a TTY:
 /// Claude Code positions JSON values with `ESC [ n G`, which is not valid JSON.
-fn strip_terminal_escapes(text: &str) -> String {
+pub(crate) fn strip_terminal_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -609,14 +610,14 @@ enum Failure {
     SignInRequired,
 }
 /// The outermost `{…}` in `text`, parsed as JSON.
-fn json_object(text: &str) -> Option<serde_json::Value> {
+pub(crate) fn json_object(text: &str) -> Option<serde_json::Value> {
     let (a, b) = text.find('{').zip(text.rfind('}'))?;
     (a < b)
         .then(|| serde_json::from_str(&text[a..=b]).ok())
         .flatten()
 }
 /// A signed-out Antigravity status check waits for sign-in instead of exiting.
-fn waiting_for_sign_in(provider: Adapter, bytes: &[u8]) -> bool {
+pub(crate) fn waiting_for_sign_in(provider: Adapter, bytes: &[u8]) -> bool {
     provider == Adapter::Antigravity
         && strip_terminal_escapes(&String::from_utf8_lossy(bytes))
             .to_ascii_lowercase()

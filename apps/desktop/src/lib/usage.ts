@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { subscribeWithSelector } from 'zustand/middleware'
 import { useStore } from '../store'
 import type {
+  ProviderUsage,
   SessionState,
   Usage,
   UsageProvider,
@@ -11,22 +12,63 @@ import type {
   UsageWaitWindow,
   UsageWindow,
 } from '../types'
-import { baseProvider, providerLabel } from './providers'
-import { usageRead } from './ipc'
+import { AGENT_PROVIDERS, baseProvider, isAgentProvider, providerLabel } from './providers'
+import { onUsageChanged, usageRead } from './ipc'
 import { sendUsageNotification } from './notifications'
 export { restoredUsage, mergeRestoredUsage, parseThreshold } from './usageSettings'
 
 export type UsageLevel = 'ok' | 'warn' | 'limit'
-export const USAGE_PROVIDERS = ['claude', 'codex'] as const
+export const USAGE_PROVIDERS = AGENT_PROVIDERS
+/** How each provider's usage reaches Patchbay, as the usage panel explains it. A `Record`, so a
+ * new provider must say whether core `usage::read_provider` reads it and what an empty reading
+ * means. */
+export const USAGE_SOURCES: Record<
+  UsageProvider,
+  { read: false; note: string } | { read: true; empty: string }
+> = {
+  claude: {
+    read: true,
+    empty:
+      'No current usage yet. Start an interactive Pro or Max session and wait for a response. Other plans may not report limits.',
+  },
+  codex: {
+    read: true,
+    empty: 'No current usage in local Codex session logs. Start a Codex session to report limits.',
+  },
+  antigravity: {
+    read: true,
+    empty: 'Antigravity reported no current windows. Install and sign in to the Antigravity CLI.',
+  },
+  muse: { read: false, note: "Muse doesn't report usage to Patchbay yet." },
+}
 export const USAGE_WINDOWS = ['fiveHour', 'weekly'] as const
 export const providerName = (provider: UsageProvider) => providerLabel(provider)
 /** The usage a provider spends, if Patchbay reads it: a `claude:<profile>` spends Claude's. */
 export function usageProvider(provider: string | null | undefined): UsageProvider | null {
-  const base = baseProvider(provider)
-  return base === 'claude' || base === 'codex' ? base : null
+  return baseProvider(provider)
 }
 export const windowName = (window: 'fiveHour' | 'weekly') =>
   window === 'fiveHour' ? '5-hour' : 'weekly'
+
+/** Active window for a provider slot: with quota groups, the worst unexpired group. */
+function activeWindow(
+  reading: ProviderUsage | null | undefined,
+  key: 'fiveHour' | 'weekly',
+  now: number,
+): UsageWindow | null {
+  const candidates = reading?.groups?.length ? reading.groups.map((g) => g[key]) : [reading?.[key]]
+  let worst: UsageWindow | null = null
+  for (const w of candidates) {
+    if (!w || w.resetsAtMs <= now) continue
+    if (
+      !worst ||
+      w.usedPercent > worst.usedPercent ||
+      (w.usedPercent === worst.usedPercent && w.resetsAtMs > worst.resetsAtMs)
+    )
+      worst = w
+  }
+  return worst
+}
 
 /** Composer warnings describe provider exhaustion independently of Auto and notifications. */
 export function exhaustedWindows(
@@ -37,10 +79,8 @@ export function exhaustedWindows(
   const key = usageProvider(provider)
   if (!key) return []
   return USAGE_WINDOWS.flatMap((window) => {
-    const value = usage?.[key]?.[window]
-    return value && value.usedPercent >= 100 && value.resetsAtMs > now
-      ? [{ provider: key, key: window, window: value }]
-      : []
+    const value = activeWindow(usage?.[key], window, now)
+    return value && value.usedPercent >= 100 ? [{ provider: key, key: window, window: value }] : []
   })
 }
 
@@ -63,7 +103,8 @@ function commandProvider(command: string) {
     .pop()
     ?.toLowerCase()
     .replace(/\.(exe|cmd|bat)$/, '')
-  return name === 'claude' || name === 'codex' ? name : null
+  if (name === 'agy') return 'antigravity'
+  return name && isAgentProvider(name) ? name : null
 }
 
 /** The subscription a preset spends; OpenRouter profiles and local models spend none. */
@@ -90,8 +131,8 @@ export function usageLevel(window: UsageWindow, settings: UsageSettings): UsageL
 export function usageWarnings(usage: Usage | null, settings: UsageSettings, now: number) {
   return USAGE_PROVIDERS.flatMap((provider) =>
     USAGE_WINDOWS.flatMap((key) => {
-      const window = usage?.[provider]?.[key]
-      if (!window || window.resetsAtMs <= now) return []
+      const window = activeWindow(usage?.[provider], key, now)
+      if (!window) return []
       const level = usageLevel(window, settings)
       return level === 'ok' ? [] : [{ provider, key, window, level }]
     }),
@@ -152,14 +193,8 @@ export function usageClearedSince(
     windows.length > 0 &&
     windows.every(({ provider, key }) => {
       const reading = usage?.[provider]
-      const window = reading?.[key]
-      return (
-        !!reading &&
-        reading.observedMs > sinceMs &&
-        !!window &&
-        window.resetsAtMs > now &&
-        !blocked(provider)
-      )
+      const window = activeWindow(reading, key, now)
+      return !!reading && reading.observedMs > sinceMs && !!window && !blocked(provider)
     })
   )
 }
@@ -250,11 +285,12 @@ export const useUsage = create(
 )
 let reading: Promise<Usage | null> | undefined
 /** Share pending reads, unless a mutation needs a fresh snapshot. Superseded reads cannot
- * overwrite the newer result or clear its pending promise. */
-export function refreshUsage({ fresh = false } = {}): Promise<Usage | null> {
-  if (reading && !fresh) return reading
+ * overwrite the newer result or clear its pending promise. `force` also waits for provider CLIs
+ * whose readings core refreshes in the background and reuses for a few minutes. */
+export function refreshUsage({ fresh = false, force = false } = {}): Promise<Usage | null> {
+  if (reading && !fresh && !force) return reading
   const pending = Promise.resolve()
-    .then(usageRead)
+    .then(() => usageRead(force))
     .then((usage) => {
       if (reading === pending) useUsage.setState({ usage, error: null })
       return usage
@@ -315,6 +351,13 @@ export function followUsage() {
     }
   })
   const interval = setInterval(refresh, 60_000)
+  let unlisten: (() => void) | undefined
+  void onUsageChanged?.(() => {
+    if (!disposed) refresh()
+  })?.then((stop) => {
+    if (disposed) stop()
+    else unlisten = stop
+  })
   window.addEventListener('focus', refresh)
   refresh()
   return () => {
@@ -323,6 +366,7 @@ export function followUsage() {
     stopStore()
     clearTimeout(timer)
     clearInterval(interval)
+    unlisten?.()
     window.removeEventListener('focus', refresh)
   }
 }

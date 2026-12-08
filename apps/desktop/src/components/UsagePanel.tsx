@@ -2,6 +2,7 @@ import PanelSection, { PanelDetails } from './PanelSection'
 import { useState } from 'react'
 import { useStore } from '../store'
 import { useClockTick } from '../lib/clock'
+import type { UsageSettings, UsageWindow } from '../types'
 import { usageStatusLineConfigure } from '../lib/ipc'
 import {
   parseThreshold,
@@ -13,6 +14,7 @@ import {
   usageLevel,
   useUsage,
   USAGE_PROVIDERS,
+  USAGE_SOURCES,
   USAGE_WINDOWS,
   windowName,
 } from '../lib/usage'
@@ -42,6 +44,43 @@ function ThresholdInput({ value, onCommit }: { value: number; onCommit: (value: 
   )
 }
 
+/** One window's bar; `scope` names the provider and any quota group for the label. */
+function WindowRow({
+  scope,
+  windowKey,
+  window: w,
+  settings,
+  now,
+}: {
+  scope: string
+  windowKey: 'fiveHour' | 'weekly'
+  window: UsageWindow | null | undefined
+  settings: UsageSettings
+  now: number
+}) {
+  const valid = w && w.resetsAtMs > now
+  const name = windowName(windowKey)
+  const label = name[0].toUpperCase() + name.slice(1)
+  return (
+    <div className="usage-window" data-level={valid ? usageLevel(w, settings) : 'ok'}>
+      <div className="usage-window-label">
+        <span>{label}</span>
+        <strong>{valid ? `${Math.round(w.usedPercent)}%` : '—'}</strong>
+      </div>
+      <progress
+        aria-label={`${scope} ${label} usage`}
+        max={100}
+        value={valid ? w.usedPercent : 0}
+      />
+      <small>
+        {valid
+          ? `Resets in ${resetsIn(w.resetsAtMs, now)} · ${resetLabel(w.resetsAtMs, now)}`
+          : 'No current window reported'}
+      </small>
+    </div>
+  )
+}
+
 export default function UsagePanel() {
   useClockTick()
   const usage = useUsage((s) => s.usage)
@@ -64,7 +103,7 @@ export default function UsagePanel() {
               onClick={async () => {
                 setRefreshing(true)
                 try {
-                  await refreshUsage()
+                  await refreshUsage({ force: true })
                 } finally {
                   setRefreshing(false)
                 }
@@ -82,56 +121,57 @@ export default function UsagePanel() {
       {!usage && !error && <p role="status">Reading local usage…</p>}
       {USAGE_PROVIDERS.map((provider) => {
         const data = usage?.[provider]
-        const hasWindows = USAGE_WINDOWS.some((key) => (data?.[key]?.resetsAtMs ?? 0) > now)
-        const providerError = provider === 'claude' ? usage?.claudeError : usage?.codexError
+        const source = USAGE_SOURCES[provider]
+        const groups = data?.groups ?? []
+        const hasWindows = [data, ...groups].some((reading) =>
+          USAGE_WINDOWS.some((key) => (reading?.[key]?.resetsAtMs ?? 0) > now),
+        )
+        const providerError = usage?.errors[provider]
+        const name = providerName(provider)
         return (
-          <section
-            className="panel-section"
-            key={provider}
-            aria-label={`${providerName(provider)} usage`}
-          >
-            <h3>{providerName(provider)}</h3>
+          <section className="panel-section" key={provider} aria-label={`${name} usage`}>
+            <h3>{name}</h3>
             {providerError && <p role="alert">{providerError}</p>}
-            {USAGE_WINDOWS.map((key) => {
-              const w = data?.[key]
-              const valid = w && w.resetsAtMs > now
-              const name = windowName(key)
-              const label = name[0].toUpperCase() + name.slice(1)
-              return (
-                <div
-                  className="usage-window"
-                  key={key}
-                  data-level={valid ? usageLevel(w, settings) : 'ok'}
-                >
-                  <div className="usage-window-label">
-                    <span>{label}</span>
-                    <strong>{valid ? `${Math.round(w.usedPercent)}%` : '—'}</strong>
-                  </div>
-                  <progress
-                    aria-label={`${providerName(provider)} ${label} usage`}
-                    max={100}
-                    value={valid ? w.usedPercent : 0}
-                  />
-                  <small>
-                    {valid
-                      ? `Resets in ${resetsIn(w.resetsAtMs, now)} · ${resetLabel(w.resetsAtMs, now)}`
-                      : 'No current window reported'}
-                  </small>
+            {!source.read ? (
+              <p className="usage-note">{source.note}</p>
+            ) : groups.length > 1 ? (
+              groups.map((group) => (
+                <div className="usage-group" key={group.name}>
+                  <h4>{group.name}</h4>
+                  {USAGE_WINDOWS.map((key) => (
+                    <WindowRow
+                      key={key}
+                      scope={`${name} ${group.name}`}
+                      windowKey={key}
+                      window={group[key]}
+                      settings={settings}
+                      now={now}
+                    />
+                  ))}
                 </div>
-              )
-            })}
+              ))
+            ) : (
+              USAGE_WINDOWS.map((key) => (
+                <WindowRow
+                  key={key}
+                  scope={name}
+                  windowKey={key}
+                  window={data?.[key]}
+                  settings={settings}
+                  now={now}
+                />
+              ))
+            )}
             {data && (
               <p className="usage-note" title={new Date(data.observedMs).toLocaleString()}>
                 {usageAge(data.observedMs, now)}
               </p>
             )}
-            {usage && !hasWindows && !providerError && (
+            {usage && source.read && !hasWindows && !providerError && (
               <p className="usage-note">
-                {provider === 'claude'
-                  ? !capture?.installed
-                    ? 'Install capture to read Claude usage.'
-                    : 'No current usage yet. Start an interactive Pro or Max session and wait for a response. Other plans may not report limits.'
-                  : 'No current usage in local Codex session logs. Start a Codex session to report limits.'}
+                {provider === 'claude' && !capture?.installed
+                  ? 'Install capture to read Claude usage.'
+                  : source.empty}
               </p>
             )}
             {provider === 'claude' && capture && (

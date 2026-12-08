@@ -1275,13 +1275,23 @@ export interface UsageWindow {
 /** An agent CLI Patchbay integrates with. Mirrors core `adapters::Adapter`'s wire names. */
 export type AgentProvider = 'claude' | 'codex' | 'antigravity' | 'muse'
 /** The providers whose usage windows Patchbay reads. */
-export type UsageProvider = 'claude' | 'codex'
+/** Every provider has a usage slot; one Patchbay can't read yet stays empty. */
+export type UsageProvider = AgentProvider
+
+export interface UsageGroup {
+  name: string
+  fiveHour: UsageWindow | null
+  weekly: UsageWindow | null
+}
 
 export interface ProviderUsage {
   provider: UsageProvider
+  /** With several quota groups, the most used group's window. */
   fiveHour: UsageWindow | null
   weekly: UsageWindow | null
   observedMs: number
+  /** Separate quotas within one provider (Antigravity's model groups). */
+  groups?: UsageGroup[]
 }
 export interface StatusLineCapture {
   installed: boolean
@@ -1290,14 +1300,12 @@ export interface StatusLineCapture {
 }
 export type UsageWaitWindow = { provider: UsageProvider; key: 'fiveHour' | 'weekly' }
 
-export interface Usage {
-  claude: ProviderUsage | null
-  codex: ProviderUsage | null
-  /** Null when Claude's settings can't be read; `claudeError` says why. */
+/** Mirrors core `usage::Usage`: a key for every provider, so a new one must be decided. */
+export type Usage = { [P in AgentProvider]: ProviderUsage | null } & {
+  /** Null when Claude's settings can't be read; Claude's error says why. */
   claudeCapture: StatusLineCapture | null
-  /** Each provider fails on its own, so one bad configuration never hides the other. */
-  claudeError: string | null
-  codexError: string | null
+  /** Each provider fails on its own, so one bad configuration never hides another. */
+  errors: Partial<Record<AgentProvider, string>>
 }
 export interface UsageSettings {
   warnPercent: number
