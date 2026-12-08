@@ -86,6 +86,8 @@
     // Plan: Web app and Catalog in scope, a planner that saved its plan.
     click(viewButton('Plan'))
     await until('plan layout', () => query('.plan-dock'))
+    // Give the canvas room to fit the map beside the inspector and planner.
+    state().setPanelLayout('PlanView-2', { 'PlanView-canvas': 55, 'PlanView-side': 45 })
     state().select(null)
     state().toggleHighlight('web')
     state().toggleHighlight('catalog')
@@ -105,12 +107,11 @@
       throw e
     })
     await printed(planner, 'planner done', 'Implement →')
-    const saved = await until('saved plan', () =>
-      Array.from(document.querySelectorAll('details')).find(
-        (d) => d.querySelector('summary')?.textContent === 'Saved plan',
-      ),
-    )
-    saved.open = true
+    // The saved plan renders as a document once the planner's write is read back.
+    await until('saved plan', () => {
+      const saved = query('section[aria-label="Saved plan"]')
+      return saved && !saved.querySelector('.plan-doc-empty') && saved.textContent.trim()
+    })
     await fit()
     await shot('plan')
 
@@ -221,6 +222,15 @@
         'The plan is saved; say the word and I’ll start the build.',
       ),
     )
+    // Chat opens on the Agents tab; show the component map beside the conversation instead.
+    click(
+      await until('map tab', () =>
+        Array.from(document.querySelectorAll('[aria-label="Navigation canvas"] button')).find(
+          (b) => b.textContent.trim() === 'Map',
+        ),
+      ),
+    )
+    await until('map shown', () => query('.react-flow__node'))
     await fit()
     query('.simple-thread').scrollTop = 0
     await shot('chat')

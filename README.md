@@ -10,15 +10,17 @@ See your application one component at a time. Patchbay maps a repo's main parts 
 ## Workspace views
 
 The current desktop app, shown with the Northstar demo project. The icon rail on the left
-switches views and opens the Project, Worktree, Auto mode, Activity, Stack and Sessions panels.
+switches views and opens the Project, Worktree, Git, Auto mode, Activity, Stack, Sessions and
+Usage panels.
 
 ### Chat
 
-Talk to a lead agent beside the component map, follow its replies, and work from saved plans.
-Each worktree keeps its own conversation. Open the agent's terminal when you need it, or use
-the Changes tab to inspect its work without leaving Chat.
+Talk to a lead agent beside the component map and follow its replies. Alerts, queued messages
+and undo actions appear in one status tray above the composer. The composer holds the lead
+picker, the **Workflow** toggle, a **Terminal** button and a single Send/Queue/Stop button.
+Use the Changes tab to inspect the lead's work without leaving Chat.
 
-![Chat mode showing the Northstar component map beside a product-search conversation and saved implementation plan](docs/screenshots/chat.png)
+![Chat mode showing the Northstar component map beside a product-search conversation and the composer with its lead picker and Workflow toggle](docs/screenshots/chat.png)
 
 ### Navigation
 
@@ -29,10 +31,11 @@ terminals.
 
 ### Plan
 
-Highlight the components in scope, work with a planner terminal, and save a shared implementation
-plan.
+Highlight the components in scope, choose a planner from the dropdown above its terminal, and
+save a shared implementation plan. The saved plan is shown as a formatted document with an
+**Edit** toggle, and the planner's step checklist appears as **Planner progress**.
 
-![Plan view with Web app and Catalog highlighted, the saved plan, and a Claude planner terminal](docs/screenshots/plan.png)
+![Plan view with Web app and Catalog in focus, the rendered saved plan, and a Claude planner terminal under its planner dropdown](docs/screenshots/plan.png)
 
 ### Build
 
@@ -46,6 +49,8 @@ in one view.
 Inspect Git changes by component, read diffs, and check affected components before reviewing or
 merging a branch. Send a follow-up to a finished Codex reviewer to continue its existing
 conversation. Saved findings and Auto’s verdict stay unchanged until you start a new review.
+A commit chosen in the Git panel opens in the diff pane. Choose **‹ Changes**, press Escape, or
+click the commit again to close it.
 
 ![Review view showing the worktree's changes by component, the catalog search diff, and the API as possibly affected](docs/screenshots/review.png)
 
@@ -100,13 +105,13 @@ cargo run -p patchbay-cli -- context patchbay-core          # what an agent on t
 2. Select a component and configure its development and test commands in the Inspector. Give
    task terminals a **Development environment** or **Validation** graph action when you want
    them included in [group startup or affected validation](#graph-actions).
-3. Open **Plan**, highlight the components you want to change, and start a planner terminal.
+3. Open **Plan**, highlight the components you want to change, and choose a planner from the
+   dropdown above its terminal.
    Agree on a plan and check **Saved plan**. You can also paste and save a plan there. To capture
    Claude's native plans, install its hooks through **Settings → Agent providers**.
-4. With **Main worktree** active, open **Implement →** and choose **New worktree…** to name a task
-   and create its branch/worktree, or **Implement in project folder** to work in the open folder
-   (also available without Git). If a task is already active, choose **Implement in \<task\> →**
-   to use that worktree. Patchbay passes the plan to a fresh agent and opens **Implementation**.
+4. Choose **New worktree** in the Plan view or the worktree picker to name a task and create its
+   branch/worktree, then **Implement in \<task\> →**. To work in the open folder instead (also
+   without Git), choose **Implement in main worktree →**. Patchbay passes the plan to a fresh agent and opens **Implementation**.
    Prepare dependencies and environment files in the chosen folder. Use **Add terminal** for
    component servers, tests, or a root shell. Named tasks require a Git repository.
 5. Run the configured checks, then open **Review** to inspect the task's changes and diffs.
@@ -130,8 +135,9 @@ cargo test --workspace                 # or: cargo nextest run --workspace
 ## Navigation and panels
 
 The top bar searches files and commands. The icon rail switches between Navigation, Plan,
-Build and Review, and opens one resizable utility panel at a time: Project, Worktree, Auto mode,
-Activity or Sessions. Click a selected utility icon again to close its panel. Panel width is
+Build and Review, and opens one resizable utility panel at a time: Project, Worktree, Git, Auto
+mode, Activity, Stack, Sessions or Usage. The Git panel fetches, pulls and pushes, and lists recent
+commits. Click a selected utility icon again to close its panel. Panel width is
 remembered locally, and panels stay open while switching workspace views.
 
 Use the Chat toggle in the rail to enable Chat mode for the current project. In Chat mode,
@@ -146,21 +152,21 @@ remain available without an active project.
 
 ## Chat mode
 
-Enable **Chat mode** in the rail, choose an agent, and send a message. A persistent lead keeps
-the conversation for that worktree and can delegate research, implementation and review to
-workers. Their progress and requests for input appear in Chat; expand **Workers** to inspect
-assignments or open a worker's terminal.
+Enable **Chat mode** in the rail, choose an agent with the lead picker in the composer, and send
+a message. A persistent lead in the project folder keeps the conversation and can delegate
+research, implementation and review to workers. Their requests for input appear in Chat.
+Earlier conversations stay in Chat History: click the chat's title or press Cmd/Ctrl+K.
 
 Replies support Markdown, code blocks and links. Mention components with `@` to include their
-context. Saved plans and workflow cards let you move through Build, Review and Merge while
-keeping the conversation open. A stage strip above the conversation shows where the worktree is
-in Plan → Build → Review → Merge, and the workflow card offers the next step. **Auto mode** can coordinate those stages with its configured
-validation and merge approval gates.
+context. With **Workflow** on, the lead proposes stories and runs plan → build → review stages
+through agents, reporting each stage in its replies; turn it off for a regular chat. **Hand off
+to Auto…** in the chat menu lets [Auto mode](#auto-mode) coordinate those stages with its
+configured validation and merge approval gates.
 
-Use **Terminal** beside the composer to open the current agent's live terminal. Questions and
+Use **Terminal** in the composer to open the current agent's live terminal. Questions and
 supported tool approvals can be answered in Chat; **Answer in terminal** opens the provider's
 own interface. Enter sends a message, Shift+Enter adds a line, and messages sent while the agent
-is busy queue for its next ready prompt. Type `/` for commands: `/clear` clears the lead's context
+is busy queue for its next ready prompt (Alt/⌥+Enter or right-click **Queue** to send now). Type `/` for commands: `/clear` clears the lead's context
 and `/compact` compacts a Claude agent's once its turn ends. **Interrupt** ends the current turn while keeping the
 agent's process available.
 
@@ -169,7 +175,8 @@ providers**. For Codex, review and trust the hook definitions through `/hooks`. 
 approval prompts appear only in its terminal. Configure worker presets and
 concurrency through **Settings → Agent roles**. The Chat menu offers **Pause work**,
 **Continue work** and **Stop work**, along with **Clear lead context** (also `/clear`) for a
-fresh provider conversation with a concise work handoff.
+fresh provider conversation with a concise work handoff. Clearing happens immediately; choose
+**Reopen previous chat** in the status tray to undo it.
 
 ## Concepts
 
@@ -205,7 +212,7 @@ overrides and commands for POSIX shells and Windows, see
 ## Task workspaces
 
 The **Worktree** panel switches between goals such as **Main worktree**, **Add button** or
-**Fix login**, and each worktree owns its terminals. **＋ New task** requires a title and creates a new branch/worktree
+**Fix login**, and each worktree owns its terminals. **＋ New worktree** requires a name and creates a new branch/worktree
 immediately by default; choose **Existing worktree** to attach one instead. A checkout can belong
 to only one task. Non-Git projects keep the Main worktree tab only.
 
@@ -223,10 +230,10 @@ setup controls. Implementation and Auto wait for success or explicit bypass. Exi
 are not prepared automatically; switching tasks or reopening Patchbay reconnects to the saved
 setup run. Failed and stopped runs keep their files and output for repair.
 
-The planner and **Saved plan** belong to the project, so planning can start before a task
-worktree exists. On the project folder, **Implement →** opens a menu with **New worktree…** and
-**Implement in project folder**; the latter works without Git. With a task active,
-**Implement in \<task\> →** uses that task's worktree. Either route accepts the plan, stops the
+Each worktree has its own planner and **Saved plan**. To plan before a task worktree exists,
+choose **Project draft** at the top of the Plan view; **New worktree** then moves the draft and
+its history into the new worktree. **Implement in \<task\> →** (or **Implement in main
+worktree →**, which works without Git) uses the active worktree. It accepts the plan, stops the
 planner, and starts a fresh agent in the chosen folder using the planner's provider. The
 implementation agent receives the saved plan and assignments separately from the planner's
 conversation. Component scope controls the agent briefing; it does not determine which
