@@ -585,11 +585,12 @@
       'Project root is not first in Add terminal',
     )
     click(places[0])
+    await until('Where picked', () => !dialog.querySelector('[role="menuitemradio"]'))
     assert(
       dialog.querySelector('button[type=submit]').textContent === 'Start agent',
       'Add terminal does not offer agents first',
     )
-    click(dialog.querySelector('.row button[type=button]'))
+    click(dialog.querySelector('form > .row button[type=button]'))
     await until('dialog cancelled', () => !query('[role="dialog"][aria-label="Add terminal"]'))
     assert(!query('select[aria-label="Start agent"]'), 'Start agent select is still shown')
     const rootsBefore = state().rootTerminals.length
