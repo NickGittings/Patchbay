@@ -140,15 +140,20 @@ export default function ChatAgentPicker({
           Switching also starts a fresh conversation; any running sub-builders keep going and the
           new lead picks them up.
         </p>
-        <div className="chat-agent-switch-list" role="listbox" aria-label="Agent presets">
+        {/* Closed, it stays mounted for its exit transition but exposes no list roles. */}
+        <div
+          className="chat-agent-switch-list"
+          role={open ? 'listbox' : undefined}
+          aria-label="Agent presets"
+        >
           {presets.map((a) => {
             const current = lead && currentPresetId === a.id
             return (
               <button
                 type="button"
                 key={a.id}
-                role="option"
-                aria-selected={current}
+                role={open ? 'option' : undefined}
+                aria-selected={open ? current : undefined}
                 className={`chat-agent-option${current ? ' active' : ''}`}
                 disabled={disabled}
                 onClick={() => pick(a.id)}

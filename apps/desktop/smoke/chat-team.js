@@ -279,7 +279,7 @@
     )
     const generationBeforeClear = team().lead.generation
     commands.querySelector('[aria-label^="/clear"]').click()
-    assert(!composer.value, '/clear stayed in the draft')
+    await until('/clear left the draft', () => !composer.value)
     await until('clear command reset lead', () => team()?.lead.generation > generationBeforeClear)
     assert(
       jobs().every((j) => j.summary),
