@@ -8,6 +8,7 @@ import {
   type UsageWindow,
 } from '../types'
 import {
+  exhaustedWindows,
   presetExhausted,
   presetProvider,
   usageAlerts,
@@ -25,11 +26,23 @@ import {
   followUsage,
   refreshUsage,
   useUsage,
+  USAGE_PROVIDERS,
+  USAGE_SOURCES,
 } from './usage'
 import { useStore } from '../store'
 import { usageRead } from './ipc'
 
-vi.mock('./ipc', () => ({ usageRead: vi.fn() }))
+const usageChangedListeners: (() => void)[] = []
+vi.mock('./ipc', () => ({
+  usageRead: vi.fn(),
+  onUsageChanged: vi.fn((handler: () => void) => {
+    usageChangedListeners.push(handler)
+    return Promise.resolve(() => {
+      const i = usageChangedListeners.indexOf(handler)
+      if (i >= 0) usageChangedListeners.splice(i, 1)
+    })
+  }),
+}))
 vi.mock('./notifications', () => ({ sendUsageNotification: vi.fn() }))
 vi.mock('../store', async () => {
   const { create } = await import('zustand')
@@ -56,12 +69,14 @@ function usage(percent: number, reset = now + 300_000): Usage {
     claude: { provider: 'claude', fiveHour: window(percent, reset), weekly: null, observedMs: now },
     codex: null,
     claudeCapture: { installed: false, chained: null, source: '/settings.json' },
-    claudeError: null,
-    codexError: null,
+    antigravity: null,
+    muse: null,
+    errors: {},
   }
 }
 
 beforeEach(() => {
+  usageChangedListeners.length = 0
   vi.clearAllMocks()
   useUsage.setState({ usage: null, error: null })
   useStore.setState({
@@ -166,6 +181,103 @@ test('synchronous read failures return the last snapshot and allow a retry', asy
   vi.mocked(usageRead).mockResolvedValueOnce(usage(60))
   await expect(refreshUsage()).resolves.toEqual(usage(60))
   expect(useUsage.getState().error).toBeNull()
+})
+
+test('every provider has a usage slot and source', () => {
+  expect([...USAGE_PROVIDERS]).toEqual(['claude', 'codex', 'antigravity', 'muse'])
+  expect(Object.keys(USAGE_SOURCES).sort()).toEqual([...USAGE_PROVIDERS].sort())
+  expect(USAGE_SOURCES.muse.read).toBe(false)
+})
+
+test('a spent Antigravity group warns Chat and holds Auto like any provider', () => {
+  const spent = window(100)
+  const reading: Usage = {
+    ...usage(10),
+    antigravity: {
+      provider: 'antigravity',
+      fiveHour: null,
+      weekly: spent,
+      observedMs: now,
+      groups: [
+        { name: 'Gemini Models', fiveHour: null, weekly: window(40) },
+        { name: 'Claude and GPT models', fiveHour: null, weekly: spent },
+      ],
+    },
+  }
+  expect(exhaustedWindows(reading, 'antigravity', now)).toEqual([
+    { provider: 'antigravity', key: 'weekly', window: spent },
+  ])
+  expect(exhaustedWindows(reading, 'codex', now)).toEqual([])
+  expect(presetExhausted(reading, { command: 'agy --mode plan' }, now)).toHaveLength(1)
+  expect(usageWarnings(reading, DEFAULT_USAGE, now)).toContainEqual(
+    expect.objectContaining({ provider: 'antigravity', key: 'weekly', level: 'limit' }),
+  )
+  expect(usageBlock(reading, 'antigravity', DEFAULT_USAGE, now)).toContain('Antigravity')
+})
+
+test('when an Antigravity group expires, warnings and exhaustion fall back to remaining groups', () => {
+  const earlierSpent = window(100, now + 60_000)
+  const laterWarning = window(96, now + 600_000)
+  const reading: Usage = {
+    ...usage(10),
+    antigravity: {
+      provider: 'antigravity',
+      fiveHour: null,
+      weekly: earlierSpent,
+      observedMs: now,
+      groups: [
+        { name: 'Gemini Models', fiveHour: null, weekly: earlierSpent },
+        { name: 'Claude and GPT models', fiveHour: null, weekly: laterWarning },
+      ],
+    },
+  }
+  const afterFirstReset = now + 120_000
+  expect(exhaustedWindows(reading, 'antigravity', afterFirstReset)).toEqual([])
+  expect(usageWarnings(reading, DEFAULT_USAGE, afterFirstReset)).toContainEqual(
+    expect.objectContaining({
+      provider: 'antigravity',
+      key: 'weekly',
+      window: laterWarning,
+      level: 'limit',
+    }),
+  )
+  // Tied spent groups report the later reset time so waits cover both.
+  const laterSpent = window(100, now + 600_000)
+  const tied: Usage = {
+    ...usage(10),
+    antigravity: {
+      provider: 'antigravity',
+      fiveHour: null,
+      weekly: earlierSpent,
+      observedMs: now,
+      groups: [
+        { name: 'Gemini Models', fiveHour: null, weekly: laterSpent },
+        { name: 'Claude and GPT models', fiveHour: null, weekly: earlierSpent },
+      ],
+    },
+  }
+  expect(exhaustedWindows(tied, 'antigravity', now)).toEqual([
+    { provider: 'antigravity', key: 'weekly', window: laterSpent },
+  ])
+})
+
+test('poller refreshes when a background usage update event arrives', async () => {
+  vi.stubGlobal('window', new EventTarget())
+  vi.stubGlobal('document', { hasFocus: () => true })
+  vi.mocked(usageRead).mockResolvedValue(usage(20))
+  const stop = followUsage()
+  try {
+    await refreshUsage()
+    expect(usageRead).toHaveBeenCalledTimes(1)
+    expect(usageChangedListeners).toHaveLength(1)
+    usageChangedListeners[0]()
+    await refreshUsage()
+    expect(usageRead).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+  }
+  await Promise.resolve()
+  expect(usageChangedListeners).toHaveLength(0)
 })
 
 test('levels include exact thresholds and allow independently adjusted percentages', () => {

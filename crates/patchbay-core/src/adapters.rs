@@ -14,7 +14,7 @@ impl std::fmt::Display for HistoryUnavailable {
 }
 impl std::error::Error for HistoryUnavailable {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Adapter {
     Claude,
@@ -37,12 +37,12 @@ impl Adapter {
             Self::Muse => "muse",
         }
     }
+    /// Every provider, in wire order.
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Antigravity, Self::Muse];
     /// The provider named `name`, as [`Adapter::name`] spells it.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Claude, Self::Codex, Self::Antigravity, Self::Muse]
-            .into_iter()
-            .find(|adapter| adapter.name() == name)
+        Self::ALL.into_iter().find(|adapter| adapter.name() == name)
     }
     /// The provider implied by a launch command, including env/assignment prefixes and wrappers.
     #[must_use]

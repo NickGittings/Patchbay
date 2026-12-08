@@ -172,8 +172,10 @@ on these results.
 
 ## Remaining checks
 
-- Quota telemetry. `agy usage --json` reports it, but Patchbay doesn't read it
-  yet, so Antigravity never holds Auto or Chat for usage.
+- Muse quota telemetry. Signed-in `muse usage --json` output is still
+  unvalidated, so the usage panel says Muse isn't reported and Muse never holds
+  Auto or Chat for usage. Antigravity's quota groups are read from
+  `agy usage --json` (core `usage::antigravity_usage`).
 - Approval prompts in Chat. Antigravity sends no hook for them.
 - A nested `agy -p` run started from an Antigravity terminal looks like
   `/clear` and takes over that terminal's status.

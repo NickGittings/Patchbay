@@ -3,6 +3,7 @@ import { restoredAgents, restoredPresetIds } from './agentRoles'
 import { SEVERITIES } from '../types'
 import { isCommitId } from './commitId'
 import { EFFORT, finished as ended, STAGES, validOverrides } from './autoSettings'
+import { isAgentProvider } from './providers'
 
 const finite = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? n : undefined)
 
@@ -69,7 +70,7 @@ export function restoredAuto(value: unknown): AutoRun | null {
     Number.isFinite(r.usageWait.atMs) &&
     Array.isArray(r.usageWait.providers) &&
     r.usageWait.providers.length > 0 &&
-    r.usageWait.providers.every((p) => p === 'claude' || p === 'codex')
+    r.usageWait.providers.every(isAgentProvider)
       ? {
           providers: r.usageWait.providers,
           atMs: r.usageWait.atMs,
@@ -77,9 +78,7 @@ export function restoredAuto(value: unknown): AutoRun | null {
           ...(Array.isArray(r.usageWait.windows) &&
           r.usageWait.windows.length > 0 &&
           r.usageWait.windows.every(
-            (w) =>
-              (w?.provider === 'claude' || w?.provider === 'codex') &&
-              (w?.key === 'fiveHour' || w?.key === 'weekly'),
+            (w) => isAgentProvider(w?.provider) && (w?.key === 'fiveHour' || w?.key === 'weekly'),
           )
             ? { windows: r.usageWait.windows }
             : {}),

@@ -4,6 +4,7 @@ use crate::{adapters::Adapter, agent_hooks};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -48,9 +49,21 @@ pub struct Window {
 #[serde(rename_all = "camelCase")]
 pub struct ProviderUsage {
     pub provider: Adapter,
+    /// With several quota groups, the most used group's window.
     pub five_hour: Option<Window>,
     pub weekly: Option<Window>,
     pub observed_ms: u64,
+    /// Separate quotas within one provider (Antigravity's model groups); empty for one quota.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<UsageGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageGroup {
+    pub name: String,
+    pub five_hour: Option<Window>,
+    pub weekly: Option<Window>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,38 +79,80 @@ pub struct StatusLine {
 pub struct Usage {
     pub claude: Option<ProviderUsage>,
     pub codex: Option<ProviderUsage>,
-    /// Absent when Claude's settings can't be read; `claude_error` says why.
+    pub antigravity: Option<ProviderUsage>,
+    pub muse: Option<ProviderUsage>,
+    /// Absent when Claude's settings can't be read; Claude's error says why.
     pub claude_capture: Option<StatusLine>,
-    /// Each provider fails on its own, so one bad configuration never hides the other.
-    pub claude_error: Option<String>,
-    pub codex_error: Option<String>,
+    /// Each provider fails on its own, so one bad configuration never hides another.
+    pub errors: BTreeMap<Adapter, String>,
 }
 
 impl Usage {
-    /// Whether `provider` has a fully spent window that has not reset yet.
+    /// Every provider has a slot: a new [`Adapter`] must decide how its usage is read.
+    #[must_use]
+    pub fn provider(&self, provider: Adapter) -> Option<&ProviderUsage> {
+        match provider {
+            Adapter::Claude => self.claude.as_ref(),
+            Adapter::Codex => self.codex.as_ref(),
+            Adapter::Antigravity => self.antigravity.as_ref(),
+            Adapter::Muse => self.muse.as_ref(),
+        }
+    }
+    fn slot(&mut self, provider: Adapter) -> &mut Option<ProviderUsage> {
+        match provider {
+            Adapter::Claude => &mut self.claude,
+            Adapter::Codex => &mut self.codex,
+            Adapter::Antigravity => &mut self.antigravity,
+            Adapter::Muse => &mut self.muse,
+        }
+    }
+
+    /// Whether `provider` has a fully spent window that has not reset yet. With quota groups,
+    /// any spent group counts, since which group a session draws on isn't known.
     #[must_use]
     pub fn exhausted(&self, provider: Adapter, now_ms: u64) -> bool {
-        let usage = match provider {
-            Adapter::Claude => &self.claude,
-            Adapter::Codex => &self.codex,
-            // Antigravity and Muse quotas aren't read yet, so they never hold work back.
-            Adapter::Antigravity | Adapter::Muse => return false,
-        };
-        usage.as_ref().is_some_and(|usage| {
-            [&usage.five_hour, &usage.weekly]
+        self.provider(provider).is_some_and(|usage| {
+            let groups = usage.groups.iter().map(|g| [&g.five_hour, &g.weekly]);
+            [[&usage.five_hour, &usage.weekly]]
                 .into_iter()
+                .chain(groups)
+                .flatten()
                 .flatten()
                 .any(|w| w.used_percent >= 100.0 && w.resets_at_ms > now_ms)
         })
     }
 }
 
+fn worst_window(groups: &[UsageGroup], pick: fn(&UsageGroup) -> &Option<Window>) -> Option<Window> {
+    groups
+        .iter()
+        .filter_map(|g| pick(g).as_ref())
+        .max_by(|a, b| {
+            a.used_percent
+                .total_cmp(&b.used_percent)
+                .then_with(|| a.resets_at_ms.cmp(&b.resets_at_ms))
+        })
+        .cloned()
+}
+
 impl ProviderUsage {
     fn expire(&mut self, now_ms: u64) {
-        for window in [&mut self.five_hour, &mut self.weekly] {
-            if window.as_ref().is_some_and(|w| w.resets_at_ms <= now_ms) {
-                *window = None;
+        if self.groups.is_empty() {
+            for window in [&mut self.five_hour, &mut self.weekly] {
+                if window.as_ref().is_some_and(|w| w.resets_at_ms <= now_ms) {
+                    *window = None;
+                }
             }
+        } else {
+            for group in &mut self.groups {
+                for window in [&mut group.five_hour, &mut group.weekly] {
+                    if window.as_ref().is_some_and(|w| w.resets_at_ms <= now_ms) {
+                        *window = None;
+                    }
+                }
+            }
+            self.five_hour = worst_window(&self.groups, |g| &g.five_hour);
+            self.weekly = worst_window(&self.groups, |g| &g.weekly);
         }
     }
 }
@@ -143,6 +198,7 @@ fn claude_input(input: &Value, observed_ms: u64) -> Option<ProviderUsage> {
             .get("seven_day")
             .and_then(|v| window(v, "used_percentage", 10080, None)),
         observed_ms,
+        groups: Vec::new(),
     })
 }
 
@@ -178,6 +234,7 @@ fn codex_tail(bytes: &[u8], fallback_ms: u64) -> Option<ProviderUsage> {
                     .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                     .and_then(|t| u64::try_from(t.timestamp_millis()).ok())
                     .unwrap_or(fallback_ms),
+                groups: Vec::new(),
             };
             for key in ["primary", "secondary"] {
                 let Some(value) = limits.get(key) else {
@@ -320,38 +377,474 @@ fn read_codex(dir: &Path) -> Option<ProviderUsage> {
     best
 }
 
+/// How long a successful Antigravity reading is reused; each one runs `agy usage --json`.
+const ANTIGRAVITY_TTL_MS: u64 = 3 * 60_000;
+/// Retry failed Antigravity reads sooner (e.g. after signing in or a transient error).
+const ANTIGRAVITY_ERROR_TTL_MS: u64 = 30_000;
+/// Includes login-shell PATH lookup and Antigravity's own startup and network request.
+const ANTIGRAVITY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+const ANTIGRAVITY_OUTPUT_LIMIT: usize = 256 * 1024;
+
+type Reading = Result<Option<ProviderUsage>, String>;
+
+#[derive(Default)]
+struct AntigravityState {
+    cached: Option<(u64, Reading)>,
+    completed_seq: u64,
+    invalidation: u64,
+    in_flight: bool,
+}
+
+struct AntigravityCache {
+    state: std::sync::Mutex<AntigravityState>,
+    done: std::sync::Condvar,
+}
+
+impl AntigravityCache {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(AntigravityState::default()),
+            done: std::sync::Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, AntigravityState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn fresh(at: u64, reading: &Reading, now_ms: u64) -> bool {
+        let ttl = if reading.is_ok() {
+            ANTIGRAVITY_TTL_MS
+        } else {
+            ANTIGRAVITY_ERROR_TTL_MS
+        };
+        now_ms.saturating_sub(at) < ttl
+    }
+
+    fn invalidate(&self) {
+        let mut state = self.lock();
+        state.cached = None;
+        state.invalidation += 1;
+    }
+
+    /// Clear `in_flight` even if a runner panics, so waiters can never wedge.
+    fn release_in_flight(&self) {
+        let mut state = self.lock();
+        state.in_flight = false;
+        self.done.notify_all();
+    }
+
+    fn finish(&self, now_ms: u64, invalidation: u64, reading: Reading) -> bool {
+        let mut state = self.lock();
+        state.in_flight = false;
+        let changed = if state.invalidation == invalidation {
+            let changed = state.cached.as_ref().map_or(&Ok(None), |(_, r)| r) != &reading;
+            state.cached = Some((now_ms, reading));
+            state.completed_seq += 1;
+            changed
+        } else {
+            false
+        };
+        self.done.notify_all();
+        changed
+    }
+
+    /// Reads cached usage without holding the lock while `run` executes.
+    ///
+    /// When `force` is false, stale reads kick off at most one background refresh and immediately
+    /// return the last cached reading (or `Ok(None)`), calling `notify` if the background refresh
+    /// changes the reading. When `force` is true, waits for a fresh run without holding the lock.
+    fn read(
+        &'static self,
+        now_ms: u64,
+        force: bool,
+        run: fn(u64) -> Reading,
+        notify: fn(),
+    ) -> Reading {
+        struct InFlightGuard(&'static AntigravityCache, bool);
+        impl Drop for InFlightGuard {
+            fn drop(&mut self) {
+                if self.1 {
+                    self.0.release_in_flight();
+                }
+            }
+        }
+
+        if !force {
+            let mut state = self.lock();
+            let current = state
+                .cached
+                .as_ref()
+                .map_or_else(|| Ok(None), |(_, r)| r.clone());
+            if state
+                .cached
+                .as_ref()
+                .is_some_and(|(at, r)| Self::fresh(*at, r, now_ms))
+            {
+                return current;
+            }
+            if !state.in_flight {
+                state.in_flight = true;
+                let invalidation = state.invalidation;
+                drop(state);
+                std::thread::spawn(move || {
+                    let mut guard = InFlightGuard(self, true);
+                    let reading = run(now_ms);
+                    guard.1 = false;
+                    if self.finish(now_ms, invalidation, reading) {
+                        notify();
+                    }
+                });
+            }
+            return current;
+        }
+
+        let invalidation = loop {
+            let mut state = self.lock();
+            if state.in_flight {
+                let start_seq = state.completed_seq;
+                let start_inv = state.invalidation;
+                while state.in_flight {
+                    state = self
+                        .done
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                if state.completed_seq > start_seq
+                    && state.invalidation == start_inv
+                    && let Some((_, reading)) = state.cached.as_ref()
+                {
+                    return reading.clone();
+                }
+                continue;
+            }
+            state.in_flight = true;
+            break state.invalidation;
+        };
+        let mut guard = InFlightGuard(self, true);
+        let reading = run(now_ms);
+        guard.1 = false;
+        self.finish(now_ms, invalidation, reading.clone());
+        reading
+    }
+}
+
+/// Cached Antigravity usage; never locked while `agy` runs.
+static ANTIGRAVITY_CACHE: std::sync::LazyLock<AntigravityCache> =
+    std::sync::LazyLock::new(AntigravityCache::new);
+
+static CHANGE_NOTIFIER: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+/// Register a callback invoked when a background provider usage refresh produces a new reading.
+pub fn set_change_notifier(notify: impl Fn() + Send + Sync + 'static) {
+    let _ = CHANGE_NOTIFIER.set(Box::new(notify));
+}
+
+fn notify_change() {
+    if let Some(notify) = CHANGE_NOTIFIER.get() {
+        notify();
+    }
+}
+
+/// Drop any cached Antigravity reading so the next read queries `agy` again (e.g. after sign-in).
+pub fn invalidate_antigravity() {
+    ANTIGRAVITY_CACHE.invalidate();
+}
+
+/// Parse `agy usage --json`: each quota group has a weekly and a five-hour bucket.
+fn antigravity_usage(value: &Value, observed_ms: u64) -> Option<ProviderUsage> {
+    let groups = value
+        .get("command")?
+        .get("data")?
+        .get("groups")?
+        .as_array()?;
+    let bucket = |bucket: &Value| -> Option<(bool, Window)> {
+        let (weekly, minutes) = match bucket.get("window")?.as_str()? {
+            "weekly" => (true, 10080),
+            "5h" => (false, 300),
+            _ => return None,
+        };
+        let remaining = bucket.get("remaining_fraction")?.as_f64()?;
+        if !remaining.is_finite() {
+            return None;
+        }
+        let reset =
+            chrono::DateTime::parse_from_rfc3339(bucket.get("reset_time")?.as_str()?).ok()?;
+        let reset_ms = u64::try_from(reset.timestamp_millis()).ok()?;
+        // An unstarted window reports the epoch: nothing has been used and nothing resets.
+        if reset_ms <= observed_ms {
+            return None;
+        }
+        Some((
+            weekly,
+            Window {
+                used_percent: ((1.0 - remaining) * 100.0).clamp(0.0, 100.0),
+                resets_at_ms: reset_ms.checked_add(RESET_ROUND_MS / 2)? / RESET_ROUND_MS
+                    * RESET_ROUND_MS,
+                window_minutes: minutes,
+            },
+        ))
+    };
+    let groups: Vec<UsageGroup> = groups
+        .iter()
+        .filter_map(|group| {
+            let mut out = UsageGroup {
+                name: group.get("name")?.as_str()?.to_owned(),
+                five_hour: None,
+                weekly: None,
+            };
+            for (weekly, window) in group.get("buckets")?.as_array()?.iter().filter_map(bucket) {
+                let slot = if weekly {
+                    &mut out.weekly
+                } else {
+                    &mut out.five_hour
+                };
+                slot.get_or_insert(window);
+            }
+            Some(out)
+        })
+        .collect();
+    if groups.is_empty() {
+        return None;
+    }
+    Some(ProviderUsage {
+        provider: Adapter::Antigravity,
+        five_hour: worst_window(&groups, |g| &g.five_hour),
+        weekly: worst_window(&groups, |g| &g.weekly),
+        observed_ms,
+        groups,
+    })
+}
+
+fn drain_pipe(
+    mut stream: impl Read + Send + 'static,
+    output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    done: std::sync::mpsc::Sender<()>,
+) {
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n @ 1..) = stream.read(&mut chunk) {
+            let mut output = output
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let room = ANTIGRAVITY_OUTPUT_LIMIT.saturating_sub(output.len());
+            output.extend_from_slice(&chunk[..n.min(room)]);
+        }
+        let _ = done.send(());
+    });
+}
+
+fn run_antigravity_command(
+    command: &mut std::process::Command,
+    now_ms: u64,
+    timeout: std::time::Duration,
+) -> Result<Option<ProviderUsage>> {
+    use std::process::Stdio;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Couldn't start Antigravity to read its usage")?;
+    let stdout = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stderr = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let mut remaining_readers = 0usize;
+    if let Some(stream) = child.stdout.take() {
+        remaining_readers += 1;
+        drain_pipe(stream, stdout.clone(), done_tx.clone());
+    }
+    if let Some(stream) = child.stderr.take() {
+        remaining_readers += 1;
+        drain_pipe(stream, stderr.clone(), done_tx.clone());
+    }
+    drop(done_tx);
+    let deadline = std::time::Instant::now() + timeout;
+    let signed_out = || {
+        [&stdout, &stderr].into_iter().any(|buf| {
+            let bytes = buf
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::provider_auth::waiting_for_sign_in(Adapter::Antigravity, &bytes)
+        })
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(error) => {
+                kill_tree(&mut child);
+                return Err(error).context("Couldn't wait for Antigravity usage check");
+            }
+        }
+        if signed_out() || std::time::Instant::now() >= deadline {
+            kill_tree(&mut child);
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let wait_readers = |remaining: &mut usize, grace: std::time::Duration| {
+        let until = std::time::Instant::now() + grace;
+        while *remaining > 0 {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if done_rx.recv_timeout(left).is_err() {
+                break;
+            }
+            *remaining -= 1;
+        }
+    };
+    wait_readers(&mut remaining_readers, EXIT_GRACE);
+    if remaining_readers > 0 {
+        // A descendant kept a pipe open after the child exited: end the tree and never hang.
+        kill_tree(&mut child);
+        wait_readers(&mut remaining_readers, EXIT_GRACE);
+    }
+    if signed_out() {
+        anyhow::bail!("Sign in to Antigravity to see its usage.");
+    }
+    let status = status.context("Antigravity didn't report its usage in time")?;
+    anyhow::ensure!(
+        status.success(),
+        "Antigravity couldn't read its usage (exit {})",
+        status
+            .code()
+            .map_or_else(|| "signal".into(), |c| c.to_string())
+    );
+    let parse = |buf: &std::sync::Mutex<Vec<u8>>| {
+        let bytes = buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let text = crate::provider_auth::strip_terminal_escapes(&String::from_utf8_lossy(&bytes));
+        crate::provider_auth::json_object(&text)
+    };
+    let value = parse(&stdout)
+        .or_else(|| parse(&stderr))
+        .context("Antigravity's usage report wasn't JSON")?;
+    Ok(antigravity_usage(&value, now_ms))
+}
+
+/// Run `agy usage --json` without a terminal. Not installed reads as no usage; signed out,
+/// it waits for a sign-in code, so that text ends the run at once.
+fn run_antigravity(now_ms: u64) -> Result<Option<ProviderUsage>> {
+    let path = crate::navigation::login_path();
+    let Some(program) = ["agy", "antigravity"]
+        .into_iter()
+        .find_map(|name| crate::navigation::find_program(name, &path))
+    else {
+        return Ok(None);
+    };
+    let mut command = crate::process::background_command(program);
+    command.args(["usage", "--json"]).env("PATH", &path);
+    run_antigravity_command(&mut command, now_ms, ANTIGRAVITY_DEADLINE)
+}
+
+fn read_antigravity(now_ms: u64, force: bool) -> Reading {
+    ANTIGRAVITY_CACHE.read(
+        now_ms,
+        force,
+        |ms| run_antigravity(ms).map_err(|e| format!("{e:#}")),
+        notify_change,
+    )
+}
+
+fn read_claude() -> Result<Option<ProviderUsage>> {
+    Ok(std::fs::read(usage_dir()?.join("claude.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .filter(|u: &ProviderUsage| u.provider == Adapter::Claude))
+}
+
+/// One reader per provider. A provider whose usage can't be read yet returns `Ok(None)`
+/// and the usage panel says so (`lib/usage.ts` `USAGE_SOURCES`).
+fn read_provider(provider: Adapter, now_ms: u64, force: bool) -> Reading {
+    let error = |e: anyhow::Error| format!("{e:#}");
+    match provider {
+        Adapter::Claude => read_claude().map_err(error),
+        // Only the folder is needed; a malformed config.toml must not hide Codex's own logs.
+        Adapter::Codex => agent_hooks::user_dir(Adapter::Codex)
+            .map(|dir| read_codex(&dir.join("sessions")))
+            .map_err(error),
+        Adapter::Antigravity => read_antigravity(now_ms, force),
+        // Parser pending a validated signed-in `muse usage --json` sample.
+        Adapter::Muse => Ok(None),
+    }
+}
+
+/// Whether `provider` currently has an unexpired spent window, reading only that provider.
+#[must_use]
+pub fn provider_exhausted(provider: Adapter, now_ms: u64) -> bool {
+    let Ok(Some(mut reading)) = read_provider(provider, now_ms, false) else {
+        return false;
+    };
+    reading.expire(now_ms);
+    let mut usage = Usage {
+        claude: None,
+        codex: None,
+        antigravity: None,
+        muse: None,
+        claude_capture: None,
+        errors: BTreeMap::new(),
+    };
+    *usage.slot(provider) = Some(reading);
+    usage.exhausted(provider, now_ms)
+}
+
 /// Read local provider snapshots; expired windows are omitted, never used to gate launches.
 /// A provider whose configuration can't be read reports its error and no usage.
+/// Antigravity refreshes in the background when stale and returns its cached reading immediately;
+/// [`refresh`] waits for a fresh reading.
 #[must_use]
 pub fn read(now_ms: u64) -> Usage {
-    let claude = usage_dir().map(|dir| {
-        std::fs::read(dir.join("claude.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .filter(|u: &ProviderUsage| u.provider == Adapter::Claude)
-    });
+    read_with(now_ms, false)
+}
+
+/// Like [`read`], but waits for every provider to refresh rather than reusing a recent reading.
+#[must_use]
+pub fn refresh(now_ms: u64) -> Usage {
+    read_with(now_ms, true)
+}
+
+fn read_with(now_ms: u64, force: bool) -> Usage {
     let capture = inspect_status_line(None);
-    // Only the folder is needed; a malformed config.toml must not hide Codex's own logs.
-    let codex = agent_hooks::user_dir(Adapter::Codex).map(|dir| read_codex(&dir.join("sessions")));
-    let error = |e: &anyhow::Error| format!("{e:#}");
-    let claude_error = claude
-        .as_ref()
-        .err()
-        .or_else(|| capture.as_ref().err())
-        .map(error);
-    let codex_error = codex.as_ref().err().map(error);
-    let mut claude = claude.ok().flatten();
-    let mut codex = codex.ok().flatten();
-    for provider in [&mut claude, &mut codex].into_iter().flatten() {
-        provider.expire(now_ms);
+    let mut usage = Usage {
+        claude: None,
+        codex: None,
+        antigravity: None,
+        muse: None,
+        claude_capture: None,
+        errors: BTreeMap::new(),
+    };
+    for provider in Adapter::ALL {
+        match read_provider(provider, now_ms, force) {
+            Ok(mut reading) => {
+                if let Some(reading) = reading.as_mut() {
+                    reading.expire(now_ms);
+                }
+                *usage.slot(provider) = reading;
+            }
+            Err(error) => {
+                usage.errors.insert(provider, error);
+            }
+        }
     }
-    Usage {
-        claude,
-        codex,
-        claude_capture: capture.ok(),
-        claude_error,
-        codex_error,
+    match capture {
+        Ok(capture) => usage.claude_capture = Some(capture),
+        Err(error) => {
+            usage
+                .errors
+                .entry(Adapter::Claude)
+                .or_insert_with(|| format!("{error:#}"));
+        }
     }
+    usage
 }
 
 fn quoted(path: &Path) -> Result<String> {
@@ -918,6 +1411,17 @@ mod tests {
         }
     }
 
+    fn empty_usage() -> Usage {
+        Usage {
+            claude: None,
+            codex: None,
+            antigravity: None,
+            muse: None,
+            claude_capture: None,
+            errors: BTreeMap::new(),
+        }
+    }
+
     #[test]
     fn a_provider_is_exhausted_only_by_its_own_spent_unexpired_window() {
         let window = |used_percent| Window {
@@ -931,20 +1435,293 @@ mod tests {
                 five_hour: Some(window(99.0)),
                 weekly: None,
                 observed_ms: 1,
+                groups: Vec::new(),
             }),
             codex: Some(ProviderUsage {
                 provider: Adapter::Codex,
                 five_hour: None,
                 weekly: Some(window(100.0)),
                 observed_ms: 1,
+                groups: Vec::new(),
             }),
-            claude_capture: None,
-            claude_error: None,
-            codex_error: None,
+            ..empty_usage()
         };
         assert!(usage.exhausted(Adapter::Codex, 99));
         assert!(!usage.exhausted(Adapter::Codex, 100));
         assert!(!usage.exhausted(Adapter::Claude, 99));
+        assert!(!usage.exhausted(Adapter::Antigravity, 99));
+    }
+
+    #[test]
+    fn every_provider_has_a_usage_slot() {
+        let mut usage = empty_usage();
+        for provider in Adapter::ALL {
+            *usage.slot(provider) = Some(ProviderUsage {
+                provider,
+                five_hour: None,
+                weekly: None,
+                observed_ms: 1,
+                groups: Vec::new(),
+            });
+            assert_eq!(usage.provider(provider).unwrap().provider, provider);
+        }
+        // The wire keeps one key per provider, named as `AgentProvider` names it.
+        let wire = serde_json::to_value(&usage).unwrap();
+        for provider in Adapter::ALL {
+            assert!(wire.get(provider.name()).is_some(), "{}", provider.name());
+        }
+        // Muse's usage output hasn't been validated, so nothing is read for it yet.
+        assert_eq!(read_provider(Adapter::Muse, 1, false), Ok(None));
+    }
+
+    fn antigravity_fixture() -> Value {
+        serde_json::from_str(include_str!("../tests/fixtures/usage/antigravity.json")).unwrap()
+    }
+    /// 2026-12-08T12:00:00Z, before every reset in the fixture.
+    const AGY_NOW: u64 = 1_796_731_200_000;
+
+    #[test]
+    fn antigravity_reads_each_group_and_its_worst_window() {
+        let usage = antigravity_usage(&antigravity_fixture(), AGY_NOW).unwrap();
+        assert_eq!(usage.provider, Adapter::Antigravity);
+        let names: Vec<_> = usage.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Gemini Models", "Claude and GPT models"]);
+        let gemini = &usage.groups[0];
+        let weekly = gemini.weekly.as_ref().unwrap();
+        assert!((weekly.used_percent - 48.46).abs() < 0.01);
+        assert_eq!(weekly.window_minutes, 10080);
+        assert_eq!(weekly.resets_at_ms % RESET_ROUND_MS, 0);
+        assert_eq!(gemini.five_hour.as_ref().unwrap().used_percent, 0.0);
+        // The unstarted five-hour window reports the epoch, which is no window.
+        assert!(usage.groups[1].five_hour.is_none());
+        // The aggregate is the most used group: Claude and GPT's weekly at 61%.
+        assert!((usage.weekly.as_ref().unwrap().used_percent - 60.94).abs() < 0.01);
+        assert_eq!(usage.five_hour, gemini.five_hour);
+        assert!(antigravity_usage(&json!({"status":"SUCCESS"}), AGY_NOW).is_none());
+    }
+
+    #[test]
+    fn antigravity_is_exhausted_when_any_group_is_spent() {
+        let mut value = antigravity_fixture();
+        value["command"]["data"]["groups"][1]["buckets"][0]["remaining_fraction"] = json!(0);
+        let usage = Usage {
+            antigravity: antigravity_usage(&value, AGY_NOW),
+            ..empty_usage()
+        };
+        assert!(usage.exhausted(Adapter::Antigravity, AGY_NOW));
+        assert!(!usage.exhausted(Adapter::Antigravity, AGY_NOW + 7 * 86_400_000));
+        // Expiry clears the group's window as well as the aggregate.
+        let mut reading = usage.antigravity.unwrap();
+        reading.expire(AGY_NOW + 7 * 86_400_000);
+        assert!(reading.weekly.is_none());
+        assert!(reading.groups.iter().all(|g| g.weekly.is_none()));
+    }
+
+    #[test]
+    fn antigravity_expiry_recomputes_aggregate_and_breaks_ties_by_later_reset() {
+        let mut value = antigravity_fixture();
+        // Both groups 100% spent; group 0 resets earlier (Dec 13 20:11) than group 1 (Dec 13 23:44).
+        value["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] = json!(0);
+        value["command"]["data"]["groups"][1]["buckets"][0]["remaining_fraction"] = json!(0);
+        let usage = antigravity_usage(&value, AGY_NOW).unwrap();
+        let earlier = usage.groups[0].weekly.as_ref().unwrap().resets_at_ms;
+        let later = usage.groups[1].weekly.as_ref().unwrap().resets_at_ms;
+        assert!(earlier < later);
+        assert_eq!(usage.weekly.as_ref().unwrap().resets_at_ms, later);
+
+        // When the worse group resets first, expiry promotes the remaining unexpired group.
+        let mut reading = ProviderUsage {
+            provider: Adapter::Antigravity,
+            five_hour: None,
+            weekly: Some(Window {
+                used_percent: 100.0,
+                resets_at_ms: 1000,
+                window_minutes: 10080,
+            }),
+            observed_ms: 100,
+            groups: vec![
+                UsageGroup {
+                    name: "First".into(),
+                    five_hour: None,
+                    weekly: Some(Window {
+                        used_percent: 100.0,
+                        resets_at_ms: 1000,
+                        window_minutes: 10080,
+                    }),
+                },
+                UsageGroup {
+                    name: "Second".into(),
+                    five_hour: None,
+                    weekly: Some(Window {
+                        used_percent: 97.0,
+                        resets_at_ms: 5000,
+                        window_minutes: 10080,
+                    }),
+                },
+            ],
+        };
+        reading.expire(1500);
+        assert!(reading.groups[0].weekly.is_none());
+        assert_eq!(reading.weekly.as_ref().unwrap().used_percent, 97.0);
+        assert_eq!(reading.weekly.as_ref().unwrap().resets_at_ms, 5000);
+
+        // Usage::exhausted still sees a spent group even if the aggregate has already expired.
+        let stale_aggregate = Usage {
+            antigravity: Some(ProviderUsage {
+                provider: Adapter::Antigravity,
+                five_hour: None,
+                weekly: Some(Window {
+                    used_percent: 100.0,
+                    resets_at_ms: 1000,
+                    window_minutes: 10080,
+                }),
+                observed_ms: 100,
+                groups: vec![UsageGroup {
+                    name: "Still spent".into(),
+                    five_hour: None,
+                    weekly: Some(Window {
+                        used_percent: 100.0,
+                        resets_at_ms: 5000,
+                        window_minutes: 10080,
+                    }),
+                }],
+            }),
+            ..empty_usage()
+        };
+        assert!(stale_aggregate.exhausted(Adapter::Antigravity, 1500));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_command_separates_stderr_and_handles_sign_in_and_open_pipes() {
+        let fixture_json = include_str!("../tests/fixtures/usage/antigravity.json");
+
+        // Concurrent stderr noise containing braces must not corrupt stdout JSON.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "printf 'warn {not json}\\n' >&2; printf '%s\\n' \"$1\"",
+            "sh",
+            fixture_json,
+        ]);
+        let parsed = run_antigravity_command(&mut cmd, AGY_NOW, std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.groups.len(), 2);
+
+        // Sign-in prompt on stderr ends immediately instead of waiting for the deadline.
+        let start = std::time::Instant::now();
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "printf 'Authentication required. Visit URL\\n' >&2; sleep 30",
+        ]);
+        let err = run_antigravity_command(&mut cmd, AGY_NOW, std::time::Duration::from_secs(10))
+            .unwrap_err();
+        assert!(err.to_string().contains("Sign in to Antigravity"), "{err}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+
+        // A background grandchild keeping stdout open must not hang timeout or normal exit.
+        let start = std::time::Instant::now();
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 & sleep 30"]);
+        let err = run_antigravity_command(&mut cmd, AGY_NOW, std::time::Duration::from_millis(200))
+            .unwrap_err();
+        assert!(err.to_string().contains("in time"), "{err}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+
+        let start = std::time::Instant::now();
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 & printf '%s\\n' \"$1\"", "sh", fixture_json]);
+        let parsed = run_antigravity_command(&mut cmd, AGY_NOW, std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.groups.len(), 2);
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn antigravity_cache_refreshes_in_background_and_retries_errors_sooner() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CACHE: std::sync::LazyLock<AntigravityCache> =
+            std::sync::LazyLock::new(AntigravityCache::new);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static NOTIFICATIONS: AtomicUsize = AtomicUsize::new(0);
+        static GATE: std::sync::LazyLock<(std::sync::Mutex<bool>, std::sync::Condvar)> =
+            std::sync::LazyLock::new(|| (std::sync::Mutex::new(false), std::sync::Condvar::new()));
+
+        fn slow_error(_ms: u64) -> Reading {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            let (lock, cvar) = &*GATE;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cvar.wait(open).unwrap();
+            }
+            Err("Sign in to Antigravity to see its usage.".into())
+        }
+        fn ok_reading(ms: u64) -> Reading {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(ProviderUsage {
+                provider: Adapter::Antigravity,
+                five_hour: None,
+                weekly: None,
+                observed_ms: ms,
+                groups: Vec::new(),
+            }))
+        }
+        fn notify() {
+            NOTIFICATIONS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        // First non-forced read returns immediately while the runner blocks in the background.
+        let first = CACHE.read(1_000, false, slow_error, notify);
+        assert_eq!(first, Ok(None));
+        // A second non-forced read while in flight returns immediately and does not start another.
+        let second = CACHE.read(1_100, false, slow_error, notify);
+        assert_eq!(second, Ok(None));
+
+        // Release the background runner and wait for it to finish.
+        {
+            let (lock, cvar) = &*GATE;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while NOTIFICATIONS.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(NOTIFICATIONS.load(Ordering::SeqCst), 1);
+
+        // Cached error is reused briefly, then retried after ANTIGRAVITY_ERROR_TTL_MS (< 3 min).
+        assert!(
+            CACHE
+                .read(1_000 + 5_000, false, ok_reading, notify)
+                .is_err()
+        );
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+
+        // After ANTIGRAVITY_ERROR_TTL_MS, a forced refresh runs immediately and caches success.
+        let fresh = CACHE.read(1_000 + ANTIGRAVITY_ERROR_TTL_MS, true, ok_reading, notify);
+        assert_eq!(
+            fresh.unwrap().unwrap().observed_ms,
+            1_000 + ANTIGRAVITY_ERROR_TTL_MS
+        );
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+
+        // Invalidation clears the cache so the next forced read queries again immediately.
+        CACHE.invalidate();
+        let after_inv = CACHE.read(
+            1_000 + ANTIGRAVITY_ERROR_TTL_MS + 1,
+            true,
+            ok_reading,
+            notify,
+        );
+        assert_eq!(
+            after_inv.unwrap().unwrap().observed_ms,
+            1_000 + ANTIGRAVITY_ERROR_TTL_MS + 1
+        );
+        assert_eq!(CALLS.load(Ordering::SeqCst), 3);
     }
 
     #[test]
