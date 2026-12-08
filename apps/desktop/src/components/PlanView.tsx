@@ -184,16 +184,20 @@ export default function PlanView() {
   const [plan, setPlan] = useState('')
   // The file as last read or written, to tell edits apart and notice the planner rewriting it.
   const [planBase, setPlanBase] = useState('')
-  const [planState, setPlanState] = useState<'loading' | 'ready' | 'saving' | string>('loading')
+  const [planLoading, setPlanLoading] = useState(false)
+  const [planSaving, setPlanSaving] = useState(false)
+  // Keep background/reload read errors separate from save errors so a read never hides a failed save.
+  const [readError, setReadError] = useState<{ key: string; message: string } | null>(null)
+  const [saveError, setSaveError] = useState<{ key: string; message: string } | null>(null)
   // The planner rewrote the file since it was loaded; the next Save replaces it anyway.
   const [overwrite, setOverwrite] = useState(false)
   // The file is longer than the editor holds, so saving would lose the rest.
   const [planCut, setPlanCut] = useState(false)
-  // The plan key whose last read failed, so a failed scope switch stops showing "Loading" and
-  // offers Reload instead.
-  const [failedKey, setFailedKey] = useState<string | null>(null)
   // A save is in flight; a read that finishes meanwhile must not replace the editor's text.
   const saving = useRef(false)
+  // Bumped on every edit, reload, and save start/end so an earlier read never overwrites newer state.
+  const planMutation = useRef(0)
+  const loadedKeyRef = useRef<string | null>(null)
   const inspectorRef = useRef<HTMLElement>(null)
   const terminals = planTerminals(devices)
   const planRole = roleDevice(devices, roles, 'plan')?.id
@@ -327,8 +331,11 @@ export default function PlanView() {
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   useEffect(() => {
     if (!projectId || !planKey) return
-    let disposed = false
     const draft = planDrafts.get(planKey)
+    // A background refresh for the already-loaded scope must not disturb an active draft or save.
+    if (loadedKeyRef.current === planKey && (draft || saving.current)) return
+    let disposed = false
+    const readGen = planMutation.current
     const load = draft
       ? Promise.resolve({ ...draft, cut: false })
       : planRead(projectId, task ?? undefined).then(({ text, cut }) => ({
@@ -340,20 +347,30 @@ export default function PlanView() {
     load
       .then((loaded) => {
         if (disposed) return
-        // The user started editing or saving while the file was read: keep their text.
-        if (!draft && (planDrafts.has(planKey) || saving.current)) return
+        setPlanLoading(false)
+        // The user edited or saved while the file was read: ignore the stale read.
+        if (
+          !draft &&
+          (planMutation.current !== readGen || planDrafts.has(planKey) || saving.current)
+        )
+          return
         setPlan(loaded.text)
         setPlanBase(loaded.base)
         setOverwrite(loaded.overwrite)
         setPlanCut(loaded.cut)
+        loadedKeyRef.current = planKey
         setLoadedKey(planKey)
-        setFailedKey(null)
-        setPlanState('ready')
+        setReadError((prev) => (prev?.key === planKey ? null : prev))
       })
       .catch((e) => {
         if (disposed) return
-        setPlanState(String(e))
-        setFailedKey(planKey)
+        setPlanLoading(false)
+        if (
+          !draft &&
+          (planMutation.current !== readGen || planDrafts.has(planKey) || saving.current)
+        )
+          return
+        setReadError({ key: planKey, message: String(e) })
       })
     return () => {
       disposed = true
@@ -363,13 +380,18 @@ export default function PlanView() {
   const planStale = loadedKey !== planKey
   const editPlan = (text: string) => {
     if (!planKey || planStale) return
+    planMutation.current += 1
     setPlan(text)
     if (text === planBase && !overwrite) planDrafts.delete(planKey)
     else planDrafts.set(planKey, { text, base: planBase, overwrite })
   }
   const loadPlan = () => {
-    if (planKey) planDrafts.delete(planKey)
-    setPlanState('loading')
+    if (!planKey || saving.current) return
+    planDrafts.delete(planKey)
+    planMutation.current += 1
+    setPlanLoading(true)
+    setReadError((prev) => (prev?.key === planKey ? null : prev))
+    setSaveError((prev) => (prev?.key === planKey ? null : prev))
     setPlanLoads((n) => n + 1)
   }
 
@@ -378,7 +400,9 @@ export default function PlanView() {
     if (!projectId || !planKey || planStale) return false
     const key = planKey
     const text = plan
-    setPlanState('saving')
+    planMutation.current += 1
+    setPlanSaving(true)
+    setSaveError((prev) => (prev?.key === key ? null : prev))
     saving.current = true
     try {
       // The backend replaces the file only while it still holds what was loaded, unless the
@@ -389,7 +413,6 @@ export default function PlanView() {
         if (currentKey.current === key) {
           setOverwrite(true)
           setPlanEditing(true)
-          setPlanState('ready')
         }
         return false
       }
@@ -397,31 +420,31 @@ export default function PlanView() {
       if (currentKey.current === key) {
         setPlanBase(text)
         setOverwrite(false)
-        setPlanState('ready')
       }
       return true
     } catch (e) {
-      if (currentKey.current === key) setPlanState(String(e))
+      if (currentKey.current === key) setSaveError({ key, message: String(e) })
       return false
     } finally {
+      planMutation.current += 1
       saving.current = false
+      setPlanSaving(false)
     }
   }
-  const planError = ['loading', 'ready', 'saving'].includes(planState) ? undefined : planState
-  const planFailed = failedKey === planKey && !!planError
-  const planBusy = planState === 'loading' || planState === 'saving' || (planStale && !planFailed)
+  const planReadError = readError?.key === planKey ? readError.message : undefined
+  const planSaveError = saveError?.key === planKey ? saveError.message : undefined
+  const planFailed = planStale && !!planReadError
+  const planBusy = planLoading || planSaving || (planStale && !planFailed)
   const shownPlan = planStale ? '' : plan
   const planEdited = !planStale && plan !== planBase
   const planHint = planStale
-    ? planFailed
-      ? planError
-      : undefined
+    ? planReadError
     : planCut
       ? 'The plan is longer than 64 KiB, so only its start is shown; edit the file itself.'
       : overwrite
         ? 'The planner rewrote the plan since it was loaded. Reload to see it, or Save again to replace it.'
-        : (planError ??
-          (planEdited ? 'Unsaved changes · saving clears applied assignments' : undefined))
+        : (planSaveError ??
+          (planEdited ? 'Unsaved changes · saving clears applied assignments' : planReadError))
 
   const restart = async () => {
     if (!active) return
