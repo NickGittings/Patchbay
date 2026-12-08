@@ -168,11 +168,10 @@
     // Draft plans save pending editor changes, require a stopped source and transfer history.
     state().setChatMode(false)
     state().setView('plan')
-    const select = await until('scope selector', () =>
-      document.querySelector('[aria-label="Planning scope"]'),
+    const draftScope = await until('scope selector', () =>
+      document.querySelector('[aria-label="Planning scope"] button[data-scope="draft"]'),
     )
-    select.value = 'draft'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
+    draftScope.click()
     await smoke.startTerminal('@plan', fake.id, draft, pid)
     const draftSid = smoke.sessionId('@plan', fake.id, draft)
     await until(
@@ -189,14 +188,20 @@
       planStory: null,
     })
     const boundary = state().taskWorkspaces[draft].simple.clearBoundary
-    const details = document.querySelector('.plan-file')
-    if (!details.open) details.querySelector('summary').click()
+    const planCard = document.querySelector('.plan-file')
+    if (!planCard.querySelector('textarea')) {
+      const editToggle = await until('draft edit toggle', () => {
+        const b = button('Edit', planCard)
+        return b && !b.disabled && b
+      })
+      editToggle.click()
+    }
     const editor = await until('draft editor', () => {
-      const e = details.querySelector('textarea')
+      const e = planCard.querySelector('textarea')
       return e && !e.disabled && e
     })
     input(editor, '# Unsaved editor handoff\n\nKeep scope independent.')
-    button('＋ New worktree').click()
+    button('New worktree').click()
     const dialog = await until('new worktree dialog', () =>
       document.querySelector('[role="dialog"][aria-label="New worktree"]'),
     )
@@ -253,7 +258,10 @@
     smoke.revealTerminal({ sid: draftSid, componentId: '@plan' })
     await until(
       'explicit draft terminal reveal',
-      () => document.querySelector('[aria-label="Planning scope"]')?.value === 'draft',
+      () =>
+        document
+          .querySelector('[aria-label="Planning scope"] button[data-scope="draft"]')
+          ?.getAttribute('aria-pressed') === 'true',
     )
     await smoke.report(
       'PASS planning: concurrent worktree planners, active-turn Clear/cancel/guard/replay, queued delivery, usage expiration, unsaved draft handoff and preserved history boundary',

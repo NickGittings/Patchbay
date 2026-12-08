@@ -43,7 +43,7 @@
     const planner = preset('planner')
     state().setDevices([planner])
     smoke.selectRailView('plan')
-    await until('Plan view', () => document.querySelector('.plan-scope'))
+    await until('Plan view', () => document.querySelector('.plan-inspector'))
     const scope = [...state().highlighted]
     const roots = state().rootTerminals.length
     await smoke.startTerminal('@plan', planner.id)

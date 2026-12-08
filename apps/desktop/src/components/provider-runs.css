@@ -32,15 +32,15 @@
   overflow-wrap: anywhere;
   max-width: 320px;
 }
-.plan-scope .provider-runs table,
-.plan-scope .provider-runs tbody,
-.plan-scope .provider-runs tr,
-.plan-scope .provider-runs td {
+.plan-inspector .provider-runs table,
+.plan-inspector .provider-runs tbody,
+.plan-inspector .provider-runs tr,
+.plan-inspector .provider-runs td {
   display: block;
 }
-.plan-scope .provider-runs thead {
+.plan-inspector .provider-runs thead {
   display: none;
 }
-.plan-scope .provider-runs tr {
+.plan-inspector .provider-runs tr {
   border-top: 1px solid var(--border);
 }

@@ -233,10 +233,10 @@
     click(nodeElement('alpha').querySelector('.terminal-chips .chip'))
     assert(state().activeSession === null, 'planner chip changes navigation session')
     assert(state().highlighted.length === 2, 'planner chip changes highlights')
-    click(query('.plan-scope summary'))
+    click(query('.plan-inspector .plan-context summary'))
     await until('context preview', () =>
       document
-        .querySelector('.plan-scope pre')
+        .querySelector('.plan-inspector .plan-context pre')
         ?.textContent.includes('**ALPHA** depends on **BETA** — calls'),
     )
     const plannerStarts = [...document.querySelectorAll('.planner-terminal button')].filter(

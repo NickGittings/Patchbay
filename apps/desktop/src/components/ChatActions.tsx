@@ -3,11 +3,11 @@ import {
   actionRows,
   activityLabel,
   condensedRows,
-  planSummary,
   turnLength,
   type ActionRow,
 } from '../lib/activity'
 import type { Activity, PlanStep, TurnProgress } from '../types'
+import PlanSteps, { ActionRowMarker } from './PlanSteps'
 
 /**
  * A turn's work as Chat shows it: steps grouped into rows ("Explored 6 files (a, b, +4)"), a long
@@ -121,34 +121,13 @@ function Row({ row }: { row: ActionRow }) {
       data-running={row.running || undefined}
       title={row.items.join('\n') || undefined}
     >
-      <span className="chat-action-marker" aria-hidden>
-        {row.running ? '○' : '●'}
-      </span>
-      {row.label}
+      <ActionRowMarker running={row.running} />
+      <span className="chat-action-label">{row.label}</span>
     </li>
   )
 }
 
-/** The agent's own plan (`TodoWrite`, `update_plan`): "4/6 steps", then ✓ / ● / ○ items. */
+/** The agent's own plan (`TodoWrite`, `update_plan`), rendered with the shared `PlanSteps` checklist. */
 export function ChatPlan({ plan }: { plan: readonly PlanStep[] }) {
-  const summary = planSummary(plan)
-  if (!summary) return null
-  return (
-    <section className="chat-plan" aria-label="Plan">
-      <header>
-        {summary.label}
-        {summary.current && <span className="chat-plan-current"> · {summary.current}</span>}
-      </header>
-      <ol>
-        {plan.map((step, index) => (
-          <li key={index} data-status={step.status}>
-            <span className="chat-plan-marker" aria-hidden>
-              {step.status === 'completed' ? '✓' : step.status === 'inProgress' ? '●' : '○'}
-            </span>
-            {step.text}
-          </li>
-        ))}
-      </ol>
-    </section>
-  )
+  return <PlanSteps plan={plan} className="chat-plan" />
 }

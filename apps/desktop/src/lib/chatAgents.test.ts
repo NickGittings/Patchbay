@@ -273,7 +273,7 @@ test('the snippet leads with what most needs saying', () => {
     ],
   })
   expect(agentSnippet(card({}), planning)).toEqual([
-    '1/2 steps · Editing the code',
+    '1 of 2 steps · Editing the code',
     'Editing (c)',
     'Ran (npm test)',
   ])

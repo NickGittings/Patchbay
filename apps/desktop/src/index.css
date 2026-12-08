@@ -1448,58 +1448,11 @@ input[type='radio'] {
   stroke: var(--accent);
   stroke-width: 3;
 }
-.plan-dock {
-  display: flex;
-  height: 100%;
-  min-height: 0;
-  background: var(--panel);
-}
-.plan-scope {
-  width: 280px;
-  max-width: 35%;
-  flex: none;
-  padding: 12px;
-  overflow: auto;
-  border-right: 1px solid var(--border);
-}
-.plan-scope .section-title {
-  margin: 0;
-}
-.plan-implement {
-  margin-top: 8px;
-  gap: 6px;
-}
-.plan-elsewhere {
-  margin: 8px 0 0;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: var(--text-sm);
-  color: var(--muted);
-}
-.plan-file textarea {
-  width: 100%;
-  margin-top: 6px;
-  font-family: var(--mono);
-  font-size: var(--text-sm);
-  resize: vertical;
-}
 .scope-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 10px;
-}
-.planner-terminal {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-}
-.planner-stale {
-  padding: 6px 12px;
-  color: var(--input);
-  background: var(--panel-2);
-  border-bottom: 1px solid var(--border);
-  font-size: var(--text-sm);
 }
 .implementation-view {
   display: flex;
@@ -2514,10 +2467,6 @@ button.stack-terminal:focus-visible {
 .worktree-new {
   flex: none;
   text-align: left;
-}
-.plan-scope-header {
-  flex-wrap: wrap;
-  gap: 6px;
 }
 .component-node.in-task:not(.selected):not(.highlighted) {
   border-color: color-mix(in srgb, var(--task) 60%, var(--border-strong));

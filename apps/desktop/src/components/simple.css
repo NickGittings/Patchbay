@@ -316,24 +316,23 @@
 .chat-actions-done summary {
   cursor: pointer;
 }
-.chat-action-rows,
-.chat-plan ol {
+.chat-action-rows {
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
 }
-.chat-action-rows li,
-.chat-plan li,
+.chat-action-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.chat-action-label,
 .chat-action-list li {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.chat-action-marker,
-.chat-plan-marker {
-  display: inline-block;
-  width: 1.4em;
-  font-size: 0.8em;
 }
 .chat-action-row[data-kind='explore'] .chat-action-marker {
   color: var(--running);
@@ -354,7 +353,7 @@
   color: var(--text);
 }
 .chat-action-toggle {
-  padding: 0 0 0 1.4em;
+  padding: 0 0 0 20px;
   border: 0;
   background: none;
   color: var(--faint);
@@ -372,24 +371,6 @@
   margin: 4px 0 0;
   padding-left: 24px;
   overflow: auto;
-}
-.chat-plan {
-  margin-top: 8px;
-}
-.chat-plan header {
-  color: var(--text);
-}
-.chat-plan li[data-status='completed'] {
-  color: var(--faint);
-}
-.chat-plan li[data-status='completed'] .chat-plan-marker {
-  color: var(--ok);
-}
-.chat-plan li[data-status='inProgress'] {
-  color: var(--text);
-}
-.chat-plan li[data-status='inProgress'] .chat-plan-marker {
-  color: var(--accent);
 }
 .simple-terminal-drawer {
   /* The pane's terminal area is `flex: 1` around an absolute host, so it needs a flex parent. */
@@ -1358,8 +1339,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.agent-details .chat-action-rows,
-.agent-details .chat-plan ol {
+.agent-details .chat-action-rows {
   padding-left: 0;
 }
 .agent-card {

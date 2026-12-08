@@ -5,6 +5,8 @@ import {
   activityKind,
   condensedRows,
   hydrateProgress,
+  latestPlan,
+  planStepStatusLabel,
   planSummary,
   turnProgress,
   newestWrite,
@@ -482,14 +484,41 @@ test('a plan summary counts done steps and names the one in progress', () => {
       { text: 'Run tests', active: 'Running tests', status: 'inProgress' },
       { text: 'Fix', status: 'pending' },
     ]),
-  ).toEqual({ done: 1, total: 3, label: '1/3 steps', current: 'Running tests' })
+  ).toEqual({ done: 1, total: 3, label: '1 of 3 steps', current: 'Running tests' })
   expect(planSummary([{ text: 'Fix', status: 'inProgress' }])?.current).toBe('Fix')
   expect(planSummary([{ text: 'Fix', status: 'completed' }])).toEqual({
     done: 1,
     total: 1,
-    label: '1/1 steps',
+    label: '1 of 1 step',
     current: undefined,
   })
+})
+
+test('latestPlan returns the most recent non-empty plan across retained turns', () => {
+  const first = [{ text: 'Inspect', status: 'completed' as const }]
+  const second = [
+    { text: 'Inspect', status: 'completed' as const },
+    { text: 'Implement', status: 'inProgress' as const },
+  ]
+  expect(latestPlan(undefined)).toBeUndefined()
+  expect(latestPlan({ progress: [] })).toBeUndefined()
+  expect(latestPlan({ progress: [progress({}, { turn: 'a', plan: [] })] })).toBeUndefined()
+  expect(
+    latestPlan({
+      progress: [
+        progress({}, { turn: 'a', plan: first }),
+        progress({}, { turn: 'b', plan: second }),
+        progress({}, { turn: 'c', plan: null }),
+        progress({}, { turn: 'd', plan: [] }),
+      ],
+    }),
+  ).toEqual(second)
+})
+
+test('planStepStatusLabel maps each step status to its accessible label', () => {
+  expect(planStepStatusLabel('pending')).toBe('Pending')
+  expect(planStepStatusLabel('inProgress')).toBe('In progress')
+  expect(planStepStatusLabel('completed')).toBe('Completed')
 })
 
 test('progress merges by turn, keeps the newer entry and the newest twenty, and resets per run', () => {

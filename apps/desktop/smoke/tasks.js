@@ -99,7 +99,7 @@
     state().toggleHighlight('docs')
     click(
       await until('New worktree', () =>
-        button(document.querySelector('.plan-scope'), '＋ New worktree'),
+        button(document.querySelector('.plan-inspector'), 'New worktree'),
       ),
     )
     const dialog = await until('New worktree dialog', () =>
@@ -418,7 +418,13 @@
       ],
     })
     click(viewButton('Plan'))
-    click(await until('saved plan', () => document.querySelector('.plan-file summary')))
+    click(
+      await until('saved plan edit', () => {
+        const card = document.querySelector('.plan-file')
+        const b = card && button(card, 'Edit')
+        return b && !b.disabled && b
+      }),
+    )
     const editor = await until('plan editor', () => {
       const el = document.querySelector('.plan-file textarea')
       return el && !el.disabled && el
@@ -702,7 +708,14 @@
     // Implement saves the project plan's editor draft and hands it to the task's new agent.
     click(viewButton('Plan'))
     const savedPlan = await until('saved plan editor', () => document.querySelector('.plan-file'))
-    if (!savedPlan.open) click(savedPlan.querySelector('summary'))
+    if (!savedPlan.querySelector('textarea')) {
+      click(
+        await until('saved plan edit toggle', () => {
+          const b = button(savedPlan, 'Edit')
+          return b && !b.disabled && b
+        }),
+      )
+    }
     const planEditor = await until('loaded applied plan', () => {
       const el = savedPlan.querySelector('textarea')
       return el && !el.disabled && el.value === proposal.plan ? el : null

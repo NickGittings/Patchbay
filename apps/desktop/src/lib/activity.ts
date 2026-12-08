@@ -572,15 +572,34 @@ export function condensedRows(
   return { head, middle: { label, rows: folded, hidden, earlier }, tail }
 }
 
-/** A plan's progress: "4/6 steps", and the step in progress as it reads while running. */
+/** The most recent non-empty plan reported in a session's retained turns. */
+export function latestPlan(
+  session: Pick<SessionState, 'progress'> | undefined,
+): PlanStep[] | undefined {
+  return session?.progress?.findLast((p) => p.plan?.length)?.plan ?? undefined
+}
+
+const PLAN_STEP_STATUS_LABELS: Record<PlanStep['status'], string> = {
+  pending: 'Pending',
+  inProgress: 'In progress',
+  completed: 'Completed',
+}
+
+/** Accessible status word for a plan step's state, used as visually hidden text beside its marker. */
+export function planStepStatusLabel(status: PlanStep['status']): string {
+  return PLAN_STEP_STATUS_LABELS[status]
+}
+
+/** A plan's progress: "4 of 6 steps", and the step in progress as it reads while running. */
 export function planSummary(plan: readonly PlanStep[] | null | undefined) {
   if (!plan?.length) return undefined
   const done = plan.filter((s) => s.status === 'completed').length
   const step = plan.find((s) => s.status === 'inProgress')
+  const noun = plan.length === 1 ? 'step' : 'steps'
   return {
     done,
     total: plan.length,
-    label: `${done}/${plan.length} steps`,
+    label: `${done} of ${plan.length} ${noun}`,
     current: step ? step.active || step.text : undefined,
   }
 }
