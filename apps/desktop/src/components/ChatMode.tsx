@@ -14,6 +14,7 @@ import { useStageModel } from '../lib/useStageModel'
 import type { useSimpleData } from '../lib/useSimpleData'
 import {
   EMPTY_SIMPLE_UI,
+  openChatHistory,
   pinChatTerminal,
   simpleKey,
   useSimpleUi,
@@ -49,7 +50,7 @@ import ChatAgentPicker from './ChatAgentPicker'
 import ChatLimitNotice from './ChatLimitNotice'
 import Dialog from './Dialog'
 import Menu, { MenuItem, MenuSeparator } from './Menu'
-import ChatHistoryMenu from './ChatHistoryMenu'
+import ChatHistoryPanel, { ChatHistoryButton } from './ChatHistory'
 import { liveEntries, savedItems, savedLeads, useChatHistory } from '../lib/chatHistory'
 import './auto/auto.css'
 import './simple.css'
@@ -253,15 +254,24 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return
       if (e.key.toLowerCase() !== 'k') return
-      if (e.ctrlKey && !e.metaKey && e.target instanceof Element && e.target.closest('.xterm'))
+      if (e.target instanceof Element && e.target.closest('.xterm')) return
+      if (
+        document.querySelector(
+          'dialog[open], [role="dialog"], [role="alertdialog"], .extension-overlay',
+        )
+      )
         return
       e.preventDefault()
       e.stopPropagation()
+      const ui = useSimpleUi.getState()
+      const current = ui.worktrees[chatKey]?.history
+      if (!current) openChatHistory(chatKey)
+      else if (current.preview) ui.patch(chatKey, { history: {} })
       setSwitcherRequest((n) => n + 1)
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [])
+  }, [chatKey])
   if (!s.project) return null
   const openDiff = (diff: SimpleDiff) =>
     useSimpleUi.getState().patch(key, { changes: true, agents: false, diff })
@@ -308,31 +318,50 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     pinChatTerminal(chatKey, record.id, s.sessions[record.id]?.generation)
     focusTerminal(record.id)
   }
+  const focusComposer = () =>
+    requestAnimationFrame(() =>
+      chatRef.current?.querySelector<HTMLTextAreaElement>('.simple-composer textarea')?.focus(),
+    )
   const closeTerminal = () => {
     useSimpleUi
       .getState()
       .patch(chatKey, { terminal: 'closed', terminalSession: undefined, terminalMaximized: false })
-    requestAnimationFrame(() =>
-      chatRef.current?.querySelector<HTMLTextAreaElement>('.simple-composer textarea')?.focus(),
-    )
+    focusComposer()
   }
+  // History takes Chat's place as a maximized terminal does, and the two never show together.
+  const history = chatUi.history
+  const terminalShown = drawerShown && !history
+  const closeHistory = () => {
+    useSimpleUi.getState().patch(chatKey, { history: undefined })
+    if (chatUi.terminal === 'input' && drawerRecord) focusTerminal(drawerRecord.id)
+    else focusComposer()
+  }
+  const toggleHistory = () => (history ? closeHistory() : openChatHistory(chatKey))
+  const waitingAgents = history
+    ? [
+        ...new Set([
+          ...questions.map(
+            (q) => askers.find((r) => r.id === q.sessionId)?.metadata.name ?? 'Agent',
+          ),
+          ...(chatUi.terminal === 'input' && drawerRecord ? [drawerRecord.metadata.name] : []),
+        ]),
+      ]
+    : []
   return (
     <div
       className="simple-chat"
-      data-terminal-maximized={(drawerShown && chatUi.terminalMaximized) || undefined}
+      data-terminal-maximized={(terminalShown && chatUi.terminalMaximized) || undefined}
+      data-history-open={!!history || undefined}
       ref={chatRef}
     >
       <header>
         <strong>Chat</strong>
         <ChatAgentPicker key={chatKey} records={chatModel.records} task={chatTask} />
-        <ChatHistoryMenu
+        <ChatHistoryButton
           projectId={projectId}
           activeId={chatSimple?.chatId}
-          current={() => liveEntries(chatSimple, s.sessions, leads, chatTeam, allRuns)}
-          blocked={chatChangeBlocked}
-          openRequest={switcherRequest}
-          newChat={() => void workflow.newChat()}
-          open={(chat) => void workflow.openChat(chat)}
+          shown={!!history}
+          toggle={toggleHistory}
         />
         <button onClick={workflow.openAuto}>Auto mode</button>
         <Menu label="•••" triggerLabel="Chat menu" caret={false} align="right" portal>
@@ -585,7 +614,40 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         openDiff={openDiff}
       />
       {chatTeam && <ChatLeftoverWork team={chatTeam} projectBranch={projectBranch} />}
-      {drawerShown && drawerRecord && (
+      {history && waitingAgents.length > 0 && (
+        <div className="chat-history-attention" role="status">
+          <span>
+            {waitingAgents.length === 1
+              ? `${waitingAgents[0]} needs your input.`
+              : `${waitingAgents.join(', ')} need your input.`}
+          </span>
+          <button className="primary" onClick={closeHistory}>
+            Answer in chat
+          </button>
+        </div>
+      )}
+      {history && (
+        <ChatHistoryPanel
+          key={projectId}
+          projectId={projectId}
+          activeId={chatSimple?.chatId}
+          current={() => liveEntries(chatSimple, s.sessions, leads, chatTeam, allRuns)}
+          blocked={chatChangeBlocked}
+          focusRequest={switcherRequest}
+          preview={history.preview}
+          setPreview={(preview) =>
+            useSimpleUi.getState().patch(chatKey, { history: preview ? { preview } : {} })
+          }
+          openDiff={openDiff}
+          newChat={() => void workflow.newChat()}
+          open={(chat) => {
+            closeHistory()
+            void workflow.openChat(chat)
+          }}
+          close={closeHistory}
+        />
+      )}
+      {terminalShown && drawerRecord && (
         <ChatTerminalPanel
           record={drawerRecord}
           maximized={!!chatUi.terminalMaximized}
@@ -601,7 +663,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         stage={chatModel.stage}
         records={chatModel.records}
         terminalRecord={drawerRecord}
-        hidden={drawerShown}
+        hidden={drawerShown || !!history}
         clearLead={
           chatTeam
             ? () => {
@@ -616,6 +678,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           const closing = drawerShown && drawerRecord?.id === record.id
           if (closing) return closeTerminal()
           useSimpleUi.getState().patch(chatKey, {
+            history: undefined,
             terminal: 'user',
             terminalSession: {
               id: record.id,

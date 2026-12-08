@@ -50,14 +50,24 @@ export interface SimpleUi {
   mentions: Mention[]
   diff: SimpleDiff | null
   changes: boolean
-  /** The Agents tab is open in Chat or Full Navigation. */
+  /** The Agents tab is open in Chat or Full Navigation; unset until a tab is chosen (`agentsShown`). */
   agents?: boolean
   queued?: QueuedPrompt
   terminal: 'closed' | 'user' | 'input'
   terminalSession?: { id: string; generation?: number; pinned?: boolean }
   /** The terminal panel fills Chat instead of the composer's place. Not persisted. */
   terminalMaximized?: boolean
+  /** Chat history fills Chat, listing saved chats or previewing one (`preview`). Not persisted. */
+  history?: { preview?: string }
   inputRequest?: string
+}
+
+/**
+ * Whether the Agents tab covers the canvas. Chat opens on Agents until another tab is chosen;
+ * Navigation opens on the Map. Choices are remembered for the session only (`partialize`).
+ */
+export function agentsShown(ui: Pick<SimpleUi, 'agents' | 'changes'> | undefined, chat: boolean) {
+  return (ui?.agents ?? chat) && !(chat && !!ui?.changes)
 }
 
 /** Append a draft without losing the identity or positions of its selected scope tokens. */
@@ -226,5 +236,19 @@ export function pinChatTerminal(key: string, id: string, generation: number | un
   useSimpleUi.getState().patch(key, {
     terminal: 'user',
     terminalSession: { id, generation, pinned: true },
+    history: undefined,
+  })
+}
+/**
+ * Opens Chat history in place of the conversation. Closes a user-opened terminal drawer so the
+ * two never show together, while keeping an active agent input drawer ready to return on close.
+ */
+export function openChatHistory(key: string) {
+  const current = useSimpleUi.getState().worktrees[key]
+  useSimpleUi.getState().patch(key, {
+    history: {},
+    ...(current?.terminal === 'input'
+      ? {}
+      : { terminal: 'closed', terminalSession: undefined, terminalMaximized: false }),
   })
 }

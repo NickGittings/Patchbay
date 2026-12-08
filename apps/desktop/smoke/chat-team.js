@@ -128,7 +128,7 @@
       }
       assert(rejected, `Manual provider ${control.kind} bypassed chat team ownership`)
     }
-    assert(!document.querySelector('.agent-canvas'), 'Agents tab should start closed')
+    assert(document.querySelector('.agent-canvas'), 'Chat should open on the Agents tab')
     const workers = await openAgents()
     const workerButton = await until('worker terminal action', () => {
       const b = workers.querySelector('.agent-card[data-row="worker"] footer button')

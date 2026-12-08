@@ -373,6 +373,9 @@ pub struct Team {
     pub agent_roles: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub council: CouncilSettings,
+    /// Patchbay workflow mode: stories and staged work instead of a direct chat lead.
+    #[serde(default)]
+    pub workflow: bool,
     pub limit: usize,
     pub rounds: Vec<String>,
     #[serde(default)]
@@ -517,6 +520,8 @@ pub enum Control {
         roles: BTreeMap<String, Vec<String>>,
         #[serde(default)]
         council: CouncilSettings,
+        #[serde(default)]
+        workflow: Option<bool>,
     },
     RetryCouncil {
         id: String,
@@ -784,6 +789,8 @@ pub struct Initialize {
     pub preset: TerminalSpec,
     pub paused: bool,
     pub checkpoint: Checkpoint,
+    #[serde(default)]
+    pub workflow: bool,
 }
 /// Adopts the saved selected session without launching workers or discarding history.
 pub fn initialize(
@@ -799,6 +806,7 @@ pub fn initialize(
         preset,
         paused,
         checkpoint,
+        workflow,
     } = seed;
     let sid = session_id.as_str();
     let r = record(records, project, sid)?;
@@ -836,7 +844,7 @@ pub fn initialize(
         }
         ensure_available(s, project, target, true)?;
         let briefing = r.briefing_backup.as_deref().unwrap_or_default();
-        let t = Team {
+        let mut t = Team {
             id: new_id(),
             project_id: project.into(),
             task,
@@ -861,6 +869,7 @@ pub fn initialize(
             presets: vec![],
             agent_roles: BTreeMap::new(),
             council: CouncilSettings::default(),
+            workflow,
             limit: 2,
             rounds: vec![],
             requests: vec![],
@@ -880,10 +889,8 @@ pub fn initialize(
             handoff: None,
             last_compaction_ms: None,
             // A new lead briefed with its role starts on the user's first message; an adopted
-            // conversation or an earlier goal still needs the handoff.
-            recovery: paused
-                || !checkpoint.goal.trim().is_empty()
-                || !briefing.contains(LEAD_ROLE_HEADING),
+            // conversation, an earlier goal or an older role still needs the handoff.
+            recovery: paused || !checkpoint.goal.trim().is_empty() || !has_current_role(briefing),
             checkpoint,
             checkpoint_required: false,
             last_reset_id: None,
@@ -891,6 +898,11 @@ pub fn initialize(
             active_chat: None,
             error: None,
         };
+        // A fresh lead's standing instructions default to Chat mode; when Patchbay workflow is
+        // already on and no handoff is queued, note that with the user's first message.
+        if t.workflow && !t.recovery {
+            note_initial_workflow(&mut t)?;
+        }
         s.owners.push(Owner {
             project_id: project.into(),
             target: t.target.clone(),
@@ -1018,6 +1030,79 @@ fn append_passive(t: &mut Team, id: String, text: String) -> Result<()> {
         m.passive = true;
     }
     Ok(())
+}
+/// Prefix of the passive notes that tell the lead its mode changed.
+const MODE_NOTE: &str = "mode-";
+/// Prefix of the one-time passive note that brings an already-running pre-Chat-mode lead up to date.
+const ROLE_UPDATE_NOTE: &str = "role-update-";
+/// Subheading introduced when the lead role gained Chat mode and Workflow mode.
+const CHAT_MODE_HEADING: &str = "#### Chat mode";
+/// Whether a briefing already carries the current two-mode lead role.
+fn has_current_role(briefing: &str) -> bool {
+    briefing.contains(LEAD_ROLE_HEADING) && briefing.contains(CHAT_MODE_HEADING)
+}
+/// The lead's mode as its role instructions name it.
+fn mode_name(workflow: bool) -> &'static str {
+    if workflow {
+        "Workflow mode"
+    } else {
+        "Chat mode"
+    }
+}
+/// Settles undelivered mode notes and reports whether any were pending.
+fn settle_pending_mode_notes(t: &mut Team) -> bool {
+    let mut settled = false;
+    for m in &mut t.messages {
+        if m.passive && m.state == DeliveryState::Pending && m.id.starts_with(MODE_NOTE) {
+            m.state = DeliveryState::Delivered;
+            settled = true;
+        }
+    }
+    settled
+}
+/// Tells a freshly initialized lead, with the user's first message, that Workflow mode is active.
+fn note_initial_workflow(t: &mut Team) -> Result<()> {
+    let id = format!(
+        "{MODE_NOTE}{}",
+        t.messages.last().map_or(1, |m| m.sequence + 1)
+    );
+    let text = "Patchbay workflow is on: Workflow mode applies (`team.workflow` is true). Follow that section of your lead role.".to_string();
+    append_passive(t, id, text)
+}
+/// Tells the lead, with the user's next message, which mode now applies. Flipping back before an
+/// undelivered note goes out returns to the mode the lead already knows, so no note is sent; a
+/// pending recovery handoff carries the current `Mode:` line itself.
+fn note_mode(t: &mut Team) -> Result<()> {
+    let cancelled = settle_pending_mode_notes(t);
+    if cancelled || t.recovery {
+        return Ok(());
+    }
+    let id = format!(
+        "{MODE_NOTE}{}",
+        t.messages.last().map_or(1, |m| m.sequence + 1)
+    );
+    let text = format!(
+        "The user turned Patchbay workflow {}: {} now applies (`team.workflow` is {}). Follow that section of your lead role from now on.",
+        if t.workflow { "on" } else { "off" },
+        mode_name(t.workflow),
+        t.workflow,
+    );
+    append_passive(t, id, text)
+}
+/// Sends the full two-mode role once to an already-running lead launched before Chat mode existed.
+fn note_updated_role(t: &mut Team) -> Result<()> {
+    settle_pending_mode_notes(t);
+    let id = format!(
+        "{ROLE_UPDATE_NOTE}{}",
+        t.messages.last().map_or(1, |m| m.sequence + 1)
+    );
+    let text = format!(
+        "Your lead role instructions have been updated. Mode: {} (`team.workflow` is {}). Follow these instructions from now on:\n\n{}",
+        mode_name(t.workflow),
+        t.workflow,
+        lead_instructions(),
+    );
+    append_passive(t, id, text)
 }
 fn actor(s: &Store, launch: &LaunchContext, records: &[Record]) -> Result<(usize, String)> {
     let r = record(records, &launch.project_id, &launch.agent_session)?;
@@ -2134,12 +2219,19 @@ pub fn control(
                 presets,
                 roles,
                 council,
+                workflow,
             } => {
                 ensure!(presets.iter().all(supported), "Unsupported agent preset");
                 council.validate(&presets)?;
                 t.council = council;
                 t.presets = presets;
                 t.agent_roles = roles;
+                if let Some(workflow) = workflow
+                    && t.workflow != workflow
+                {
+                    t.workflow = workflow;
+                    note_mode(&mut t)?;
+                }
             }
             Control::RetryCouncil { id } => {
                 ensure!(t.council.enabled, "Review council is disabled");
@@ -2741,25 +2833,37 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
 
 ### How you work
 
-- You coordinate agents and talk to the user. The user talks only to you: present coherent updates and final answers in this conversation, and never ask the user to relay worker messages.
-- Agents do the work. You do not plan, implement, review, fix, merge, investigate or edit project files yourself, however small the task. Read team state, results and the saved plan only as far as coordinating and reporting need.
-- When `team.agentRoles.worker` is missing or empty, sub-builders are off. Do not use `team-delegate`, `team-delegate-shared` or `startAgent`. For implementation use `startPlan` → `startBuild`, or `startAuto`. For investigation use `startTask`. Never do the work yourself.
-- Start the matching agent without asking permission to delegate:
-  - Quick tasks: code questions, screenshots, clips, documents, exports and other one-off jobs that aren't feature work go to `startTask`, whether or not sub-builders are on. Don't plan, review or stage them. A message prefixed with `[Quick task]` goes straight to `startTask` without asking or proposing stories. When the result arrives, relay its summary in a sentence or two, because Chat shows its files under your reply. If the result came from another chat, mention it in one line (for example "Task from 'Promo' finished: 1 video").
+- You talk to the user. The user talks only to you: present coherent updates and final answers in this conversation, and never ask the user to relay worker messages.
+- You work in one of two modes, set by the user's Patchbay workflow setting: `team.workflow` in `agent team` is `false` for Chat mode and `true` for Workflow mode. Chat mode applies until `agent team`, a handoff's `Mode:` line or a Patchbay note says otherwise; the newest of those wins.
+- Quick tasks, in both modes: screenshots, clips, documents, exports and other one-off jobs that aren't feature work go to `startTask`, whether or not sub-builders are on. Don't plan, review or stage them. A message prefixed with `[Quick task]` goes straight to `startTask` without asking or proposing stories. When the result arrives, relay its summary in a sentence or two, because Chat shows its files under your reply. If the result came from another chat, mention it in one line (for example "Task from 'Promo' finished: 1 video").
+- Stage requests, in both modes:
   - Plan: when the user asks for a plan, request `startPlan` with their request as `goal`. When it completes, read the plan file its result names (`$PATCHBAY_PLAN_FILE` for the project folder; each worktree's plan sits beside it as `<task id>.md`) and summarize the plan. Do not build it unless asked. When you start it, tell the user which worktree and branch the planner runs in, since their Plan view may show another one.
-  - Build: build a saved plan with `startBuild`. Other implementation goes to `code` workers when sub-builders are on.
+  - Build: build a saved plan with `startBuild`.
   - Review: review this branch's changes with `startReview`, or `startCouncilReview` for several independent reviewers, never with a `report` worker.
   - Fix: fix review findings with `startFix`, only when the user asks.
   - Merge: merge with `startMerge`, only when the user asks for it. A clean review is not permission to merge.
-  - When sub-builders are on, investigation and checks of the combined result go to `report` workers. A complete plan → build → review → merge pipeline goes to `startAuto`.
+  - A complete plan → build → review → merge pipeline goes to `startAuto`.
 - Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto and stopAuto; tell the user and wait for them to choose Continue work or Start work. Never re-request held work: the user resumes or discards it in Chat.
-- For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one.
-- When the user describes new work without asking for a plan, build or Auto run, run `agent stories` first. Then propose an epic, features and stories with acceptance criteria, using existing epics and features as parents where they fit and components from `agent team`. If the request leaves the outcome, acceptance criteria, components or parent open, ask about those together in that same message and offer your best guess as the default. Do not ask about what the request or the board already answers. Create the items after the user agrees and report their ids. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
-- Keep the chat status current with `agent team-status`: set it when you take on a request, when you start a stage and after each stage result. It is what the user sees as the state of the work.
+- For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
 - Chat shows no plan, review, merge or next-step cards: only your replies. After each stage result, tell the user what happened, summarized, and what the next step is.
 - Do not use provider-native subagents. Use only Patchbay-managed workers and configured presets.
 - Distinguish reported from verified results.
 - Several worktrees can be in progress at once. Whenever you relay another agent's result, finding or question, name its worktree and branch (from `agent team` `worktrees`), for example "Reviewer in story-login (feat/login): 2 findings". Never present a result without saying where it comes from.
+
+#### Chat mode
+
+- Work like an assistant in an ordinary chat. Answer questions, explain code and discuss ideas yourself, directly. Read files, search and run read-only commands (such as `git log`, `git diff`, `git status` and listing files) in the project to answer well; code questions are yours to answer, not quick tasks.
+- Never edit project files, commit, or run commands that change the project or its Git state. When the user asks for a change, start an agent for it without asking permission to delegate: `startTask` for a contained change (with instructions that say exactly what to change and how to verify it), or `code` workers through `team-delegate-shared` when sub-builders are on and the change splits into independent parts. When it finishes, check the result yourself (read the diff) and tell the user what changed.
+- For larger feature work, say so and offer a plan or an Auto run; follow the user's choice.
+- Don't propose epics, features or stories, or create board items, unless the user asks. `agent team-status` is optional: set it only while delegated work runs.
+
+#### Workflow mode
+
+- You coordinate agents. Agents do the work. You do not plan, implement, review, fix, merge, investigate or edit project files yourself, however small the task. Read team state, results and the saved plan only as far as coordinating and reporting need. Code questions are quick tasks.
+- When `team.agentRoles.worker` is missing or empty, sub-builders are off. Do not use `team-delegate`, `team-delegate-shared` or `startAgent`. For implementation use `startPlan` → `startBuild`, or `startAuto`. For investigation use `startTask`. Never do the work yourself.
+- Start the matching agent without asking permission to delegate. Other implementation goes to `code` workers when sub-builders are on. When sub-builders are on, investigation and checks of the combined result go to `report` workers.
+- When the user describes new work without asking for a plan, build or Auto run, run `agent stories` first. Then propose an epic, features and stories with acceptance criteria, using existing epics and features as parents where they fit and components from `agent team`. If the request leaves the outcome, acceptance criteria, components or parent open, ask about those together in that same message and offer your best guess as the default. Do not ask about what the request or the board already answers. Create the items after the user agrees and report their ids.
+- Keep the chat status current with `agent team-status`: set it when you take on a request, when you start a stage and after each stage result. It is what the user sees as the state of the work.
 
 ### Worktrees
 
@@ -2777,7 +2881,7 @@ Run each command below as {cli}.
 - `agent team-delegate --id <unique-round-id> --file <json-array>`: create a round of isolated workers. Each assignment has a globally unique `id`, `instructions`, `components`, `dependencies`, `preset` and `resultKind` (`report` or `code`). Report workers inspect the committed baseline; compare their findings with local edits. Isolated code delegation needs a clean Git checkpoint.
 - `agent team-request --id <id> --action <startAgent|startTask|startPlan|startBuild|startReview|startFix|startMerge|startCouncilReview|startAuto|pauseAuto|resumeAuto|stopAuto> --file <settings-json>`: control existing workflows.
   - `startAgent` settings: `{preset: configured-preset-id, instructions: task, components: [component-ids], paths: [relative-file-or-directory-paths], resultKind: code or report}`. Role-to-preset mappings are in `team.agentRoles`; presets are in `team.presets` (or `team.workers` until the catalog loads).
-  - `startTask` settings: `{instructions: task, preset: optional-preset-id, worktree: optional-worktree-id}`. Runs a plain agent for a quick one-off job (code question, screenshot, clip, PDF, export) whether or not sub-builders are on, in the project folder or `worktree`. No stages, no checkpoint required. Wait for its durable report, then relay its summary concisely.
+  - `startTask` settings: `{instructions: task, preset: optional-preset-id, worktree: optional-worktree-id}`. Runs a plain agent for a one-off job (a contained change in Chat mode, a code question in Workflow mode, a screenshot, clip, PDF or export) whether or not sub-builders are on, in the project folder or `worktree`. No stages, no checkpoint required. Wait for its durable report, then relay its summary concisely.
   - `startPlan` settings: `{goal: the-user's-request, story: optional-story-id, components: optional-component-ids}`. With `story`, `goal` may be omitted: the planner receives that item's story briefing and a story still in progress is saved as Planned. A `goal` beside a story reaches the planner as the user's extra direction. Starts a planner under the plan role, which saves its plan for Plan and Build. Wait for its durable result. A failed result may mean the planner is waiting on a question.
   - `startBuild` settings: `{}`. Starts one implementation agent for this worktree's saved plan. Wait for its durable result, then inspect the work.
   - `startReview` settings: `{base: optional-branch-name, focus: optional-review-focus}`. Starts the configured reviewers against `base`, else the branch's last review base, else its merge destination. The result names the base used. Wait for it, then report the verdict and each finding in one line (severity, file, problem). Chat does not show the report, so your summary is all the user sees there. It does not authorize fixes or merges.
@@ -2806,7 +2910,7 @@ Run each command below as {cli}.
 
 ### When delegation is unavailable
 
-If authentication, status hooks, the repository layout or local changes prevent delegation, or a stage cannot start, do not do the work yourself. Stop, explain the blocker and ask the user how to proceed."#;
+If authentication, status hooks, the repository layout or local changes prevent delegation, or a stage cannot start, do not do the delegated work yourself (in Chat mode you still answer questions and read the code). Stop, explain the blocker and ask the user how to proceed."#;
 
 /// The lead's coordination instructions, with commands spelled for this platform's shells.
 pub(crate) fn lead_instructions() -> String {
@@ -2834,10 +2938,7 @@ const ROLE_POINTER: &str = "Your lead role instructions are in your standing ins
 /// instructions, inline Muse `run.system_prompt_append`, or an Antigravity SessionStart system
 /// message), never a file the agent read once or only found in its environment.
 fn role_briefed(r: &Record) -> bool {
-    r.spec.briefing_inlined
-        && r.briefing_backup
-            .as_deref()
-            .is_some_and(|b| b.contains(LEAD_ROLE_HEADING))
+    r.spec.briefing_inlined && r.briefing_backup.as_deref().is_some_and(has_current_role)
 }
 /// A replacement lead's briefing section: the note and the checkpoint at launch, so the lead is
 /// never without its state should input reach it before the handoff.
@@ -2887,7 +2988,8 @@ fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
     };
     let render = |checkpoint: &Checkpoint, rounds: &[serde_json::Value]| -> Result<String> {
         Ok(format!(
-            "{HANDOFF_HEADING}\n{instructions}\nTeam: {}\nWorkers: {workers}\nConcurrency: {}\nCheckpoint:\n{}\nRounds:\n{}\nUnread messages are delivered separately once, in sequence. Do not replay delivered messages or full transcripts.",
+            "{HANDOFF_HEADING}\n{instructions}\nMode: {}\nTeam: {}\nWorkers: {workers}\nConcurrency: {}\nCheckpoint:\n{}\nRounds:\n{}\nUnread messages are delivered separately once, in sequence. Do not replay delivered messages or full transcripts.",
+            mode_name(t.workflow),
             t.id,
             t.limit,
             serde_json::to_string_pretty(checkpoint)?,
@@ -3491,6 +3593,13 @@ pub fn reconcile(
                     t.recovery = true;
                 }
                 attribute_delivered_turns(&mut t, r);
+                let knows_modes = r.briefing_backup.as_deref().is_some_and(has_current_role)
+                    || t.messages.iter().any(|m| {
+                        m.recipient == LEAD_RECIPIENT && m.text.contains(CHAT_MODE_HEADING)
+                    });
+                if !t.recovery && !knows_modes {
+                    note_updated_role(&mut t)?;
+                }
             }
             let notices: Vec<_> = s
                 .runs
@@ -4058,6 +4167,7 @@ fn deliver_at(
                     && generation(r).ok() == Some(t.lead.generation)
             })
         {
+            settle_pending_mode_notes(&mut t);
             let text = recovery_text(s, &t, lead.is_some_and(role_briefed))?;
             // A handoff wakes the lead only to follow work still running. Otherwise (a cleared
             // conversation, a relaunch, a restart, Continue work, or work paused or stopped) it
@@ -4383,6 +4493,7 @@ mod tests {
                     constraints: "Keep local edits".into(),
                     ..Default::default()
                 },
+                workflow: false,
             };
             let team = initialize(&dir, "p", &dir, seed, std::slice::from_ref(&lead)).unwrap();
             Self {
@@ -4401,6 +4512,7 @@ mod tests {
                     presets: vec![preset()],
                     roles,
                     council: CouncilSettings::default(),
+                    workflow: Some(false),
                 },
                 std::slice::from_ref(&self.lead),
             )
@@ -4891,6 +5003,7 @@ mod tests {
                 presets: vec![preset(), second],
                 roles: BTreeMap::new(),
                 council: settings,
+                workflow: Some(false),
             },
             std::slice::from_ref(&f.lead),
         )
@@ -5174,6 +5287,7 @@ mod tests {
                 preset: preset(),
                 paused: false,
                 checkpoint: Checkpoint::default(),
+                workflow: false,
             },
             &[lead],
         )
@@ -5312,7 +5426,7 @@ mod tests {
         assert!(rule.contains("`startPlan` → `startBuild`, or `startAuto`"));
         assert!(rule.contains("For investigation use `startTask`"));
         assert!(rule.contains("Never do the work yourself"));
-        assert!(instructions.contains("Quick tasks:"));
+        assert!(instructions.contains("Quick tasks, in both modes:"));
         assert!(instructions.contains("`[Quick task]`"));
         assert!(instructions.contains("`startTask` settings:"));
     }
@@ -6987,6 +7101,7 @@ mod tests {
                 remaining: "Continue".into(),
                 ..Default::default()
             },
+            workflow: false,
         };
         let start = |name: &str, briefing: Option<&str>, paused, goal: &str| {
             let target = f.dir.join(name);
@@ -7028,7 +7143,10 @@ mod tests {
     fn role_briefed_requires_an_inlined_role() {
         let f = Fixture::new();
         let mut lead = f.lead.clone();
-        lead.briefing_backup = Some(format!("# Context\n\n{LEAD_ROLE_HEADING}\n\nRole"));
+        lead.briefing_backup = Some(format!(
+            "# Context\n\n{LEAD_ROLE_HEADING}\n\n{}",
+            lead_instructions()
+        ));
         lead.spec.briefing_inlined = true;
         assert!(role_briefed(&lead));
         let mut uninjected = lead.clone();
@@ -7036,6 +7154,13 @@ mod tests {
         assert!(
             !role_briefed(&uninjected),
             "a file pointer, a wrapper or a compound command left the role out of its instructions"
+        );
+        lead.briefing_backup = Some(format!(
+            "# Context\n\n{LEAD_ROLE_HEADING}\n\nOld workflow role"
+        ));
+        assert!(
+            !role_briefed(&lead),
+            "a pre-Chat-mode briefing lacks the Chat mode / Workflow mode sections"
         );
         lead.briefing_backup = Some("# Context".into());
         assert!(!role_briefed(&lead), "an older briefing has no role");
@@ -8924,6 +9049,269 @@ mod tests {
     }
 
     #[test]
+    fn workflow_setting_reaches_the_team_and_notes_only_effective_changes() {
+        let f = Fixture::new();
+        // Deliver the initial handoff so `recovery` is false and the lead is live.
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| Ok(serde_json::Value::Null),
+        )
+        .unwrap();
+        let catalog = |workflow| Control::Catalog {
+            presets: vec![f.team.lead.preset.clone()],
+            roles: BTreeMap::new(),
+            council: CouncilSettings::default(),
+            workflow,
+        };
+        let pending = |t: &Team| {
+            t.messages
+                .iter()
+                .filter(|m| m.id.starts_with(MODE_NOTE) && m.state == DeliveryState::Pending)
+                .map(|m| m.text.clone())
+                .collect::<Vec<_>>()
+        };
+        // An unchanged mode notes nothing.
+        let t = ctl(&f, catalog(Some(false))).unwrap();
+        assert!(!t.workflow && pending(&t).is_empty());
+        let t = ctl(&f, catalog(Some(true))).unwrap();
+        assert!(t.workflow);
+        assert_eq!(pending(&t).len(), 1);
+        assert!(pending(&t)[0].contains("Workflow mode now applies"));
+        // Switching back before the note went out cancels it instead of sending a pointless note.
+        let t = ctl(&f, catalog(Some(false))).unwrap();
+        assert!(!t.workflow && pending(&t).is_empty());
+        // Once a change has been delivered, switching back does queue a note.
+        let t = ctl(&f, catalog(Some(true))).unwrap();
+        let ids: Vec<_> = t
+            .messages
+            .iter()
+            .filter(|m| m.id.starts_with(MODE_NOTE) && m.state == DeliveryState::Pending)
+            .map(|m| m.id.clone())
+            .collect();
+        ctl(&f, Control::NotesDelivered { ids }).unwrap();
+        let t = ctl(&f, catalog(Some(false))).unwrap();
+        let notes = pending(&t);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("Chat mode now applies"));
+        assert!(
+            t.messages
+                .iter()
+                .all(|m| !m.id.starts_with(MODE_NOTE) || m.passive)
+        );
+    }
+
+    #[test]
+    fn a_new_lead_initialized_with_workflow_on_gets_an_initial_mode_note() {
+        let f = Fixture::new();
+        let target = f.dir.join("wf-new");
+        std::fs::create_dir_all(&target).unwrap();
+        let mut lead = session(&f.dir, "wf-lead");
+        lead.metadata.project_id = "wf-new".into();
+        lead.spec.briefing_inlined = true;
+        lead.briefing_backup = Some(format!(
+            "# Context\n\n{LEAD_ROLE_HEADING}\n\n{}",
+            lead_instructions()
+        ));
+        let t = initialize(
+            &f.dir,
+            "wf-new",
+            &target,
+            Initialize {
+                task: None,
+                session_id: lead.id.clone(),
+                preset: preset(),
+                paused: false,
+                checkpoint: Checkpoint::default(),
+                workflow: true,
+            },
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+        assert!(t.workflow && !t.recovery);
+        let pending: Vec<_> = t
+            .messages
+            .iter()
+            .filter(|m| m.id.starts_with(MODE_NOTE) && m.state == DeliveryState::Pending)
+            .collect();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].text.contains("Patchbay workflow is on"));
+        assert!(!pending[0].text.contains("turned Patchbay workflow on"));
+        // Syncing the same workflow setting adds no second note.
+        let synced = control(
+            &f.dir,
+            "wf-new",
+            &t.id,
+            Control::Catalog {
+                presets: vec![preset()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+                workflow: Some(true),
+            },
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+        assert_eq!(
+            synced
+                .messages
+                .iter()
+                .filter(|m| m.id.starts_with(MODE_NOTE) && m.state == DeliveryState::Pending)
+                .count(),
+            1
+        );
+        // Turning workflow off before that first note goes out cancels it cleanly.
+        let turned_off = control(
+            &f.dir,
+            "wf-new",
+            &t.id,
+            Control::Catalog {
+                presets: vec![preset()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+                workflow: Some(false),
+            },
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+        assert!(!turned_off.workflow);
+        assert_eq!(
+            turned_off
+                .messages
+                .iter()
+                .filter(|m| m.id.starts_with(MODE_NOTE) && m.state == DeliveryState::Pending)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_catalog_without_workflow_leaves_the_mode_alone() {
+        let control_msg: Control =
+            serde_json::from_value(serde_json::json!({"kind": "catalog", "presets": []})).unwrap();
+        assert!(matches!(
+            control_msg,
+            Control::Catalog { workflow: None, .. }
+        ));
+        let f = Fixture::new();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| Ok(serde_json::Value::Null),
+        )
+        .unwrap();
+        let on = ctl(
+            &f,
+            Control::Catalog {
+                presets: vec![f.team.lead.preset.clone()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+                workflow: Some(true),
+            },
+        )
+        .unwrap();
+        assert!(on.workflow);
+        let count_before = on.messages.len();
+        // An older build's catalog omits `workflow` and must not turn workflow off or add notes.
+        let kept = ctl(
+            &f,
+            Control::Catalog {
+                presets: vec![f.team.lead.preset.clone()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+                workflow: None,
+            },
+        )
+        .unwrap();
+        assert!(kept.workflow);
+        assert_eq!(kept.messages.len(), count_before);
+        let team: serde_json::Value = serde_json::to_value(Fixture::new().state()).unwrap();
+        assert_eq!(team["workflow"], false);
+    }
+
+    #[test]
+    fn an_already_running_pre_chat_mode_lead_receives_the_updated_role_once() {
+        let f = Fixture::new();
+        let target = f.dir.join("pre-upgrade");
+        std::fs::create_dir_all(&target).unwrap();
+        let mut lead = session(&f.dir, "old-lead");
+        lead.metadata.project_id = "pre-upgrade".into();
+        lead.spec.briefing_inlined = true;
+        lead.briefing_backup = Some(format!(
+            "# Context\n\n{LEAD_ROLE_HEADING}\n\nOld workflow-only lead instructions."
+        ));
+        // Adopting an older lead sets recovery so it gets the updated role on handoff.
+        let adopted = initialize(
+            &f.dir,
+            "pre-upgrade",
+            &target,
+            Initialize {
+                task: None,
+                session_id: lead.id.clone(),
+                preset: preset(),
+                paused: false,
+                checkpoint: Checkpoint::default(),
+                workflow: false,
+            },
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+        assert!(adopted.recovery);
+        // Simulate a team already running from before this upgrade (`recovery: false`, no mode role).
+        modify(&f.dir, |s| {
+            team(s, "pre-upgrade", &adopted.id)?.recovery = false;
+            Ok(())
+        })
+        .unwrap();
+        reconcile(&f.dir, "pre-upgrade", std::slice::from_ref(&lead), false).unwrap();
+        let after_first = list(&f.dir, "pre-upgrade").unwrap().pop().unwrap();
+        let updates: Vec<_> = after_first
+            .messages
+            .iter()
+            .filter(|m| m.id.starts_with(ROLE_UPDATE_NOTE))
+            .collect();
+        assert_eq!(updates.len(), 1);
+        assert!(updates[0].passive);
+        assert!(updates[0].text.contains(CHAT_MODE_HEADING));
+        assert!(updates[0].text.contains("#### Workflow mode"));
+        assert!(updates[0].text.contains("Mode: Chat mode"));
+        // Subsequent reconciles do not queue the role update again.
+        reconcile(&f.dir, "pre-upgrade", std::slice::from_ref(&lead), false).unwrap();
+        let after_second = list(&f.dir, "pre-upgrade").unwrap().pop().unwrap();
+        assert_eq!(
+            after_second
+                .messages
+                .iter()
+                .filter(|m| m.id.starts_with(ROLE_UPDATE_NOTE))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn lead_answers_directly_in_chat_mode_and_coordinates_in_workflow_mode() {
+        let instructions = lead_instructions();
+        let section = |heading: &str| {
+            let start = instructions.find(heading).expect(heading);
+            let rest = &instructions[start + heading.len()..];
+            rest[..rest.find("\n###").unwrap_or(rest.len())].to_string()
+        };
+        let chat = section("#### Chat mode");
+        assert!(chat.contains("Answer questions, explain code and discuss ideas yourself"));
+        assert!(chat.contains("Never edit project files, commit"));
+        assert!(chat.contains("start an agent for it without asking permission"));
+        assert!(chat.contains("Don't propose epics, features or stories"));
+        let workflow = section("#### Workflow mode");
+        assert!(workflow.contains("however small the task"));
+        assert!(workflow.contains("run `agent stories` first"));
+        assert!(instructions.contains("`team.workflow` in `agent team` is `false` for Chat mode"));
+        assert!(instructions.contains("Chat mode applies until"));
+    }
+
+    #[test]
     fn start_task_runs_without_sub_builders_skips_limit_and_keeps_chat_and_prompt_ids() {
         let f = Fixture::new();
         // Turn sub-builders off (no worker role) and clear checkpoint goal.
@@ -8933,6 +9321,7 @@ mod tests {
                 presets: vec![f.team.lead.preset.clone()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
+                workflow: Some(false),
             },
         )
         .unwrap();
@@ -9039,6 +9428,7 @@ mod tests {
                 presets: vec![f.team.lead.preset.clone()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
+                workflow: Some(false),
             },
         )
         .unwrap();

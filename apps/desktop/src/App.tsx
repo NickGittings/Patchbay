@@ -18,7 +18,7 @@ import SimpleDiff from './components/SimpleDiff'
 import AgentCanvas from './components/AgentCanvas'
 import { useSimpleData } from './lib/useSimpleData'
 import { useChatReading, WorktreeReaderContext } from './lib/useStageModel'
-import { pinChatTerminal, simpleKey, useSimpleUi } from './lib/simpleUi'
+import { agentsShown, pinChatTerminal, simpleKey, useSimpleUi } from './lib/simpleUi'
 import { LEAD_HOME_TASK } from './lib/chatHome'
 import ChatMode from './components/ChatMode'
 import { followNotifications } from './lib/notifications'
@@ -188,7 +188,7 @@ function NavigationView() {
   const scopeKey = useStore((s) => simpleKey(s.project?.id, s.activeTask))
   const diff = useSimpleUi((s) => s.worktrees[scopeKey]?.diff)
   const changes = useSimpleUi((s) => simple && !!s.worktrees[scopeKey]?.changes)
-  const agents = useSimpleUi((s) => !!s.worktrees[scopeKey]?.agents && !changes)
+  const agents = useSimpleUi((s) => agentsShown(s.worktrees[scopeKey], simple))
   useMapActivityFeedback()
   const chatReveal = useStore((s) =>
     s.chatReveal?.projectId === s.project?.id && s.chatReveal?.task === s.activeTask
@@ -351,14 +351,13 @@ function AppWorkspace() {
   useEffect(
     () =>
       useStore.subscribe((s, previous) => {
-        // Clear each worktree as it leaves, even when React batches a switch away and back.
+        // Each worktree keeps its tab when it is left, but its diff selection is cleared, even
+        // when React batches a switch away and back; Changes reopens on the newest write.
         const left = previous.project?.id
         if (!left || (s.project?.id === left && s.activeTask === previous.activeTask)) return
         const key = simpleKey(left, previous.activeTask)
         const ui = useSimpleUi.getState()
-        const selection = ui.worktrees[key]
-        if (selection?.diff || selection?.changes || selection?.agents)
-          ui.patch(key, { diff: null, changes: false, agents: false })
+        if (ui.worktrees[key]?.diff) ui.patch(key, { diff: null })
       }),
     [],
   )

@@ -1,4 +1,5 @@
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
+import { chatWorkflowEnabled } from './chatWorkflowSettings'
 import { limitStopped } from './chat'
 import { planTerminals } from './plan'
 import { checkHooks, hooksUsable } from './agentHooks'
@@ -81,6 +82,8 @@ export interface ChatTeam {
   presets?: TerminalSpec[]
   agentRoles?: Record<string, string[]>
   council?: CouncilSettings
+  /** Patchbay workflow mode (`chatWorkflow` setting); Chat mode when false or missing. */
+  workflow?: boolean
   limit: number
   rounds: string[]
   requests?: {
@@ -162,6 +165,7 @@ export type TeamControl =
       presets: TerminalSpec[]
       roles: Record<string, string[]>
       council?: CouncilSettings
+      workflow?: boolean
     }
   | {
       kind: 'requestState'
@@ -383,6 +387,7 @@ export async function initializeTeam(
           'Wait for the user’s next message before starting work. Inspect the worktree and durable team records when they ask.',
         validation: 'Not recorded',
       },
+      workflow: chatWorkflowEnabled(),
     },
   })
   const cached = cacheTeam(team)
@@ -556,6 +561,10 @@ async function resolveChat(team: ChatTeam) {
     throw new ChatConnectionError(error.kind ?? 'connection', error.message ?? String(error))
   })
   cacheTeam(result.team)
+  // A Patchbay workflow toggle promises to apply with the user's next message, so sync it
+  // before the caller reads pending lead notes instead of waiting for the background poll.
+  if (!!result.team.workflow !== chatWorkflowEnabled())
+    result.team = await syncTeamCatalog(result.team).catch(() => result.team)
   const saved = projectStateOf(team.projectId)
   if (saved) {
     const workspace = workspaceOf(saved, team.task)
@@ -845,6 +854,7 @@ async function syncTeamCatalog(team: ChatTeam) {
   council.enabled &&=
     council.members.length >= 2 && council.members.every((id) => available.some((p) => p.id === id))
   const roles = useStore.getState().agentRoles
+  const workflow = chatWorkflowEnabled()
   const rolesChanged = [
     ...new Set([...Object.keys(roles), ...Object.keys(team.agentRoles ?? {})]),
   ].some(
@@ -854,6 +864,7 @@ async function syncTeamCatalog(team: ChatTeam) {
   )
   if (
     JSON.stringify(team.council) !== JSON.stringify(council) ||
+    !!team.workflow !== workflow ||
     rolesChanged ||
     (team.presets ?? []).length !== available.length ||
     available.some(
@@ -872,6 +883,7 @@ async function syncTeamCatalog(team: ChatTeam) {
       presets: available,
       roles,
       council,
+      workflow,
     })
   }
   return syncTeamWorkers(team, available, roles.worker ?? [])

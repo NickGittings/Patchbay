@@ -17,6 +17,7 @@ export const PORTABLE_SETTINGS = [
   'autoKeepAwake',
   'mergeCleanup',
   'reviewCouncil',
+  'chatWorkflow',
 ] as const
 /** Portable settings kept in their own store fields rather than in `workspaceSettings`. */
 const STORE_FIELDS = new Set<string>(['agentRoles', 'notifications', 'usage'])

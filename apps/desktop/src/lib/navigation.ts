@@ -26,7 +26,8 @@ export function showNavigationCanvas(stories: boolean) {
   const s = useStore.getState()
   const key = simpleKey(s.project?.id, s.activeTask)
   const ui = useSimpleUi.getState()
-  if (ui.worktrees[key]?.changes || ui.worktrees[key]?.agents)
+  // An unset Agents flag means Chat's default Agents tab, so choosing a canvas sets it.
+  if (ui.worktrees[key]?.changes || ui.worktrees[key]?.agents !== false)
     ui.patch(key, { changes: false, agents: false })
   s.setStoryBoard(stories)
 }

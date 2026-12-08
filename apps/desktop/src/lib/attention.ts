@@ -1,5 +1,5 @@
 import { usePlanningSelection } from './planningScope'
-import { simpleKey, useSimpleUi } from './simpleUi'
+import { pinChatTerminal, simpleKey, useSimpleUi } from './simpleUi'
 import { LEAD_HOME_TASK, simpleOf } from './chatHome'
 import { agentChatTask } from './agentChats'
 import { ownsMerge, ownsPlanner, relatedSession } from './simple'
@@ -363,17 +363,18 @@ export function revealTerminal(
     // folder. Any other agent, such as a planner launched outside Chat, opens in the conversation's
     // drawer without changing the conversation's ownership.
     const conversation = simpleOf(useStore.getState(), LEAD_HOME_TASK)
+    const chatKey = simpleKey(s.project.id, LEAD_HOME_TASK)
     if (
       (record.metadata.componentId === PLAN_SCOPE && plannerTask === undefined) ||
       !conversation?.log.some((e) => e.sessionId === record.id && e.generation === generation)
     ) {
-      useSimpleUi.getState().patch(simpleKey(s.project.id, LEAD_HOME_TASK), {
-        terminal: 'user',
-        terminalSession: { id: record.id, generation, pinned: true },
-      })
+      pinChatTerminal(chatKey, record.id, generation)
       useStore.getState().setRevealed(null)
-    } else
+    } else {
+      if (useSimpleUi.getState().worktrees[chatKey]?.history)
+        useSimpleUi.getState().patch(chatKey, { history: undefined })
       useStore.getState().setRevealed({ componentId: record.metadata.componentId, sid: record.id })
+    }
     return
   }
   if (item.auto) {

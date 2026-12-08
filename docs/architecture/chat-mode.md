@@ -135,7 +135,7 @@ The composer subscribes to provider usage and the shared clock. Only after the p
 
 ### Chat history
 
-A project keeps many saved chats, one open at a time, so it still has one lead. The **History** menu in the Chat header (`ChatHistoryMenu.tsx`) lists them newest first by title (the user's name, else `shortTitle` of the first message), with the open one checked: **New chat**, open another, rename (✎) and delete (×, not the open one). Chats never change while the lead's replacement is pending or an action is in flight, and not before a team exists. Worktrees, sub-builders, assignments, held requests, Auto runs, workflow facts and the checkpoint belong to the project, not a chat: the open chat's lead reports on all of them, and a reopened chat's recovery handoff carries the project's current checkpoint. Regular views have no conversation, so Chat history exists only in Chat.
+A project keeps many saved chats, one open at a time, so it still has one lead. The **History** button in the Chat header (`ChatHistory.tsx`) replaces the conversation with the History view, as a maximized terminal does (`SimpleUi.history`, not saved; it closes a user-opened terminal drawer while keeping any active agent input drawer ready to return on close, and shows an attention bar when an agent needs input). It lists them newest first by title (the user's name, else `shortTitle` of the first message), with the open one marked: **New chat**, rename (✎) and delete (×, not the open one). Choosing another chat previews its saved transcript read-only (`savedItems`); **Continue this chat** opens it. ← or Escape goes back from a preview to the list, then to the conversation. Chats never change while the lead's replacement is pending or an action is in flight, and not before a team exists. Worktrees, sub-builders, assignments, held requests, Auto runs, workflow facts and the checkpoint belong to the project, not a chat: the open chat's lead reports on all of them, and a reopened chat's recovery handoff carries the project's current checkpoint. Regular views have no conversation, so Chat history exists only in Chat.
 
 `lib/chatHistory.ts` owns the saved document (`SavedChat`: id, optional title, times, the lead that last held it with its provider conversation, its prompts and lead replies bounded by `boundedSimpleLog` and prompt text caps, and `archivedFor` marks). Core stores it whole per project (`chat_history.rs`, `chat_history_read`/`chat_history_write`), beside `orchestration.json`. At most `CHAT_LIMIT` (30) chats are kept (trimmed further if needed to stay under core's 8 MiB cap); the least recently used goes first, never the one opening, empty chats are never saved, and an unreadable or newer-version file refuses writes instead of wiping stored history. `SimpleState.chatId` names the open chat (restored by `restoredSimple`). Its saved messages show read-only above the live conversation (`savedItems`, prefixed with `SAVED_ITEM_PREFIX` so `ChatModeTimeline` never attaches live status to them); they never return to `SimpleState.log`, whose clear boundary and workflow facts the regular views read.
 
@@ -145,7 +145,7 @@ Every clear of the project folder's conversation saves it first (`archiveChat`, 
 
 Clear lead context is therefore New chat with a confirmation. Opening a saved chat (`openSavedChat`) sends `Control::OpenChat`: a durable replacement like Clear lead context (`clearHistory`, `chat`), resuming the chat's provider conversation (`Reset.conversation`) in the slot that held it, or the current lead's slot when the provider matches; with neither it starts fresh. `replace_lead` sends `Request::ResumeConversation` (protocol 33), which validates interactive-agent eligibility and credentials before stopping the slot's current generation and resumes the given conversation unpinned (capture follows a renamed conversation), recording `Reset.resumed` from `ChatResume::Resumed`; missing provider history is refused before the request id is recorded, so `replace_lead` falls back to `ResetConversation` under the same id. `savedContext` (the chat's last 20 messages) becomes the team's saved conversation when a switch is queued, is left untouched by `continue_lead` while a `clear_history` reset is pending, and is cleared in `reconcile` when the conversation resumed or a fresh chat started—so only a fresh fallback receives it. Unlike a clear, switching chats keeps held requests and defers `CompleteTask`. The handoff line says whether the chat's own conversation resumed. `resolveChat` loads saved history when the cache is empty so `continuationContext` puts the open chat's saved messages first even after a restart.
 
-Chat history (`ChatHistoryMenu.tsx`) also shows unread badges (`SavedChat.unread`: count and last time) as a dot on the History button and a count on each chat row when a background quick-task result lands in a non-open chat; opening the chat clears its badge. Pressing `Cmd/Ctrl+K` in Chat opens the History menu focused on a type-to-filter switcher (`ArrowUp`/`ArrowDown` + `Enter` opens the selected chat through `openSavedChat`, respecting the same disabled states).
+Chat history (`ChatHistory.tsx`) also shows unread badges (`SavedChat.unread`: count and last time) as a dot on the History button and a count on each chat row when a background quick-task result lands in a non-open chat; opening the chat clears its badge. Pressing `Cmd/Ctrl+K` in Chat (outside terminals and open dialogs) opens the History view (or leaves a preview) focused on a type-to-filter list (`ArrowUp`/`ArrowDown` + `Enter` previews the selected chat; its **Continue this chat** button takes focus, so a second `Enter` opens it through `openSavedChat`, respecting the same disabled states).
 
 ### Quick tasks
 
@@ -200,11 +200,30 @@ unsupported Codex subcommand) all get the full role; a lead briefed with its rol
 pointer instead. A replacement lead's briefing carries the role, a note and the checkpoint at
 launch, for input that reaches it first; its full handoff arrives with its first message, current
 when delivered. A lead delivery puts a pending handoff ahead of the messages that piled up during
-the replacement. The lead coordinates agents and
-talks to the user; agents do every task (`startPlan`, `startBuild`, `startReview`, `startFix`,
-`startMerge`, report and code sub-builders, `startAuto` for a whole pipeline). It never edits project
-files, and when delegation is impossible or an integration conflicts it explains the blocker to the
-user rather than doing the work. This is an instruction, not an enforced restriction. A new lead launched with that section, without an
+the replacement. The lead works in one of two modes, chosen by the **Patchbay workflow** checkbox
+in Settings → Agent roles → Chat agent (`chatWorkflowSettings.ts`, portable workspace setting
+`chatWorkflow`, off by default). `initializeTeam` passes it as `Initialize.workflow` (so a new lead
+starting in Workflow mode receives an initial passive note rather than a toggle note), and
+`syncTeamCatalog` (also run on `resolveChat` when the setting changed) sends it as
+`Control::Catalog.workflow` (`Option<bool>` so an older build's catalog leaves `Team.workflow`
+alone). Core stores it as `Team.workflow` (`agent team` shows it); every effective change queues one
+passive `mode-*` note for the lead's next delivery, cancelling an undelivered opposite change
+instead of sending a pointless note, and handoffs carry a `Mode:` line. Leads launched before Chat
+mode existed (whose briefing lacks `#### Chat mode`) receive the full `lead_instructions()` once via
+a passive `role-update-*` note (or on their next handoff). The briefing holds both modes (`chat.rs`
+`INSTRUCTIONS`), so new leads are never re-briefed:
+- **Chat mode** (default): an ordinary assistant chat. The lead answers questions and reads, searches
+  and runs read-only commands in the project itself, and starts an agent (`startTask`, or `code`
+  sub-builders when on) for every change, then checks the result. Stages, Auto and story proposals
+  only when the user asks.
+- **Workflow mode**: the lead coordinates agents and talks to the user; agents do every task, code
+  questions included (`startPlan`, `startBuild`, `startReview`, `startFix`, `startMerge`, report and
+  code sub-builders, `startAuto` for a whole pipeline), and new work starts with a story proposal.
+
+In both modes the lead never edits project files, and when delegation is impossible or an
+integration conflicts it explains the blocker to the user rather than doing the work. This is an
+instruction, not an enforced restriction. The regular views have no lead, so the setting is
+Chat-only. A new lead launched with that section, without an
 earlier goal and not adopted paused, starts with `recovery: false`, so the user's first message is
 its first turn; adopted conversations, older briefings and every restart, resume, compaction or
 replacement still receive the handoff. The team's retained `originalBriefing` ends before the role.
@@ -489,10 +508,13 @@ Groups start expanded; collapsing one preserves the open diff. File stepping and
 counts include only expanded groups; selection resolution and aggregate totals retain all files. Local collapse resets when the conversation worktree changes. Map / Stories / Changes tabs, finding
 line links and file stepping retain their existing chat behavior. Recent commits live in the rail's Git panel; a commit chosen there opens in Changes (see [Worktrees](worktrees.md)).
 
-The Changes and Agents tabs are mutually exclusive. The selected tab and file diff survive Chat
-toggles and view switches. Switching worktrees or projects clears those selections for the
-worktree you leave, including when the canvas is hidden or you switch back immediately. Full
-Navigation shares the Agents selection. Changes is available only in Chat.
+The Changes and Agents tabs are mutually exclusive. Chat opens each worktree on **Agents** until
+another tab is chosen there (`simpleUi.ts` `agentsShown`: an unset `agents` flag means Agents in
+Chat and Map in Navigation; choosing Map or Stories sets it false). The selected tab survives Chat
+toggles, view switches and switching worktrees or projects for the rest of the session; it is not
+saved, so a fresh launch opens on Agents again. Switching away clears only the file diff selection,
+so Changes reopens on the newest write. Full Navigation shares the Agents selection but keeps the
+Map as its default, a deliberate difference. Changes is available only in Chat.
 
 ### Work controls and Auto handoff
 

@@ -1,7 +1,15 @@
 import { expect, test } from 'vitest'
 import type { StorageValue } from 'zustand/middleware'
 import type { SessionRecord, SessionState } from '../types'
-import { emptySimpleUi, inputDrawer, simpleKey, useSimpleUi, type SimpleUi } from './simpleUi'
+import {
+  agentsShown,
+  emptySimpleUi,
+  inputDrawer,
+  openChatHistory,
+  simpleKey,
+  useSimpleUi,
+  type SimpleUi,
+} from './simpleUi'
 
 const planner = { id: 'planner' } as SessionRecord
 const builder = { id: 'builder' } as SessionRecord
@@ -142,4 +150,44 @@ test('worktree drafts from before one conversation per project fold into it once
   expect(folded[home].mentions).toEqual([{ id: 'app', start: 10, end: 14 }])
   expect(folded[tree].draft).toBe('')
   expect(foldWorktreeDrafts(folded)).toEqual(folded)
+})
+
+test('Chat opens on Agents until another tab is chosen; Navigation opens on the Map', () => {
+  expect(agentsShown(undefined, true)).toBe(true)
+  expect(agentsShown(emptySimpleUi(), true)).toBe(true)
+  expect(agentsShown(undefined, false)).toBe(false)
+  // Map or Stories chosen.
+  expect(agentsShown({ agents: false, changes: false }, true)).toBe(false)
+  // Changes covers Agents in Chat only.
+  expect(agentsShown({ changes: true }, true)).toBe(false)
+  expect(agentsShown({ agents: true, changes: true }, false)).toBe(true)
+  expect(agentsShown({ agents: true, changes: false }, false)).toBe(true)
+})
+
+test('openChatHistory closes a user terminal drawer but preserves an active input drawer', () => {
+  const key = simpleKey('p', null)
+  useSimpleUi.setState({ worktrees: {} })
+  useSimpleUi.getState().patch(key, {
+    terminal: 'user',
+    terminalSession: { id: 'lead', generation: 1, pinned: true },
+    terminalMaximized: true,
+  })
+  openChatHistory(key)
+  expect(useSimpleUi.getState().worktrees[key]).toMatchObject({
+    history: {},
+    terminal: 'closed',
+    terminalSession: undefined,
+    terminalMaximized: false,
+  })
+  useSimpleUi.getState().patch(key, {
+    history: undefined,
+    terminal: 'input',
+    terminalSession: { id: 'worker', generation: 2 },
+  })
+  openChatHistory(key)
+  expect(useSimpleUi.getState().worktrees[key]).toMatchObject({
+    history: {},
+    terminal: 'input',
+    terminalSession: { id: 'worker', generation: 2 },
+  })
 })

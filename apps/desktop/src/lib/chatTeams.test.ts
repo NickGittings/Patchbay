@@ -1,3 +1,4 @@
+import { setChatWorkflow } from './chatWorkflowSettings'
 import { beforeEach, expect, test, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('./sessions', () => ({ reconcileFreshSessions: vi.fn(async () => {}) }))
@@ -440,6 +441,53 @@ test('initializing a lead syncs the enabled sub-builder role before returning', 
       control: expect.objectContaining({ kind: 'catalog', roles: { worker: [preset.id] } }),
     }),
   )
+})
+
+test('the Patchbay workflow setting initializes new leads and syncs on continueChat', async () => {
+  setChatWorkflow(true)
+  try {
+    const initialized = team({ workflow: true })
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(initialized)
+      .mockResolvedValueOnce(team({ workflow: true }))
+    await initializeTeam('p', null, record)
+    expect(invoke).toHaveBeenNthCalledWith(
+      1,
+      'chat_team_initialize',
+      expect.objectContaining({
+        seed: expect.objectContaining({ workflow: true }),
+      }),
+    )
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      'chat_team_control',
+      expect.objectContaining({
+        control: expect.objectContaining({ kind: 'catalog', workflow: true }),
+      }),
+    )
+    // Toggling workflow before the next message syncs the catalog during continueChat.
+    vi.mocked(invoke).mockReset()
+    const stale = team({ workflow: false })
+    const updated = team({ workflow: true })
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({
+        session: record,
+        generation: 1,
+        outcome: 'connected',
+        team: stale,
+      })
+      .mockResolvedValueOnce(updated)
+    const result = await continueChat(stale)
+    expect(result.team.workflow).toBe(true)
+    expect(invoke).toHaveBeenCalledWith(
+      'chat_team_control',
+      expect.objectContaining({
+        control: expect.objectContaining({ kind: 'catalog', workflow: true }),
+      }),
+    )
+  } finally {
+    setChatWorkflow(false)
+  }
 })
 
 const claude = {

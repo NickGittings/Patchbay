@@ -26,6 +26,7 @@ pub const PORTABLE_SETTINGS: &[&str] = &[
     "autoKeepAwake",
     "mergeCleanup",
     "reviewCouncil",
+    "chatWorkflow",
 ];
 const FILE_LIMIT: u64 = 4 * 1024 * 1024;
 

@@ -329,3 +329,43 @@ test.each(['@plan', '@task'])(
     }
   },
 )
+
+test('revealTerminal closes Chat history for both drawer and logged conversation reveals', async () => {
+  const { openChatHistory, simpleKey, useSimpleUi } = await import('./simpleUi')
+  const key = simpleKey('p-1', null)
+  const record = {
+    id: 'logged-session',
+    metadata: { projectId: 'p-1', componentId: '@task', terminalId: 'agent', kind: 'agent' },
+    spec: { command: 'codex', cwd: '/project' },
+  } as SessionRecord
+  Object.assign(revealState, {
+    chatMode: true,
+    sessionRecords: [record],
+    sessions: { [record.id]: { generation: 1 } },
+    simple: { startedMs: 1, log: [] },
+  })
+  try {
+    openChatHistory(key)
+    expect(useSimpleUi.getState().worktrees[key]?.history).toEqual({})
+    revealTerminal({ componentId: '@task', sid: record.id })
+    expect(useSimpleUi.getState().worktrees[key]?.history).toBeUndefined()
+    expect(useSimpleUi.getState().worktrees[key]?.terminal).toBe('user')
+
+    // Logged conversation reveal also closes History so the revealed block is visible.
+    Object.assign(revealState, {
+      simple: { startedMs: 1, log: [{ sessionId: record.id, generation: 1 }] },
+    })
+    openChatHistory(key)
+    revealTerminal({ componentId: '@task', sid: record.id })
+    expect(useSimpleUi.getState().worktrees[key]?.history).toBeUndefined()
+    expect(revealState.setRevealed).toHaveBeenLastCalledWith({
+      componentId: '@task',
+      sid: record.id,
+    })
+  } finally {
+    revealState.chatMode = false
+    revealState.sessionRecords = []
+    revealState.sessions = {}
+    revealState.simple = null
+  }
+})

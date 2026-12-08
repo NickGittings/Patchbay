@@ -5,6 +5,7 @@ import SettingsDialog, { SettingsSection } from './SettingsDialog'
 import ReviewerPicker from './ReviewerPicker'
 import { ROLE_LABELS } from '../lib/agentRoles'
 import { defaultChatPreset } from '../lib/chatAgent'
+import { CHAT_WORKFLOW, setChatWorkflow } from '../lib/chatWorkflowSettings'
 import { agentDevices } from '../lib/plan'
 import { useStore } from '../store'
 import { AGENT_ROLES, type AgentRole } from '../types'
@@ -27,6 +28,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
   const setRoles = useStore((s) => s.setAgentRoles)
   const agents = agentDevices(devices)
   const chatAgent = useStore((s) => s.workspaceSettings.chatAgent)
+  const chatWorkflow = useStore((s) => s.workspaceSettings[CHAT_WORKFLOW] === true)
   const chatDefault = defaultChatPreset(devices, roles, chatAgent)
   const reviewers = (
     <div key="review" className="settings-field">
@@ -79,6 +81,19 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
             ))}
           </select>
         </label>
+        <label className="settings-field">
+          <input
+            type="checkbox"
+            checked={chatWorkflow}
+            onChange={(e) => setChatWorkflow(e.target.checked)}
+          />
+          Patchbay workflow
+        </label>
+        <p className="hint">
+          Off: the lead answers you directly, reads the code itself and starts agents to make
+          changes. On: the lead proposes stories and runs plan → build → review stages, handing all
+          work, questions included, to agents. Applies with your next message.
+        </p>
       </SettingsSection>
       <ChatWorkerSettings />
       <CouncilSettings />

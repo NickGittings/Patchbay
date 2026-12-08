@@ -455,8 +455,8 @@
     state().setActiveTask(null, true)
     state().setActiveTask(task, true)
     assert(
-      state().activeTask === task && !selection().changes && !selection().diff,
-      'a quick worktree round trip kept Changes selected',
+      state().activeTask === task && selection().changes && !selection().diff,
+      'a quick worktree round trip should keep Changes selected and clear its diff',
     )
     state().setActiveTask(null, true)
     await until(
@@ -468,7 +468,6 @@
     )
     state().setActiveTask(task)
     await until('worktree conversation', () => document.querySelector('.simple-chat'))
-    click(await until('worktree Changes tab', () => button('Changes 3')))
     pane = await until('worktree Changes restored', () => document.querySelector('.simple-diff'))
     await until('restored expanded groups', () => pane.querySelectorAll('.change-row').length === 3)
     assert(

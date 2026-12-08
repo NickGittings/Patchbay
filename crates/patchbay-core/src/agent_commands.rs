@@ -1195,6 +1195,7 @@ mod tests {
                     })).unwrap(),
                     paused: false,
                     checkpoint: Checkpoint::default(),
+                    workflow: false,
                 },
                 &sessions,
             ).unwrap();
@@ -1480,6 +1481,7 @@ mod tests {
             })).unwrap(),
             paused: false,
             checkpoint: Checkpoint::default(),
+            workflow: false,
         }, &records).unwrap();
         let host = Fixture {
             calls: Mutex::default(),

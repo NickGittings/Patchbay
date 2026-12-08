@@ -467,27 +467,6 @@ input[type='radio'] {
   margin: 4px 2px;
   background: var(--border);
 }
-.chat-history-list {
-  min-width: 280px;
-  max-width: 380px;
-  max-height: min(480px, 70vh);
-  overflow-y: auto;
-}
-.chat-history-list .chat-history-item {
-  min-width: 0;
-  flex: 1;
-}
-.chat-history-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-.chat-history-list .menu-note {
-  margin: 6px 8px 2px;
-  font-size: var(--text-sm);
-  color: var(--muted);
-  white-space: normal;
-}
 .attention-what {
   display: flex;
   flex: 1;

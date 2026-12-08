@@ -1364,6 +1364,95 @@ p.simple-turn-time,
   padding: 4px 8px;
   font-size: var(--text-sm);
 }
-.chat-history-list .menu-item.selected {
+/* Chat history fills Chat in place of the conversation, as a maximized terminal does. */
+.simple-chat[data-history-open] > :is(.simple-thread, .simple-jump, .chat-coordination) {
+  display: none;
+}
+.chat-history-attention {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  border-left: 2px solid var(--input);
+  background: color-mix(in srgb, var(--input) 10%, transparent);
+  font-size: var(--text-sm);
+}
+.chat-history-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+}
+.chat-history-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.chat-history-header > strong {
+  flex: 1;
+  min-width: 0;
+}
+.chat-history-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.chat-history-rows {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+.chat-history-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+}
+.chat-history-row.selected {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.chat-history-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  text-align: left;
+  background: transparent;
+  border-color: transparent;
+}
+.chat-history-open > .chat-history-title {
+  flex: 1;
+}
+.chat-history-current,
+.chat-history-when {
+  flex: none;
+  color: var(--muted);
+}
+.chat-history-side {
+  flex: none;
+  padding: 0 8px;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+}
+.chat-history-side:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.chat-history-note {
+  margin: 6px 14px;
+  color: var(--muted);
+}
+.chat-history-transcript {
+  border-top: 1px solid var(--border);
 }

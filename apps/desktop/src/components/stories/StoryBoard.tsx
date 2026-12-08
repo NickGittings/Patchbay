@@ -1,5 +1,5 @@
 import { useContext, useMemo, useState, type KeyboardEvent } from 'react'
-import { simpleKey, useSimpleUi } from '../../lib/simpleUi'
+import { agentsShown, simpleKey, useSimpleUi } from '../../lib/simpleUi'
 import { SimpleChangesContext, SimpleWorktreeContext } from './simpleChanges'
 import { useChatAgents } from '../../lib/useChatAgents'
 import { showNavigationCanvas } from '../../lib/navigation'
@@ -57,7 +57,7 @@ export function StoryViewTabs() {
   const key = useStore((s) => simpleKey(s.project?.id, s.activeTask))
   const ui = useSimpleUi((s) => s.worktrees[key])
   const changes = simple && !!ui?.changes
-  const agents = !!ui?.agents && !changes
+  const agents = agentsShown(ui, simple)
   const covered = changes || agents
   const { files, newest } = useContext(SimpleChangesContext)
   const listed = (diff: ChangeRef | null | undefined) =>
