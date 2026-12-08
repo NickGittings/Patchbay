@@ -556,6 +556,7 @@ export default function ReviewView() {
                 {history && pane === 'diff' ? (
                   <CommitDetails
                     onSelect={setHistory}
+                    onClose={() => setHistory(null)}
                     selection={history}
                     worktree={chosen?.worktree}
                   />

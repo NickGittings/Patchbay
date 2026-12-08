@@ -6,8 +6,8 @@ import {
   AUTO_FETCH_MS,
   chooseRepo,
   runSync,
+  pickCommit,
   setChosenCommit,
-  showCommit,
   syncKey,
   useChosenCommit,
   useSyncEntry,
@@ -28,7 +28,8 @@ const BUSY: Record<SyncAction, string> = {
 
 /**
  * The active worktree's branch compared with its upstream, with fetch, fast-forward pull, and
- * push, above the repository's recent commits. A chosen commit opens in Review or Chat's Changes.
+ * push, above the repository's recent commits. A chosen commit opens in Review or Chat's Changes;
+ * clicking it again closes it.
  */
 export default function GitPanel() {
   const { scope, entry } = useSyncEntry()
@@ -190,8 +191,9 @@ export default function GitPanel() {
         initialRepo={scope.repo}
         repoPicker={false}
         // A null selection only resets the list on mount; it keeps the commit Review shows.
+        // Clicking the chosen commit again goes back to the current changes.
         onSelect={(value) => {
-          if (value) showCommit(value)
+          if (value) pickCommit(value)
         }}
       />
     </div>

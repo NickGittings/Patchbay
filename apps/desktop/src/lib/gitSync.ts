@@ -232,6 +232,23 @@ export function showCommit(selection: HistorySelection | null) {
   else if (s.view !== 'review') s.setView('review')
 }
 
+/**
+ * A click on a commit row: the commit already chosen goes back to the current changes,
+ * any other one opens.
+ */
+export function pickCommit(selection: HistorySelection) {
+  const s = useStore.getState()
+  const current = useCommitChoice.getState().choice
+  const same =
+    !!current &&
+    current.projectId === s.project?.id &&
+    current.worktree === activeWorktree(s) &&
+    current.selection.repo === selection.repo &&
+    current.selection.commit.hash === selection.commit.hash
+  if (same && !selection.path) setChosenCommit(null)
+  else showCommit(selection)
+}
+
 /** The repositories of the active worktree and the one the Git panel shows. */
 export const useSyncScope = create<{
   scope: SyncScope | null

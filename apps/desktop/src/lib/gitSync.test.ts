@@ -34,6 +34,7 @@ const { requestGitRefresh } = await import('./git')
 const {
   refreshSyncStatus,
   runSync,
+  pickCommit,
   showCommit,
   syncKey,
   useCommitChoice,
@@ -160,6 +161,22 @@ test('a chosen commit opens in Review, or in Chat when Chat mode is on', () => {
   showCommit(selection)
   expect(store.getState().view).toBe('navigation')
   expect(useSimpleUi.getState().worktrees[key]).toMatchObject({ changes: true, agents: false })
+})
+
+test('clicking the chosen commit again goes back to the current changes', () => {
+  const selection = { repo: '/repo', commit: { hash: 'a' } } as never
+  pickCommit(selection)
+  expect(useCommitChoice.getState().choice?.selection).toBe(selection)
+  pickCommit({ repo: '/repo', commit: { hash: 'a' } } as never)
+  expect(useCommitChoice.getState().choice).toBeNull()
+  pickCommit(selection)
+  const other = { repo: '/repo', commit: { hash: 'b' } } as never
+  pickCommit(other)
+  expect(useCommitChoice.getState().choice?.selection).toBe(other)
+  // A file of the chosen commit keeps it open.
+  const file = { repo: '/repo', commit: { hash: 'b' }, path: 'x' } as never
+  pickCommit(file)
+  expect(useCommitChoice.getState().choice?.selection).toBe(file)
 })
 
 test('pulling another repository on the map counts the terminals inside it, from any task', async () => {

@@ -142,7 +142,12 @@ function ChangesContent({ scopeKey, selection, reader }: Props) {
           })}
         </aside>
         {history ? (
-          <CommitDetails onSelect={setHistory} selection={history} worktree={chosen?.worktree} />
+          <CommitDetails
+            onSelect={setHistory}
+            onClose={() => setHistory(null)}
+            selection={history}
+            worktree={chosen?.worktree}
+          />
         ) : file && selected ? (
           <DiffView
             base={reader.base}

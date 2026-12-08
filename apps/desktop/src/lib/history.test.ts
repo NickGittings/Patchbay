@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('./ipc', () => ({ gitHistory: vi.fn() }))
-import { graphRows, type HistoryCommit } from './history'
+import { commitText, graphRows, type HistoryCommit } from './history'
 
 const commit = (hash: string, parents: string[] = []): HistoryCommit => ({
   hash,
@@ -37,5 +37,15 @@ describe('history graph', () => {
       }
     }
     expect(rows.at(-1)?.after).toEqual([])
+  })
+})
+
+describe('commit text', () => {
+  it('splits the subject from a trimmed body', () => {
+    expect(commitText('Fix it\n\nBecause.\n\nMore.\n')).toEqual({
+      subject: 'Fix it',
+      body: 'Because.\n\nMore.',
+    })
+    expect(commitText('Only a subject')).toEqual({ subject: 'Only a subject', body: '' })
   })
 })

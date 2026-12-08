@@ -1,5 +1,5 @@
 import type { ChangedFile } from '../../types'
-import { ago } from '../../lib/review'
+import { KIND_LABEL, ago } from '../../lib/review'
 import { shortSha } from '../../lib/commitId'
 import { Fragment, useEffect, useEffectEvent, useState } from 'react'
 import {
@@ -11,6 +11,7 @@ import {
 import { useStore } from '../../store'
 import './history.css'
 import PanelStatus from '../PanelStatus'
+import ChangeRowLabel from './ChangeRowLabel'
 
 const colors = ['#8b9eff', '#d598ed', '#65c9b0', '#eab66b', '#76bce7']
 const OPEN_KEY = 'patchbay.commitHistoryOpen'
@@ -260,18 +261,20 @@ function CommitFiles({
       ) : !files.length ? (
         <div className="hint">No changed files.</div>
       ) : (
-        files.map((file, index) => (
-          <button
-            key={file.path}
-            className={
-              selection.path === file.path || (!selection.path && index === 0) ? 'active' : ''
-            }
-            title={file.oldPath ? file.oldPath + ' → ' + file.path : file.path}
-            onClick={() => onSelect({ ...selection, path: file.path })}
-          >
-            <span>{file.kind}</span> {file.path}
-          </button>
-        ))
+        files.map((file, index) => {
+          const active = selection.path === file.path || (!selection.path && index === 0)
+          return (
+            <button
+              key={file.path}
+              className={`change-row kind-${file.kind} ${active ? 'active' : ''}`}
+              aria-pressed={active}
+              title={`${KIND_LABEL[file.kind]}: ${file.oldPath ? `${file.oldPath} → ` : ''}${file.path}`}
+              onClick={() => onSelect({ ...selection, path: file.path })}
+            >
+              <ChangeRowLabel file={file} />
+            </button>
+          )
+        })
       )}
     </div>
   )

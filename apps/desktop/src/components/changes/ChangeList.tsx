@@ -2,10 +2,10 @@ import { useEffect, useRef } from 'react'
 import { stepKey } from '../../lib/changeNav'
 import { navigationError, openInEditor, revealLabel } from '../../lib/navigation'
 import { revealPath } from '../../lib/ipc'
-import { KIND_LABEL, KIND_LETTER, pathWithin, splitPath } from '../../lib/review'
+import { KIND_LABEL, pathWithin, splitPath } from '../../lib/review'
 import { useStore } from '../../store'
 import type { ChangedFile } from '../../types'
-import DiffStat from './DiffStat'
+import ChangeRowLabel from './ChangeRowLabel'
 
 /** A component's changed files; `base` is its folder, so paths show relative to it. */
 export default function ChangeList({
@@ -61,7 +61,7 @@ export default function ChangeList({
       }}
     >
       {files.map((f) => {
-        const [dir, name] = splitPath(pathWithin(f.path, base))
+        const name = splitPath(pathWithin(f.path, base))[1]
         return (
           <div className="change-file-row" key={f.path}>
             <button
@@ -79,17 +79,7 @@ export default function ChangeList({
                   void openInEditor({ path: f.path }, { projectId, task: originTask, worktree })
               }}
             >
-              <span className={`kind-pill letter kind-${f.kind}`}>{KIND_LETTER[f.kind]}</span>
-              <span className="change-path">
-                <span className="path-name">{name}</span>
-                {dir && (
-                  // Isolated so the right-to-left ellipsis trick keeps the slashes in place.
-                  <span className="path-dir">
-                    <bdi>{dir.slice(0, -1)}</bdi>
-                  </span>
-                )}
-              </span>
-              <DiffStat added={f.added} removed={f.removed} />
+              <ChangeRowLabel file={f} base={base} />
             </button>
             {f.kind !== 'deleted' && projectId && (
               <>

@@ -20,6 +20,12 @@ export interface HistorySelection {
   commit: HistoryCommit
 }
 
+/** A commit message's first line, and the rest without its surrounding blank lines. */
+export function commitText(message: string): { subject: string; body: string } {
+  const [subject = '', ...rest] = message.split('\n')
+  return { subject, body: rest.join('\n').trim() }
+}
+
 export function historyRequest<T>(
   worktree?: string,
   repo?: string,
