@@ -146,6 +146,11 @@ export interface Patchbay {
   }
   /**
    * Requires terminals. All launches go through the application's policy and allowed roots.
+   * `start` launches a task or shell terminal on the map, never an agent.
+   * `run` takes `{ id, args }` naming one of the manifest's `terminalCommands`: Patchbay fills
+   * its template after checking each argument against its pattern (letters, digits and
+   * `._/:@+,=-` only, not starting with `-`). A free-form command string needs the separate
+   * `terminals:any` permission, which lets the extension do anything you can.
    * `run` reuses one session per command and component (at most eight per extension) and
    * rejects while that command is still running there.
    */
@@ -153,7 +158,7 @@ export interface Patchbay {
     start(componentId: string, terminalId: string): Promise<string>
     run(
       componentId: string,
-      command: string,
+      command: string | { id: string; args?: Record<string, string> },
     ): Promise<{
       sessionId: string
       output: string

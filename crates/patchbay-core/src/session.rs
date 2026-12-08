@@ -357,6 +357,14 @@ struct Hello {
     #[serde(default)]
     client: Option<String>,
 }
+/// A declared extension command and its arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclaredRun {
+    pub command_id: String,
+    pub args: std::collections::BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Metadata {
@@ -386,6 +394,10 @@ pub struct Metadata {
     pub command_id: Option<String>,
     #[serde(default)]
     pub key: Option<String>,
+    /// The `terminalCommands` entry an extension's `terminals.run` launched, so starting the
+    /// terminal again fills the same declared template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared: Option<DeclaredRun>,
     /// The branch a review job covers, so its findings never depend on the display name;
     /// on a fix agent's root session, the reviewed branch, so starting it again still fixes.
     #[serde(default)]
@@ -2942,6 +2954,7 @@ impl Terminals for ServiceTerminals<'_> {
             extension_id: None,
             command_id: None,
             key: None,
+            declared: None,
             branch: None,
             lane: None,
             command: terminal.command.clone(),
@@ -5114,6 +5127,7 @@ mod tests {
             extension_id: None,
             command_id: None,
             key: None,
+            declared: None,
             branch: None,
             lane: None,
             command: String::new(),
@@ -5780,6 +5794,7 @@ mod tests {
                     extension_id: None,
                     command_id: None,
                     key: None,
+                    declared: None,
                     branch: None,
                     lane: None,
                     command: String::new(),
@@ -5873,6 +5888,7 @@ mod tests {
             extension_id: None,
             command_id: None,
             key: None,
+            declared: None,
             branch: None,
             lane: None,
             command: String::new(),
@@ -7971,6 +7987,7 @@ for line in sys.stdin:
                 extension_id: None,
                 command_id: None,
                 key: None,
+                declared: None,
                 branch: None,
                 lane: None,
                 command: String::new(),

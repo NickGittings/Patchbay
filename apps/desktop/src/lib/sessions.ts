@@ -686,7 +686,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           project,
           runtime.extensionId,
           componentId,
-          runtime.terminal.command,
+          runtime.run ?? { command: runtime.terminal.command },
           runtime.key,
           task,
           !reports(launch),
@@ -1511,6 +1511,14 @@ export function reconcileSessions(force = true): Promise<void> {
             commandId: r.metadata.commandId ?? undefined,
             extensionId: r.metadata.extensionId ?? undefined,
             key: r.metadata.key ?? undefined,
+            ...(r.metadata.declared
+              ? {
+                  run: {
+                    commandId: r.metadata.declared.commandId,
+                    args: r.metadata.declared.args,
+                  },
+                }
+              : {}),
             componentId: r.metadata.componentId,
             terminal: {
               id: r.metadata.terminalId,

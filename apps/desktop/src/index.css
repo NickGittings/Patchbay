@@ -4142,6 +4142,23 @@ kbd {
 .settings-dialog details > :not(summary) {
   margin-top: 12px;
 }
+.extension-approval {
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+}
+.extension-approval h4 {
+  margin: 12px 0 4px;
+}
+.extension-approval ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.extension-approval .is-broad {
+  color: var(--danger-text);
+  font-weight: 600;
+}
 .settings-dialog .extension-entry {
   display: grid;
   gap: 8px;

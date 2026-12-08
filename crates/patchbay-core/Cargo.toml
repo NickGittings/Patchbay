@@ -19,6 +19,8 @@ toml_edit = "0.25"
 base64 = "0.22"
 notify = "8"
 semver = "1"
+regex = "1"
+sha2 = "0.10"
 url = "2"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 uuid = { version = "1", features = ["v4"] }

@@ -6,9 +6,17 @@ preview integrations, see [supported local integrations](../extensions/README.md
 ## Installation
 
 Extensions are local folders containing a `package.json`. Open **Settings → Extensions…** in the
-toolbar, choose **Install from folder…**, and select the extension folder. Choose
-**Open extensions folder** in the same panel to find the active installation directory. Enable
-or disable extensions in the panel; those settings live in `~/.patchbay/extensions.json`.
+toolbar, choose **Install from folder…**, and select the extension folder. Patchbay then shows what the
+extension asks for: its permissions, servers, commands, agent context files and when its code
+starts. It stays disabled, and none of its code runs, until you choose **Approve and enable**.
+Choose **Open extensions folder** in the same panel to find the active installation directory.
+Enable or disable extensions in the panel; those settings and your approvals live in
+`~/.patchbay/extensions.json`.
+
+An approval covers what you saw. When an installed extension later asks for a new permission,
+server or activation event, changes its commands, or any file in its folder changes, it stops
+and shows **Needs approval** until you review it again. Asking for less stays approved.
+Extensions that were enabled before approvals existed are approved once, as they stand.
 **Reload** reloads manifests and restarts code hosts. Invalid manifests stay visible with errors
 while other extensions continue loading.
 
@@ -26,6 +34,7 @@ unrelated repositories as broken extensions. The override replaces the default
 `~/.patchbay/extensions` registry entirely; only the override folder is loaded, and
 **Install from folder…** copies new installs into it too. When loading source folders directly,
 edit them and use **Reload**; installing them again would create copies beside the sources.
+The override trusts its folders: they load without approval, because you chose them.
 
 For the supported integrations, run from the repository root:
 
@@ -59,6 +68,7 @@ limited to 32 KiB, and checked against the same allowed roots as the file tree.
 
 **Cmd/Ctrl+Shift+P** focuses the top-bar search with Commands first. Commands with a `run` block create a temporary
 terminal at the selected component, using the existing session, policy, and PTY launch path.
+A `run` block can't launch an agent terminal.
 These terminals tile in Build without changing the saved project. Place commands in
 `contributes.menus["component/actions"]`, `contributes.menus.toolbar` (listed under **Project**),
 `contributes.menus["stories/toolbar"]` (buttons in the story board header, in both the regular
@@ -82,11 +92,35 @@ hosts that stop answering (three timeouts in a row) or send excessive traffic; a
 call just fails. Commands have a 60-second deadline. Extension frames receive no Tauri API. CSP blocks
 network/IPC connections; asset requests are canonicalized inside their extension directory.
 
+## Declared terminal commands
+
+Code runs commands with `terminals.run(componentId, { id, args })`, naming one of the manifest's
+`contributes.terminalCommands`:
+
+```json
+"terminalCommands": [{
+  "id": "ps",
+  "command": "docker compose --project-name {project} --file {file} ps",
+  "args": [
+    { "name": "project", "pattern": "patchbay-[0-9a-f]+-[0-9a-f]+" },
+    { "name": "file", "pattern": "(compose|docker-compose)\\.ya?ml" }
+  ]
+}]
+```
+
+Patchbay fills the template in the backend. Each `{name}` must be a declared argument, and each
+value must match its pattern in full and use only letters, digits and `._/:@+,=-` (not starting
+with `-`), so it means the same unquoted in every shell. Declared commands need `terminals`.
+A free-form command string needs the separate `terminals:any` permission. That lets the
+extension do anything you can, including reading any file and reaching any server, and the
+approval screen warns about it. `terminals.start` starts task and shell terminals on the map,
+never agents.
+
 ## API and permissions
 
 The API declarations are in [`packages/extension-api/index.d.ts`](../packages/extension-api/index.d.ts).
 Use `project:read` for project/selection snapshots, Git status, and badge/context providers;
-`terminals` for terminal launches; `files:read` for bounded project file reads;
+`terminals` for declared commands and map terminals; `terminals:any` for free-form commands; `files:read` for bounded project file reads;
 `sessions:read` for component task-terminal URL summaries; the separate `urls:open`
 permission for native-validated HTTP/HTTPS browser opening; `files:pick` for a file the person
 chooses in a native dialog (at most 1 MiB); `stories:read` and `stories:write` for the story

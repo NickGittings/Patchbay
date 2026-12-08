@@ -1,6 +1,8 @@
 import SettingsDialog, { SettingsFeedback, SettingsSection } from './SettingsDialog'
 import { useStore } from '../store'
+import ExtensionApproval, { PERMISSION_LABELS } from './ExtensionApproval'
 import {
+  approveExtension,
   installExtension,
   reloadExtensions,
   revealExtensionsDir,
@@ -10,20 +12,6 @@ import {
 import type { Extension } from '../types'
 import { refreshExtensions } from '../extensions/host'
 import { useState } from 'react'
-
-/** Plain-language names for manifest permissions, so people can see what they grant. */
-const PERMISSION_LABELS: Record<string, string> = {
-  terminals: 'Run commands in terminals',
-  'project:read': 'Read the map and Git status',
-  'files:read': 'Read project files',
-  'files:pick': 'Read files you choose',
-  'sessions:read': 'See terminal URLs',
-  'urls:open': 'Open links in your browser',
-  'stories:read': 'Read the story board',
-  'stories:write': 'Import items into the story board',
-  network: 'Reach approved servers',
-  secrets: 'Use credentials you save in the keychain',
-}
 
 /** The user's extra origins for an extension that uses the network, such as an on-prem server. */
 function ApprovedHosts({
@@ -90,6 +78,9 @@ export default function ExtensionsPanel() {
   const registry = useStore((s) => s.extensions)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  /** The extension whose approval screen is showing. */
+  const [reviewing, setReviewing] = useState<string | null>(null)
+  const pending = registry.extensions.find((e) => e.id === reviewing && e.approval)
   const perform = async (work: () => Promise<unknown>) => {
     setBusy(true)
     setError('')
@@ -125,8 +116,10 @@ export default function ExtensionsPanel() {
             disabled={busy}
             onClick={() =>
               void perform(async () => {
-                const registry = await installExtension()
-                if (registry) await refreshExtensions(registry)
+                const installed = await installExtension()
+                if (!installed) return
+                await refreshExtensions(installed.registry)
+                setReviewing(installed.id)
               })
             }
           >
@@ -137,6 +130,19 @@ export default function ExtensionsPanel() {
     >
       {error && <SettingsFeedback error>{error}</SettingsFeedback>}
       {busy && <SettingsFeedback>Updating extensions…</SettingsFeedback>}
+      {pending && (
+        <ExtensionApproval
+          extension={pending}
+          busy={busy}
+          onCancel={() => setReviewing(null)}
+          onApprove={() =>
+            void perform(async () => {
+              await refreshExtensions(await approveExtension(pending.id))
+              setReviewing(null)
+            })
+          }
+        />
+      )}
       <SettingsSection title="Installed extensions">
         {registry.errors.map((message) => (
           <SettingsFeedback error key={message}>
@@ -159,7 +165,7 @@ export default function ExtensionsPanel() {
                   type="checkbox"
                   aria-label={`Enable ${extension.id}`}
                   checked={extension.enabled}
-                  disabled={busy || !!extension.errors.length}
+                  disabled={busy || !!extension.errors.length || !!extension.approval}
                   onChange={(e) =>
                     void perform(async () =>
                       refreshExtensions(await setExtensionEnabled(extension.id, e.target.checked)),
@@ -170,6 +176,14 @@ export default function ExtensionsPanel() {
               </label>
             </div>
             <div>{extension.id}</div>
+            {extension.approval && !extension.errors.length && (
+              <div className="row">
+                <SettingsFeedback>Needs approval: {extension.approval}</SettingsFeedback>
+                <button disabled={busy} onClick={() => setReviewing(extension.id)}>
+                  Review…
+                </button>
+              </div>
+            )}
             <small title={extension.dir}>Local folder: {extension.dir}</small>
             {extension.manifest.permissions.length > 0 && (
               <small>

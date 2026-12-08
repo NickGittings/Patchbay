@@ -13,10 +13,8 @@ export async function activate(patchbay) {
     );
   const refresh = async (component) => {
     if (!isCompose(component)) return;
-    const result = await patchbay.terminals.run(
-      component.id,
-      "docker compose ps --status running -q",
-    );
+    // Declared in package.json `terminalCommands`; free-form strings need terminals:any.
+    const result = await patchbay.terminals.run(component.id, { id: "running" });
     if (!active) return result;
     if (result.exitCode === 0 && !result.running) {
       counts.set(component.id, {

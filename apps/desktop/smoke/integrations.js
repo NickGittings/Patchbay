@@ -97,16 +97,21 @@
       'separate task host',
       () => document.querySelectorAll('iframe[data-extension-host="patchbay.docker"]').length === 2,
     )
+    await smoke
+      .extensionTerminalRun(project, 'patchbay.docker', 'web', { command: 'pwd' }, 'free', task.id)
+      .then(
+        () => {
+          throw new Error('free-form terminals.run ran without terminals:any')
+        },
+        (e) => assert(/terminals:any/.test(String(e)), `unexpected refusal: ${e}`),
+      )
     const run = await smoke.extensionTerminalRun(
       project,
       'patchbay.docker',
       'web',
-      'printf "cwd:%s\\n" "$PWD"',
+      { commandId: 'refresh', args: { project: 'patchbay-0-0', file: 'compose.yaml' } },
       'scope',
       task.id,
-    )
-    await until('task extension terminal cwd', () =>
-      smoke.terminalText(run).text.replace(/\s+/g, '').includes(task.worktree.replace(/\s+/g, '')),
     )
     const record = (await smoke.sessionsList()).find((r) => r.id === run)
     assert(

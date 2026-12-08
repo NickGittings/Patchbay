@@ -24,6 +24,7 @@ function extension(id: string, permissions: string[]): Extension {
         menus: { 'stories/item': [{ command: id }], 'stories/toolbar': [{ command: id }] },
         views: [],
         context: [],
+        terminalCommands: [],
       },
     },
   }

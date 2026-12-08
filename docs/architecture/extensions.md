@@ -1,5 +1,18 @@
 ### Extensions
 
+- Approvals: `extensions.json` `grants` record what the person approved (`Grant`: permissions,
+  network, activation events, a hash of `run`/`terminalCommands`, and a SHA-256 of every file).
+  `load_with` enables an extension only when its grant covers the manifest on disk
+  (`grant_change`); otherwise `Extension::approval` says why and it claims no ids. Settings
+  without `grants` approve the already-enabled extensions once. `PATCHBAY_EXTENSIONS_DIR` loads
+  with `Trust::All`. `approve_extension` is called only by `ExtensionApproval.tsx`; install
+  returns the new id so the panel opens that screen. Nothing activates before approval because
+  hosts only start for enabled extensions.
+- Commands: `terminals.run({ id, args })` → `extension_terminal_run` with `commandId`, filled by
+  `extensions::declared_command` (patterns plus `safe_arg`, no shell quoting) and recorded in
+  `session::Metadata::declared` so restarts refill it. A string needs `terminals:any`, checked in
+  the backend. `terminals.start` → `extension_terminal_start`, which refuses agent terminals;
+  manifests can't declare agent `run` blocks.
 - `crates/patchbay-core/src/extensions.rs` validates local manifests (`engines.patchbay`), isolates
   errors, persists disabled ids (disabled extensions claim no contribution ids; enabling one whose
   ids an active extension holds is refused), installs folders, serves extension assets
@@ -15,7 +28,8 @@
   `detect_folder_with`, and `rescan_with` take extension detectors; original wrappers remain.
   All context/session builders now take `&[ContextSection]`.
 - Backend commands ↔ `lib/ipc.ts`: `list_extensions`, `set_extension_enabled`, `reload_extensions`,
-  `install_extension`, `reveal_extensions_dir`, `command_run`, `extension_terminal_run`,
+  `install_extension`, `approve_extension`, `reveal_extensions_dir`, `command_run`,
+  `extension_terminal_run`, `extension_terminal_start`,
   `extension_storage_get`, `extension_storage_set`, `extension_file_read`. Terminal/context
   commands accept optional `extraContext` for code providers, added to core-owned file sections.
   The frontend collects it only for agent terminals and briefings (`extensions/context.ts`);

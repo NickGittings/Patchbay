@@ -9,6 +9,7 @@ import {
   type ContextSection,
   type Extension,
   type ExtensionBadge,
+  type ExtensionRunCommand,
   type Project,
 } from '../types'
 import { serveContextRequests, setContextCollector } from './context'
@@ -400,11 +401,44 @@ export async function executeExtensionCommand(
   return requestCommand(runtime, id, args)
 }
 /** Short stable name for a command, so repeating a `terminals.run` reuses its session. */
-const runKey = (command: string) => fnv1a(command).toString(16)
-async function runTerminal(runtime: Runtime, componentId: string, command: string) {
+const runKey = (run: ExtensionRunCommand) =>
+  fnv1a(
+    'command' in run
+      ? run.command
+      : JSON.stringify([run.commandId, Object.entries(run.args).sort()]),
+  ).toString(16)
+/** `terminals.run`'s second argument: a free-form string or `{ id, args }` for a declared command. */
+function runRequest(value: unknown): ExtensionRunCommand {
+  if (typeof value === 'string' && value.length <= 32768) return { command: value }
+  if (value && typeof value === 'object') {
+    const { id, args = {} } = value as { id?: unknown; args?: unknown }
+    if (
+      typeof id === 'string' &&
+      id.length <= 256 &&
+      args &&
+      typeof args === 'object' &&
+      !Array.isArray(args) &&
+      Object.values(args).every((v) => typeof v === 'string' && v.length <= 256)
+    )
+      return { commandId: id, args: args as Record<string, string> }
+  }
+  throw new Error('Invalid argument')
+}
+/** What the Build tab shows for a declared command: its template with the arguments filled in. */
+function runLabel(extension: Extension, run: ExtensionRunCommand) {
+  if ('command' in run) return run.command
+  const template = extension.manifest.contributes.terminalCommands?.find(
+    (c) => c.id === run.commandId,
+  )
+  return (template?.command ?? run.commandId).replace(
+    /\{(\w+)\}/g,
+    (_, name: string) => run.args[name] ?? '',
+  )
+}
+async function runTerminal(runtime: Runtime, componentId: string, run: ExtensionRunCommand) {
   const s = stateForRuntime(runtime)
   if (!s.project) throw new Error('Open a project first')
-  const key = runKey(command)
+  const key = runKey(run)
   const own = Object.entries(s.runtimeTerminals).filter(
     ([, t]) => t.projectId === runtime.projectId && t.extensionId === runtime.extension.id,
   )
@@ -420,7 +454,7 @@ async function runTerminal(runtime: Runtime, componentId: string, command: strin
     s.toProject(),
     runtime.extension.id,
     componentId,
-    command,
+    run,
     key,
     runtime.taskId ?? undefined,
   )
@@ -432,11 +466,12 @@ async function runTerminal(runtime: Runtime, componentId: string, command: strin
       // The id `extensions::run_terminal` gives it, from which `sid` was derived.
       id: `ext-${runtime.extension.id}-${key}`,
       name: runtime.extension.manifest.displayName ?? runtime.extension.id,
-      command,
+      command: runLabel(runtime.extension, run),
       kind: 'task',
     },
     extensionId: runtime.extension.id,
     key,
+    run,
   })
   const deadline = Date.now() + 8000
   // Poll state only; read the output once the command ends or the wait runs out.
@@ -514,11 +549,19 @@ async function api(runtime: Runtime, method: string, args: unknown[]): Promise<u
     case 'terminals.start':
       permission(runtime, 'terminals')
       if (!s.project) throw new Error('Open a project first')
-      // In the active task's worktree, like terminals the user starts.
-      return ipc.terminalStart(s.toProject(), text(0), text(1), id, s.activeTask ?? undefined)
-    case 'terminals.run':
-      permission(runtime, 'terminals')
-      return runTerminal(runtime, text(0), text(1))
+      // In the host's task worktree, like terminals the user starts there. Never an agent.
+      return ipc.extensionTerminalStart(
+        s.toProject(),
+        id,
+        text(0),
+        text(1),
+        runtime.taskId ?? undefined,
+      )
+    case 'terminals.run': {
+      const run = runRequest(args[1])
+      permission(runtime, 'command' in run ? 'terminals:any' : 'terminals')
+      return runTerminal(runtime, text(0), run)
+    }
     case 'files.read':
       permission(runtime, 'files:read')
       return ipc.extensionFileRead(id, text(0), runtime.projectId, runtime.taskId ?? undefined)

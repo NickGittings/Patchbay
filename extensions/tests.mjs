@@ -140,10 +140,17 @@ let f = fixture()
 await docker.activate(f.pb)
 assert.equal(f.launches.length, 0, 'activation must not start/query Docker')
 await f.commands.get('patchbay.docker.refresh')()
-assert.match(
-  f.launches[0][1],
-  /^docker compose --project-name patchbay-[a-f0-9]+-[a-f0-9]+ --file compose.yml ps --all --format json$/,
+assert.equal(f.launches[0][1].id, 'refresh')
+assert.match(f.launches[0][1].args.project, /^patchbay-[a-f0-9]+-[a-f0-9]+$/)
+assert.equal(f.launches[0][1].args.file, 'compose.yml')
+const dockerManifest = JSON.parse(
+  readFileSync(new URL('./docker/package.json', import.meta.url), 'utf8'),
 )
+for (const action of ['refresh', 'up', 'down', 'logs'])
+  assert.ok(
+    dockerManifest.contributes.terminalCommands.some((c) => c.id === action),
+    `docker declares ${action}`,
+  )
 assert.match(f.html, /healthy/)
 f.result = {
   exitCode: 127,

@@ -2,7 +2,7 @@ import { planningScope, planningTask } from '../types'
 import { authenticateInvocation, type AuthRequest, type AuthStatus } from './providerAuth'
 import { extraContext } from '../extensions/context'
 import type { FileRequest } from './fileEditor'
-import type { ExtensionRegistry } from '../types'
+import type { ExtensionRegistry, ExtensionRunCommand } from '../types'
 import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core'
 import { projectStateOf, useStore, workspaceOf } from '../store'
 import type { OpenedProject, PlanText, SessionRecord, WorkspaceDocument } from '../types'
@@ -484,7 +484,12 @@ export const listExtensions = () => invoke<ExtensionRegistry>('list_extensions')
 export const reloadExtensions = () => invoke<ExtensionRegistry>('reload_extensions')
 export const setExtensionEnabled = (id: string, enabled: boolean) =>
   invoke<ExtensionRegistry>('set_extension_enabled', { id, enabled })
-export const installExtension = () => invoke<ExtensionRegistry | null>('install_extension')
+/** The new extension waits, disabled, until the person approves it. */
+export const installExtension = () =>
+  invoke<{ registry: ExtensionRegistry; id: string } | null>('install_extension')
+/** Only Patchbay's own approval dialog calls this. */
+export const approveExtension = (id: string) =>
+  invoke<ExtensionRegistry>('approve_extension', { id })
 export const revealExtensionsDir = () => invoke<void>('reveal_extensions_dir')
 export const commandRun = (
   project: Project,
@@ -504,7 +509,7 @@ export const extensionTerminalRun = (
   project: Project,
   extensionId: string,
   componentId: string,
-  command: string,
+  run: ExtensionRunCommand,
   key: string,
   task?: string,
   manual?: boolean,
@@ -515,7 +520,24 @@ export const extensionTerminalRun = (
     project,
     projectId: project.projectId,
     requestId: crypto.randomUUID(),
-    request: { extensionId, componentId, command, key },
+    request: { extensionId, componentId, key, ...run },
+  })
+/** An extension's `terminals.start`: a task or shell terminal on the map, never an agent. */
+export const extensionTerminalStart = (
+  project: Project,
+  extensionId: string,
+  componentId: string,
+  terminalId: string,
+  task?: string,
+) =>
+  invoke<string>('extension_terminal_start', {
+    project,
+    projectId: project.projectId,
+    requestId: crypto.randomUUID(),
+    extensionId,
+    componentId,
+    terminalId,
+    task,
   })
 export const extensionStorageGet = (extensionId: string) =>
   invoke<Record<string, unknown>>('extension_storage_get', { extensionId })

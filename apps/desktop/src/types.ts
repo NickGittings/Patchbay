@@ -1012,6 +1012,8 @@ export interface SessionRecord {
     commandId?: string | null
     extensionId?: string | null
     key?: string | null
+    /** The declared `terminalCommands` entry a `terminals.run` launched (`session::DeclaredRun`). */
+    declared?: { commandId: string; args: Record<string, string> } | null
     /** The branch a review job covers, or a fix agent's reviewed branch; absent otherwise. */
     branch?: string | null
     /** A review job's reviewer lane when several reviewed at once. */
@@ -1235,7 +1237,14 @@ export interface ExtensionManifest {
     menus: Record<string, MenuContribution[]>
     context: { title: string; file: string }[]
     views: ViewContribution[]
+    /** Command templates `terminals.run` may launch by id (`extensions::TerminalCommandContribution`). */
+    terminalCommands: TerminalCommandContribution[]
   }
+}
+export interface TerminalCommandContribution {
+  id: string
+  command: string
+  args: { name: string; pattern: string }[]
 }
 export interface Extension {
   id: string
@@ -1245,6 +1254,8 @@ export interface Extension {
   errors: string[]
   /** Extra origins the user approved for `network`, such as an on-premises server. */
   approvedHosts: string[]
+  /** Why the person must approve it before it runs; null once approved. */
+  approval?: string | null
 }
 export interface ExtensionRegistry {
   extensions: Extension[]
@@ -1264,7 +1275,13 @@ export interface RuntimeTerminal {
   extensionId?: string
   /** Names a `terminals.run` session, so repeating the command reuses it. */
   key?: string
+  /** What `terminals.run` asked for, so starting the session again asks the same. */
+  run?: ExtensionRunCommand
 }
+/** A declared `terminalCommands` entry (needs `terminals`) or a free-form command (needs
+ * `terminals:any`). The backend checks the permission and fills the template. */
+export type ExtensionRunCommand =
+  { command: string } | { commandId: string; args: Record<string, string> }
 
 /** Subscription snapshots, mirrored from core usage.rs. */
 export interface UsageWindow {

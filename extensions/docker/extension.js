@@ -129,14 +129,14 @@ async function run(action, expectedKey) {
     })
     started = true
     await render()
-    const base = `docker compose --project-name ${composeProjectName(origin.scope, origin.component.id)} --file ${origin.file}`
-    const suffix = {
-      refresh: 'ps --all --format json',
-      up: 'up -d',
-      down: 'down',
-      logs: 'logs --no-color --tail 200',
-    }[action]
-    const result = await pb.terminals.run(origin.component.id, `${base} ${suffix}`)
+    // Declared in package.json `terminalCommands`, so Patchbay checks every argument.
+    const result = await pb.terminals.run(origin.component.id, {
+      id: action,
+      args: {
+        project: composeProjectName(origin.scope, origin.component.id),
+        file: origin.file,
+      },
+    })
     if (!(await current(origin))) return result
     if (result.running)
       throw new Error('Docker command is still running; inspect its task terminal, then Refresh')

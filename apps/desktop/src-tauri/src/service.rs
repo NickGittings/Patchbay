@@ -695,6 +695,7 @@ pub fn metadata(
         extension_id: None,
         command_id: None,
         key: None,
+        declared: None,
         branch: None,
         lane: None,
         command: terminal.command.clone(),

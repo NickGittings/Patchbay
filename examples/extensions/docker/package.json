@@ -92,6 +92,12 @@
         "title": "Containers",
         "location": "inspector"
       }
+    ],
+    "terminalCommands": [
+      {
+        "id": "running",
+        "command": "docker compose ps --status running -q"
+      }
     ]
   }
 }

@@ -209,23 +209,27 @@ impl Extensions {
     }
 
     fn set_hosts(&self, id: &str, hosts: Vec<String>) -> CmdResult<Registry> {
-        let mut slot = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        let mut registry = slot
-            .get_or_insert_with(|| Arc::new(Registry::load()))
-            .as_ref()
-            .clone();
-        registry.set_hosts(id, hosts).map_err(err)?;
-        *slot = Some(Arc::new(registry.clone()));
-        Ok(registry)
+        self.update(|registry| registry.set_hosts(id, hosts))
     }
 
     fn set_enabled(&self, id: &str, enabled: bool) -> CmdResult<Registry> {
+        self.update(|registry| registry.set_enabled(id, enabled))
+    }
+
+    fn approve(&self, id: &str) -> CmdResult<Registry> {
+        self.update(|registry| registry.approve(id))
+    }
+
+    fn update(
+        &self,
+        edit: impl FnOnce(&mut Registry) -> anyhow::Result<()>,
+    ) -> CmdResult<Registry> {
         let mut slot = self.0.write().unwrap_or_else(PoisonError::into_inner);
         let mut registry = slot
             .get_or_insert_with(|| Arc::new(Registry::load()))
             .as_ref()
             .clone();
-        registry.set_enabled(id, enabled).map_err(err)?;
+        edit(&mut registry).map_err(err)?;
         *slot = Some(Arc::new(registry.clone()));
         Ok(registry)
     }
@@ -4196,9 +4200,11 @@ pub fn run() {
                 set_extension_enabled,
                 reload_extensions,
                 install_extension,
+                approve_extension,
                 reveal_extensions_dir,
                 command_run,
                 extension_terminal_run,
+                extension_terminal_start,
                 extension_storage_get,
                 extension_storage_set,
                 extension_file_read,
@@ -4309,11 +4315,18 @@ async fn reload_extensions(
     let extensions = state.extensions.clone();
     blocking(move || Ok(extensions.set(Registry::load()))).await
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstalledExtension {
+    registry: Registry,
+    /// The new extension, which waits for the person's approval before it runs.
+    id: String,
+}
 #[tauri::command]
 async fn install_extension(
     window: WebviewWindow,
     state: State<'_, AppState>,
-) -> CmdResult<Option<Registry>> {
+) -> CmdResult<Option<InstalledExtension>> {
     main_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || {
@@ -4321,10 +4334,25 @@ async fn install_extension(
             return Ok(None);
         };
         let dir = extensions::user_extensions_dir().ok_or("no home directory")?;
-        extensions::install(&source, &dir).map_err(err)?;
-        Ok(Some(extensions.set(Registry::load())))
+        let id = extensions::install(&source, &dir).map_err(err)?;
+        Ok(Some(InstalledExtension {
+            registry: extensions.set(Registry::load()),
+            id,
+        }))
     })
     .await
+}
+/// Record the person's approval of an extension's permissions and files, then enable it.
+/// Only Patchbay's own approval dialog calls this.
+#[tauri::command]
+async fn approve_extension(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Registry> {
+    main_only(&window)?;
+    let extensions = state.extensions.clone();
+    blocking(move || extensions.approve(&id)).await
 }
 #[tauri::command]
 async fn reveal_extensions_dir(window: WebviewWindow) -> CmdResult<()> {
@@ -4374,15 +4402,27 @@ async fn command_run(
                             .any(|c| c.id == command_id)
                 })
                 .ok_or("Unknown enabled extension command")?;
-            Ok((
-                extensions::command_terminal(registry, &command_id).map_err(err)?,
-                owner.id.clone(),
-                Some(command_id),
-                None,
-            ))
+            Ok(ExtensionLaunch {
+                terminal: extensions::command_terminal(registry, &command_id).map_err(err)?,
+                extension_id: owner.id.clone(),
+                command_id: Some(command_id),
+                key: None,
+                declared: None,
+            })
         },
     )
     .await
+}
+
+/// What an extension launch starts and how its session is labelled.
+struct ExtensionLaunch {
+    terminal: TerminalSpec,
+    extension_id: String,
+    /// A contributed `run` command.
+    command_id: Option<String>,
+    /// A `terminals.run` session's name.
+    key: Option<String>,
+    declared: Option<patchbay_core::session::DeclaredRun>,
 }
 
 /// Spawn a terminal that isn't on the map, with the component's file context.
@@ -4395,11 +4435,7 @@ async fn launch_extension_terminal(
     component_id: String,
     task: Option<String>,
     manual: bool,
-    terminal: impl FnOnce(
-        &Registry,
-    ) -> CmdResult<(TerminalSpec, String, Option<String>, Option<String>)>
-    + Send
-    + 'static,
+    terminal: impl FnOnce(&Registry) -> CmdResult<ExtensionLaunch> + Send + 'static,
 ) -> CmdResult<String> {
     let scoped = state.project(&project_id)?;
     let access = scoped.access.snapshot();
@@ -4409,7 +4445,13 @@ async fn launch_extension_terminal(
     let agent_server = state.agent_commands.lock().unwrap().clone();
     blocking(move || {
         let registry = extensions.get();
-        let (terminal, extension_id, command_id, key) = terminal(&registry)?;
+        let ExtensionLaunch {
+            terminal,
+            extension_id,
+            command_id,
+            key,
+            declared,
+        } = terminal(&registry)?;
         let project = access
             .restrict(project, std::slice::from_ref(&component_id))
             .map_err(err)?;
@@ -4421,6 +4463,7 @@ async fn launch_extension_terminal(
         metadata.extension_id = Some(extension_id);
         metadata.command_id = command_id;
         metadata.key = key;
+        metadata.declared = declared;
         let agent = terminal.kind == patchbay_core::TerminalKind::Agent;
         let mut spec =
             context::extra_session_spec(project, &component_id, terminal, &AllowAll, &sections)
@@ -4440,7 +4483,14 @@ async fn launch_extension_terminal(
 struct ExtensionTerminalRequest {
     extension_id: String,
     component_id: String,
-    command: String,
+    /// A free-form command, which needs `terminals:any`.
+    #[serde(default)]
+    command: Option<String>,
+    /// One of the extension's `terminalCommands`, which needs `terminals`.
+    #[serde(default)]
+    command_id: Option<String>,
+    #[serde(default)]
+    args: HashMap<String, String>,
     /// Names the terminal, so repeating a run reuses its session.
     key: String,
 }
@@ -4463,6 +4513,8 @@ async fn extension_terminal_run(
         extension_id,
         component_id,
         command,
+        command_id,
+        args,
         key,
     } = request;
     launch_extension_terminal(
@@ -4474,16 +4526,92 @@ async fn extension_terminal_run(
         task,
         manual.unwrap_or(false),
         move |registry| {
+            let mut declared = None;
+            let command = match (command_id, command) {
+                (Some(id), None) => {
+                    let extension = registry
+                        .allowed(&extension_id, Some("terminals"))
+                        .map_err(err)?;
+                    let command =
+                        extensions::declared_command(extension, &id, &args).map_err(err)?;
+                    declared = Some(patchbay_core::session::DeclaredRun {
+                        command_id: id,
+                        args: args.into_iter().collect(),
+                    });
+                    command
+                }
+                (None, Some(command)) => {
+                    registry
+                        .allowed(&extension_id, Some("terminals:any"))
+                        .map_err(|_| {
+                            "Running a free-form command needs the terminals:any permission; \
+                             declare it in terminalCommands instead"
+                        })?;
+                    command
+                }
+                _ => return Err("Give either a command or a commandId".into()),
+            };
+            Ok(ExtensionLaunch {
+                terminal: extensions::run_terminal(&extension_id, command, &key).map_err(err)?,
+                extension_id,
+                command_id: None,
+                key: Some(key),
+                declared,
+            })
+        },
+    )
+    .await
+}
+
+/// An extension's `terminals.start`: a configured task or shell terminal on the map, never
+/// an agent, which would act with the person's agent permissions.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn extension_terminal_start(
+    request_id: String,
+    project_id: String,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    project: Project,
+    extension_id: String,
+    component_id: String,
+    terminal_id: String,
+    task: Option<String>,
+) -> CmdResult<String> {
+    main_only(&window)?;
+    let registry = state.extensions.clone();
+    let check = {
+        let (project, component_id, terminal_id) =
+            (project.clone(), component_id.clone(), terminal_id.clone());
+        blocking(move || {
             registry
+                .get()
                 .allowed(&extension_id, Some("terminals"))
                 .map_err(err)?;
-            Ok((
-                extensions::run_terminal(&extension_id, command, &key).map_err(err)?,
-                extension_id,
-                None,
-                Some(key),
-            ))
-        },
+            let terminal = project
+                .component(&component_id)
+                .and_then(|c| c.terminals.iter().find(|t| t.id == terminal_id))
+                .ok_or("Unknown terminal")?;
+            if terminal.kind == model::TerminalKind::Agent {
+                return Err("Extensions can't start agent terminals".into());
+            }
+            Ok(())
+        })
+    };
+    check.await?;
+    terminal_start(
+        request_id,
+        None,
+        None,
+        project_id,
+        state,
+        project,
+        component_id,
+        terminal_id,
+        None,
+        task,
+        None,
+        None,
     )
     .await
 }

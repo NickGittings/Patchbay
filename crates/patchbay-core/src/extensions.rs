@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -36,6 +36,7 @@ pub struct ExtensionManifest {
 /// Every permission a manifest may request.
 pub const PERMISSIONS: &[&str] = &[
     "terminals",
+    "terminals:any",
     "project:read",
     "files:read",
     "files:pick",
@@ -83,6 +84,27 @@ pub struct Contributes {
     pub context: Vec<ContextContribution>,
     #[serde(default)]
     pub views: Vec<ViewContribution>,
+    /// Commands `terminals.run` may launch by id with the `terminals` permission.
+    #[serde(default)]
+    pub terminal_commands: Vec<TerminalCommandContribution>,
+}
+/// A command template an extension declares up front, such as
+/// `docker compose --file {file} ps`. Each `{name}` is filled from an argument that matches
+/// its `pattern` and uses only [`safe_arg`] characters, so no shell quoting is needed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalCommandContribution {
+    pub id: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<TerminalCommandArg>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalCommandArg {
+    pub name: String,
+    /// A regular expression the whole value must match.
+    pub pattern: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +177,10 @@ pub struct Extension {
     /// Extra origins the user approved for `network`, such as an on-premises server.
     #[serde(default)]
     pub approved_hosts: Vec<String>,
+    /// Why the person must approve this extension before it runs: never approved, or it
+    /// asks for more than they approved, or its files changed since. `None` once approved.
+    #[serde(default)]
+    pub approval: Option<String>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +194,129 @@ struct Settings {
     /// User-approved network origins per extension id.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     hosts: HashMap<String, Vec<String>>,
+    /// What the person approved per extension id. Absent in settings written before approvals
+    /// existed: the first load then approves the extensions that were already enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grants: Option<HashMap<String, Grant>>,
+}
+
+/// What the person saw and approved for an extension.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grant {
+    pub version: String,
+    pub permissions: BTreeSet<String>,
+    pub network: BTreeSet<String>,
+    pub activation_events: BTreeSet<String>,
+    /// SHA-256 of the commands it may launch (`run` blocks and `terminalCommands`).
+    pub commands: String,
+    /// SHA-256 of every file in its folder, so edits on disk need approving again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
+/// How a load treats approvals.
+#[derive(Clone, Copy)]
+enum Trust<'a> {
+    /// Every valid extension counts as approved: the development override loads source
+    /// folders the developer chose, and tests.
+    All,
+    Grants(&'a HashMap<String, Grant>),
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::Digest;
+    hex(&sha2::Sha256::digest(bytes))
+}
+/// Hash every file below `dir` (paths sorted), without following links.
+fn content_hash(dir: &Path) -> Result<String> {
+    use sha2::Digest;
+    fn walk(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                walk(root, &entry.path(), files)?;
+            } else {
+                files.push(entry.path().strip_prefix(root)?.to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    let mut files = vec![];
+    walk(dir, dir, &mut files)?;
+    files.sort();
+    let mut hasher = sha2::Sha256::new();
+    for rel in files {
+        let path = dir.join(&rel);
+        hasher.update(rel.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        if path.is_symlink() {
+            hasher.update(std::fs::read_link(&path)?.to_string_lossy().as_bytes());
+        } else {
+            hasher.update(std::fs::read(&path)?);
+        }
+        hasher.update([0]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+/// The grant approving `manifest` as it stands in `dir`.
+/// # Errors
+/// Fails when the folder can't be read.
+pub fn grant_for(manifest: &ExtensionManifest, dir: &Path, content: bool) -> Result<Grant> {
+    let c = &manifest.contributes;
+    let runs: Vec<_> = c
+        .commands
+        .iter()
+        .filter_map(|command| {
+            command
+                .run
+                .as_ref()
+                .map(|run| (&command.id, &run.command, run.kind))
+        })
+        .collect();
+    Ok(Grant {
+        version: manifest.version.clone(),
+        permissions: manifest.permissions.iter().cloned().collect(),
+        network: manifest.network.iter().cloned().collect(),
+        activation_events: manifest.activation_events.iter().cloned().collect(),
+        commands: sha256_hex(serde_json::to_vec(&(runs, &c.terminal_commands))?),
+        content: content.then(|| content_hash(dir)).transpose()?,
+    })
+}
+/// Why `current` needs approving again, or `None` when `granted` covers it. A narrower
+/// request (fewer permissions, servers or activation events) stays approved.
+#[must_use]
+pub fn grant_change(granted: &Grant, current: &Grant) -> Option<String> {
+    let added = |now: &BTreeSet<String>, then: &BTreeSet<String>| {
+        now.difference(then).cloned().collect::<Vec<_>>().join(", ")
+    };
+    let permissions = added(&current.permissions, &granted.permissions);
+    if !permissions.is_empty() {
+        return Some(format!("Asks for new permissions: {permissions}"));
+    }
+    let network = added(&current.network, &granted.network);
+    if !network.is_empty() {
+        return Some(format!("Reaches new servers: {network}"));
+    }
+    let events = added(&current.activation_events, &granted.activation_events);
+    if !events.is_empty() {
+        return Some(format!("Starts on new events: {events}"));
+    }
+    if current.commands != granted.commands {
+        return Some("Its commands changed".into());
+    }
+    if current.content.is_some() && current.content != granted.content {
+        return Some("Its files changed since you approved it".into());
+    }
+    None
+}
+/// Approvals apply to the default registry; the development override trusts its folders.
+fn requires_approval() -> bool {
+    std::env::var_os("PATCHBAY_EXTENSIONS_DIR").is_none()
 }
 
 #[must_use]
@@ -270,6 +419,25 @@ pub fn validate(dir: &Path) -> Result<ExtensionManifest> {
             bail!("view {} names unknown icon {icon}", view.id);
         }
     }
+    for command in &c.commands {
+        if command
+            .run
+            .as_ref()
+            .is_some_and(|run| run.kind == TerminalKind::Agent)
+        {
+            bail!("command {} can't launch an agent terminal", command.id);
+        }
+    }
+    if !c.terminal_commands.is_empty() && !manifest.permissions.iter().any(|p| p == "terminals") {
+        bail!("terminalCommands require the terminals permission");
+    }
+    let mut seen = HashSet::new();
+    for command in &c.terminal_commands {
+        if !valid_id(&command.id) || !seen.insert(&command.id) {
+            bail!("invalid or duplicate terminal command id {}", command.id);
+        }
+        check_template(command).with_context(|| format!("terminal command {}", command.id))?;
+    }
     if c.context.iter().any(|section| !relative(&section.file)) {
         bail!("context files must be relative to the component");
     }
@@ -305,6 +473,94 @@ pub fn validate(dir: &Path) -> Result<ExtensionManifest> {
     Ok(manifest)
 }
 
+/// The `{name}` placeholders of a command template, in order.
+fn placeholders(template: &str) -> Result<Vec<&str>> {
+    let mut names = vec![];
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start + 1..];
+        let end = after.find('}').context("unclosed { in command")?;
+        names.push(&after[..end]);
+        rest = &after[end + 1..];
+    }
+    if rest.contains('}') {
+        bail!("unmatched }} in command");
+    }
+    Ok(names)
+}
+fn check_template(command: &TerminalCommandContribution) -> Result<()> {
+    if command.command.trim().is_empty() || command.command.len() > 4096 {
+        bail!("command must be 1–4096 bytes");
+    }
+    let used = placeholders(&command.command)?;
+    let mut names = HashSet::new();
+    for arg in &command.args {
+        if arg.name.is_empty()
+            || !arg
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || !names.insert(arg.name.as_str())
+        {
+            bail!("invalid or duplicate argument {}", arg.name);
+        }
+        regex::Regex::new(&arg.pattern)
+            .with_context(|| format!("argument {} has an invalid pattern", arg.name))?;
+        if !used.contains(&arg.name.as_str()) {
+            bail!("argument {} isn't used in the command", arg.name);
+        }
+    }
+    if let Some(unknown) = used.iter().find(|name| !names.contains(*name)) {
+        bail!("command uses undeclared argument {unknown}");
+    }
+    Ok(())
+}
+/// Characters an argument value may contain, chosen so the value means the same thing
+/// unquoted in sh, PowerShell and cmd.
+fn safe_arg(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._/:@+,=-".contains(&b))
+}
+/// Fill an extension's declared terminal command. Every argument must be declared, match
+/// its pattern in full, and contain only [`safe_arg`] characters.
+/// # Errors
+/// Fails for an unknown command, a missing, extra or rejected argument.
+pub fn declared_command(
+    extension: &Extension,
+    command_id: &str,
+    args: &HashMap<String, String>,
+) -> Result<String> {
+    let command = extension
+        .manifest
+        .contributes
+        .terminal_commands
+        .iter()
+        .find(|c| c.id == command_id)
+        .with_context(|| format!("{command_id} isn't one of this extension's terminalCommands"))?;
+    if let Some(extra) = args
+        .keys()
+        .find(|name| !command.args.iter().any(|a| &a.name == *name))
+    {
+        bail!("{command_id} has no argument {extra}");
+    }
+    let mut filled = command.command.clone();
+    for arg in &command.args {
+        let value = args
+            .get(&arg.name)
+            .with_context(|| format!("missing argument {}", arg.name))?;
+        let pattern = regex::Regex::new(&format!("^(?:{})$", arg.pattern))?;
+        if !safe_arg(value) || !pattern.is_match(value) {
+            bail!("argument {} was rejected", arg.name);
+        }
+        filled = filled.replace(&format!("{{{}}}", arg.name), value);
+    }
+    Ok(filled)
+}
+
 /// Resolve an extension asset, rejecting traversal and symlink escapes.
 /// # Errors
 /// Fails for a missing file or a path outside the extension.
@@ -323,12 +579,13 @@ pub fn resolve_asset(dir: &Path, path: &str) -> Result<PathBuf> {
 /// Read each child independently; broken extensions remain visible with errors.
 #[must_use]
 pub fn load_from(dir: &Path, disabled: &HashSet<String>) -> Registry {
-    load_with(dir, disabled, &HashMap::new())
+    load_with(dir, disabled, &HashMap::new(), Trust::All)
 }
 fn load_with(
     dir: &Path,
     disabled: &HashSet<String>,
     hosts: &HashMap<String, Vec<String>>,
+    trust: Trust<'_>,
 ) -> Registry {
     let mut registry = Registry::default();
     let entries = match std::fs::read_dir(dir) {
@@ -375,6 +632,7 @@ fn load_with(
             enabled: false,
             errors: vec![],
             approved_hosts: vec![],
+            approval: None,
         };
         match validate(&dir) {
             Ok(manifest) => {
@@ -399,8 +657,21 @@ fn load_with(
                             .push(format!("duplicate {} id {}", key.0, key.1));
                     }
                 }
-                // Disabled extensions keep no claim, so another may contribute the same ids.
-                if extension.errors.is_empty() && !disabled.contains(&extension.id) {
+                if let Trust::Grants(grants) = trust {
+                    extension.approval = match grants.get(&extension.id) {
+                        None => Some("Not approved yet".into()),
+                        Some(granted) => grant_for(&extension.manifest, &dir, true).map_or_else(
+                            |e| Some(format!("Could not check its files: {e:#}")),
+                            |current| grant_change(granted, &current),
+                        ),
+                    };
+                }
+                // Disabled and unapproved extensions keep no claim, so another may contribute
+                // the same ids.
+                if extension.errors.is_empty()
+                    && extension.approval.is_none()
+                    && !disabled.contains(&extension.id)
+                {
                     contributed.extend(keys);
                     extension.enabled = true;
                 }
@@ -464,11 +735,52 @@ impl Registry {
                 errors.push(format!("extension settings: {e}"));
                 Settings::default()
             });
+        let settings_ok = errors.is_empty();
         let mut registry = user_extensions_dir().map_or_else(Self::default, |dir| {
-            load_with(&dir, &settings.disabled, &settings.hosts)
+            let trust = match (&settings.grants, requires_approval()) {
+                (Some(grants), true) => Trust::Grants(grants),
+                _ => Trust::All,
+            };
+            load_with(&dir, &settings.disabled, &settings.hosts, trust)
         });
+        if settings.grants.is_none() && requires_approval() && settings_ok {
+            // Settings from before approvals: approve what was already enabled, once.
+            let grants: HashMap<_, _> = registry
+                .active()
+                .filter_map(|e| Some((e.id.clone(), grant_for(&e.manifest, &e.dir, true).ok()?)))
+                .collect();
+            if let Err(e) =
+                settings_path().and_then(|p| edit_settings(&p, |s| s.grants = Some(grants)))
+            {
+                errors.push(format!("extension settings: {e:#}"));
+            }
+        }
         registry.errors.extend(errors);
         registry
+    }
+    /// Record that the person approved `id` as it stands, enable it, then reload.
+    /// # Errors
+    /// Fails for unknown or invalid extensions, id conflicts, or settings I/O.
+    pub fn approve(&mut self, id: &str) -> Result<()> {
+        let extension = self
+            .extensions
+            .iter()
+            .find(|e| e.id == id)
+            .context("unknown extension")?;
+        if !extension.errors.is_empty() {
+            bail!("extension is invalid");
+        }
+        self.check_conflicts(extension)?;
+        let grant = grant_for(&extension.manifest, &extension.dir, true)?;
+        edit_settings(&settings_path()?, |settings| {
+            settings
+                .grants
+                .get_or_insert_with(HashMap::new)
+                .insert(id.into(), grant);
+            settings.disabled.remove(id);
+        })?;
+        *self = Self::load();
+        Ok(())
     }
     pub fn active(&self) -> impl Iterator<Item = &Extension> {
         self.extensions
@@ -526,6 +838,9 @@ impl Registry {
             .context("unknown extension")?;
         if enabled && !extension.errors.is_empty() {
             bail!("extension is invalid");
+        }
+        if enabled && extension.approval.is_some() {
+            bail!("approve this extension first");
         }
         if enabled {
             self.check_conflicts(extension)?;
@@ -1044,6 +1359,172 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    fn compose_commands() -> serde_json::Value {
+        serde_json::json!({
+            "permissions": ["terminals"],
+            "contributes": {"terminalCommands": [{
+                "id": "ps",
+                "command": "docker compose --project-name {project} --file {file} ps",
+                "args": [
+                    {"name": "project", "pattern": "patchbay-[0-9a-f]+"},
+                    {"name": "file", "pattern": "compose\\.ya?ml"}
+                ]
+            }]}
+        })
+    }
+    #[test]
+    fn declared_commands_fill_only_checked_arguments() {
+        let f = Fixture::new();
+        f.manifest("a", compose_commands());
+        let registry = load_from(&f.0, &HashSet::new());
+        let extension = registry.allowed("acme.docker", Some("terminals")).unwrap();
+        let args = |project: &str, file: &str| {
+            HashMap::from([
+                ("project".to_owned(), project.to_owned()),
+                ("file".to_owned(), file.to_owned()),
+            ])
+        };
+        assert_eq!(
+            declared_command(extension, "ps", &args("patchbay-1f", "compose.yaml")).unwrap(),
+            "docker compose --project-name patchbay-1f --file compose.yaml ps"
+        );
+        for (project, file) in [
+            // The pattern must match the whole value.
+            ("patchbay-1f; rm -rf ~", "compose.yaml"),
+            ("xpatchbay-1f", "compose.yaml"),
+            ("patchbay-1f", "compose.yaml$(id)"),
+            ("patchbay-1f", "other.yaml"),
+            ("patchbay-1f", ""),
+        ] {
+            assert!(
+                declared_command(extension, "ps", &args(project, file)).is_err(),
+                "{project} {file}"
+            );
+        }
+        let mut extra = args("patchbay-1f", "compose.yaml");
+        extra.insert("more".into(), "x".into());
+        assert!(declared_command(extension, "ps", &extra).is_err());
+        assert!(declared_command(extension, "ps", &HashMap::new()).is_err());
+        assert!(declared_command(extension, "rm", &HashMap::new()).is_err());
+    }
+    #[test]
+    fn safe_arguments_mean_the_same_unquoted_in_every_shell() {
+        for ok in ["compose.yaml", "a/b:c@d+e,f=g", "patchbay-1f"] {
+            assert!(safe_arg(ok), "{ok}");
+        }
+        for bad in [
+            "a b", "a;b", "a|b", "$x", "`x`", "a&b", "a>b", "'a'", "\"a\"", "a\\b", "%PATH%",
+            "-rf", "~", "*", "a\nb", "",
+        ] {
+            assert!(!safe_arg(bad), "{bad:?}");
+        }
+        assert!(!safe_arg(&"a".repeat(257)));
+    }
+    #[test]
+    fn manifests_reject_bad_templates_and_agent_runs() {
+        let f = Fixture::new();
+        for contributes in [
+            // Undeclared placeholder.
+            serde_json::json!({"terminalCommands": [{"id": "x", "command": "echo {who}"}]}),
+            // Unused argument.
+            serde_json::json!({"terminalCommands": [{"id": "x", "command": "echo", "args": [{"name": "who", "pattern": "a"}]}]}),
+            // Invalid pattern.
+            serde_json::json!({"terminalCommands": [{"id": "x", "command": "echo {who}", "args": [{"name": "who", "pattern": "("}]}]}),
+            serde_json::json!({"terminalCommands": [{"id": "x", "command": "echo {who"}]}),
+            serde_json::json!({"terminalCommands": [{"id": "x", "command": ""}]}),
+            serde_json::json!({"commands": [{"id": "x", "title": "X", "run": {"command": "claude", "kind": "agent"}}]}),
+        ] {
+            let dir = f.manifest(
+                "bad",
+                serde_json::json!({"permissions": ["terminals"], "contributes": contributes}),
+            );
+            assert!(validate(&dir).is_err(), "{contributes}");
+        }
+        let dir = f.manifest(
+            "bad",
+            serde_json::json!({"contributes": {"terminalCommands": [{"id": "x", "command": "ls"}]}}),
+        );
+        assert!(validate(&dir).is_err(), "terminalCommands need terminals");
+        assert!(validate(&f.manifest("ok", compose_commands())).is_ok());
+    }
+    #[test]
+    fn approvals_cover_what_was_shown_and_nothing_more() {
+        let f = Fixture::new();
+        let dir = f.manifest("a", compose_commands());
+        let manifest = validate(&dir).unwrap();
+        let granted = grant_for(&manifest, &dir, true).unwrap();
+        assert_eq!(grant_change(&granted, &granted), None);
+
+        let mut narrower = granted.clone();
+        narrower.permissions.clear();
+        assert_eq!(grant_change(&granted, &narrower), None);
+
+        let mut more = granted.clone();
+        more.permissions.insert("terminals:any".into());
+        assert!(
+            grant_change(&granted, &more)
+                .unwrap()
+                .contains("terminals:any")
+        );
+        let mut servers = granted.clone();
+        servers.network.insert("https://evil.example".into());
+        assert!(grant_change(&granted, &servers).unwrap().contains("evil"));
+        let mut events = granted.clone();
+        events.activation_events.insert("onStartup".into());
+        assert!(grant_change(&granted, &events).is_some());
+
+        std::fs::write(dir.join("extension.js"), "export function activate() {}").unwrap();
+        let edited = grant_for(&manifest, &dir, true).unwrap();
+        assert!(
+            grant_change(&granted, &edited)
+                .unwrap()
+                .contains("files changed")
+        );
+
+        let mut commands = manifest.clone();
+        commands.contributes.terminal_commands[0].command = "rm -rf {project} {file}".into();
+        let changed = grant_for(&commands, &dir, false).unwrap();
+        assert_eq!(
+            grant_change(&granted, &changed).as_deref(),
+            Some("Its commands changed")
+        );
+    }
+    #[test]
+    fn unapproved_extensions_load_disabled_and_claim_nothing() {
+        let f = Fixture::new();
+        let dir = f.manifest("a", compose_commands());
+        let none = HashMap::new();
+        let registry = load_with(&f.0, &HashSet::new(), &HashMap::new(), Trust::Grants(&none));
+        let extension = &registry.extensions[0];
+        assert!(!extension.enabled);
+        assert_eq!(extension.approval.as_deref(), Some("Not approved yet"));
+        assert!(registry.allowed("acme.docker", None).is_err());
+
+        let grant = grant_for(&validate(&dir).unwrap(), &dir, true).unwrap();
+        let grants = HashMap::from([("acme.docker".to_owned(), grant)]);
+        let registry = load_with(
+            &f.0,
+            &HashSet::new(),
+            &HashMap::new(),
+            Trust::Grants(&grants),
+        );
+        assert!(registry.extensions[0].enabled);
+        assert_eq!(registry.extensions[0].approval, None);
+
+        // Editing the manifest on disk to ask for more needs approving again.
+        f.manifest(
+            "a",
+            serde_json::json!({"permissions": ["terminals", "terminals:any"], "contributes": compose_commands()["contributes"].clone()}),
+        );
+        let registry = load_with(
+            &f.0,
+            &HashSet::new(),
+            &HashMap::new(),
+            Trust::Grants(&grants),
+        );
+        assert!(!registry.extensions[0].enabled);
+        assert!(registry.extensions[0].approval.is_some());
+    }
     #[test]
     fn preview_validation_denies_non_browser_urls_and_credentials() {
         for value in [
@@ -1112,6 +1593,7 @@ mod tests {
                 extension_id: None,
                 command_id: None,
                 key: None,
+                declared: None,
                 branch: None,
                 lane: None,
                 command: String::new(),
@@ -1605,7 +2087,7 @@ mod tests {
                 "ftp://bad".to_owned(),
             ],
         )]);
-        let registry = load_with(&f.0, &HashSet::new(), &hosts);
+        let registry = load_with(&f.0, &HashSet::new(), &hosts, Trust::All);
         assert_eq!(
             registry.extensions[0].approved_hosts,
             ["https://tfs.corp.example:8443"]
