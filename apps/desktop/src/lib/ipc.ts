@@ -545,6 +545,8 @@ export const sessionForget = (sessionId: string) => invoke<void>('session_forget
 /** `stopSessions` undefined: the backend uses the saved "stop all sessions on quit" setting. */
 export const quitPatchbay = (stopSessions?: boolean) =>
   invoke<void>('quit_patchbay', { stopSessions })
+export const setStopSessionsOnQuitSetting = (enabled: boolean) =>
+  invoke<void>('set_stop_sessions_on_quit', { enabled })
 export const workspaceLoad = () =>
   invoke<{ document: WorkspaceDocument; opened: OpenedProject[]; errors: Record<string, string> }>(
     'workspace_load',

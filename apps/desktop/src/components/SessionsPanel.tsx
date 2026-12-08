@@ -468,7 +468,7 @@ export default function SessionsPanel({
         )}
         <label
           className="sessions-quit-setting"
-          title="Off: sessions keep running after Patchbay quits and reconnect when it reopens. On: quitting stops every session in every project and the terminal service. Output is kept."
+          title="On (default): quitting, or Patchbay closing unexpectedly, stops every session in every project and the terminal service. Output is kept. Off: sessions keep running after Patchbay quits and reconnect when it reopens."
         >
           <input
             type="checkbox"

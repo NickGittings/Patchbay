@@ -460,8 +460,8 @@ export function initializeWorkspace() {
       ) ||
       (useStore.getState().workspaceSettings.autoKeepAwake === true) !==
         (savedKeepAwake === true) ||
-      (useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT] === true) !==
-        (savedStopOnQuit === true) ||
+      (useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT] !== false) !==
+        (savedStopOnQuit !== false) ||
       JSON.stringify(useStore.getState().workspaceSettings.hookSources) !==
         JSON.stringify(savedHookSources) ||
       useStore.getState().workspaceSettings.chatAgent !== savedChatAgent ||

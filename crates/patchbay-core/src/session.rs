@@ -46,7 +46,9 @@ pub use briefing::with_pending_briefing;
 // provider conversation for Chat history and answering with `ChatResume`.
 // Protocol 34 adds per-turn progress (`TerminalEvent::Progress`, `Snapshot.progress`): tool
 // counts by kind, failures and the agent's plan.
-pub const PROTOCOL: u32 = 34;
+// Protocol 35 adds `Owner`: the desktop app whose exit, when it dies without quitting
+// cleanly, stops every session and the service.
+pub const PROTOCOL: u32 = 35;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -642,6 +644,16 @@ pub enum Request {
     Shutdown {
         stop_running: bool,
     },
+    /// A desktop app process that owns this service (protocol 35). Multiple instances may
+    /// register; each is tracked by pid and start time. When the last live owner exits
+    /// without stopping the service itself (killed, crashed, a development build
+    /// interrupted), the service stops every session and exits if any exiting owner had
+    /// `stop_on_exit` set. If a new owner registers after all previous owners have already
+    /// died and one asked to stop, that stop runs first so a fast restart can't cancel it.
+    Owner {
+        pid: u32,
+        stop_on_exit: bool,
+    },
     /// Run a graph action `plan` (built by the caller, which also scoped it).
     /// `project` is already trusted, restricted and, for a task, moved into its
     /// worktree. Blocks until it finishes.
@@ -1154,7 +1166,45 @@ pub struct Service {
     stopping: AtomicBool,
     clients: AtomicUsize,
     authority: AtomicUsize,
+    /// Desktop app processes watched by [`Service::watch_owner`], keyed by pid and start
+    /// time with each owner's `stop_on_exit` setting.
+    owners: Mutex<HashMap<OwnerId, bool>>,
 }
+/// A process identified by its id and start time, so a reused id isn't mistaken for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct OwnerId {
+    pid: u32,
+    start_time: u64,
+}
+/// The start times of currently running processes in `pids` (excluding zombies/dead).
+fn running_start_times(pids: &[u32]) -> HashMap<u32, u64> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+    if pids.is_empty() {
+        return HashMap::new();
+    }
+    let targets: Vec<Pid> = pids.iter().copied().map(Pid::from_u32).collect();
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&targets),
+        false,
+        ProcessRefreshKind::nothing(),
+    );
+    pids.iter()
+        .copied()
+        .filter_map(|pid| {
+            system
+                .process(Pid::from_u32(pid))
+                .filter(|p| !matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead))
+                .map(|p| (pid, p.start_time()))
+        })
+        .collect()
+}
+/// The start time of `pid` while it runs (not a zombie awaiting its parent), else `None`.
+fn running_start_time(pid: u32) -> Option<u64> {
+    running_start_times(&[pid]).remove(&pid)
+}
+/// How often the serve loop checks that the owner still runs.
+const OWNER_CHECK: Duration = Duration::from_secs(1);
 struct MaintenanceLease {
     project_id: String,
     component_ids: Vec<String>,
@@ -1229,6 +1279,65 @@ impl Service {
             stopping: AtomicBool::new(false),
             clients: AtomicUsize::new(0),
             authority: AtomicUsize::new(0),
+            owners: Mutex::default(),
+        }))
+    }
+    /// Remove owners that are no longer running. Returns `true` when the last live owner
+    /// has exited and at least one owner that just exited asked to stop sessions.
+    fn prune_exited_owners(owners: &mut HashMap<OwnerId, bool>) -> bool {
+        if owners.is_empty() {
+            return false;
+        }
+        let pids: Vec<u32> = owners.keys().map(|id| id.pid).collect();
+        let alive = running_start_times(&pids);
+        let mut exited_wants_stop = false;
+        owners.retain(|id, stop_on_exit| {
+            if alive.get(&id.pid) == Some(&id.start_time) {
+                true
+            } else {
+                exited_wants_stop |= *stop_on_exit;
+                false
+            }
+        });
+        owners.is_empty() && exited_wants_stop
+    }
+    /// Watch `pid` (see [`Request::Owner`]); a process that isn't running is not added.
+    /// If all previously registered owners have already died and one asked to stop, stops
+    /// the service first so a fast restart can't cancel that stop.
+    fn set_owner(&self, pid: u32, stop_on_exit: bool) -> Result<()> {
+        let should_stop = {
+            let mut owners = self.owners.lock().unwrap();
+            let stop = Self::prune_exited_owners(&mut owners);
+            if !stop
+                && !self.shutdown.load(Ordering::Acquire)
+                && let Some(start_time) = running_start_time(pid)
+            {
+                owners.insert(OwnerId { pid, start_time }, stop_on_exit);
+            }
+            stop
+        };
+        if should_stop {
+            self.stop_all(true, true)?;
+            anyhow::bail!("Previous owner exited; service is shutting down");
+        }
+        Ok(())
+    }
+    /// Once the last live owner has exited, forget exited owners and, if one asked to,
+    /// stop every session and the service on another thread (the serve loop keeps serving
+    /// until that finishes). Returns the stop's thread, if one started.
+    fn watch_owner(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
+        let should_stop = {
+            let mut owners = self.owners.lock().unwrap();
+            Self::prune_exited_owners(&mut owners)
+        };
+        if !should_stop {
+            return None;
+        }
+        let service = self.clone();
+        Some(std::thread::spawn(move || {
+            if let Err(e) = service.stop_all(true, true) {
+                eprintln!("Couldn't stop sessions after Patchbay exited: {e}");
+            }
         }))
     }
     fn stop_all(&self, shutdown: bool, stop_running: bool) -> Result<()> {
@@ -2748,6 +2857,10 @@ impl Service {
                 self.stop_all(true, stop_running)?;
                 serde_json::Value::Null
             }
+            Request::Owner { pid, stop_on_exit } => {
+                self.set_owner(pid, stop_on_exit)?;
+                serde_json::Value::Null
+            }
         };
         Ok(result)
     }
@@ -3227,6 +3340,7 @@ pub fn serve(dir: &Path) -> Result<()> {
     let mut idle = Instant::now();
     let mut saved = Instant::now();
     let mut saved_output = Instant::now();
+    let mut owner_checked = Instant::now();
     let next = AtomicUsize::new(1);
     while !service.shutdown.load(Ordering::Acquire) {
         match listener.accept() {
@@ -3261,6 +3375,10 @@ pub fn serve(dir: &Path) -> Result<()> {
                 saved = Instant::now();
                 saved_output = saved;
             }
+        }
+        if owner_checked.elapsed() >= OWNER_CHECK {
+            owner_checked = Instant::now();
+            drop(service.watch_owner());
         }
         if service.clients.load(Ordering::Acquire) > 0 || service.pty.has_running() {
             idle = Instant::now();
@@ -4002,6 +4120,217 @@ mod tests {
         assert!(error.to_string().contains("startup lock"), "{error}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn owner_exit_stops_sessions_only_when_it_asked_to() {
+        for stop_on_exit in [true, false] {
+            let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            private_dir(&dir).unwrap();
+            let service = Service::load(&dir).unwrap();
+            let metadata: Metadata = serde_json::from_value(serde_json::json!({ "projectId":"p", "projectName":"P", "projectRoot":dir.display().to_string(), "componentId":"web", "terminalId":"shell", "name":"Shell", "kind":"shell" })).unwrap();
+            let spec = SessionSpec {
+                stop_command: String::new(),
+                purpose: crate::pty::LaunchPurpose::Ordinary,
+                resume_command: None,
+                rerun_on_resume: false,
+                owns_briefing: false,
+                briefing_inlined: false,
+                exclusive_cwd: false,
+                manual: false,
+                merge_source: None,
+                id: String::new(),
+                command: "cat".into(),
+                cwd: dir.clone(),
+                env: BTreeMap::new(),
+                ready_when: String::new(),
+                service: false,
+                notice: None,
+                dirs: vec![],
+            };
+            let session = service.start("shell".into(), metadata, spec).unwrap();
+            let mut app = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            service
+                .handle(
+                    "desktop",
+                    Request::Owner {
+                        pid: app.id(),
+                        stop_on_exit,
+                    },
+                )
+                .unwrap();
+            // A running owner leaves everything alone.
+            assert!(service.watch_owner().is_none());
+            assert_eq!(service.owners.lock().unwrap().len(), 1);
+            app.kill().unwrap();
+            app.wait().unwrap();
+            let stop = service.watch_owner();
+            assert!(service.owners.lock().unwrap().is_empty());
+            if stop_on_exit {
+                stop.expect("the owner asked to stop").join().unwrap();
+                assert!(!service.pty.is_running(&session));
+                assert!(service.shutdown.load(Ordering::Acquire));
+            } else {
+                assert!(stop.is_none());
+                assert!(service.pty.is_running(&session));
+                assert!(!service.shutdown.load(Ordering::Acquire));
+                service.pty.stop(&session);
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multiple_owners_stop_only_when_the_last_one_exits() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let metadata: Metadata = serde_json::from_value(serde_json::json!({ "projectId":"p", "projectName":"P", "projectRoot":dir.display().to_string(), "componentId":"web", "terminalId":"shell", "name":"Shell", "kind":"shell" })).unwrap();
+        let spec = SessionSpec {
+            stop_command: String::new(),
+            purpose: crate::pty::LaunchPurpose::Ordinary,
+            resume_command: None,
+            rerun_on_resume: false,
+            owns_briefing: false,
+            briefing_inlined: false,
+            exclusive_cwd: false,
+            manual: false,
+            merge_source: None,
+            id: String::new(),
+            command: "cat".into(),
+            cwd: dir.clone(),
+            env: BTreeMap::new(),
+            ready_when: String::new(),
+            service: false,
+            notice: None,
+            dirs: vec![],
+        };
+        let session = service.start("shell".into(), metadata, spec).unwrap();
+        let mut main_app = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let mut dev_app = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        service
+            .handle(
+                "desktop",
+                Request::Owner {
+                    pid: main_app.id(),
+                    stop_on_exit: true,
+                },
+            )
+            .unwrap();
+        service
+            .handle(
+                "desktop",
+                Request::Owner {
+                    pid: dev_app.id(),
+                    stop_on_exit: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(service.owners.lock().unwrap().len(), 2);
+
+        // When the second build exits, the main app is still alive so sessions stay running.
+        dev_app.kill().unwrap();
+        dev_app.wait().unwrap();
+        assert!(service.watch_owner().is_none());
+        assert_eq!(service.owners.lock().unwrap().len(), 1);
+        assert!(service.pty.is_running(&session));
+        assert!(!service.shutdown.load(Ordering::Acquire));
+
+        // When the main app exits too, the last owner is gone and sessions stop.
+        main_app.kill().unwrap();
+        main_app.wait().unwrap();
+        service
+            .watch_owner()
+            .expect("last owner asked to stop")
+            .join()
+            .unwrap();
+        assert!(service.owners.lock().unwrap().is_empty());
+        assert!(!service.pty.is_running(&session));
+        assert!(service.shutdown.load(Ordering::Acquire));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_owner_after_dead_owner_still_stops_sessions() {
+        for stop_on_exit in [true, false] {
+            let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            private_dir(&dir).unwrap();
+            let service = Service::load(&dir).unwrap();
+            let metadata: Metadata = serde_json::from_value(serde_json::json!({ "projectId":"p", "projectName":"P", "projectRoot":dir.display().to_string(), "componentId":"web", "terminalId":"shell", "name":"Shell", "kind":"shell" })).unwrap();
+            let spec = SessionSpec {
+                stop_command: String::new(),
+                purpose: crate::pty::LaunchPurpose::Ordinary,
+                resume_command: None,
+                rerun_on_resume: false,
+                owns_briefing: false,
+                briefing_inlined: false,
+                exclusive_cwd: false,
+                manual: false,
+                merge_source: None,
+                id: String::new(),
+                command: "cat".into(),
+                cwd: dir.clone(),
+                env: BTreeMap::new(),
+                ready_when: String::new(),
+                service: false,
+                notice: None,
+                dirs: vec![],
+            };
+            let session = service.start("shell".into(), metadata, spec).unwrap();
+            let mut old_app = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            let mut new_app = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            service
+                .handle(
+                    "desktop",
+                    Request::Owner {
+                        pid: old_app.id(),
+                        stop_on_exit,
+                    },
+                )
+                .unwrap();
+            old_app.kill().unwrap();
+            old_app.wait().unwrap();
+
+            // A new app connects before `watch_owner` runs.
+            let result = service.handle(
+                "desktop",
+                Request::Owner {
+                    pid: new_app.id(),
+                    stop_on_exit: true,
+                },
+            );
+            if stop_on_exit {
+                assert!(result.is_err());
+                assert!(!service.pty.is_running(&session));
+                assert!(service.shutdown.load(Ordering::Acquire));
+            } else {
+                assert!(result.is_ok());
+                assert!(service.pty.is_running(&session));
+                assert!(!service.shutdown.load(Ordering::Acquire));
+                assert_eq!(service.owners.lock().unwrap().len(), 1);
+                service.pty.stop(&session);
+            }
+            new_app.kill().unwrap();
+            new_app.wait().unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
     #[cfg(unix)]
     #[test]
     fn terminal_close_guard_stops_every_worktree_and_blocks_late_launches() {

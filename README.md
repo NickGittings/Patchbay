@@ -410,8 +410,12 @@ match. Switching tabs keeps drafts, selection, planner scope, view, panel sizes,
 terminals and component windows. Closing a tab detaches its work; **Sessions** continues to
 show it, grouped by project.
 
-Closing windows and quitting Patchbay leave shells, tasks and agents running in the
-independent `patchbay-sessiond` helper. **Stop** terminates a session and cancels coordinated
+Shells, tasks and agents run in the independent `patchbay-sessiond` helper. Closing windows
+leaves them running. Quitting Patchbay stops them and the helper, as does Patchbay exiting
+without quitting (killed, crashed, or an interrupted development build), which the helper
+notices within about a second. Turn off **Stop all sessions when Patchbay quits** in
+**Sessions** to keep them running after Patchbay quits and reconnect on the next launch.
+**Stop** terminates a session and cancels coordinated
 startup only when its plan includes that session; stopping one validator lets validation
 continue. **Stop all work** asks for confirmation, then cancels coordinated actions and stops
 sessions across every project, including those hidden by filters, while keeping Patchbay

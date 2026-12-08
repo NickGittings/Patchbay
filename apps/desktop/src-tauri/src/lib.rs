@@ -3252,16 +3252,17 @@ async fn session_forget(state: State<'_, AppState>, session_id: String) -> CmdRe
     service(&state, Request::Forget { id: session_id }).await
 }
 /// Machine-local workspace setting: quitting stops every session and the terminal service.
+/// On unless explicitly `false`, which keeps sessions running after Patchbay quits.
 const STOP_SESSIONS_ON_QUIT_SETTING: &str = "stopSessionsOnQuit";
 fn stop_sessions_enabled(settings: &serde_json::Value) -> bool {
     settings
         .get(STOP_SESSIONS_ON_QUIT_SETTING)
         .and_then(serde_json::Value::as_bool)
-        == Some(true)
+        != Some(false)
 }
 /// The saved setting: the restored workspace once loaded, otherwise the document on disk,
 /// so a quit during restore still honors it. Reads disk; call off the main thread.
-fn saved_stop_sessions_on_quit(state: &AppState) -> bool {
+pub(crate) fn saved_stop_sessions_on_quit(state: &AppState) -> bool {
     if state
         .workspace_ready
         .load(std::sync::atomic::Ordering::Acquire)
@@ -3271,7 +3272,17 @@ fn saved_stop_sessions_on_quit(state: &AppState) -> bool {
     workspace_path()
         .ok()
         .and_then(|path| Workspace::load(&path).ok())
-        .is_some_and(|document| stop_sessions_enabled(&document.settings))
+        .is_none_or(|document| stop_sessions_enabled(&document.settings))
+}
+#[tauri::command]
+fn set_stop_sessions_on_quit(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> CmdResult<()> {
+    main_only(&window)?;
+    state.service.set_stop_on_exit(enabled);
+    Ok(())
 }
 /// `stop_sessions` is the main window's current setting; `None` (still restoring) uses the
 /// saved one. Sessions stop before exiting, while the main window shows that it is stopping.
@@ -3294,13 +3305,13 @@ async fn quit_patchbay(
                 .store(true, std::sync::atomic::Ordering::Release);
             state.service.shutdown()
         } else {
-            state.service.disconnect();
-            Ok(())
+            // Sessions stay: the service mustn't stop them when this process exits.
+            state.service.keep_sessions_after_exit()
         }
     })
     .await;
     if let Err(e) = stopped {
-        eprintln!("Couldn't stop sessions on quit: {e}");
+        eprintln!("Couldn't settle sessions with the service on quit: {e}");
     }
     app.exit(0);
     Ok(())
@@ -4164,6 +4175,7 @@ pub fn run() {
                 terminal_resize,
                 terminal_stop,
                 sessions_stop_all,
+                set_stop_sessions_on_quit,
                 terminal_close_guard,
                 terminal_seen,
                 terminal_reset,
@@ -4254,10 +4266,13 @@ pub fn run() {
                     let handle = app.clone();
                     let (done, finished) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
-                        if saved_stop_sessions_on_quit(&handle.state::<AppState>())
-                            && let Err(e) = service.shutdown()
-                        {
-                            eprintln!("Couldn't stop sessions on quit: {e}");
+                        let result = if saved_stop_sessions_on_quit(&handle.state::<AppState>()) {
+                            service.shutdown()
+                        } else {
+                            service.keep_sessions_after_exit()
+                        };
+                        if let Err(e) = result {
+                            eprintln!("Couldn't settle sessions with the service on quit: {e}");
                         }
                         let _ = done.send(());
                     });
@@ -4647,6 +4662,9 @@ async fn workspace_load(
                 }
             }
         }
+        app.state::<AppState>()
+            .service
+            .set_stop_on_exit(stop_sessions_enabled(&document.settings));
         *app.state::<AppState>().workspace.lock().unwrap() = document.clone();
         app.state::<AppState>()
             .workspace_ready
@@ -4670,6 +4688,9 @@ async fn workspace_save(
     document.windows = stored.windows.clone();
     document.validate().map_err(err)?;
     document.save(&workspace_path()?).map_err(err)?;
+    state
+        .service
+        .set_stop_on_exit(stop_sessions_enabled(&document.settings));
     *stored = document;
     Ok(())
 }
@@ -5422,7 +5443,7 @@ mod window_label_tests {
 mod quit_tests {
     /// The key is pinned in `src/lib/quitSettings.test.ts` too.
     #[test]
-    fn stop_sessions_on_quit_needs_the_saved_setting_on() {
+    fn stop_sessions_on_quit_unless_the_saved_setting_is_off() {
         use super::stop_sessions_enabled;
         assert!(stop_sessions_enabled(
             &serde_json::json!({"stopSessionsOnQuit": true})
@@ -5430,10 +5451,11 @@ mod quit_tests {
         assert!(!stop_sessions_enabled(
             &serde_json::json!({"stopSessionsOnQuit": false})
         ));
-        assert!(!stop_sessions_enabled(
+        assert!(stop_sessions_enabled(
             &serde_json::json!({"stopSessionsOnQuit": "yes"})
         ));
-        assert!(!stop_sessions_enabled(&serde_json::Value::Null));
+        assert!(stop_sessions_enabled(&serde_json::json!({})));
+        assert!(stop_sessions_enabled(&serde_json::Value::Null));
     }
 }
 

@@ -45,6 +45,11 @@ pub struct Bridge {
     /// Held by the poller while it connects (possibly starting a service), so `shutdown`
     /// stops whatever that start produced.
     ensuring: Mutex<()>,
+    /// Whether the service stops every session if this process exits without quitting
+    /// cleanly (the "Stop all sessions when Patchbay quits" setting); see `Request::Owner`.
+    stop_on_exit: AtomicBool,
+    /// Whether `stop_on_exit` has been initialized or explicitly updated.
+    stop_on_exit_set: AtomicBool,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +111,8 @@ impl Default for Bridge {
             retirement: Mutex::default(),
             outdated: AtomicBool::new(false),
             ensuring: Mutex::default(),
+            stop_on_exit: AtomicBool::new(true),
+            stop_on_exit_set: AtomicBool::new(false),
         }
     }
 }
@@ -395,6 +402,50 @@ impl Bridge {
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
+    /// Seed `stop_on_exit` from disk off the main thread before connecting, unless a live
+    /// workspace load or user toggle already set it.
+    pub fn init_stop_on_exit(&self, enabled: bool) {
+        if !self.stop_on_exit_set.swap(true, Ordering::AcqRel) {
+            self.stop_on_exit.store(enabled, Ordering::Release);
+        }
+    }
+    /// Tell the service whether to stop every session if this process exits without
+    /// quitting cleanly. Sent again on every connection, so a replacement service learns
+    /// it too.
+    pub fn set_stop_on_exit(&self, enabled: bool) {
+        self.stop_on_exit_set.store(true, Ordering::Release);
+        if self.stop_on_exit.swap(enabled, Ordering::AcqRel) != enabled
+            && let Some(writes) = self.writes.lock().unwrap().as_ref()
+        {
+            let _ = writes.send(self.owner());
+        }
+    }
+    /// Before quitting without stopping sessions: tell the service, waiting for its answer,
+    /// that this process's exit must not stop them. Stops the poller first so it doesn't
+    /// launch a replacement; falls back to a direct connection if the bridge is disconnected
+    /// or its pooled connection failed.
+    ///
+    /// # Errors
+    /// Fails when a running service could not be reached to record `stop_on_exit: false`,
+    /// in which case it may still stop sessions on exit if it was previously told to.
+    pub fn keep_sessions_after_exit(&self) -> Result<(), String> {
+        self.stop_on_exit_set.store(true, Ordering::Release);
+        self.stop_on_exit.store(false, Ordering::Release);
+        self.stopped.store(true, Ordering::Release);
+        drop(self.ensuring.lock().unwrap());
+        let result = match self.call::<serde_json::Value>(self.owner()) {
+            Ok(_) => Ok(()),
+            Err(e) => owner_directly(self.owner()).map_err(|direct| format!("{e}; {direct}")),
+        };
+        self.disconnect();
+        result
+    }
+    fn owner(&self) -> Request {
+        Request::Owner {
+            pid: std::process::id(),
+            stop_on_exit: self.stop_on_exit.load(Ordering::Acquire),
+        }
+    }
     pub fn disconnect(&self) {
         self.stopped.store(true, Ordering::Release);
         self.writes.lock().unwrap().take();
@@ -420,13 +471,22 @@ impl Bridge {
         let writer = self.clone();
         std::thread::spawn(move || {
             while let Ok(request) = rx.recv() {
+                let request = if matches!(request, Request::Owner { .. }) {
+                    writer.owner()
+                } else {
+                    request
+                };
                 let _ = writer.call::<()>(request);
             }
         });
         let bridge = self.clone();
         std::thread::spawn(move || {
+            bridge.init_stop_on_exit(crate::saved_stop_sessions_on_quit(
+                &app.state::<crate::AppState>(),
+            ));
             let helper = helper();
             let mut poller: Option<Client> = None;
+            let mut synced_stop_on_exit: Option<bool> = None;
             let mut after = 0;
             let mut delay = 100;
             let mut layout_changed = None;
@@ -458,12 +518,31 @@ impl Bridge {
                             let baseline: Result<Batch, _> =
                                 client.call(Request::Poll { after: 0 });
                             let records: Result<Vec<Record>, _> = client.call(Request::List);
-                            if let (Ok(batch), Ok(records)) = (baseline, records) {
+                            let stop_on_exit = bridge.stop_on_exit.load(Ordering::Acquire);
+                            let owned: Result<(), _> = client.call(Request::Owner {
+                                pid: std::process::id(),
+                                stop_on_exit,
+                            });
+                            if let (Ok(batch), Ok(records), Ok(())) = (baseline, records, owned) {
                                 after = batch.end;
                                 bridge.learn(&records);
                                 bridge.pool.lock().unwrap().clear();
                                 bridge.connected(&client.instance);
                                 bridge.outdated.store(client.outdated, Ordering::Release);
+                                synced_stop_on_exit = Some(stop_on_exit);
+                                // If `stop_on_exit` changed before `connected()` made `writes`
+                                // usable, sync the latest value immediately on this connection.
+                                let latest = bridge.stop_on_exit.load(Ordering::Acquire);
+                                if latest != stop_on_exit
+                                    && client
+                                        .call::<()>(Request::Owner {
+                                            pid: std::process::id(),
+                                            stop_on_exit: latest,
+                                        })
+                                        .is_ok()
+                                {
+                                    synced_stop_on_exit = Some(latest);
+                                }
                                 let _ = app.emit(SERVICE_EVENT, serde_json::json!({"connected": true, "instanceId": client.instance, "records": records, "outdated": client.outdated}));
                                 poller = Some(client);
                                 delay = 100;
@@ -480,6 +559,17 @@ impl Bridge {
                     }
                     continue;
                 };
+                let want = bridge.stop_on_exit.load(Ordering::Acquire);
+                if synced_stop_on_exit != Some(want)
+                    && client
+                        .call::<()>(Request::Owner {
+                            pid: std::process::id(),
+                            stop_on_exit: want,
+                        })
+                        .is_ok()
+                {
+                    synced_stop_on_exit = Some(want);
+                }
                 let pause = match client.call::<Batch>(Request::Poll { after }) {
                     Ok(batch) if batch.gap => {
                         // Lost events: windows re-read the sessions that fell behind.
@@ -524,6 +614,7 @@ impl Bridge {
                     }
                     Err(_) => {
                         poller = None;
+                        synced_stop_on_exit = None;
                         bridge.disconnected();
                         let _ = app.emit(SERVICE_EVENT, serde_json::json!({"connected": false}));
                         0
@@ -551,6 +642,18 @@ fn shutdown_directly() -> Result<(), String> {
         .and_then(|mut client| {
             client.call::<serde_json::Value>(Request::Shutdown { stop_running: true })
         })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+/// Tell a running service directly without starting a new one. If no service endpoint
+/// exists, there is nothing running to stop sessions on exit.
+fn owner_directly(request: Request) -> Result<(), String> {
+    let dir = session::runtime_dir().map_err(|e| e.to_string())?;
+    if !dir.join("endpoint.json").exists() {
+        return Ok(());
+    }
+    session::Client::connect(&dir)
+        .and_then(|mut client| client.call::<serde_json::Value>(request))
         .map(|_| ())
         .map_err(|e| e.to_string())
 }

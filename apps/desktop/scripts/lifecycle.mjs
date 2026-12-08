@@ -12,6 +12,8 @@ writeFileSync(
   JSON.stringify({
     version: 1,
     windows: { main: { x: 80, y: 80, width: 1000, height: 700, maximized: false } },
+    // Opt out of stopping sessions on quit, which this harness checks they outlive.
+    settings: { stopSessionsOnQuit: false },
   }),
 )
 const counter =
