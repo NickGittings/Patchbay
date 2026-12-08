@@ -34,6 +34,7 @@ const { requestGitRefresh } = await import('./git')
 const {
   refreshSyncStatus,
   runSync,
+  markCommitShown,
   pickCommit,
   showCommit,
   syncKey,
@@ -71,7 +72,7 @@ const record = (task: string | null, componentId = 'app') => ({
 beforeEach(() => {
   vi.clearAllMocks()
   useGitSync.setState({}, true)
-  useCommitChoice.setState({ choice: null })
+  useCommitChoice.setState({ choice: null, shown: 0 })
   useSyncScope.setState({ repos: null })
   store.setState({ sessionRecords: [], sessions: {}, chatMode: false, view: 'plan' } as never)
   vi.mocked(confirmAction).mockResolvedValue(true)
@@ -167,6 +168,11 @@ test('clicking the chosen commit again goes back to the current changes', () => 
   const selection = { repo: '/repo', commit: { hash: 'a' } } as never
   pickCommit(selection)
   expect(useCommitChoice.getState().choice?.selection).toBe(selection)
+  // While no pane shows it, a click on it opens it again instead of closing it.
+  const again = { repo: '/repo', commit: { hash: 'a' } } as never
+  pickCommit(again)
+  expect(useCommitChoice.getState().choice?.selection).toBe(again)
+  const unmount = markCommitShown()
   pickCommit({ repo: '/repo', commit: { hash: 'a' } } as never)
   expect(useCommitChoice.getState().choice).toBeNull()
   pickCommit(selection)
@@ -177,6 +183,8 @@ test('clicking the chosen commit again goes back to the current changes', () => 
   const file = { repo: '/repo', commit: { hash: 'b' }, path: 'x' } as never
   pickCommit(file)
   expect(useCommitChoice.getState().choice?.selection).toBe(file)
+  unmount()
+  expect(useCommitChoice.getState().shown).toBe(0)
 })
 
 test('pulling another repository on the map counts the terminals inside it, from any task', async () => {

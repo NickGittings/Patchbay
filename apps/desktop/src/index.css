@@ -1668,6 +1668,13 @@ input[type='radio'] {
 .change-old {
   color: var(--muted);
 }
+.change-path .change-old {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
+}
 
 /* Kind pills: modified amber, added green, deleted red, renamed cyan */
 .kind-pill {

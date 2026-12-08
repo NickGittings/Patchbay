@@ -59,6 +59,9 @@
   flex-direction: column;
   gap: 6px;
   padding: 12px 14px 10px;
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
 }
 .commit-details-title {
   display: flex;
@@ -115,6 +118,9 @@
 .commit-hash:hover:not(:disabled) {
   color: var(--text);
 }
+.commit-hash[data-failed] {
+  color: var(--bad);
+}
 .commit-details-body p {
   margin: 2px 0 0;
   color: var(--muted);
@@ -164,6 +170,7 @@
   letter-spacing: 0.04em;
 }
 .commit-details-files .change-list {
+  position: relative;
   flex: 1;
   min-height: 0;
   height: auto;

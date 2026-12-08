@@ -192,7 +192,18 @@ export interface CommitChoice {
   selection: HistorySelection
 }
 
-export const useCommitChoice = create<{ choice: CommitChoice | null }>(() => ({ choice: null }))
+export const useCommitChoice = create<{
+  choice: CommitChoice | null
+  /** How many commit details panes are mounted, so a click on the chosen commit can tell
+   * whether it is on screen. */
+  shown: number
+}>(() => ({ choice: null, shown: 0 }))
+
+/** Count a mounted commit details pane until the returned cleanup runs. */
+export function markCommitShown() {
+  useCommitChoice.setState((s) => ({ shown: s.shown + 1 }))
+  return () => useCommitChoice.setState((s) => ({ shown: s.shown - 1 }))
+}
 
 export function chooseCommit(
   projectId: string,
@@ -233,13 +244,15 @@ export function showCommit(selection: HistorySelection | null) {
 }
 
 /**
- * A click on a commit row: the commit already chosen goes back to the current changes,
- * any other one opens.
+ * A click on a commit row: the commit already chosen and on screen goes back to the current
+ * changes; any other one, or the chosen one while hidden (another view, Findings, Changes
+ * closed), opens.
  */
 export function pickCommit(selection: HistorySelection) {
   const s = useStore.getState()
-  const current = useCommitChoice.getState().choice
+  const { choice: current, shown } = useCommitChoice.getState()
   const same =
+    shown > 0 &&
     !!current &&
     current.projectId === s.project?.id &&
     current.worktree === activeWorktree(s) &&
