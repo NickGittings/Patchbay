@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { emptyTaskWorkspace, reconcileTaskList, switchTaskWorkspace, useStore } from '../store'
 import { sessionId, TASK_ROOT_SCOPE, type Task } from '../types'
-import { shownTaskTerminals, taskTerminals } from './taskTerminals'
+import { taskTerminals } from './taskTerminals'
 vi.mock('./ipc', () => ({ quitPatchbay: vi.fn(), workspaceLoad: vi.fn(), workspaceSave: vi.fn() }))
 vi.mock('./windows', () => ({ openComponentWindow: vi.fn() }))
 vi.mock('./sessions', () => ({ reconcileSessions: vi.fn() }))
@@ -204,8 +204,6 @@ test('a task lists its own and added terminals, plus sessions running in its wor
   // A session the map no longer names shows only while it runs, or it would never go away; the
   // dependency agent belongs to the project, so it tiles in every worktree.
   expect(entries.map((e) => e.sid)).toEqual([rootSid, sid, 'extra', 'detect'])
-  expect(shownTaskTerminals(entries, rootSid).map((e) => e.sid)).toEqual([rootSid])
-  expect(shownTaskTerminals(entries, 'gone')).toEqual(entries)
 })
 
 test('adding and removing task terminals keeps the map and clears a removed maximize', () => {

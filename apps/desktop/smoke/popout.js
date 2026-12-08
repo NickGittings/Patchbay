@@ -58,7 +58,9 @@
       await until('maximized tile', () =>
         document.querySelector('.implementation-view .terminal-tile.maximized'),
       )
-      const button = document.querySelector('.implementation-view .group-popout')
+      const button = document.querySelector(
+        '.implementation-view .terminal-tile:not([hidden]) .group-popout',
+      )
       if (!button || button.getBoundingClientRect().width === 0)
         throw new Error('maximizing the only component hides its pop-out button')
       button.click()

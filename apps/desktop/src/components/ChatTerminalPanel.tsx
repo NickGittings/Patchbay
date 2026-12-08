@@ -1,5 +1,6 @@
 import { useChatIdentity } from '../lib/chatIdentity'
 import type { SessionRecord } from '../types'
+import RailIcon from './RailIcon'
 import TerminalPane from './TerminalPane'
 
 /**
@@ -30,15 +31,21 @@ export default function ChatTerminalPanel({
       <header>
         <span title={identity.title}>{identity.title}</span>
         <button
+          className="tile-icon"
           aria-pressed={maximized}
           aria-label={maximized ? 'Restore terminal size' : 'Maximize terminal'}
           title={maximized ? 'Restore' : 'Maximize'}
           onClick={toggleMaximized}
         >
-          {maximized ? '⤡' : '⤢'}
+          <RailIcon name={maximized ? 'restore' : 'maximize'} size={14} />
         </button>
-        <button aria-label="Close terminal" title="Close terminal" onClick={close}>
-          ×
+        <button
+          className="tile-icon"
+          aria-label="Close terminal"
+          title="Close terminal"
+          onClick={close}
+        >
+          <RailIcon name="close" size={14} />
         </button>
       </header>
       <TerminalPane

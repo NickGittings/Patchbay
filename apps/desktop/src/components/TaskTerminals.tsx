@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { chatIdentity, namedBuilder } from '../lib/chatIdentity'
 import { useChatTeams } from '../lib/chatTeams'
 import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
@@ -12,11 +12,14 @@ import TerminalPane from './TerminalPane'
 import TerminalControl from './TerminalControl'
 import { confirmAction } from '../lib/confirm'
 import { editTerminal } from '../lib/presetLinks'
+import { TILES_TRANSITIONING, tileTransitionName, transitionPanels } from '../lib/panelTransition'
+import RailIcon from './RailIcon'
 
 export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) {
   const sessions = useStore((s) => s.sessions)
   const records = useStore((s) => s.sessionRecords)
   const maximized = useStore((s) => s.maximizedTerminal)
+  const hasMaximized = entries.some((e) => e.sid === maximized)
   const focused = useStore((s) => s.activeSession)
   const teams = useChatTeams((s) => s.teams)
   const runs = useChatTeams((s) => s.runs)
@@ -43,6 +46,9 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
         data-component={componentId}
         data-session={sid}
         key={sid}
+        // Behind a maximized tile the rest stay mounted, so restoring shows their output at once.
+        hidden={hasMaximized && maximized !== sid}
+        style={{ '--tile-name': tileTransitionName(sid) } as CSSProperties}
         onFocusCapture={() => useStore.getState().setActiveSession(sid)}
       >
         <div className="terminal-tile-header">
@@ -61,34 +67,44 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
             projectId={projectId}
           />
           <button
+            className="tile-icon"
+            aria-pressed={maximized === sid}
             aria-label={
               maximized === sid ? `Restore ${terminal.name}` : `Maximize ${terminal.name}`
             }
             title={maximized === sid ? 'Restore' : 'Maximize'}
-            onClick={() => s.setMaximizedTerminal(maximized === sid ? null : sid)}
+            onClick={() =>
+              transitionPanels(
+                () => s.setMaximizedTerminal(maximized === sid ? null : sid),
+                TILES_TRANSITIONING,
+              )
+            }
           >
-            {maximized === sid ? '⤡' : '⤢'}
+            <RailIcon name={maximized === sid ? 'restore' : 'maximize'} size={14} />
           </button>
           {label && (
             <button
-              className="group-popout"
+              className="tile-icon group-popout"
               aria-label={`Open ${label} in its own window`}
               title="Open in its own window"
               onClick={() => void openComponentWindow(componentId, label)}
             >
-              ⧉
+              <RailIcon name="popout" size={14} />
             </button>
           )}
           {!entry.retained && (
             <button
+              className="tile-icon"
+              aria-pressed={editing === sid}
               title="Configure terminal command"
               aria-label={`Configure ${terminal.name} command`}
               onClick={() => setEditing(editing === sid ? null : sid)}
             >
-              ⚙
+              <RailIcon name="settings" size={14} />
             </button>
           )}
           <button
+            className="tile-icon"
             aria-label={`Remove ${terminal.name}`}
             title={
               project ? 'Close (detection runs for the whole project)' : 'Remove from this task'
@@ -114,7 +130,7 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
               void removeTaskTerminal(componentId, terminal.id, sid)
             }}
           >
-            ×
+            <RailIcon name="close" size={14} />
           </button>
         </div>
         {editing === sid && (
@@ -150,9 +166,7 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
     )
   }
   return (
-    <div
-      className={`terminal-grid task-terminal-grid ${entries.some((e) => e.sid === maximized) ? 'has-maximized' : ''}`}
-    >
+    <div className={`terminal-grid task-terminal-grid ${hasMaximized ? 'has-maximized' : ''}`}>
       {entries.map(tile)}
     </div>
   )

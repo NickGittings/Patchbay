@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import { useReducedMotion } from '../lib/useReducedMotion'
 
 /** Matches `--dur-exit`, the leave transition on `.extension-overlay[data-leaving]`. */
@@ -17,6 +25,7 @@ export default function Dialog({
   dismissible = true,
   takeFocus = true,
   returnFocus,
+  anchor,
 }: {
   title: string
   subtitle?: string
@@ -34,7 +43,13 @@ export default function Dialog({
   takeFocus?: boolean
   /** Where focus goes on close, when not the element focused as the dialog opened. */
   returnFocus?: Element | null
+  /**
+   * The control that opened the dialog: the card opens just below it (above, when the room below is
+   * short), edge-aligned on the side it sits, over a light scrim instead of the window's center.
+   */
+  anchor?: HTMLElement | null
 }) {
+  const placement = useAnchorPlacement(anchor)
   const heading = useId()
   const card = useRef<HTMLDivElement>(null)
   // Capture before child autoFocus runs during the mount commit.
@@ -106,7 +121,7 @@ export default function Dialog({
   }, [])
   return (
     <div
-      className={`extension-overlay ${className}`}
+      className={`extension-overlay ${placement ? 'anchored' : ''} ${className}`}
       data-leaving={leaving || undefined}
       // Leaving, the dialog takes no more input: Escape then Enter can't confirm what was dismissed.
       inert={leaving}
@@ -116,6 +131,7 @@ export default function Dialog({
         ref={card}
         tabIndex={-1}
         className="extensions-panel panel dialog-shell"
+        style={placement}
         role={role}
         aria-modal="true"
         aria-label={title}
@@ -170,4 +186,40 @@ export default function Dialog({
       </div>
     </div>
   )
+}
+
+/** Gap between the anchor and the card, and the least margin kept from the window's edges. */
+const ANCHOR_GAP = 6
+const EDGE = 12
+/** Below this much room under the anchor, the card opens above it if there's more room there. */
+const MIN_ROOM = 240
+
+/** Fixed position under `anchor`, kept in step with window resizes; undefined without one. */
+function useAnchorPlacement(anchor: HTMLElement | null | undefined) {
+  const [placement, setPlacement] = useState<CSSProperties>()
+  // Before paint, so the card's first frame is already beside its button.
+  useLayoutEffect(() => {
+    if (!anchor) return
+    const place = () => {
+      const rect = anchor.getBoundingClientRect()
+      const below = window.innerHeight - rect.bottom - ANCHOR_GAP - EDGE
+      const above = rect.top - ANCHOR_GAP - EDGE
+      const up = below < MIN_ROOM && above > below
+      const end = rect.left + rect.width / 2 > window.innerWidth / 2
+      setPlacement({
+        position: 'fixed',
+        ...(up
+          ? { bottom: window.innerHeight - rect.top + ANCHOR_GAP }
+          : { top: rect.bottom + ANCHOR_GAP }),
+        maxHeight: Math.max(0, up ? above : below),
+        ...(end
+          ? { right: Math.max(EDGE, window.innerWidth - rect.right) }
+          : { left: Math.max(EDGE, rect.left) }),
+      })
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [anchor])
+  return anchor ? placement : undefined
 }
