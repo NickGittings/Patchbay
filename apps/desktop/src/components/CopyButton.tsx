@@ -6,10 +6,18 @@ export default function CopyButton({
   text,
   label = 'Copy',
   icon = false,
+  revealOnError = false,
+  hint,
+  disabled = false,
 }: {
   text: string
   label?: string
   icon?: boolean
+  /** On a clipboard failure, show `text` to select by hand: for text that isn't on screen. */
+  revealOnError?: boolean
+  /** Tooltip, and so the button's accessible description, in place of the label. */
+  hint?: string
+  disabled?: boolean
 }) {
   const [result, setResult] = useState<'copied' | 'error'>()
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -19,7 +27,8 @@ export default function CopyButton({
     <span className="copy-control">
       <button
         aria-label={name}
-        title={icon ? name : undefined}
+        title={hint ?? (icon ? name : undefined)}
+        disabled={disabled}
         className={icon ? 'copy-icon' : undefined}
         onClick={async () => {
           clearTimeout(timer.current)
@@ -47,9 +56,20 @@ export default function CopyButton({
           Copied
         </span>
       )}
-      {result === 'error' && (
-        <span role="alert">Clipboard unavailable. Retry copy or select and copy the text.</span>
-      )}
+      {result === 'error' &&
+        (revealOnError ? (
+          <span role="alert" className="copy-error">
+            Clipboard unavailable. Retry copy or select and copy:{' '}
+            <code className="copy-fallback">{text}</code>
+            <button className="copy-dismiss" onClick={() => setResult(undefined)}>
+              Dismiss
+            </button>
+          </span>
+        ) : (
+          <span role="alert" className="copy-error">
+            Clipboard unavailable. Retry copy or select and copy the text.
+          </span>
+        ))}
     </span>
   )
 }

@@ -1,7 +1,15 @@
 import WindowedDiff from './WindowedDiff'
 import { openInEditor } from '../../lib/navigation'
 import { useStore } from '../../store'
-import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import { stepKey } from '../../lib/changeNav'
 import { diffGutterSize, hunkRange, parsePatch } from '../../lib/diff'
 import { componentPaths } from '../../lib/git'
@@ -62,11 +70,14 @@ function FileHeader({
   added,
   removed,
   nav,
+  actions,
 }: {
   file: ChangedFile
   added?: number
   removed?: number
   nav?: DiffNav
+  /** Patch actions, in the header so the code starts right under it. */
+  actions?: ReactNode
 }) {
   const [dir, name] = splitPath(file.path)
   return (
@@ -78,6 +89,7 @@ function FileHeader({
         <span className="path-name">{name}</span>
       </span>
       <DiffStat added={added ?? file.added} removed={removed ?? file.removed} bar />
+      {actions}
       {nav && nav.total > 1 && <NavButtons nav={nav} />}
     </div>
   )
@@ -161,29 +173,10 @@ export default function DiffView({
     if (!loaded) return <PanelStatus kind="loading" message="Loading diff…" />
     if (loaded.binary) return <div className="hint">Binary file changed.</div>
     if (!parsed?.hunks.length) return <div className="hint">No textual changes.</div>
-    const controls = (
-      <div className="diff-actions">
-        <CopyButton
-          text={loaded.patch}
-          label={loaded.truncated ? 'Copy available patch' : 'Copy patch'}
-        />
-        {!history && file.kind !== 'deleted' && projectId && (
-          <button
-            onClick={() =>
-              void openInEditor(
-                { path: file.path },
-                { projectId, task: useStore.getState().activeTask, worktree },
-              )
-            }
-          >
-            Open in editor
-          </button>
-        )}
-        {loaded.truncated && (
-          <span role="status">
-            Patch exceeds the size limit; only the received portion is shown and copied.
-          </span>
-        )}
+    // The truncation notice stays above the code; the actions live in the header.
+    const controls = loaded.truncated && (
+      <div className="diff-actions" role="status">
+        Patch exceeds the size limit; only the received portion is shown and copied.
       </div>
     )
     if (parsed.hunks.reduce((count, h) => count + h.lines.length, 0) > MAX_LINES)
@@ -236,6 +229,28 @@ export default function DiffView({
   }
   // A truncated patch undercounts, so prefer the file list's counts then.
   const counts = parsed && !loaded?.truncated ? parsed : undefined
+  // Shown, disabled, while a diff loads so stepping files doesn't reflow the header.
+  const actions = !error && (!loaded || parsed?.hunks.length) && (
+    <div className="diff-header-actions">
+      <CopyButton
+        text={loaded?.patch ?? ''}
+        label={loaded?.truncated ? 'Copy available patch' : 'Copy patch'}
+        disabled={!loaded}
+      />
+      {!history && file.kind !== 'deleted' && projectId && (
+        <button
+          onClick={() =>
+            void openInEditor(
+              { path: file.path },
+              { projectId, task: useStore.getState().activeTask, worktree },
+            )
+          }
+        >
+          Open in editor
+        </button>
+      )}
+    </div>
+  )
   return (
     // Focusable (not a tab stop) so a click into the diff lets ←/→ switch files,
     // once long lines can't scroll further that way.
@@ -252,7 +267,13 @@ export default function DiffView({
         nav.step(delta)
       }}
     >
-      <FileHeader file={file} added={counts?.added} removed={counts?.removed} nav={nav} />
+      <FileHeader
+        file={file}
+        added={counts?.added}
+        removed={counts?.removed}
+        nav={nav}
+        actions={actions || undefined}
+      />
       {body()}
     </div>
   )

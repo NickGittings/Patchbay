@@ -413,6 +413,25 @@ export default function ReviewView() {
                         Show agents
                       </button>
                     )}
+                    <div className="review-status-row">
+                      {source?.branch && (
+                        <button
+                          className={`review-findings-button ${pane === 'findings' ? 'on' : ''}`}
+                          aria-pressed={pane === 'findings'}
+                          title="Show the review agents' findings for this branch"
+                          onClick={() => setPane(pane === 'findings' ? 'diff' : 'findings')}
+                        >
+                          Findings
+                          {findings?.findings && (
+                            <>
+                              <VerdictBadge findings={findings.findings} running={reviewLanes} />
+                              <SeverityCounts findings={findings.findings} />
+                            </>
+                          )}
+                        </button>
+                      )}
+                      <ReviewStatus branch={source?.branch} findings={findings} status={status} />
+                    </div>
                     <button
                       className="review-refresh"
                       title="Refresh review"
@@ -424,25 +443,6 @@ export default function ReviewView() {
                     >
                       ↻
                     </button>
-                  </div>
-                  <div className="review-status-row">
-                    {source?.branch && (
-                      <button
-                        className={`review-findings-button ${pane === 'findings' ? 'on' : ''}`}
-                        aria-pressed={pane === 'findings'}
-                        title="Show the review agents' findings for this branch"
-                        onClick={() => setPane(pane === 'findings' ? 'diff' : 'findings')}
-                      >
-                        Findings
-                        {findings?.findings && (
-                          <>
-                            <VerdictBadge findings={findings.findings} running={reviewLanes} />
-                            <SeverityCounts findings={findings.findings} />
-                          </>
-                        )}
-                      </button>
-                    )}
-                    <ReviewStatus branch={source?.branch} findings={findings} status={status} />
                   </div>
                   {groups.length > 1 && (
                     <div className="review-filter" role="toolbar" aria-label="Filter components">

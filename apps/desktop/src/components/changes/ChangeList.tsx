@@ -105,6 +105,10 @@ export default function ChangeList({
                 </button>
               </>
             )}
+            {/* Keeps line counts without actions in the column the group header lines up with. */}
+            {(f.kind === 'deleted' || !projectId) && (
+              <span className="change-file-actions-spacer" aria-hidden />
+            )}
           </div>
         )
       })}

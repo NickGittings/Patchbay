@@ -50,6 +50,15 @@
 .copy-icon:hover {
   color: var(--text);
 }
+.copy-fallback {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.copy-dismiss {
+  margin-left: 6px;
+  padding: 0 6px;
+  font-size: var(--text-xs);
+}
 .copy-feedback {
   position: absolute;
   width: 1px;

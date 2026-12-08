@@ -138,11 +138,13 @@
       'findings tell users already in Review to navigate to Review',
     )
     click(visible('.review-findings-button'))
+    const copyPath = (el) => el.querySelector('button[aria-label="Copy worktree path"]')
+    // The source worktree, and so the path, can resolve after the title renders.
     const context = await until('worktree explanation', () => {
       const el = visible('.review-context')
-      return el?.textContent.includes('Feature fixes') && el
+      return el?.textContent.includes('Feature fixes') && copyPath(el)?.title && el
     })
-    assert(context.textContent.includes(`${parent}/feature`), 'review omitted worktree path')
+    assert(copyPath(context).title === `${parent}/feature`, 'review omitted worktree path')
     assert(context.querySelector('code')?.textContent === 'feature', 'review omitted branch')
     // The merge dialog lists Review's worktrees as destinations; opens it while closed.
     const destinations = () => {

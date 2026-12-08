@@ -88,8 +88,12 @@
     state().setView('review')
     await until('review list', () => changesSettled('.review-view'))
     assert(query('.review-context code'), 'review branch context missing')
-    const locationDetails = query('.review-context details')
-    assert(locationDetails && !locationDetails.open, 'worktree path should start collapsed')
+    // The source worktree can resolve after the list settles; there is no path until then.
+    await until(
+      'worktree path as the copy button tooltip',
+      () => query('.review-context button[aria-label="Copy worktree path"]')?.title,
+    )
+    assert(!query('.review-context details'), 'worktree path should not take its own row')
     assert(query('.review-agent-button.primary'), 'review action lacks primary treatment')
     assert(!query('.review-merge-button.primary'), 'merge action should be secondary')
     const reviewFetch = window.fetch
