@@ -852,6 +852,78 @@
   font-weight: 500;
 }
 
+/* Planner switcher in the dock header; its menu is portalled, so the row keeps scrolling. */
+.planner-terminal > .tabs {
+  align-items: center;
+  padding: 4px 6px;
+}
+
+.planner-picker {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.planner-picker-pill {
+  max-width: 16rem;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.planner-picker-pill:hover:not(:disabled),
+.planner-picker-pill[aria-expanded='true'] {
+  background: var(--hover);
+  border-color: var(--border-hover);
+}
+
+.planner-picker-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.planner-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Another planner wants the user. */
+.planner-picker-attention {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--input);
+}
+
+.planner-picker-menu {
+  min-width: 220px;
+  max-width: min(320px, 78vw);
+}
+
+.menu-list .planner-picker-option {
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: var(--text-sm);
+}
+
+.menu-list .planner-picker-option[aria-checked='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.planner-picker-option .menu-check {
+  margin-left: auto;
+}
+
 /* Accessibility: reduced motion & increased contrast. */
 @media (prefers-reduced-motion: reduce) {
   .plan-marker-pulse,

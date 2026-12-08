@@ -898,10 +898,12 @@
     task = undefined
 
     // The Main worktree tab stands for the open checkout, so the dialog doesn't offer it again.
+    const picker = await openPicker()
     click(
-      await until('new task control', () =>
-        button(document.querySelector('.task-tab-actions'), '＋ New worktree'),
-      ),
+      await until('new task control', () => {
+        const create = picker.querySelector('.worktree-new')
+        return create && !create.disabled && create
+      }),
     )
     const newTaskDialog = await until('new task dialog', () =>
       document.querySelector('[aria-label="New worktree"]'),

@@ -3,7 +3,7 @@ import { Panel, Separator } from 'react-resizable-panels'
 import { latestPlan } from '../lib/activity'
 import { roleDevice } from '../lib/agentRoles'
 import { useClockTick } from '../lib/clock'
-import { describeTerminal, KIND_COLOR, statusTitle, terminalStatus } from '../lib/display'
+import { KIND_COLOR, terminalStatus } from '../lib/display'
 import {
   onProposal,
   planContext,
@@ -36,6 +36,7 @@ import Canvas from './Canvas'
 import PersistedGroup from './PersistedGroup'
 import PlanDocument from './PlanDocument'
 import PlanSteps from './PlanSteps'
+import PlannerPicker from './PlannerPicker'
 import ProviderRunsPanel from './ProviderRunsPanel'
 import StatusLabel from './status/StatusLabel'
 import TerminalControl from './TerminalControl'
@@ -754,21 +755,12 @@ export default function PlanView() {
           {active && sid && (
             <div className="terminal-dock planner-terminal">
               <div className="tabs">
-                {terminals.map((t) => {
-                  const tabSid = plannerSessionId(t.id, project?.id, task)
-                  const status = terminalStatus(t.kind, sessions[tabSid])
-                  return (
-                    <button
-                      key={t.id}
-                      className={`tab health-${status.health} ${t.id === active.id ? 'active' : ''}`}
-                      title={statusTitle(status, describeTerminal(t))}
-                      onClick={() => setActiveId(t.id)}
-                    >
-                      <span className="status-dot" />
-                      {t.name}
-                    </button>
-                  )
-                })}
+                <PlannerPicker
+                  terminals={terminals}
+                  activeId={active.id}
+                  task={task}
+                  onPick={setActiveId}
+                />
                 <span className="spacer" />
                 <span className="tab-actions">
                   <StatusLabel status={terminalStatus(active.kind, session)} />
