@@ -105,29 +105,51 @@
       ['web', 'api', 'lib'].map((id) => ({ type: 'select', id, selected: true })),
     )
     button(document.querySelector('.component-groups'), '＋ New stack').click()
-    change(
-      await until('new stack form', () => document.querySelector('[aria-label="New stack name"]')),
-      'Smoke stack',
+    const dismissedDialog = await until('new stack dialog to dismiss', () =>
+      document.querySelector('.new-stack-dialog'),
     )
+    const dismissedField = await until('new stack name field', () =>
+      dismissedDialog.querySelector('[aria-label="New stack name"]'),
+    )
+    change(dismissedField, 'Cancelled stack')
+    dismissedField.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await until(
+      'Escape closes new stack dialog',
+      () => !document.querySelector('.new-stack-dialog'),
+    )
+    assert(state().groups.length === 0, 'Escape on new stack dialog created a group')
+    button(document.querySelector('.component-groups'), '＋ New stack').click()
+    const newDialog = await until('new stack dialog', () =>
+      document.querySelector('.new-stack-dialog'),
+    )
+    const nameField = await until('new stack form', () =>
+      newDialog.querySelector('[aria-label="New stack name"]'),
+    )
+    assert(nameField.value === '', 'dismissed new stack draft was not cleared')
+    change(nameField, 'Smoke stack')
     await until(
       'group form enabled',
-      () => !document.querySelector('.component-groups form button').disabled,
+      () => !newDialog.querySelector('form button[type="submit"]').disabled,
     )
-    document
-      .querySelector('.component-groups form')
+    newDialog
+      .querySelector('form')
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await until('group created', () => state().groups.length === 1)
     assert(state().groups[0].componentIds.length === 3, 'selected members missing')
     const groupId = state().groups[0].id
-    // Closing the panel unmounts it, so each use looks the open stack up again.
-    const stackEditor = () => document.querySelector('.component-group')
-    let editor = stackEditor()
-    editor.open = true
+    // Closing the panel unmounts it, so each use looks the open stack card up again.
+    const stackCard = () => document.querySelector('.stack-card')
+    button(stackCard(), 'Edit…').click()
+    const editor = await until('stack editor dialog', () =>
+      document.querySelector('.stack-editor-dialog'),
+    )
     const ordered = Array.from(editor.querySelectorAll('label')).find((l) =>
       l.textContent.includes('Start dependencies first'),
     )
     ordered.querySelector('input').click()
     await until('ordering enabled', () => state().groups[0].orderedStartup)
+    button(editor, 'Done').click()
+    await until('stack editor closed', () => !document.querySelector('.stack-editor-dialog'))
     state().syncProject(JSON.parse(JSON.stringify(state().toProject())))
     assert(
       state().groups.length === 1 && state().nodes[0].data.terminals[0].action === 'development',
@@ -138,7 +160,7 @@
       plan.stages.map((stage) => stage.join(',')).join(';') === 'lib;api;web',
       'incorrect startup order',
     )
-    button(editor.closest('.stack-card'), 'Start').click()
+    button(stackCard(), 'Start').click()
     smoke.selectPanel(null)
     await until('running stack outside its panel', () =>
       document
@@ -147,7 +169,7 @@
         ?.includes('Starting stack'),
     )
     smoke.selectPanel('stack')
-    editor = await until('stack editor', stackEditor)
+    await until('stack card', stackCard)
     await until(
       'environment startup',
       () => !state().graphActionBusy && state().graphActionReport?.results.length === 2,
@@ -176,7 +198,7 @@
       state().nodes.some((n) => n.id === 'lib'),
       'refused group-member removal changed the map',
     )
-    button(editor.closest('.stack-card'), 'Stop').click()
+    button(stackCard(), 'Stop').click()
     await until(
       'environment stopped',
       () =>
@@ -216,7 +238,7 @@
       () =>
         state().activeSession === smoke.sessionId('api', 'check') && state().selectedId === 'api',
     )
-    editor.closest('.stack-card').querySelector('.menu-trigger').click()
+    stackCard().querySelector('.menu-trigger').click()
     const stackMenu = await until('stack menu', () => document.querySelector('[role="menu"]'))
     button(stackMenu, 'Use as plan scope').click()
     await until(

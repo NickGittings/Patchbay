@@ -416,22 +416,33 @@
     state().onNodesChange(state().nodes.map((n) => ({ id: n.id, type: 'select', selected: false })))
     state().select(null)
     button(panel, '＋ New stack').click()
+    const newDialog = await until('new stack dialog', () =>
+      document.querySelector('.new-stack-dialog'),
+    )
     edit(
-      await until('new stack form', () => panel.querySelector('[aria-label="New stack name"]')),
+      await until('new stack form', () => newDialog.querySelector('[aria-label="New stack name"]')),
       'Manual stack',
     )
-    await until('new stack enabled', () => !panel.querySelector('form button').disabled)
-    panel
+    await until(
+      'new stack enabled',
+      () => !newDialog.querySelector('form button[type="submit"]').disabled,
+    )
+    newDialog
       .querySelector('form')
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
-    const manual = await until('manual card', () => card('Manual stack'))
-    const member = [...manual.querySelectorAll('.group-members label')].find(
+    await until('manual card', () => card('Manual stack'))
+    // Creating an empty stack opens its editor right away so components can be chosen.
+    const manualEditor = await until('manual stack editor', () =>
+      document.querySelector('.stack-editor-dialog'),
+    )
+    const member = [...manualEditor.querySelectorAll('.group-members label')].find(
       (l) => l.textContent.trim() === 'API',
     )
     member.querySelector('input').click()
     const terminalEditor = await until('rail terminal editor', () =>
-      manual.querySelector('[aria-label="API Development terminals"]'),
+      manualEditor.querySelector('[aria-label="API Development terminals"]'),
     )
+    terminalEditor.closest('details').open = true
     terminalEditor.querySelector('input[type="checkbox"]').click() // Keep Serve saved, outside startup.
     button(terminalEditor, 'Add Development terminal').click()
     const custom = await until('custom terminal', () =>
@@ -440,14 +451,16 @@
         .data.terminals.find((t) => t.name === 'Development'),
     )
     const command = `printf 'prepared:%s\\n' "$PWD" && printf 'build-ok\\n' && printf 'APP_READY:%s instance:%s\\n' "$PWD" "$PATCHBAY_INSTANCE" && exec cat`
-    edit(manual.querySelector(`[aria-label="API › ${custom.id} name"]`), 'App')
-    edit(manual.querySelector(`[aria-label="API › ${custom.id} command"]`), command)
-    edit(manual.querySelector(`[aria-label="API › ${custom.id} ready when"]`), 'APP_READY:')
+    edit(manualEditor.querySelector(`[aria-label="API › ${custom.id} name"]`), 'App')
+    edit(manualEditor.querySelector(`[aria-label="API › ${custom.id} command"]`), command)
+    edit(manualEditor.querySelector(`[aria-label="API › ${custom.id} ready when"]`), 'APP_READY:')
     await until('manual command saved', () =>
       state()
         .nodes.find((n) => n.id === 'api')
         .data.terminals.some((t) => t.command === command),
     )
+    button(manualEditor, 'Done').click()
+    await until('manual editor closed', () => !document.querySelector('.stack-editor-dialog'))
     const manualGroup = state().groups.find((g) => g.name === 'Manual stack')
     assert(await smoke.saveMap(state().project.id), 'manual map save failed')
     assert(await smoke.flushMapSaves(), 'manual map flush failed')
@@ -535,9 +548,16 @@
     // A failed build must prevent app launch.
     const lastReport = state().graphActionReport
     const mainCard = await until('main manual card', () => card('Manual stack'))
-    mainCard.querySelector('details').open = true
+    button(mainCard, 'Edit').click()
+    const mainEditor = await until('main manual editor', () =>
+      document.querySelector('.stack-editor-dialog'),
+    )
+    const mainTerminal = await until('main terminal editor', () =>
+      mainEditor.querySelector('[aria-label="API Development terminals"]'),
+    )
+    mainTerminal.closest('details').open = true
     edit(
-      mainCard.querySelector(`[aria-label="API › ${custom.id} command"]`),
+      mainEditor.querySelector(`[aria-label="API › ${custom.id} command"]`),
       'false && printf SHOULD_NOT_LAUNCH && exec cat',
     )
     await until('failed command saved', () =>
@@ -546,6 +566,8 @@
         .data.terminals.find((t) => t.id === custom.id)
         .command.startsWith('false'),
     )
+    button(mainEditor, 'Done').click()
+    await until('main editor closed', () => !document.querySelector('.stack-editor-dialog'))
     button(mainCard, 'Start').click()
     await until(
       'failed build reported',

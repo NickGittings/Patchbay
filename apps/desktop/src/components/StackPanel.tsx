@@ -2,6 +2,8 @@ import PanelSection, { PanelDetails } from './PanelSection'
 import WorktreeSetupStatus from './tasks/WorktreeSetupStatus'
 import { taskPassed } from '../lib/autoSettings'
 import Menu, { MenuItem } from './Menu'
+import Dialog from './Dialog'
+import { createPortal } from 'react-dom'
 import { useMemo, useRef, useState } from 'react'
 import {
   linkedWithin,
@@ -58,7 +60,10 @@ function TimeoutField({ group }: { group: ComponentGroup }) {
     setDraft(null)
   }
   return (
-    <label title="How long each task may take to print its “ready when” text">
+    <label
+      className="stack-editor-field stack-timeout-field"
+      title="How long each task may take to print its “ready when” text"
+    >
       Readiness timeout (seconds)
       <input
         type="number"
@@ -70,7 +75,11 @@ function TimeoutField({ group }: { group: ComponentGroup }) {
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === 'Enter') commit()
-          if (e.key === 'Escape') setDraft(null)
+          if (e.key === 'Escape' && draft !== null) {
+            e.preventDefault()
+            e.stopPropagation()
+            setDraft(null)
+          }
         }}
       />
     </label>
@@ -78,7 +87,7 @@ function TimeoutField({ group }: { group: ComponentGroup }) {
 }
 
 /** The member's Development terminals in the active worktree: what a stack starts. */
-export function DevelopmentStatus({ node }: { node: FlowNode }) {
+export function DevelopmentStatus({ node, onReveal }: { node: FlowNode; onReveal?: () => void }) {
   const task = useStore((s) => s.activeTask)
   const sessions = useStore((s) => s.sessions)
   const terminals = node.data.terminals.filter((t) => t.action === 'development')
@@ -101,7 +110,10 @@ export function DevelopmentStatus({ node }: { node: FlowNode }) {
         className={`stack-terminal health-${status.health}`}
         title={title}
         aria-label={`Show ${node.data.name} › ${t.name} output`}
-        onClick={() => revealTerminal({ sid, componentId: node.id })}
+        onClick={() => {
+          revealTerminal({ sid, componentId: node.id })
+          onReveal?.()
+        }}
       >
         <span className="status-dot" />
       </button>
@@ -114,7 +126,6 @@ function StackTerminals({ node }: { node: FlowNode }) {
   const { updateTerminal, addTerminal } = useStore.getState()
   return (
     <div className="stack-terminal-editor" aria-label={`${node.data.name} Development terminals`}>
-      <strong>{node.data.name}</strong>
       <p className="hint">Commands run in this component’s folder in the selected worktree.</p>
       {node.data.terminals
         .filter((t) => t.kind === 'task' && t.action !== 'validation')
@@ -132,7 +143,7 @@ function StackTerminals({ node }: { node: FlowNode }) {
               />
               Include {t.name} in Development startup
             </label>
-            <label>
+            <label className="stack-editor-field">
               Terminal name
               <input
                 aria-label={`${node.data.name} › ${t.id} name`}
@@ -140,7 +151,7 @@ function StackTerminals({ node }: { node: FlowNode }) {
                 onChange={(e) => updateTerminal(node.id, t.id, { name: e.target.value })}
               />
             </label>
-            <label>
+            <label className="stack-editor-field">
               Command
               <input
                 aria-label={`${node.data.name} › ${t.id} command`}
@@ -149,7 +160,7 @@ function StackTerminals({ node }: { node: FlowNode }) {
                 onChange={(e) => updateTerminal(node.id, t.id, { command: e.target.value })}
               />
             </label>
-            <label>
+            <label className="stack-editor-field">
               Ready when
               <input
                 aria-label={`${node.data.name} › ${t.id} ready when`}
@@ -158,7 +169,7 @@ function StackTerminals({ node }: { node: FlowNode }) {
                 onChange={(e) => updateTerminal(node.id, t.id, { readyWhen: e.target.value })}
               />
             </label>
-            <label>
+            <label className="stack-editor-field">
               Stop command
               <input
                 aria-label={`${node.data.name} › ${t.id} stop command`}
@@ -173,6 +184,7 @@ function StackTerminals({ node }: { node: FlowNode }) {
           </div>
         ))}
       <button
+        type="button"
         onClick={() => {
           const id = addTerminal(node.id, null, false)
           updateTerminal(node.id, id, { name: 'Development', action: 'development' })
@@ -184,7 +196,142 @@ function StackTerminals({ node }: { node: FlowNode }) {
   )
 }
 
-function GroupEditor({ group }: { group: ComponentGroup }) {
+/** Collapsible terminal configuration for one member component in the stack editor. */
+function StackTerminalGroup({ node }: { node: FlowNode }) {
+  const devCount = node.data.terminals.filter(
+    (t) => t.kind === 'task' && t.action === 'development',
+  ).length
+  // Closed by default to avoid long scroll, unless the member has no Development terminal yet.
+  const [open, setOpen] = useState(() => devCount === 0)
+  const countLabel =
+    devCount === 0
+      ? 'No Development terminals'
+      : devCount === 1
+        ? '1 Development terminal'
+        : `${devCount} Development terminals`
+  return (
+    <details
+      className="stack-terminal-group"
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary>
+        <strong>{node.data.name}</strong>
+        <span className="stack-terminal-count"> · {countLabel}</span>
+      </summary>
+      <StackTerminals node={node} />
+    </details>
+  )
+}
+
+/** Modal dialog editing a stack's name, members, startup options, and member terminals. */
+function StackEditorDialog({
+  group,
+  returnFocus,
+  onClose,
+}: {
+  group: ComponentGroup
+  returnFocus?: HTMLElement | null
+  onClose: () => void
+}) {
+  const nodes = useStore((s) => s.nodes)
+  const blocked = useStore((s) => !!s.project && mapEditsBlocked(s.projects[s.project.id]))
+  const { updateGroup } = useStore.getState()
+  const members = nodes.filter((n) => group.componentIds.includes(n.id))
+  const title = group.name.trim() ? `Edit ${group.name}` : 'Edit stack'
+  return createPortal(
+    <Dialog
+      title={title}
+      className="stack-editor-dialog"
+      returnFocus={returnFocus}
+      onClose={onClose}
+      footer={
+        <button type="button" className="primary" onClick={onClose}>
+          Done
+        </button>
+      }
+    >
+      <fieldset disabled={blocked} className="stack-editor-fields">
+        <div className="stack-editor-section">
+          <label className="stack-editor-field">
+            Name
+            <input
+              aria-label="Stack name"
+              value={group.name}
+              onChange={(e) => updateGroup(group.id, { name: e.target.value })}
+            />
+          </label>
+        </div>
+        <div className="stack-editor-section">
+          <h3>Components</h3>
+          <div className="group-members">
+            {nodes.map((node) => (
+              // The status chips sit beside the label, so clicking one doesn't toggle membership.
+              <div key={node.id} className="group-member">
+                <label className="group-option">
+                  <input
+                    type="checkbox"
+                    checked={group.componentIds.includes(node.id)}
+                    onChange={(e) =>
+                      updateGroup(group.id, {
+                        componentIds: e.target.checked
+                          ? [...group.componentIds, node.id]
+                          : group.componentIds.filter((id) => id !== node.id),
+                      })
+                    }
+                  />
+                  {node.data.name}
+                </label>
+                {group.componentIds.includes(node.id) && (
+                  <DevelopmentStatus node={node} onReveal={onClose} />
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="stack-editor-section">
+          <h3>Startup</h3>
+          <div className="stack-editor-startup">
+            <label className="group-option">
+              <input
+                type="checkbox"
+                checked={group.orderedStartup}
+                onChange={(e) => updateGroup(group.id, { orderedStartup: e.target.checked })}
+              />
+              Start dependencies first
+            </label>
+            <TimeoutField group={group} />
+          </div>
+        </div>
+        <div className="stack-editor-section">
+          <h3>Terminals</h3>
+          <p className="hint">
+            Shared with the Inspector. Restart running terminals to apply changes. Chain steps with
+            &amp;&amp;.
+          </p>
+          {members.length > 0 ? (
+            <div className="stack-terminal-groups">
+              {members.map((n) => (
+                <StackTerminalGroup key={n.id} node={n} />
+              ))}
+            </div>
+          ) : (
+            <p className="hint">Select components above to configure their terminals.</p>
+          )}
+        </div>
+      </fieldset>
+    </Dialog>,
+    document.body,
+  )
+}
+
+export function StackCard({
+  group,
+  onEdit,
+}: {
+  group: ComponentGroup
+  onEdit: (groupId: string, returnFocus?: HTMLElement | null) => void
+}) {
   const nodes = useStore((s) => s.nodes)
   const busy = useStore((s) => s.graphActionBusy)
   const task = useStore((s) => s.activeTask)
@@ -212,18 +359,22 @@ function GroupEditor({ group }: { group: ComponentGroup }) {
     .filter((o) => o.where.length)
     .map((o) => `${o.name} in ${named(o.where)}`)
     .join(' and ')
-  const { updateGroup, removeGroup, toggleHighlight } = useStore.getState()
+  const { removeGroup, toggleHighlight } = useStore.getState()
   const [stopping, setStopping] = useState(false)
   // Read after the delete confirmation, which can stay open while a stop starts or finishes.
   const stoppingNow = useRef(false)
-  const [editing, setEditing] = useState(!group.componentIds.length)
-  const blocked = useStore((s) => !!s.project && mapEditsBlocked(s.projects[s.project.id]))
+  const editButtonRef = useRef<HTMLButtonElement>(null)
+  const memberNodes = nodes.filter((n) => group.componentIds.includes(n.id))
   return (
     <section className="stack-card">
       <div className="panel-section-head">
-        <strong>{group.name}</strong>
+        <div className="stack-card-title">
+          <strong>{group.name}</strong>
+          <small className="stack-card-status" role="status">
+            {runningIn.length > 0 ? `Running in ${named(runningIn)}` : 'Not running'}
+          </small>
+        </div>
         <Menu label="⋯" triggerLabel={`Stack actions for ${group.name}`} caret={false} portal>
-          <MenuItem onClick={() => setEditing(!editing)}>Edit</MenuItem>
           <MenuItem
             onClick={() => {
               useStore.getState().clearHighlights()
@@ -260,91 +411,34 @@ function GroupEditor({ group }: { group: ComponentGroup }) {
           </MenuItem>
         </Menu>
       </div>
-      <div className="scope-chips">
-        {nodes
-          .filter((n) => group.componentIds.includes(n.id))
-          .map((n) => (
+      {memberNodes.length > 0 ? (
+        <div className="scope-chips">
+          {memberNodes.map((n) => (
             <span className="chip" key={n.id}>
               {n.data.name}
               <DevelopmentStatus node={n} />
             </span>
           ))}
-      </div>
-      <details
-        className="component-group"
-        open={editing}
-        onToggle={(e) => setEditing(e.currentTarget.open)}
-      >
-        <summary>
-          Edit stack <span className="count">{group.componentIds.length}</span>
-        </summary>
-        <fieldset disabled={blocked}>
-          <label>
-            Name
-            <input
-              aria-label="Stack name"
-              value={group.name}
-              onChange={(e) => updateGroup(group.id, { name: e.target.value })}
-            />
-          </label>
-          <div className="group-members">
-            {nodes.map((node) => (
-              // The status chips sit beside the label, so clicking one doesn't toggle membership.
-              <div key={node.id} className="group-member">
-                <label className="group-option">
-                  <input
-                    type="checkbox"
-                    checked={group.componentIds.includes(node.id)}
-                    onChange={(e) =>
-                      updateGroup(group.id, {
-                        componentIds: e.target.checked
-                          ? [...group.componentIds, node.id]
-                          : group.componentIds.filter((id) => id !== node.id),
-                      })
-                    }
-                  />
-                  {node.data.name}
-                </label>
-                {group.componentIds.includes(node.id) && <DevelopmentStatus node={node} />}
-              </div>
-            ))}
-          </div>
-          <label className="group-option">
-            <input
-              type="checkbox"
-              checked={group.orderedStartup}
-              onChange={(e) => updateGroup(group.id, { orderedStartup: e.target.checked })}
-            />
-            Start dependencies first
-          </label>
-          <TimeoutField group={group} />
-          <p className="hint">
-            Terminal edits are shared with the Inspector and every stack using the component.
-            Removing a terminal from startup keeps its saved definition. Stop and start running
-            terminals to use changed commands or readiness settings.
-          </p>
-          <p className="hint">
-            Chain installs, builds and app launch with &amp;&amp; so failures prevent launch.
-          </p>
-          {nodes
-            .filter((n) => group.componentIds.includes(n.id))
-            .map((n) => (
-              <StackTerminals key={n.id} node={n} />
-            ))}
-        </fieldset>
-      </details>
-      {runningIn.length > 0 && (
-        <p className="hint stack-running-in" role="status">
-          Running in {named(runningIn)}
-        </p>
+        </div>
+      ) : (
+        <div className="stack-card-empty">
+          <button
+            type="button"
+            className="stack-link-button"
+            onClick={() => onEdit(group.id, editButtonRef.current)}
+          >
+            No components yet. <span>Choose components…</span>
+          </button>
+        </div>
       )}
       {othersStopped && (
-        <p className="hint stack-running-in" role="status">
+        <p className="hint" role="status">
           Starting here also stops {othersStopped}.
         </p>
       )}
       <div className="row">
         <button
+          type="button"
           className="primary"
           title={
             (elsewhere.length
@@ -358,6 +452,7 @@ function GroupEditor({ group }: { group: ComponentGroup }) {
           {elsewhere.length ? 'Move here' : 'Start'}
         </button>
         <button
+          type="button"
           disabled={stopping}
           title="Stop what this stack started in the selected worktree; shared terminals keep running"
           onClick={async () => {
@@ -372,6 +467,14 @@ function GroupEditor({ group }: { group: ComponentGroup }) {
           }}
         >
           Stop
+        </button>
+        <button
+          ref={editButtonRef}
+          type="button"
+          aria-haspopup="dialog"
+          onClick={(e) => onEdit(group.id, e.currentTarget)}
+        >
+          Edit…
         </button>
       </div>
     </section>
@@ -860,49 +963,71 @@ function AutoSetupToggle() {
   )
 }
 
-/** "＋ New stack" and its name form; a new stack starts with the selected components. */
-function NewStackForm() {
+/** Anchored dialog for creating a new stack; starts with the selected components if any. */
+function NewStackDialog({
+  anchor,
+  onClose,
+  onCreated,
+}: {
+  anchor: HTMLElement | null
+  onClose: () => void
+  onCreated: (emptyGroupId: string | null) => void
+}) {
   const blocked = useStore((s) => !!s.project && mapEditsBlocked(s.projects[s.project.id]))
+  const nodes = useStore((s) => s.nodes)
+  const selectedId = useStore((s) => s.selectedId)
   const [name, setName] = useState('')
-  const [creating, setCreating] = useState(false)
-  return (
-    <>
-      <button disabled={blocked} onClick={() => setCreating(!creating)} aria-expanded={creating}>
-        ＋ New stack
-      </button>
-      {creating && (
-        <form
-          className="row"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (!name.trim() || blocked) return
-            const s = useStore.getState()
-            const selected = s.nodes.filter((n) => n.selected || n.id === s.selectedId)
-            s.addGroup(
-              name.trim(),
-              selected.map((n) => n.id),
-            )
-            setName('')
-            setCreating(false)
-          }}
-        >
-          <input
-            aria-label="New stack name"
-            placeholder="New stack name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <button type="submit" disabled={!name.trim()}>
-            Add
+  const selected = nodes.filter((n) => n.selected || n.id === selectedId)
+  const summary =
+    selected.length === 0
+      ? 'Choose components next'
+      : `Includes ${selected.length} selected ${selected.length === 1 ? 'component' : 'components'}: ${selected.map((n) => n.data.name).join(', ')}`
+  return createPortal(
+    <Dialog
+      title="New stack"
+      className="new-stack-dialog"
+      anchor={anchor}
+      returnFocus={anchor}
+      onClose={onClose}
+    >
+      <form
+        className="new-stack-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          const trimmed = name.trim()
+          if (!trimmed || blocked) return
+          const s = useStore.getState()
+          const picked = s.nodes.filter((n) => n.selected || n.id === s.selectedId)
+          const ids = picked.map((n) => n.id)
+          s.addGroup(trimmed, ids)
+          const created = useStore.getState().groups.at(-1)
+          onCreated(created && !ids.length ? created.id : null)
+        }}
+      >
+        <div className="new-stack-fields">
+          <label className="stack-editor-field">
+            Name
+            <input
+              autoFocus
+              aria-label="New stack name"
+              placeholder="Stack name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <p className="hint">{summary}</p>
+        </div>
+        <footer className="settings-footer">
+          <button type="button" onClick={onClose}>
+            Cancel
           </button>
-        </form>
-      )}
-      {creating && (
-        <p className="hint">
-          Choose components and configure their terminals in Edit stack after adding it.
-        </p>
-      )}
-    </>
+          <button type="submit" className="primary" disabled={blocked || !name.trim()}>
+            Create
+          </button>
+        </footer>
+      </form>
+    </Dialog>,
+    document.body,
   )
 }
 
@@ -913,10 +1038,19 @@ function NewStackForm() {
 export default function StackPanel() {
   const task = useStore((s) => s.activeTask)
   const projectId = useStore((s) => s.project?.id)
+  const blocked = useStore((s) => !!s.project && mapEditsBlocked(s.projects[s.project.id]))
   const pending = useStackProposals((s) => (projectId ? s.pending[projectId] : undefined))
   const applied = useStackProposals((s) => (projectId ? s.applied[projectId] : undefined))
   const groups = useStore((s) => s.groups)
   const report = useStore((s) => s.graphActionReport)
+  const [newStackAnchor, setNewStackAnchor] = useState<HTMLElement | null>(null)
+  const [editing, setEditing] = useState<{
+    id: string
+    returnFocus?: HTMLElement | null
+  } | null>(null)
+  const editingGroup = editing ? groups.find((g) => g.id === editing.id) : undefined
+  // Clear a deleted stack so restoring or recreating it doesn't silently reopen the editor.
+  if (editing && !editingGroup) setEditing(null)
   // Open on a worktree whose setup hasn't finished, as the task list last recorded it.
   const setupAttention = useStore((s) => {
     const status = s.tasks.find((t) => t.id === s.activeTask)?.setup?.status
@@ -926,13 +1060,30 @@ export default function StackPanel() {
     <section className="component-groups" aria-label="Stacks">
       {!groups.length && (
         <p className="panel-empty panel-empty-start">
-          Start related Development terminals together. Create a stack or detect one in Run &amp;
+          Start related Development terminals together. Use ＋ New stack or detect one in Run &amp;
           test detection.
         </p>
       )}
-      <PanelSection title="Stacks" actions={<NewStackForm />}>
+      <PanelSection
+        title="Stacks"
+        actions={
+          <button
+            type="button"
+            disabled={blocked}
+            aria-haspopup="dialog"
+            aria-expanded={!!newStackAnchor}
+            onClick={(e) => setNewStackAnchor(e.currentTarget)}
+          >
+            ＋ New stack
+          </button>
+        }
+      >
         {groups.map((group) => (
-          <GroupEditor key={group.id} group={group} />
+          <StackCard
+            key={group.id}
+            group={group}
+            onEdit={(id, returnFocus) => setEditing({ id, returnFocus })}
+          />
         ))}
       </PanelSection>
       <PanelDetails title="Run & test detection" reveal={!!pending || !!applied}>
@@ -947,6 +1098,25 @@ export default function StackPanel() {
         <WorktreeSetupStatus key={task ?? 'main'} />
       </PanelDetails>
       {report && <StackActionResult />}
+      {newStackAnchor && (
+        <NewStackDialog
+          anchor={newStackAnchor}
+          onClose={() => setNewStackAnchor(null)}
+          onCreated={(emptyGroupId) => {
+            const origin = newStackAnchor
+            setNewStackAnchor(null)
+            if (emptyGroupId) setEditing({ id: emptyGroupId, returnFocus: origin })
+          }}
+        />
+      )}
+      {editingGroup && editing && (
+        <StackEditorDialog
+          key={editingGroup.id}
+          group={editingGroup}
+          returnFocus={editing.returnFocus}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </section>
   )
 }

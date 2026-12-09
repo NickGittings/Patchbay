@@ -2456,9 +2456,42 @@ button.stack-terminal:focus-visible {
   overflow-wrap: anywhere;
   max-width: 100%;
 }
-.stack-card .panel-section-head > strong {
+.stack-card .panel-section-head {
+  align-items: flex-start;
+}
+.stack-card-title {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stack-card-status {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.stack-card-empty {
+  margin: 8px 0;
+}
+.stack-link-button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.stack-link-button span {
+  color: var(--accent-text);
+}
+.stack-link-button:hover span {
+  text-decoration: underline;
+}
+.stack-link-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 .stack-card .chip {
   white-space: normal;
@@ -2473,49 +2506,13 @@ button.stack-terminal:focus-visible {
 .stack-action-result details {
   margin-top: 8px;
 }
-.component-groups form input {
-  min-width: 0;
-  width: 100%;
-}
-.component-groups form button {
-  flex: none;
-}
-.component-group {
-  border-top: 1px solid var(--border);
-  padding: 8px 0;
-}
-.component-group fieldset {
-  border: 0;
-  padding: 0;
-  margin: 0;
-  min-width: 0;
-}
-.stack-terminal-editor {
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
-  margin-top: 10px;
-}
 .stack-terminal-editor input:not([type='checkbox']) {
   min-width: 0;
   width: 100%;
 }
-.component-group summary,
 .action-results summary {
   cursor: pointer;
   margin-bottom: 8px;
-}
-.component-group label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 8px;
-  font-size: var(--text-sm);
-  color: var(--muted);
-}
-.component-group .group-option {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
 }
 .group-option input {
   flex: none;
@@ -2533,12 +2530,6 @@ button.stack-terminal:focus-visible {
   margin-bottom: 8px;
   font-size: var(--text-sm);
   color: var(--muted);
-}
-.component-group .group-member .group-option {
-  margin-bottom: 0;
-}
-.component-group .row {
-  flex-wrap: wrap;
 }
 .action-result {
   display: flex;
@@ -2952,6 +2943,179 @@ button.stack-terminal:focus-visible {
 }
 .map-maintenance-dialog .dialog-body {
   padding: 16px 20px;
+}
+.stack-editor-dialog .dialog-shell {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 92vw);
+  max-height: 85vh;
+  overflow: hidden;
+}
+.stack-editor-dialog .utility-header,
+.new-stack-dialog .utility-header {
+  flex: none;
+}
+.stack-editor-dialog .utility-header h2 {
+  overflow-wrap: anywhere;
+}
+.stack-editor-dialog .dialog-body {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+  padding: 16px 20px;
+  overflow-wrap: anywhere;
+}
+.stack-editor-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.stack-editor-fields:disabled {
+  opacity: 0.6;
+}
+.stack-editor-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.stack-editor-section + .stack-editor-section {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.stack-editor-section h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--muted);
+}
+.stack-editor-section > .hint {
+  margin: 0;
+}
+.stack-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--text-sm);
+  color: var(--muted);
+  min-width: 0;
+}
+.stack-editor-field input:not([type='checkbox']) {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.stack-editor-dialog .group-option {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--text);
+  cursor: pointer;
+}
+.stack-editor-dialog .group-members {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+  max-height: 180px;
+  overflow: auto;
+}
+.stack-editor-dialog .group-member {
+  margin-bottom: 0;
+  min-width: 0;
+}
+.stack-editor-startup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+.stack-timeout-field {
+  width: min(210px, 100%);
+}
+.stack-terminal-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.stack-terminal-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  padding: 8px 10px;
+}
+.stack-terminal-group > summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+.stack-terminal-count {
+  color: var(--muted);
+}
+.stack-terminal-group .stack-terminal-editor {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.stack-terminal-group .stack-terminal-editor > .hint {
+  margin: 0;
+}
+.stack-terminal-group .terminal-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.stack-terminal-group .terminal-row:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+.new-stack-dialog .dialog-shell {
+  display: flex;
+  flex-direction: column;
+  width: min(360px, 92vw);
+  max-height: 85vh;
+  overflow: hidden;
+}
+.new-stack-dialog .dialog-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  padding: 0;
+}
+.new-stack-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.new-stack-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 20px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.new-stack-fields > .hint {
+  margin: 0;
+}
+@media (max-width: 480px) {
+  .stack-editor-dialog .group-members {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .maintenance-proposals {
   display: flex;
@@ -4411,9 +4575,6 @@ kbd {
 }
 .utility-panel .stack-card .scope-chips {
   margin: 8px 0;
-}
-.utility-panel .stack-card .component-group:not([open]) {
-  display: none;
 }
 .utility-panel .panel-row-actions {
   opacity: 1;
