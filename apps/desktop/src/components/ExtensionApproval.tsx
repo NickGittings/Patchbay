@@ -10,6 +10,7 @@ export const PERMISSION_LABELS: Record<string, string> = {
   'files:pick': 'Read files you choose',
   'files:write': 'Propose file changes you review first',
   'project:write': 'Propose map changes you review first',
+  'auto:read': 'Follow Auto runs and add review checks',
   'sessions:read': 'See terminal URLs',
   'urls:open': 'Open links in your browser',
   'stories:read': 'Read the story board',
@@ -24,6 +25,7 @@ const BROAD = new Set(['terminals:any'])
 function activationLabel(event: string) {
   if (event === 'onStartup') return 'When Patchbay starts'
   if (event === 'onProjectOpen') return 'When a project opens'
+  if (event === 'onAutoRun') return 'When an Auto run moves to a new stage'
   const [kind, value] = [event.slice(0, event.indexOf(':')), event.slice(event.indexOf(':') + 1)]
   if (kind === 'onCommand') return `When you run ${value}`
   if (kind === 'onView') return `When you open the view ${value}`
@@ -112,6 +114,16 @@ export default function ExtensionApproval({
                 <li key={command.id}>
                   <code>{command.command}</code>
                 </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {(c.reviewChecks?.length ?? 0) > 0 && (
+          <>
+            <h4>Review checks Auto runs (findings go to the fix agent)</h4>
+            <ul>
+              {c.reviewChecks?.map((check) => (
+                <li key={check.id}>{check.title}</li>
               ))}
             </ul>
           </>

@@ -1,7 +1,8 @@
 import { LEAD_BUSY_ELSEWHERE, autoOwnership, completeAutoTask } from './chatTeams'
 import { requireDeviceAuth, ProviderSetupRequired } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
-import { agentGoal } from './untrusted'
+import { agentGoal, untrusted } from './untrusted'
+import { emitAutoChange, runReviewChecks } from '../extensions/autoEvents'
 import {
   createProviderRun,
   controlProviderRun,
@@ -263,7 +264,7 @@ export function inferStage(snapshot: AutoSnapshot, run: AutoRun, fresh = false):
   }
   if (snapshot.hasChanges)
     return {
-      stage: effortSettings(run).validate || run.validationFindings ? 'validate' : 'review',
+      stage: validates(run) ? 'validate' : 'review',
       status: 'running',
       reason: `Findings are ${snapshot.freshness}`,
     }
@@ -271,6 +272,15 @@ export function inferStage(snapshot: AutoSnapshot, run: AutoRun, fresh = false):
     return { stage: 'implement', status: 'running', reason: 'Saved plan is ready' }
   return { stage: 'plan', status: 'running', reason: 'Describe the task to plan' }
 }
+/** Validation runs the project's checks (by effort) and the extensions' review checks. */
+const validates = (run: AutoRun) =>
+  effortSettings(run).validate || !!run.validationFindings || !!run.reviewChecks?.length
+/** Whether validation runs the project's own actions, not only extension checks. */
+const runsActions = (run: AutoRun) =>
+  effortSettings(run).validate ||
+  !!run.validationFindings ||
+  !!run.revalidate ||
+  !run.reviewChecks?.length
 export function nextStep(
   run: AutoRun,
   findings: ReviewFindings | null = null,
@@ -289,10 +299,7 @@ export function nextStep(
     case 'implement':
     case 'fix':
       // Only a passing validation (or skipping it) settles failures, whatever the effort.
-      return step(
-        effortSettings(run).validate || run.validationFindings ? 'validate' : 'review',
-        'Work finished; review again',
-      )
+      return step(validates(run) ? 'validate' : 'review', 'Work finished; review again')
     case 'validate':
       return step('review', 'Validation finished')
     case 'review':
@@ -422,6 +429,22 @@ function patch(
     (next.stage !== 'implement' || next.sessionId)
   )
     update.plannerTurn = false
+  if (next.stage !== run.stage || next.status !== run.status) {
+    const s = useStore.getState()
+    emitAutoChange({
+      projectId,
+      taskId: task,
+      runId: next.runId,
+      storyId:
+        s.project?.id === projectId
+          ? (s.stories.find((story) => story.autoRunId === next.runId)?.id ?? null)
+          : null,
+      stage: next.stage,
+      status: next.status,
+      previousStage: run.stage,
+      previousStatus: run.status,
+    })
+  }
   useStore.getState().patchTask(projectId, task, {
     auto: {
       ...run,
@@ -937,8 +960,14 @@ export async function startAuto(projectId: string, task: string | null, settings
     }
     await Promise.all(runAgents(settings).map(checkAutoHooks))
     const runId = crypto.randomUUID()
+    // Extension checks active now run in this run's validation, before each review.
+    const reviewChecks = useStore
+      .getState()
+      .extensions.extensions.filter((e) => e.enabled && !e.errors.length)
+      .flatMap((e) => (e.manifest.contributes.reviewChecks ?? []).map((c) => `${e.id}:${c.id}`))
     const run: AutoRun = {
       ...settings,
+      ...(reviewChecks.length ? { reviewChecks } : {}),
       runId,
       ownershipId: runId,
       stage: 'plan',
@@ -2866,7 +2895,11 @@ async function drive(projectId: string, task: string | null) {
             // Only the validation a finished fix leads to settles these failures; a skipped or
             // interrupted fix keeps them for review to act on.
             ...(run.stage === 'fix' && decision.stage === 'validate'
-              ? { validationFindings: undefined }
+              ? {
+                  validationFindings: undefined,
+                  // The project's actions run again even when only extension checks validate.
+                  ...(run.validationFindings ? { revalidate: true } : {}),
+                }
               : {}),
             reason:
               run.stage === 'merge' && decision.status === 'waitingOnYou'
@@ -2945,7 +2978,7 @@ async function drive(projectId: string, task: string | null) {
           projectId,
           task,
           'The branch changed since review',
-          effortSettings(run).validate ? 'validate' : 'review',
+          validates(run) ? 'validate' : 'review',
         )
       )
         return
@@ -3024,7 +3057,7 @@ async function drive(projectId: string, task: string | null) {
       const reports: ActionReport[] = []
       controller.validating = true
       try {
-        if (snapshot.changedComponents.length) {
+        if (runsActions(run) && snapshot.changedComponents.length) {
           const request = {
             kind: 'validateChanged' as const,
             componentIds: snapshot.changedComponents,
@@ -3052,10 +3085,24 @@ async function drive(projectId: string, task: string | null) {
       controller.validationWait = undefined
       if (!live()) return
       const records = useStore.getState().sessionRecords
-      const failures = validationFailures(
-        reports,
-        (id) => records.find((r) => r.id === id)?.metadata.name ?? id,
-      )
+      const checks = run.reviewChecks?.length
+        ? await runReviewChecks({
+            projectId,
+            taskId: task,
+            componentIds: snapshot.changedComponents,
+            severityFloor: effortSettings(run).severityFloor,
+          })
+        : []
+      if (!live()) return
+      // An extension wrote these findings, so the fix agent reads them as data.
+      const failures = [
+        validationFailures(reports, (id) => records.find((r) => r.id === id)?.metadata.name ?? id),
+        ...checks.map((c) =>
+          untrusted(`extension:${c.extensionId}`, `${c.extensionName}: ${c.title}\n${c.text}`),
+        ),
+      ]
+        .filter(Boolean)
+        .join('\n\n')
       patch(
         projectId,
         task,
@@ -3065,6 +3112,7 @@ async function drive(projectId: string, task: string | null) {
           validationHead: snapshot.source.head,
           validationMark: snapshot.workMark,
           validationFindings: failures || undefined,
+          revalidate: undefined,
         },
         failures
           ? 'Validation needs attention; passing results to review and fix'

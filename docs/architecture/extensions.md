@@ -32,6 +32,15 @@
   describes and validates `MapChange`s, refusing agent terminals) → on accept
   `extension_map_apply` (trusts the map like `save_project`) → `acceptExtensionMap`, so the
   map's autosave persists it. Only the review host calls the write/apply commands.
+- Auto hooks: `extensions/autoEvents.ts` is a bus between `lib/auto.ts` and the host, so
+  neither imports the other. `auto.ts` `patch()` emits an `AutoChange` whenever stage or status
+  moves; the host sends it to `auto:read` hosts of that project and task (activating
+  `onAutoRun` ones), holding them like a briefing does. `startAuto` records the enabled
+  extensions' `reviewChecks` on the run; `validates(run)` then routes through the validate
+  stage, which runs project actions only when the effort, earlier findings or `revalidate`
+  call for them, then `runReviewChecks` (host `runChecks`, 60-second deadline, failures logged
+  and skipped). Their findings, wrapped by `lib/untrusted.ts`, join `validationFindings`, which
+  already block `reviewDecision` and reach the fix agent's brief.
 - `crates/patchbay-core/src/extensions.rs` validates local manifests (`engines.patchbay`), isolates
   errors, persists disabled ids (disabled extensions claim no contribution ids; enabling one whose
   ids an active extension holds is refused), installs folders, serves extension assets

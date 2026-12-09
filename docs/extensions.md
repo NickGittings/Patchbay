@@ -83,7 +83,7 @@ expressions hide the contribution.
 
 For code, set `main` to an ES module exporting `activate(patchbay)` and optionally
 `deactivate()`. Activation events are `onStartup`, `onProjectOpen`, `onCommand:<id>`,
-`onView:<id>`, and `workspaceContains:<file>`; first command/view use also activates its owner.
+`onView:<id>`, `onAutoRun`, and `workspaceContains:<file>`; first command/view use also activates its owner.
 Each project/task retains its own host when tabs or tasks change. Disabling an extension or
 choosing **Reload** disposes its hosts. Code runs only in the main window, in opaque-origin
 `sandbox="allow-scripts"` frames. The broker binds each request to its sending frame, checks
@@ -124,7 +124,8 @@ Use `project:read` for project/selection snapshots, Git status, and badge/contex
 `sessions:read` for component task-terminal URL summaries; the separate `urls:open`
 permission for native-validated HTTP/HTTPS browser opening; `files:pick` for a file the person
 chooses in a native dialog (at most 1 MiB); `stories:read` and `stories:write` for the story
-board; `files:write` and `project:write` for reviewed file and map changes; `network` for brokered HTTP; and `secrets` for keychain credentials. `workspace.get` reports the
+board; `files:write` and `project:write` for reviewed file and map changes; `auto:read` for Auto
+events and review checks; `network` for brokered HTTP; and `secrets` for keychain credentials. `workspace.get` reports the
 host’s stable project/task identity. Commands and file reads use that task’s worktree. Storage is
 per extension under `~/.patchbay/extension-data/` (alongside an overridden registry). No raw
 filesystem or network API is exposed. `terminals.run` returns captured output and exit status,
@@ -152,6 +153,21 @@ task worktree, and it fails if the file changed after the diff was shown.
 With `project:write`, `project.proposeChanges(changes)` proposes map edits: `addTerminal` (task
 or shell terminals only, never agents), `addLink` and `setLinkLabel`. Patchbay lists them for the
 person, who accepts or rejects them all; an accepted change saves like any other map edit.
+
+## Auto runs and review checks
+
+With `auto:read`, `auto.onDidChange(fn)` hears an Auto run in the host's project and worktree
+each time its stage or status changes, with its previous stage and status and any linked story.
+Use it for actions after a run, such as posting a summary when it reaches `done`. The
+`onAutoRun` activation event starts a host when a run moves.
+
+`contributes.reviewChecks` (`[{ "id": "secrets", "title": "No secrets" }]`) declares checks
+the code registers with `reviews.registerCheck(id, fn)`. Auto runs every check of the extensions
+enabled when the run started in its validate stage, before each review, even when the effort
+skips the project's own validation. `fn` receives `{ taskId, componentIds }` and returns
+findings (`{ severity, title, detail?, file? }`). Findings at or above the run's severity floor
+send the run to fix, and the fix agent reads them as untrusted text. A check that throws or
+takes over 60 seconds is skipped and never blocks the run on its own.
 
 ## Story board, network and secrets
 

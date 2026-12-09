@@ -16,6 +16,14 @@ import { serveContextRequests, setContextCollector } from './context'
 import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
 import { promptSecret } from './secretPrompt'
 import { requestReview } from './reviewPrompt'
+import {
+  onAutoChange,
+  checkFindingsText,
+  setCheckRunner,
+  type AutoChange,
+  type CheckFindings,
+  type CheckRequest,
+} from './autoEvents'
 import { announceLaunch } from '../lib/launchNotice'
 import { linkWorkspaceTerminals } from '../lib/linkTerminals'
 
@@ -72,6 +80,8 @@ interface Runtime {
   pending: Map<number, Pending>
   commands: Set<string>
   providers: Set<string>
+  /** Review checks this host registered (`reviews.registerCheck`). */
+  checks: Set<string>
   views: Set<string>
   inflight: number
   timeouts: number
@@ -304,6 +314,7 @@ export async function activateExtension(
     pending: new Map(),
     commands: new Set(),
     providers: new Set(),
+    checks: new Set(),
     views: new Set(),
     inflight: 0,
     timeouts: 0,
@@ -573,6 +584,15 @@ async function api(runtime: Runtime, method: string, args: unknown[]): Promise<u
     case 'files.read':
       permission(runtime, 'files:read')
       return ipc.extensionFileRead(id, text(0), runtime.projectId, runtime.taskId ?? undefined)
+    case 'reviews.register': {
+      permission(runtime, 'auto:read')
+      const key = text(0)
+      const check = key.startsWith('check:') ? key.slice(6) : ''
+      if (!runtime.extension.manifest.contributes.reviewChecks?.some((c) => c.id === check))
+        throw new Error('Review check must be contributed by this extension')
+      runtime.checks.add(check)
+      return null
+    }
     case 'context.register':
     case 'badges.register':
       permission(runtime, 'project:read')
@@ -1014,9 +1034,13 @@ export function startExtensionHost() {
     } else if (s.sessions !== previous.sessions || s.gitChanges !== previous.gitChanges)
       scheduleBadges()
   })
+  setCheckRunner(runChecks)
+  const unsubscribeAuto = onAutoChange((change) => void notifyAuto(change).catch(error))
   void activationEvent('onStartup').then(projectActivation).catch(error)
   return () => {
     installed = false
+    setCheckRunner(null)
+    unsubscribeAuto()
     clearTimeout(notifyTimer)
     unsubscribe()
     unsubscribeContext()
@@ -1024,6 +1048,91 @@ export function startExtensionHost() {
     setContextCollector(undefined)
     stopping = stopping.then(deactivateAll)
   }
+}
+const CHECK_TIMEOUT = 60_000
+/** Hold a project/task's hosts while Auto needs them, even for a worktree on no screen. */
+async function holding<T>(projectId: string, taskId: string | null, work: () => Promise<T>) {
+  const hold = collectingKey(projectId, taskId)
+  collecting.set(hold, (collecting.get(hold) ?? 0) + 1)
+  try {
+    return await work()
+  } finally {
+    const left = (collecting.get(hold) ?? 1) - 1
+    if (left) collecting.set(hold, left)
+    else collecting.delete(hold)
+    retireStale()
+  }
+}
+function projectFor(projectId: string) {
+  const entry = useStore.getState().captureProjects()[projectId]
+  return entry?.state?.project ? projectFromState(entry.state) : null
+}
+/** Run every registered review check for an Auto run's validation. A failing check is logged
+ * and skipped: it never blocks the run on its own. */
+async function runChecks(req: CheckRequest): Promise<CheckFindings[]> {
+  const project = projectFor(req.projectId)
+  if (!project) return []
+  return holding(req.projectId, req.taskId, async () => {
+    const owners = active().filter(
+      (e) => e.manifest.contributes.reviewChecks?.length && !quarantined.has(e.id),
+    )
+    const results = await Promise.all(
+      owners.map(async (extension) => {
+        const runtime = await activateExtension(extension, project, req.taskId).catch((e) => {
+          error(e)
+          return undefined
+        })
+        if (!runtime) return []
+        const name = extension.manifest.displayName ?? extension.id
+        return Promise.all(
+          (extension.manifest.contributes.reviewChecks ?? []).map(async (check) => {
+            if (!runtime.checks.has(check.id)) return null
+            try {
+              const raw = await request(
+                runtime,
+                'provider',
+                `check:${check.id}`,
+                [{ taskId: req.taskId, componentIds: req.componentIds }],
+                CHECK_TIMEOUT,
+                false,
+              )
+              const text = checkFindingsText(raw, req.severityFloor)
+              return text
+                ? { extensionId: extension.id, extensionName: name, title: check.title, text }
+                : null
+            } catch (e) {
+              error(`${extension.id}: review check ${check.id} failed: ${String(e)}`)
+              return null
+            }
+          }),
+        )
+      }),
+    )
+    return results.flat().filter((r): r is CheckFindings => !!r)
+  })
+}
+/** Tell hosts with `auto:read` in the run's project and worktree that it moved, starting
+ * those that activate `onAutoRun`. */
+async function notifyAuto(change: AutoChange) {
+  const project = projectFor(change.projectId)
+  if (!project) return
+  const readers = active().filter((e) => e.manifest.permissions.includes('auto:read'))
+  if (!readers.length) return
+  await holding(change.projectId, change.taskId, async () => {
+    for (const extension of readers) {
+      const key = runtimeKey(change.projectId, change.taskId, extension.id)
+      const runtime =
+        runtimes.get(key) ??
+        (extension.manifest.activationEvents.includes('onAutoRun')
+          ? await activateExtension(extension, project, change.taskId).catch((e) => {
+              error(e)
+              return undefined
+            })
+          : undefined)
+      if (runtime && !runtime.disposed)
+        send(runtime, { method: 'event', event: 'auto', value: change })
+    }
+  })
 }
 export async function refreshExtensions(registry?: Awaited<ReturnType<typeof ipc.listExtensions>>) {
   const [extensions, devices] = await Promise.all([

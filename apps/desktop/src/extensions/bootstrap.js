@@ -90,6 +90,10 @@
       onDidChange: (fn) => on('stories', fn),
     },
     http: { fetch: (request) => call('http.fetch', request) },
+    auto: { onDidChange: (fn) => on('auto', fn) },
+    reviews: {
+      registerCheck: (id, fn) => register(providers, `check:${id}`, fn, 'reviews.register'),
+    },
     secrets: {
       prompt: (name, options) => call('secrets.prompt', name, options ?? {}),
       has: (name) => call('secrets.has', name),

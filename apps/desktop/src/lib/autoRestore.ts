@@ -137,6 +137,10 @@ export function restoredAuto(value: unknown): AutoRun | null {
     stage: r.stage,
     goal: r.goal,
     ...(typeof r.importedFrom === 'string' ? { importedFrom: r.importedFrom } : {}),
+    ...(r.revalidate === true ? { revalidate: true } : {}),
+    ...(Array.isArray(r.reviewChecks) && r.reviewChecks.every((c) => typeof c === 'string')
+      ? { reviewChecks: r.reviewChecks }
+      : {}),
     effort: r.effort,
     overrides: r.overrides,
     merge: {

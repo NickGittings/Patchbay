@@ -97,6 +97,25 @@ export type MapChange =
     }
   | { kind: "addLink"; source: string; target: string; label?: string | null }
   | { kind: "setLinkLabel"; linkId: string; label: string | null };
+export type AutoStage =
+  "scan" | "plan" | "implement" | "validate" | "review" | "fix" | "mergeGate" | "merge" | "done";
+export type AutoStatus = "running" | "paused" | "waitingOnYou" | "stopped" | "done" | "failed";
+export interface AutoChange {
+  projectId: string;
+  taskId: string | null;
+  runId: string;
+  storyId: string | null;
+  stage: AutoStage;
+  status: AutoStatus;
+  previousStage: AutoStage | null;
+  previousStatus: AutoStatus | null;
+}
+export interface ReviewFinding {
+  severity: "critical" | "high" | "medium" | "low";
+  title: string;
+  detail?: string;
+  file?: string;
+}
 export interface HttpRequest {
   url: string;
   method?: "GET" | "POST" | "HEAD";
@@ -258,6 +277,22 @@ export interface Patchbay {
      * stay Patchbay's. Each call applies all or none of its items (up to 2,000 and 64 MiB). */
     upsert(items: ExternalStoryItem[]): Promise<StoryImportReport>;
     onDidChange(fn: (stories: Story[]) => void): Disposable;
+  };
+  /** Requires auto:read. Hears an Auto run in this host's project and worktree whenever its
+   * stage or status changes. With the `onAutoRun` activation event, a run starts the host. */
+  auto: { onDidChange(fn: (change: AutoChange) => void): Disposable };
+  /**
+   * Requires auto:read and a `contributes.reviewChecks` entry with this id. Auto runs every
+   * registered check in its validate stage, before each review. Findings at or above the run's
+   * severity floor block the run and go to the fix agent as untrusted text; a check that throws
+   * or takes over 60 seconds is skipped.
+   */
+  reviews: {
+    registerCheck(
+      id: string,
+      fn: (context: { taskId: string | null; componentIds: string[] }) =>
+        ReviewFinding[] | Promise<ReviewFinding[]>,
+    ): Disposable;
   };
   /** Requires network. Only origins in the manifest's `network` list or approved by the person
    * in Settings → Extensions, checked again on every redirect. HTTP errors resolve with their

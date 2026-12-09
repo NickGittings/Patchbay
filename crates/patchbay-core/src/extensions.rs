@@ -45,6 +45,7 @@ pub const PERMISSIONS: &[&str] = &[
     "files:pick",
     "files:write",
     "project:write",
+    "auto:read",
     "sessions:read",
     "urls:open",
     "stories:read",
@@ -92,6 +93,15 @@ pub struct Contributes {
     /// Commands `terminals.run` may launch by id with the `terminals` permission.
     #[serde(default)]
     pub terminal_commands: Vec<TerminalCommandContribution>,
+    /// Checks Auto runs before review; their findings go to the fix agent.
+    #[serde(default)]
+    pub review_checks: Vec<ReviewCheckContribution>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewCheckContribution {
+    pub id: String,
+    pub title: String,
 }
 /// A command template an extension declares up front, such as
 /// `docker compose --file {file} ps`. Each `{name}` is filled from an argument that matches
@@ -414,6 +424,7 @@ pub fn validate(dir: &Path) -> Result<ExtensionManifest> {
         c.detectors.iter().map(|d| &d.id).collect(),
         c.commands.iter().map(|d| &d.id).collect(),
         c.views.iter().map(|d| &d.id).collect(),
+        c.review_checks.iter().map(|d| &d.id).collect(),
     ] {
         let mut seen = HashSet::new();
         for id in list {
@@ -462,6 +473,14 @@ pub fn validate(dir: &Path) -> Result<ExtensionManifest> {
         }
         check_template(command).with_context(|| format!("terminal command {}", command.id))?;
     }
+    if !c.review_checks.is_empty() {
+        if !manifest.permissions.iter().any(|p| p == "auto:read") {
+            bail!("reviewChecks require the auto:read permission");
+        }
+        if manifest.main.is_none() {
+            bail!("reviewChecks require main");
+        }
+    }
     if c.context.iter().any(|section| !relative(&section.file)) {
         bail!("context files must be relative to the component");
     }
@@ -484,7 +503,7 @@ pub fn validate(dir: &Path) -> Result<ExtensionManifest> {
         }
     }
     for event in &manifest.activation_events {
-        if !["onStartup", "onProjectOpen"].contains(&event.as_str())
+        if !["onStartup", "onProjectOpen", "onAutoRun"].contains(&event.as_str())
             && !event.starts_with("onCommand:")
             && !event.starts_with("onView:")
             && !event
@@ -914,6 +933,11 @@ fn contribution_keys(c: &Contributes) -> Vec<(&'static str, String)> {
         .chain(c.detectors.iter().map(|d| ("detector", d.id.clone())))
         .chain(c.commands.iter().map(|d| ("command", d.id.clone())))
         .chain(c.views.iter().map(|d| ("view", d.id.clone())))
+        .chain(
+            c.review_checks
+                .iter()
+                .map(|d| ("review check", d.id.clone())),
+        )
         .collect()
 }
 fn edit_settings(path: &Path, edit: impl FnOnce(&mut Settings)) -> Result<()> {
@@ -1870,6 +1894,28 @@ mod tests {
         .unwrap();
         assert!(apply_map_changes(&project, &mixed).is_err());
         assert!(project.links.is_empty());
+    }
+    #[test]
+    fn review_checks_need_code_and_auto_read() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.0.join("ok")).unwrap();
+        std::fs::write(f.0.join("ok/main.js"), "").unwrap();
+        let checks = serde_json::json!({"reviewChecks": [{"id": "secrets", "title": "Secrets"}]});
+        assert!(
+            validate(&f.manifest(
+                "ok",
+                serde_json::json!({"main": "main.js", "permissions": ["auto:read"], "activationEvents": ["onAutoRun"], "contributes": checks}),
+            ))
+            .is_ok()
+        );
+        std::fs::create_dir_all(f.0.join("bad")).unwrap();
+        std::fs::write(f.0.join("bad/main.js"), "").unwrap();
+        for bad in [
+            serde_json::json!({"main": "main.js", "contributes": checks}),
+            serde_json::json!({"permissions": ["auto:read"], "contributes": checks}),
+        ] {
+            assert!(validate(&f.manifest("bad", bad.clone())).is_err(), "{bad}");
+        }
     }
     #[test]
     fn preview_validation_denies_non_browser_urls_and_credentials() {

@@ -241,6 +241,10 @@ export interface AutoRun {
   goal: string
   /** The extension that imported the story this goal came from: its text is the tracker's. */
   importedFrom?: string
+  /** Extension review checks active when the run started; they make validation run. */
+  reviewChecks?: string[]
+  /** A finished fix owes the project's failed validation another run. */
+  revalidate?: boolean
   effort: 'light' | 'standard' | 'thorough'
   overrides?: Partial<EffortSettings>
   merge: { mode: 'ask' | 'auto'; destinationBranch: string; cleanup?: MergeCleanup }
@@ -1248,6 +1252,8 @@ export interface ExtensionManifest {
     views: ViewContribution[]
     /** Command templates `terminals.run` may launch by id (`extensions::TerminalCommandContribution`). */
     terminalCommands: TerminalCommandContribution[]
+    /** Checks Auto runs before review (`extensions::ReviewCheckContribution`). */
+    reviewChecks?: { id: string; title: string }[]
   }
 }
 export interface TerminalCommandContribution {
