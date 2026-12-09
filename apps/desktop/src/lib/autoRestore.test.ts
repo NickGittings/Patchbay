@@ -208,6 +208,19 @@ test('explicit schedules survive restart only with compatible pause metadata', (
     pauseKind: 'usage',
     resumeTrigger: usage.resumeTrigger,
   })
+  const antigravityUsage = {
+    ...usage,
+    usageWait: {
+      providers: ['antigravity'],
+      atMs: 1000,
+      windows: [{ provider: 'antigravity', key: 'weekly' }],
+    },
+  }
+  expect(restoredAuto(antigravityUsage)).toMatchObject({
+    pauseKind: 'usage',
+    usageWait: antigravityUsage.usageWait,
+    resumeTrigger: usage.resumeTrigger,
+  })
   expect(restoredAuto({ ...usage, resumeOnUsageReset: false })?.resumeTrigger).toBeUndefined()
   expect(
     restoredAuto({ ...usage, usageWait: { providers: ['invalid'], atMs: 1000 } })?.resumeTrigger,

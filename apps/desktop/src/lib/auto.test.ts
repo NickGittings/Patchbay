@@ -365,8 +365,9 @@ function load() {
     claude: null,
     codex: null,
     claudeCapture: { installed: false, source: '/settings.json', chained: null },
-    claudeError: null,
-    codexError: null,
+    antigravity: null,
+    muse: null,
+    errors: {},
   })
   vi.mocked(ipc.terminalStop).mockResolvedValue(undefined)
   vi.mocked(ipc.agentProvider).mockResolvedValue('codex')
@@ -4021,8 +4022,9 @@ test.each(['reset', 'threshold', 'disable'] as const)(
       },
       codex: null,
       claudeCapture: { installed: true, chained: null, source: '/settings.json' },
-      claudeError: null,
-      codexError: null,
+      antigravity: null,
+      muse: null,
+      errors: {},
     }
     vi.mocked(ipc.usageRead).mockResolvedValue(data)
     vi.mocked(jobs.startReviewAgent).mockImplementation(async (_p, request) => {
@@ -5122,8 +5124,9 @@ test.each([false, true])(
         observedMs: 1000,
       },
       claudeCapture: { installed: true, chained: null, source: '/settings.json' },
-      claudeError: null,
-      codexError: null,
+      antigravity: null,
+      muse: null,
+      errors: {},
     }
     vi.mocked(ipc.usageRead).mockResolvedValue(data)
     vi.mocked(jobs.startReviewAgent).mockImplementation(async (_p, request) => {
@@ -5183,8 +5186,9 @@ test.each([
               observedMs,
             },
       claudeCapture: { installed: false, chained: null, source: '/settings.json' },
-      claudeError: null,
-      codexError: null,
+      antigravity: null,
+      muse: null,
+      errors: {},
     }
     vi.mocked(ipc.usageRead).mockResolvedValue(data)
     useUsage.setState({ usage: data, error: null })
@@ -6318,8 +6322,9 @@ const limitUsage = (resetsAtMs: number) => ({
     observedMs: 1000,
   },
   claudeCapture: { installed: true, chained: null, source: '/settings.json' },
-  claudeError: null,
-  codexError: null,
+  antigravity: null,
+  muse: null,
+  errors: {},
 })
 function limitStoppedAgent(limitStoppedMs: number) {
   useStore.setState({

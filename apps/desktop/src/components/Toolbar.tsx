@@ -1,6 +1,7 @@
 import { isMac, titleBarMouseDown } from '../lib/platform'
 import { useEffect } from 'react'
 import UnifiedSearch from './UnifiedSearch'
+import PlaceSwitcher from './PlaceSwitcher'
 import { runWorkspaceAction, type WorkspaceAction } from '../lib/workspaceActions'
 import Menu, { MenuItem } from './Menu'
 import WindowControls from './WindowControls'
@@ -11,7 +12,8 @@ export default function Toolbar({ actions }: { actions: WorkspaceAction[] }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !(e.metaKey || e.ctrlKey)) return
-      // Ctrl combinations belong to the focused terminal, including flow control and TUIs.
+      // Ctrl combinations belong to the focused terminal, including flow control and TUIs
+      // (except Ctrl+Tab, which PlaceSwitcher takes for switching projects and worktrees).
       if (e.ctrlKey && !e.metaKey && e.target instanceof Element && e.target.closest('.xterm'))
         return
       if (!e.shiftKey && !e.altKey && /^[1-4]$/.test(e.key)) {
@@ -52,6 +54,7 @@ export default function Toolbar({ actions }: { actions: WorkspaceAction[] }) {
         </div>
       )}
       <UnifiedSearch actions={actions} />
+      <PlaceSwitcher />
       {!isMac && <WindowControls />}
     </div>
   )

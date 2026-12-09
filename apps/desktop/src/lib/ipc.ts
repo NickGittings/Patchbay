@@ -62,6 +62,8 @@ const AGENT_QUESTION_EVENT = 'patchbay://agent-question'
 const AGENT_QUESTION_CLOSED_EVENT = 'patchbay://agent-question-closed'
 /** Mirrors `agent_commands.rs` `AUTO_SETUP_EVENT`. */
 const AUTO_SETUP_EVENT = 'patchbay://auto-setup'
+/** Mirrors `lib.rs` `USAGE_CHANGED_EVENT`: a background provider usage refresh completed. */
+const USAGE_CHANGED_EVENT = 'patchbay://usage'
 
 /** Backend folder picker; may also ask whether external folders may be read. */
 export const openProject = () =>
@@ -1006,7 +1008,10 @@ export const storyCompleteAuto = (projectId: string, task: string, runId: string
 export const storySourceOpen = (projectId: string, id: string) =>
   invoke<void>('story_source_open', { projectId, id })
 
-export const usageRead = () => invoke<import('../types').Usage>('usage_read')
+/** `force` asks providers read by running their CLI again instead of reusing a recent reading. */
+export const usageRead = (force = false) =>
+  invoke<import('../types').Usage>('usage_read', { force })
+export const onUsageChanged = (handler: () => void) => listen(USAGE_CHANGED_EVENT, handler)
 export const usageStatusLineCheck = (sourceOverride?: string) =>
   invoke<import('../types').StatusLineCapture>('usage_status_line_check', { sourceOverride })
 export const usageStatusLineConfigure = (install: boolean, sourceOverride?: string) =>

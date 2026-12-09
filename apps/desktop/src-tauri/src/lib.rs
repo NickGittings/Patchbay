@@ -51,6 +51,7 @@ const GIT_DIRTY_EVENT: &str = "patchbay://git-dirty";
 const BRANCHES_CHANGED_EVENT: &str = "patchbay://branches-changed";
 const MENU_ACTION_EVENT: &str = "patchbay://menu-action";
 const QUIT_REQUEST_EVENT: &str = "patchbay://quit-request";
+const USAGE_CHANGED_EVENT: &str = "patchbay://usage";
 /// How long an exit outside `quit_patchbay` waits to hand sessions a stop request.
 const EXIT_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -391,9 +392,20 @@ async fn agent_hooks_configure(
 }
 
 #[tauri::command]
-async fn usage_read(window: WebviewWindow) -> CmdResult<patchbay_core::usage::Usage> {
+async fn usage_read(
+    window: WebviewWindow,
+    force: Option<bool>,
+) -> CmdResult<patchbay_core::usage::Usage> {
     main_only(&window)?;
-    blocking(|| Ok(patchbay_core::usage::read(patchbay_core::pty::now_ms()))).await
+    blocking(move || {
+        let now_ms = patchbay_core::pty::now_ms();
+        Ok(if force == Some(true) {
+            patchbay_core::usage::refresh(now_ms)
+        } else {
+            patchbay_core::usage::read(now_ms)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4017,6 +4029,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             native_menu::install(app.handle())?;
             app.state::<AppState>().service.run(app.handle().clone());
+            let usage_app = app.handle().clone();
+            patchbay_core::usage::set_change_notifier(move || {
+                let _ = usage_app.emit_to("main", USAGE_CHANGED_EVENT, ());
+            });
             *app.state::<AppState>().agent_commands.lock().unwrap() =
                 agent_commands::start(app.handle().clone())
                     .map_err(|e| eprintln!("Patchbay agent commands are unavailable: {e}"))

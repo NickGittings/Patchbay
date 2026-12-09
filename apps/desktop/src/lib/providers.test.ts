@@ -24,14 +24,15 @@ test('each provider has its own names and install guide', () => {
   expect(providerInstallGuide('muse')).toContain('dev.meta.ai')
 })
 
-test('Antigravity and Muse spend no usage Patchbay reads', () => {
-  expect(usageProvider('antigravity')).toBeNull()
-  expect(usageProvider('muse')).toBeNull()
+test('every provider spends its own usage', () => {
+  expect(usageProvider('antigravity')).toBe('antigravity')
+  expect(usageProvider('muse')).toBe('muse')
   expect(usageProvider('claude:router')).toBe('claude')
-  expect(presetProvider({ command: 'agy', adapter: 'antigravity' })).toBeNull()
-  expect(presetProvider({ command: 'agy' })).toBeNull()
-  expect(presetProvider({ command: 'muse', adapter: 'muse' })).toBeNull()
-  expect(presetProvider({ command: 'muse' })).toBeNull()
+  expect(presetProvider({ command: 'agy', adapter: 'antigravity' })).toBe('antigravity')
+  expect(presetProvider({ command: 'agy' })).toBe('antigravity')
+  expect(presetProvider({ command: '/opt/homebrew/bin/antigravity' })).toBe('antigravity')
+  expect(presetProvider({ command: 'muse', adapter: 'muse' })).toBe('muse')
+  expect(presetProvider({ command: 'muse' })).toBe('muse')
   expect(presetProvider({ command: 'codex', adapter: null })).toBe('codex')
   expect(exhaustedWindows(null, 'antigravity', 0)).toEqual([])
   expect(exhaustedWindows(null, 'muse', 0)).toEqual([])

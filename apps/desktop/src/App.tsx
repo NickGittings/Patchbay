@@ -73,6 +73,7 @@ import { listenForTerminals } from './lib/sessions'
 import { followAuto } from './lib/auto'
 import { followQueuedPrompts } from './lib/simpleQueue'
 import { followActiveTask, refreshTasks } from './lib/tasks'
+import { followRecentPlaces } from './lib/recentPlaces'
 import { syncComponentWindows } from './lib/windows'
 import { projectOf, projectStateOf, useStore } from './store'
 import type { SessionRecord } from './types'
@@ -373,6 +374,7 @@ function AppWorkspace() {
     )
     const stopWindows = syncComponentWindows()
     const stopTasks = followActiveTask()
+    const stopPlaces = followRecentPlaces()
     const stopAuto = followAuto()
     const stopPower = followAutoPower()
     const stopQueues = followQueuedPrompts()
@@ -386,6 +388,7 @@ function AppWorkspace() {
       stopMaintenance()
       stopWindows()
       stopTasks()
+      stopPlaces()
       stopAuto()
       stopPower()
       stopQueues()

@@ -1156,7 +1156,7 @@ async function pauseAtUsageLimit(
     run,
     agents.flatMap((a) => a.sessionId ?? []),
   )
-  const usage = await refreshUsage()
+  const usage = await refreshUsage({ force: providers.includes('antigravity') })
   const paused = autoRun(projectId, task)
   if (paused?.runId !== run.runId || paused.status !== 'paused' || paused.pauseKind !== 'usage')
     return
@@ -3577,7 +3577,9 @@ async function driveScheduledResume(projectId: string, task: string | null) {
   const live = () => autoRun(projectId, task) === run
   try {
     if (trigger.kind === 'usage') {
-      const usage = await refreshUsage()
+      const usage = await refreshUsage({
+        force: !!run.usageWait?.providers.includes('antigravity'),
+      })
       if (!live()) return
       const blocked = usageWarnings(usage, useStore.getState().usageSettings, Date.now()).filter(
         (w) => w.level === 'limit' && run.usageWait?.providers.includes(w.provider),

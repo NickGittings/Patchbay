@@ -174,7 +174,7 @@ fn probe_login_path(
 }
 /// Only fixed shell code probes PATH; neither project paths nor custom strings enter it.
 /// Probed once per process, since starting a login shell can take seconds.
-fn login_path() -> std::ffi::OsString {
+pub(crate) fn login_path() -> std::ffi::OsString {
     static PATH: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
     PATH.get_or_init(|| {
         #[cfg(unix)]

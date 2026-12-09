@@ -656,6 +656,21 @@ fn limit_stopped(r: &Record) -> bool {
 /// How long a limit stop holds deliveries when no spent usage window explains it, so a brief rate
 /// limit clears by itself. A delivery that hits the limit again starts a new hold.
 const LIMIT_RETRY_MS: u64 = 15 * 60 * 1000;
+/// The subscription provider whose usage determines whether a limit-stopped session may retry
+/// once [`LIMIT_RETRY_MS`] has passed. OpenRouter profiles and local models spend no subscription.
+fn limit_usage_provider(r: &Record, now_ms: u64) -> Option<crate::adapters::Adapter> {
+    let agent = r.snapshot.as_ref()?.status.agent.as_ref()?;
+    let stopped_ms = agent.limit_stopped_ms?;
+    if now_ms.saturating_sub(stopped_ms) < LIMIT_RETRY_MS {
+        return None;
+    }
+    let own_billing = crate::local_models::marker(&r.spec.command).is_some()
+        || crate::profiles::from_command(&r.spec.command)
+            .ok()
+            .flatten()
+            .is_some_and(|profile| profile.open_router);
+    (!own_billing).then_some(agent.provider?)
+}
 /// Held while a delivery would only fail again: just after the stop, or until a spent window of
 /// the subscription resets. OpenRouter profiles and local models spend no subscription window.
 fn limit_held(
@@ -669,14 +684,8 @@ fn limit_held(
     let Some(stopped_ms) = agent.limit_stopped_ms else {
         return false;
     };
-    // OpenRouter profiles and local models spend no subscription window.
-    let own_billing = crate::local_models::marker(&r.spec.command).is_some()
-        || crate::profiles::from_command(&r.spec.command)
-            .ok()
-            .flatten()
-            .is_some_and(|profile| profile.open_router);
     now_ms.saturating_sub(stopped_ms) < LIMIT_RETRY_MS
-        || (!own_billing && agent.provider.is_some_and(exhausted))
+        || limit_usage_provider(r, now_ms).is_some_and(exhausted)
 }
 /// No turn is left to protect: the process ended, its turn finished, or a limit ended it.
 fn replaceable(r: &Record) -> bool {
@@ -4061,19 +4070,25 @@ pub fn deliver(
     call: impl FnMut(Request) -> Result<serde_json::Value>,
 ) -> Result<()> {
     let now_ms = crate::pty::now_ms();
-    // Read only once a held recipient's retry delay has passed.
-    let usage = std::cell::OnceCell::new();
+    // Check only providers with a limit-stopped session past its retry delay, outside the store lock.
+    let mut exhausted = std::collections::BTreeMap::new();
+    for r in records
+        .iter()
+        .filter(|r| r.metadata.project_id == project && ready(r))
+    {
+        if let Some(provider) = limit_usage_provider(r, now_ms) {
+            exhausted
+                .entry(provider)
+                .or_insert_with(|| crate::usage::provider_exhausted(provider, now_ms));
+        }
+    }
     deliver_at(
         root,
         project,
         id,
         records,
         now_ms,
-        |provider| {
-            usage
-                .get_or_init(|| crate::usage::read(now_ms))
-                .exhausted(provider, now_ms)
-        },
+        |provider| exhausted.get(&provider).copied().unwrap_or(false),
         call,
     )
 }
