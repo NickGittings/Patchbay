@@ -56,7 +56,9 @@
     }
     const briefing = await smoke.componentContext(state().toProject(), component.id)
     assert(
-      briefing.includes('## Services') && briefing.includes('services:'),
+      briefing.includes('## From extension Docker: Services') &&
+        briefing.includes('<untrusted source="extension:acme.docker">') &&
+        briefing.includes('services:'),
       'file contribution missing from context',
     )
     const actions = await until('Inspector component actions', () =>

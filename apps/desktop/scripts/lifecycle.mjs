@@ -37,7 +37,19 @@ for (const name of ['one', 'two']) {
           path: '.',
           notes: '',
           position: { x: 0, y: 0 },
-          terminals: [{ id: 'counter', name: 'Counter', kind: 'task', command: counter }],
+          terminals: [
+            { id: 'counter', name: 'Counter', kind: 'task', command: counter },
+            ...(name === 'two'
+              ? [
+                  {
+                    id: 'agent',
+                    name: 'CLI probe',
+                    kind: 'agent',
+                    command: '"$PATCHBAY_CLI" agent context; printf "agent-cli-ready\\n"; exec sh',
+                  },
+                ]
+              : []),
+          ],
         },
       ],
       links: [],
@@ -58,17 +70,8 @@ writeFileSync(
     activationEvents: ['onStartup'],
     permissions: ['project:read', 'terminals'],
     contributes: {
-      commands: [
-        { id: 'fixture.continuity.run', title: 'Continuity probe' },
-        {
-          id: 'fixture.continuity.agent',
-          title: 'CLI probe',
-          run: {
-            kind: 'agent',
-            command: '"$PATCHBAY_CLI" agent context; printf "extension-agent-ready\\n"; exec sh',
-          },
-        },
-      ],
+      commands: [{ id: 'fixture.continuity.run', title: 'Continuity probe' }],
+      terminalCommands: [{ id: 'origin', command: 'echo extension-origin; sleep 1' }],
       views: [{ id: 'fixture.continuity.panel', title: 'Continuity', location: 'inspector' }],
     },
   }),
@@ -85,7 +88,7 @@ writeFileSync(
   await pb.commands.registerCommand('fixture.continuity.run', async () => {
     await new Promise(resolve => setTimeout(resolve, 500))
     const project = await pb.project.get()
-    return pb.terminals.run(project.components[0].id, 'echo extension-origin; sleep 1')
+    return pb.terminals.run(project.components[0].id, { id: 'origin' })
   }).ready
 }`,
 )

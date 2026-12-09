@@ -76,12 +76,11 @@
       await until('startup badge in second project', () =>
         state().extensionBadges.shared?.some((b) => b.text === 'two'),
       )
-      const agentSid = await smoke.executeExtensionCommand('fixture.continuity.agent')
-      await until('extension agent CLI', () =>
-        smoke.terminalText(agentSid).text.includes('extension-agent-ready'),
-      )
+      await smoke.startTerminal('shared', 'agent')
+      const agentSid = smoke.sessionId('shared', 'agent')
+      await until('agent CLI', () => smoke.terminalText(agentSid).text.includes('agent-cli-ready'))
       if (!smoke.terminalText(agentSid).text.replace(/\s+/g, '').includes('"ok":true'))
-        throw new Error('Extension agent did not receive working CLI capabilities')
+        throw new Error('Agent did not receive working CLI capabilities')
       const viewTab = await until('second project view tab', () =>
         document.querySelector('button[data-extension-view-tab="fixture.continuity.panel"]'),
       )
@@ -114,7 +113,7 @@
       if (state().projectOrder.length !== 2) throw new Error('Tabs were not restored')
       // The agent in the background project must work before its tab is ever activated.
       const background = state().projectOrder[1]
-      const agentSid = smoke.sessionId('shared', 'ext-fixture.continuity.agent', null, background)
+      const agentSid = smoke.sessionId('shared', 'agent', null, background)
       await until('restored background agent', () => state().sessions[agentSid]?.running)
       await smoke.terminalWrite(
         agentSid,
