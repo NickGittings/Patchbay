@@ -672,9 +672,20 @@ pub fn stack_context_for(
          startup log again, so its readiness text never appears. For Docker Compose services, \
          prefer `docker compose up -d --wait <service> && echo '<service> ready' && docker \
          compose logs -f --since 1s <service>` with that echoed marker as `readyWhen`; \
-         `--wait` uses the service's healthcheck when it has one. Set `orderedStartup` when \
-         some members depend on others, so dependencies start first and each waits until \
-         ready.\n\n\
+         `--wait` uses the service's healthcheck when it has one. End that marker with the \
+         address the host reaches the service on (`echo \"web ready at \
+         http://127.0.0.1:$PORT\"`): a container's own log names its port inside the \
+         container, so Patchbay shows and checks an address the command prints itself first. \
+         Set `orderedStartup` when some members depend on others, so dependencies start \
+         first and each waits until ready.\n\n\
+         Commands run through the user's login shell (`$SHELL -ilc`, often zsh), so write \
+         POSIX sh. With `set -e`, a lookup that can find nothing (`grep`, `pgrep`, \
+         `docker ps -q`, `xcrun simctl list … | grep`) inside `$(…)` or as a pipeline's last \
+         command ends the script silently before its fallback runs; end it with `|| true`, \
+         as in `U=$(xcrun simctl list devices available | grep -F \"$N (\" | grep -oE \
+         '[0-9A-F-]{36}' || true); [ -n \"$U\" ] || U=$(xcrun simctl create …)`. A command \
+         that gives up prints why before it exits (`|| { echo 'no simulator runtime' >&2; \
+         exit 1; }`), so a failed start never leaves an empty terminal.\n\n\
          Unless `isolation.parallelSafe` is true, worktrees take turns with one copy of the \
          stack: Start in a worktree stops the copy running in another checkout and starts it \
          from the selected worktree. Images are shared between checkouts, so a compose start \
@@ -779,8 +790,14 @@ pub fn stack_context_for(
          destination, and the bundle identifier and build setting names from the project \
          files and Info.plist; that each `readyWhen` is printed by the proposed command itself \
          on every start; and that every terminal either ends all of its work when its process \
-         exits or has a `stopCommand`. Never start, stop, build or install anything while \
-         verifying. Say in the reason what you could not verify.\n",
+         exits or has a `stopCommand`. Syntax-check every command and stop command with \
+         `\"$SHELL\" -n -c '<command>'`. Run each command's read-only lookups (`xcrun simctl \
+         list`, `docker ps`, `adb devices`, `docker compose config`) as the main checkout and \
+         again as a worktree that has never started (`PATCHBAY_INSTANCE=1` and a \
+         `PATCHBAY_INSTANCE_ID` no simulator, emulator or compose project uses yet), and confirm \
+         both reach the step that creates or starts what is missing, without running that \
+         step; a lookup that finds nothing must not end the script. Never start, stop, build \
+         or install anything while verifying. Say in the reason what you could not verify.\n",
     );
     let _ = write!(
         out,
@@ -1324,6 +1341,10 @@ mod tests {
             "## Verify before submitting",
             "docker compose config",
             "xcrun simctl list devices available",
+            "end it with `|| true`",
+            "-n -c '<command>'",
+            "PATCHBAY_INSTANCE=1",
+            "an address the command prints itself first",
         ] {
             assert!(text.contains(part), "{part}");
         }

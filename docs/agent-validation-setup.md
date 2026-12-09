@@ -36,6 +36,16 @@ rail and Inspector edit it. Before submitting, the agent verifies its commands w
 project files) and says in reasons what it couldn't verify. Apps a developer runs, such as an iOS
 app on a simulator, get a Development terminal that builds, installs and launches them.
 
+Commands run through the login shell (`$SHELL -ilc`). Under `set -e`, a lookup that can find
+nothing, such as `grep` inside `$(…)`, ends the script before its fallback, so the briefing
+requires `|| true` on such lookups and an explanatory message before any deliberate exit. The
+agent syntax-checks each command with `"$SHELL" -n -c` and runs its read-only lookups both as the
+main checkout and as a never-started worktree (`PATCHBAY_INSTANCE=1`, an unused
+`PATCHBAY_INSTANCE_ID`), confirming each reaches its create or start step. Compose readiness
+markers end with the published address (`echo "web ready at http://127.0.0.1:$PORT"`):
+an address the command prints itself replaces any from container log lines (`web-1  | …`),
+which name ports inside the container, so the published address is shown and health-checked.
+
 ## Parallel instances
 
 Every component terminal and worktree setup gets `PATCHBAY_INSTANCE` (0 in the main

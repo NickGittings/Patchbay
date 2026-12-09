@@ -90,48 +90,6 @@ fn current_command(root: &Path) -> Option<String> {
         .filter(|c| !c.trim().is_empty())
 }
 
-/// The last non-empty line of terminal output, without escape sequences.
-fn last_line(data: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(data);
-    let mut plain = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            plain.push(c);
-            continue;
-        }
-        match chars.next() {
-            // CSI: parameters up to a final byte.
-            Some('[') => {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
-                }
-            }
-            // OSC: up to BEL or ST.
-            Some(']') => {
-                while let Some(c) = chars.next() {
-                    if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    plain
-        .lines()
-        // A carriage return redraws the line: keep what was drawn last.
-        .map(|line| {
-            line.rsplit('\r')
-                .find(|s| !s.trim().is_empty())
-                .unwrap_or("")
-        })
-        .map(str::trim)
-        .rfind(|line| !line.is_empty())
-        .map(|line| line.chars().take(300).collect())
-}
 fn write(root: &Path, id: &str, setup: Setup) -> Result<Setup> {
     tasks::modify(root, |tasks| {
         let task = tasks
@@ -207,7 +165,7 @@ fn reconcile(
                             id: session.clone(),
                             output_limit: Some(16 * 1024),
                         })?)?;
-                    setup.reason = output.and_then(|o| last_line(&o.data));
+                    setup.reason = output.and_then(|o| crate::pty::last_line(&o.data));
                     Status::Failed
                 };
                 write(root, id, setup.clone())?;

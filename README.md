@@ -534,7 +534,11 @@ A group's **Start** launches its development tasks together. **Start dependencie
 opts into dependency ordering within that group: targets start before their consumers.
 Components in the same stage start together. A task's configured **Ready when output contains…**
 text gates successful startup and the next stage; the match ignores case and terminal escapes. A printed URL cannot
-bypass explicit readiness text. Without readiness text, spawning is the only startup gate.
+bypass explicit readiness text. Without readiness text, the start watches for 3 seconds after
+it last launched such a task: one that fails at once fails the start. A task that exits with code 0
+has finished its work (a build-install-launch command, or `docker compose up -d --wait` and a
+marker) and passes, if it printed its readiness text first. A failed start names the terminal
+("API › Dev"), its exit code and its terminal's last line, or says it printed nothing.
 Each group's **Readiness timeout** (whole seconds, 1–3600) bounds how long a task may take to
 print its readiness text, ordered or not. Dependencies outside the group are not automatically started. Ordering cycles fail before
 any task launches. Readiness timeouts or early exits roll back tasks launched by that attempt.

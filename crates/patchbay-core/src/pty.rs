@@ -365,6 +365,49 @@ pub struct Snapshot {
     pub notice: Option<String>,
 }
 
+/// The last non-empty line of terminal output, without escape sequences.
+pub(crate) fn last_line(data: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(data);
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            plain.push(c);
+            continue;
+        }
+        match chars.next() {
+            // CSI: parameters up to a final byte.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC: up to BEL or ST.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    plain
+        .lines()
+        // A carriage return redraws the line: keep what was drawn last.
+        .map(|line| {
+            line.rsplit('\r')
+                .find(|s| !s.trim().is_empty())
+                .unwrap_or("")
+        })
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(|line| line.chars().take(300).collect())
+}
+
 fn serialize_base64<S: serde::Serializer>(data: &[u8], s: S) -> Result<S::Ok, S::Error> {
     use base64::Engine;
     s.serialize_str(&base64::engine::general_purpose::STANDARD.encode(data))

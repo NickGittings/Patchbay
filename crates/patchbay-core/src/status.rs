@@ -453,6 +453,25 @@ pub fn probe(port: u16) -> bool {
     .any(|addr| TcpStream::connect_timeout(addr, timeout).is_ok())
 }
 
+/// Whether a line is a container's log as `docker compose up` or `logs` prints
+/// it: `web-1  | …` (or Compose v1's `web_1  | …`).
+fn is_container_log(line: &str) -> bool {
+    let Some((name, _)) = line.split_once('|') else {
+        return false;
+    };
+    let name = name.trim_end();
+    let Some((service, replica)) = name.rsplit_once(['-', '_']) else {
+        return false;
+    };
+    // A service name has a letter, so a bare date (`2024-12-09 | …`) isn't one.
+    service.chars().any(|c| c.is_ascii_alphabetic())
+        && !replica.is_empty()
+        && replica.chars().all(|c| c.is_ascii_digit())
+        && service
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// Whether a line announces someone else's address rather than the service's
 /// own: a proxy target, a database it connects to, or a connection error.
 fn mentions_other_address(line: &str) -> bool {
@@ -546,6 +565,9 @@ pub struct Tracker {
     /// The last input that answered or interrupted the agent, and its effect.
     resolved: Option<(u64, AgentState)>,
     port: Option<u16>,
+    /// `status.url` came from a container's log line (`is_container_log`), so an
+    /// address the command prints itself replaces it.
+    container_url: bool,
     probing: bool,
     next_probe_ms: u64,
     failures: u32,
@@ -1236,14 +1258,22 @@ impl Tracker {
     }
 
     fn scan_line(&mut self, line: &str) {
+        // A container's own log line names its port inside the container, which the
+        // host may not reach: such an address is only a fallback, which any address
+        // the command prints itself replaces, and never replaces one.
+        let container = is_container_log(line);
         if let Some((url, port)) = find_local_url(line)
             && !mentions_other_address(line)
-            // Until its port answers, a later address may be the real one
-            // (e.g. after a test server's).
             && (self.status.url.is_none()
-                || (self.status.healthy != Some(true) && self.port != Some(port)))
+                || (!container && self.container_url)
+                // Until its port answers, a later address may be the real one
+                // (e.g. after a test server's).
+                || (container == self.container_url
+                    && self.status.healthy != Some(true)
+                    && self.port != Some(port)))
         {
             self.status.url = Some(url);
+            self.container_url = container;
             if self.ready_when.is_empty() {
                 self.status.ready = true;
             }
@@ -1752,6 +1782,61 @@ mod tests {
         tracker.on_output(b"b", 10_500);
         assert!(tracker.changed(10_500).is_none());
         assert!(!tracker.changed(20_000).unwrap().active);
+    }
+
+    #[test]
+    fn container_log_addresses_are_ignored_but_still_signal_readiness() {
+        for line in [
+            "web-1  | [INFO] Listening at: http://0.0.0.0:8000 (1)",
+            r#"caddy-1  | {"msg":"admin endpoint started","address":"localhost:2019"}"#,
+            "web_1 | Listening at: http://0.0.0.0:8000",
+        ] {
+            assert!(is_container_log(line), "{line}");
+        }
+        for line in [
+            "web ready at http://127.0.0.1:8050",
+            "Listening at http://localhost:3000 | ok",
+            "a b-1 | x",
+            "web-x | x",
+            "2024-12-09 | Server listening on http://localhost:3000",
+        ] {
+            assert!(!is_container_log(line), "{line}");
+        }
+
+        let mut tracker = Tracker::new("Listening at", true);
+        tracker.on_output(
+            b"web-1  | [INFO] Listening at: http://0.0.0.0:8000 (1)\n",
+            0,
+        );
+        let status = tracker.status(0);
+        assert!(status.ready, "container lines still match readiness text");
+        // Without a printed address, the container's is a fallback.
+        assert_eq!(status.url.as_deref(), Some("http://localhost:8000"));
+
+        // The address the command prints itself replaces it, even once it answered.
+        tracker.on_probe(8000, true, 0);
+        tracker.on_output(b"web ready at http://127.0.0.1:8050\n", 0);
+        assert_eq!(
+            tracker.status(0).url.as_deref(),
+            Some("http://127.0.0.1:8050")
+        );
+        assert_eq!(tracker.due_probe(0), Some(8050));
+        // And a container's address never replaces it.
+        tracker.on_output(b"caddy-1  | {\"address\":\"localhost:2019\"}\n", 0);
+        assert_eq!(
+            tracker.status(0).url.as_deref(),
+            Some("http://127.0.0.1:8050")
+        );
+    }
+
+    #[test]
+    fn a_container_address_alone_makes_a_terminal_without_readiness_text_ready() {
+        let mut tracker = Tracker::new("", true);
+        tracker.on_output(b"web-1  | Listening at: http://0.0.0.0:8000\n", 0);
+        let status = tracker.status(0);
+        assert!(status.ready);
+        assert_eq!(status.url.as_deref(), Some("http://localhost:8000"));
+        assert_eq!(tracker.due_probe(0), Some(8000));
     }
 
     #[test]

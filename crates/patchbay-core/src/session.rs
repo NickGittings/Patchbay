@@ -2908,6 +2908,11 @@ impl Terminals for ServiceTerminals<'_> {
     fn snapshot(&self, id: &str) -> Option<Snapshot> {
         self.service.pty.snapshot_with(id, 0)
     }
+    fn output(&self, id: &str) -> Option<Snapshot> {
+        self.service
+            .pty
+            .snapshot_with(id, crate::actions::START_FAILURE_OUTPUT)
+    }
     fn is_running(&self, id: &str) -> bool {
         self.service.pty.is_running(id)
     }

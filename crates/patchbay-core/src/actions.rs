@@ -5,7 +5,7 @@ use crate::policy::AllowAll;
 use crate::pty::{SessionSpec, Snapshot};
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +22,11 @@ pub struct Launch {
 pub trait Terminals {
     /// The session's lifecycle state; output may be left out.
     fn snapshot(&self, id: &str) -> Option<Snapshot>;
+    /// [`Self::snapshot`] with the end of the session's output, enough to name its last
+    /// line when a start fails.
+    fn output(&self, id: &str) -> Option<Snapshot> {
+        self.snapshot(id)
+    }
     fn is_running(&self, id: &str) -> bool;
     /// Whether the running session was launched with this configuration.
     fn launch_matches(&self, spec: &SessionSpec) -> bool;
@@ -771,6 +776,10 @@ impl GraphActions {
         let mut launched = Vec::new();
         let mut acquired = Vec::new();
         let mut participating = Vec::new();
+        // "Component › Terminal" for each participating run, for failure messages.
+        let mut labels = HashMap::new();
+        // When this start last spawned a Development terminal, for the early-exit grace.
+        let mut last_launch = None;
         let mut result = (|| {
             // After the refusal and lane checks, and before the others' stop commands, which
             // may need the runtime too.
@@ -799,7 +808,7 @@ impl GraphActions {
                         continue;
                     }
                     check_cancelled(&cancelled)?;
-                    check_environment_running(pty, &participating)?;
+                    check_environment_running(pty, &participating, &labels)?;
                     let id = spec.id.clone();
                     let ready = spec.ready_when.trim().to_string();
                     let session = id.clone();
@@ -878,6 +887,19 @@ impl GraphActions {
                         continue;
                     };
                     if environment.is_some() {
+                        let label = format!(
+                            "{} › {}",
+                            project
+                                .component(&launch.component_id)
+                                .map_or(launch.component_id.as_str(), |c| c.name.as_str()),
+                            launch.terminal.name
+                        );
+                        labels.insert(run.id.clone(), label.clone());
+                        // Readiness text gates a terminal that has it; the grace is for
+                        // those without.
+                        if !reused && ready.is_empty() {
+                            last_launch = Some(Instant::now());
+                        }
                         participating.push(run.clone());
                         results.push(TaskResult {
                             session_id: run.id.clone(),
@@ -892,7 +914,7 @@ impl GraphActions {
                         waits.push((
                             run,
                             ready,
-                            launch.terminal.name.clone(),
+                            label,
                             !launch.terminal.stop_command.trim().is_empty(),
                         ));
                     } else {
@@ -932,14 +954,24 @@ impl GraphActions {
                             ready,
                             deadline,
                             &cancelled,
-                            &participating,
+                            (&participating, &labels),
                         )?;
                     }
                 }
             }
             if environment.is_some() {
+                // A terminal without readiness text would pass as soon as it spawns; one
+                // that fails at once (a bad command, a script that exits early) fails the
+                // start instead.
+                if let Some(at) = last_launch {
+                    while at.elapsed() < EARLY_EXIT_GRACE {
+                        check_cancelled(&cancelled)?;
+                        check_environment_running(pty, &participating, &labels)?;
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
                 check_cancelled(&cancelled)?;
-                check_environment_running(pty, &participating)?;
+                check_environment_running(pty, &participating, &labels)?;
             }
             Ok(ActionReport {
                 plan,
@@ -1446,17 +1478,61 @@ fn wait_for_exit(
     }
 }
 
-fn check_environment_running(pty: &dyn Terminals, runs: &[Run]) -> Result<()> {
+/// How long a start keeps watching its Development terminals after it last spawned one
+/// without readiness text, so one that fails at once fails the start instead of passing.
+const EARLY_EXIT_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(3)
+};
+
+fn check_environment_running(
+    pty: &dyn Terminals,
+    runs: &[Run],
+    labels: &HashMap<String, String>,
+) -> Result<()> {
     for run in runs {
         let snapshot = snapshot_run(pty, run)?;
-        ensure!(
-            snapshot.running,
-            "Development terminal {} exited before startup completed (exit {:?})",
-            run.id,
-            snapshot.exit_code
-        );
+        if failed(&snapshot) {
+            bail!(exited_message(
+                pty,
+                run,
+                labels.get(&run.id).map_or(run.id.as_str(), String::as_str),
+                &snapshot
+            ));
+        }
     }
     Ok(())
+}
+
+/// Whether a Development terminal has failed: it exited with an error. One that
+/// finished cleanly (a build-install-launch command, or `docker compose up -d --wait`
+/// and a marker) did its work.
+fn failed(snapshot: &Snapshot) -> bool {
+    !snapshot.running && snapshot.exit_code != Some(0)
+}
+
+/// How much of a failed Development terminal's output [`Terminals::output`] needs to
+/// find its last line.
+pub const START_FAILURE_OUTPUT: usize = 64 * 1024;
+
+/// Why a Development terminal failed the start: its name, exit code and the terminal's
+/// last line, so a silent failure says so. That line may come from the login shell's
+/// own startup when the command printed nothing.
+fn exited_message(pty: &dyn Terminals, run: &Run, label: &str, snapshot: &Snapshot) -> String {
+    let code = snapshot
+        .exit_code
+        .map_or_else(String::new, |code| format!(" with code {code}"));
+    let data = pty
+        .output(&run.id)
+        .filter(|output| output.generation == run.generation)
+        .map(|output| output.data)
+        .unwrap_or_default();
+    let printed = crate::pty::last_line(&data).map_or_else(
+        || "it printed nothing".to_string(),
+        |line| format!("its terminal's last line: {line}"),
+    );
+    format!("{label} exited before startup completed{code}; {printed}")
 }
 
 fn wait_for_readiness(
@@ -1465,21 +1541,22 @@ fn wait_for_readiness(
     ready: &str,
     deadline: Instant,
     cancelled: &AtomicBool,
-    participating: &[Run],
+    (participating, labels): (&[Run], &HashMap<String, String>),
 ) -> Result<()> {
     loop {
         check_cancelled(cancelled)?;
-        check_environment_running(pty, participating)?;
+        check_environment_running(pty, participating, labels)?;
         let snapshot = snapshot_run(pty, run)?;
-        if !snapshot.running {
-            bail!(
-                "Development terminal {} exited before startup completed (exit {:?})",
-                run.id,
-                snapshot.exit_code
-            );
-        }
         // Empty means no configured readiness gate; do not infer one from URLs.
-        if ready.is_empty() || snapshot.status.ready {
+        let reported = ready.is_empty() || snapshot.status.ready;
+        if failed(&snapshot) || (!snapshot.running && !reported) {
+            let message = exited_message(pty, run, name, &snapshot);
+            if snapshot.exit_code == Some(0) {
+                bail!("{message}. It finished without printing: {ready}");
+            }
+            bail!(message);
+        }
+        if reported {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -1490,12 +1567,11 @@ fn wait_for_readiness(
                 ". If the service may still be running from an earlier start, it won't print \
                  its startup output again: give the terminal a stop command so Stop really \
                  stops it, or a command that reports readiness on every start (for example \
-                 `docker compose up -d --wait`, then print a marker)"
+                 `docker compose up -d --wait <service> && echo '<service> ready' && docker \
+                 compose logs -f --since 1s <service>`, with `<service> ready` as its \
+                 readiness text)"
             };
-            bail!(
-                "Timed out waiting for {name} ({}) to report: {ready}{hint}",
-                run.id
-            );
+            bail!("Timed out waiting for {name} to report: {ready}{hint}");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1994,8 +2070,12 @@ mod tests {
         /// Graph actions over a local `PtyManager`, as the session service runs them.
         struct Local(Arc<PtyManager>);
         impl Terminals for Local {
+            // Like the session service's: lifecycle only, output on request.
             fn snapshot(&self, id: &str) -> Option<Snapshot> {
-                self.0.snapshot(id)
+                self.0.snapshot_with(id, 0)
+            }
+            fn output(&self, id: &str) -> Option<Snapshot> {
+                self.0.snapshot_with(id, START_FAILURE_OUTPUT)
             }
             fn is_running(&self, id: &str) -> bool {
                 self.0.is_running(id)
@@ -2030,6 +2110,9 @@ mod tests {
         impl Terminals for RowStopDuringCleanup<'_> {
             fn snapshot(&self, id: &str) -> Option<Snapshot> {
                 self.local.snapshot(id)
+            }
+            fn output(&self, id: &str) -> Option<Snapshot> {
+                self.local.output(id)
             }
             fn is_running(&self, id: &str) -> bool {
                 self.local.is_running(id)
@@ -2437,7 +2520,8 @@ mod tests {
             let error = f.run(start()).unwrap_err().to_string();
             // It has a stop command, so the error doesn't suggest adding one.
             assert!(
-                error.contains("Timed out waiting for Dev") && !error.contains("stop command"),
+                error.contains("Timed out waiting for Web › Dev to report")
+                    && !error.contains("stop command"),
                 "{error}"
             );
             assert_eq!(std::fs::read_to_string(&stops).unwrap(), "web\napi\n");
@@ -2536,6 +2620,60 @@ mod tests {
         }
 
         #[test]
+        fn a_terminal_without_readiness_that_exits_at_once_fails_the_start_by_name() {
+            for (command, expected) in [
+                (
+                    "exit 2",
+                    "Web › Dev exited before startup completed with code 2; it printed nothing",
+                ),
+                (
+                    "echo 'simulator lookup failed' >&2; exit 1",
+                    "Web › Dev exited before startup completed with code 1; \
+                     its terminal's last line: simulator lookup failed",
+                ),
+            ] {
+                let mut f = Fixture::new();
+                f.project.components[0].terminals[0].command = command.into();
+                let error = f.run(start()).unwrap_err().to_string();
+                assert!(error.contains(expected), "{error}");
+                // Its dependency, already ready, rolls back with it.
+                assert!(!f.pty.is_running(&sid("api", "dev")));
+            }
+        }
+
+        #[test]
+        fn a_terminal_that_finishes_cleanly_passes_the_start() {
+            // A build-install-launch command, without readiness text.
+            let mut f = Fixture::new();
+            f.project.components[0].terminals[0].command = "echo launched".into();
+            f.run(start()).unwrap();
+            assert!(f.pty.is_running(&sid("api", "dev")));
+
+            // `up -d --wait && echo marker`, with the marker as readiness text.
+            let mut f = Fixture::new();
+            f.project.components[0].terminals[0].command = "echo 'web ready'".into();
+            f.project.components[0].terminals[0].ready_when = "web ready".into();
+            f.run(start()).unwrap();
+            assert!(f.pty.is_running(&sid("api", "dev")));
+        }
+
+        #[test]
+        fn a_terminal_that_finishes_cleanly_without_its_readiness_text_fails_the_start() {
+            let mut f = Fixture::new();
+            f.project.components[0].terminals[0].command = "echo built".into();
+            f.project.components[0].terminals[0].ready_when = "web ready".into();
+            let error = f.run(start()).unwrap_err().to_string();
+            assert!(
+                error.contains(
+                    "Web › Dev exited before startup completed with code 0; its terminal's \
+                     last line: built. It finished without printing: web ready"
+                ),
+                "{error}"
+            );
+            assert!(!f.pty.is_running(&sid("api", "dev")));
+        }
+
+        #[test]
         fn startup_early_exit_stops_before_consumers_and_preserves_manual_sessions() {
             let mut f = Fixture::new();
             // A manually launched API is reused and must survive stopping the group.
@@ -2571,7 +2709,7 @@ mod tests {
                 f.project.components[0].terminals[0].ready_when = "WEB READY".into();
                 let error = f.run(start()).unwrap_err().to_string();
                 assert!(
-                    error.contains(&sid("api", "dev")) && error.contains("exited"),
+                    error.contains("API › Dev exited before startup completed with code 7"),
                     "{error}"
                 );
                 assert!(!f.pty.is_running(&sid("api", "dev")));
