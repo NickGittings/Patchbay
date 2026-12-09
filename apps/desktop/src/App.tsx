@@ -26,6 +26,8 @@ import { followUsage } from './lib/usage'
 import PersistedGroup from './components/PersistedGroup'
 import { initializeWorkspace } from './lib/workspace'
 import NavigationDialogs from './components/NavigationDialogs'
+import TutorialDialog from './components/TutorialDialog'
+import HintBubble from './components/HintBubble'
 import FileEditor from './components/FileEditor'
 import MapMaintenanceReview from './components/MapMaintenanceReview'
 import DependencyDialog from './components/DependencyDialog'
@@ -505,6 +507,8 @@ function AppWorkspace() {
         <WorkspaceContext actions={actions} />
         <NotificationCenter />
       </footer>
+      <TutorialDialog />
+      <HintBubble />
     </div>
   )
 }

@@ -3119,6 +3119,130 @@ kbd {
   color: var(--faint);
   font-size: var(--text-sm);
 }
+.welcome-keys button {
+  margin-left: 12px;
+  padding: 2px 8px;
+  font-size: var(--text-sm);
+}
+
+/* Onboarding: the tutorial window and first-use hint bubbles. */
+.tutorial-dialog .dialog-shell {
+  width: min(680px, calc(100vw - 32px));
+}
+.tutorial-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.tutorial-body h3 {
+  margin: 0 0 4px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.tutorial-body p {
+  margin: 0;
+}
+.tutorial-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+.tutorial-steps li {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.tutorial-steps strong {
+  display: block;
+  color: var(--text);
+  font-weight: 500;
+}
+.tutorial-routes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.tutorial-routes section {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.tutorial-routes ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.tutorial-routes li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tutorial-routes li button {
+  flex: none;
+}
+.tutorial-body kbd,
+.hint-bubble kbd {
+  font: var(--text-xs) var(--mono);
+}
+.tutorial-shortcuts dl {
+  margin: 0;
+}
+.tutorial-shortcuts dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.tutorial-shortcuts dt {
+  color: var(--muted);
+}
+.tutorial-shortcuts dd {
+  margin: 0;
+}
+.tutorial-tips-toggle {
+  margin-right: auto;
+}
+.hint-bubble {
+  position: fixed;
+  z-index: calc(var(--z-popover) - 1);
+  max-width: min(300px, calc(100vw - 32px));
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: var(--shadow-2);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.hint-bubble p {
+  margin: 0;
+}
+.hint-bubble-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+@media (max-width: 720px) {
+  .tutorial-steps,
+  .tutorial-routes {
+    grid-template-columns: 1fr;
+  }
+}
 
 .map-save-description {
   padding: 0;

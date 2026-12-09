@@ -17,7 +17,7 @@ import { commandVisible, useWhenContext } from '../extensions/whenContext'
 import { executeExtensionCommand } from '../extensions/host'
 import { runWorkspaceAction, type WorkspaceAction } from '../lib/workspaceActions'
 import type { FileSearchResult } from '../types'
-import { mod, shiftMod } from '../lib/platform'
+import { SHORTCUT_IDS, shortcutKeys } from '../lib/shortcuts'
 
 interface SearchItem {
   id: string
@@ -251,8 +251,8 @@ export default function UnifiedSearch({
         aria-activedescendant={open && items[selected] ? `search-result-${selected}` : undefined}
         placeholder={
           filesOnly
-            ? `Search files…  ${mod}P`
-            : `Search files, agents and commands…  ${mod}P / ${shiftMod}P`
+            ? `Search files…  ${shortcutKeys(SHORTCUT_IDS.files)}`
+            : `Search files, agents and commands…  ${shortcutKeys(SHORTCUT_IDS.files)} / ${shortcutKeys(SHORTCUT_IDS.commands)}`
         }
         value={query}
         onPointerDown={() => {

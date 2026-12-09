@@ -114,6 +114,14 @@ Leave provider defaults for review, fix and merge unless there is a measured rea
 
 Compaction trims a running conversation. Finished work is handled separately: see stage retirement and task completion in [Chat mode](chat-mode.md).
 
+### Onboarding: shortcuts, tutorial, and hints
+
+`lib/shortcuts.ts` `SHORTCUTS` holds the display copy for every main-window shortcut (scope `global`, `chat` or `rail`), keyed by typed `SHORTCUT_IDS` / `VIEW_SHORTCUT_IDS`. The handlers (`Toolbar`, `UnifiedSearch`, `PlaceSwitcher`, `ChatMode`, `WorkspaceRail`, `TutorialDialog`, `nativeMenus`) own the keys; rail tooltips, Welcome, UnifiedSearch, the tutorial and hints read `shortcutKeys(id)`, so a new or changed shortcut is updated here too. The test refuses duplicate combinations within a scope and checks every named id is covered.
+
+`TutorialDialog` never opens on its own. It opens through the Settings menu / command search (**Tutorial and shortcuts…**, workspace action `tutorial`), Cmd/Ctrl+/ (Shortcuts tab; `isTutorialShortcut` also allows Shift when the layout needs it for `/`, skips when another dialog is open, switches from Flow to Shortcuts, and closes via `Dialog`'s fade-out when Shortcuts is already shown), Welcome's tour link, and a hint's **Learn more**: all dispatch `TUTORIAL_EVENT` with the tab. Its Flow tab presents the Full views and Chat mode as two routes through the same stages, with **Show me** buttons through `rail.ts` (disabled for the active route).
+
+`HintBubble` shows at most one first-use hint (`lib/onboarding.ts` `HINTS`: `rail` in the Full views, `chat` in Chat mode, `places` once `hasOtherPlace` sees another loaded project or non-main, existing worktree), clamped inside the viewport beside its anchor element, layered just below `--z-popover`, and paused while dialogs, menus, search results, footer popovers (or a utility panel for `rail`) are open. Polling stops once no hint can apply. Seen ids and the on/off choice persist in localStorage `patchbay.hints` (defaulting off during `__patchbaySmokeRun` so smoke runs and README captures stay clean); the tutorial's footer toggles tips and shows them again. Keep the Full-view and Chat hints matched when either flow changes.
+
 ### Navigation presentation
 
 The navigation rail defaults to compact (52px). Its bottom toggle saves optional labels

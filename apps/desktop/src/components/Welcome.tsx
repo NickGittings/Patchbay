@@ -1,4 +1,5 @@
-import { modifierKey, shiftKey } from '../lib/platform'
+import { SHORTCUT_IDS, shortcutKeys } from '../lib/shortcuts'
+import { openTutorial } from '../lib/onboarding'
 import { useOpenProject } from '../lib/project'
 
 export default function Welcome() {
@@ -32,7 +33,8 @@ export default function Welcome() {
           </li>
         </ul>
         <div className="welcome-keys">
-          <kbd>{modifierKey}</kbd> <kbd>{shiftKey}</kbd> <kbd>P</kbd> search commands
+          <kbd>{shortcutKeys(SHORTCUT_IDS.commands)}</kbd> search commands
+          <button onClick={() => openTutorial()}>New here? Take the tour</button>
         </div>
       </div>
     </div>

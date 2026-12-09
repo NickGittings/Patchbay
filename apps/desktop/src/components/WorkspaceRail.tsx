@@ -23,7 +23,7 @@ import {
   type UtilityPanel,
   toggleChatMode,
 } from '../lib/rail'
-import { mod } from '../lib/platform'
+import { SHORTCUT_IDS, VIEW_SHORTCUT_IDS, shortcutKeys } from '../lib/shortcuts'
 import SessionsPanel from './SessionsPanel'
 import StackPanel from './StackPanel'
 import TaskActivityPanel from './tasks/TaskActivityPanel'
@@ -243,7 +243,7 @@ export default function WorkspaceRail() {
     <>
       <nav className="workspace-rail" data-expanded={labeled} aria-label="Workspace navigation">
         <span className="rail-group-label">Views</span>
-        {railViews.map((v, i) => (
+        {railViews.map((v) => (
           <RailTooltip
             key={v.id}
             disabled={!project}
@@ -251,7 +251,7 @@ export default function WorkspaceRail() {
             aria-pressed={!!project && selected === v.id}
             className={project && selected === v.id ? 'view-active' : ''}
             tooltip={`${v.label}${simple ? ': open Full view' : ''}`}
-            shortcut={`${mod}${i + 1}`}
+            shortcut={shortcutKeys(VIEW_SHORTCUT_IDS[v.id])}
             onClick={() => selectRailView(v.id)}
           >
             <RailIcon name={v.id} />
@@ -266,7 +266,7 @@ export default function WorkspaceRail() {
           aria-pressed={simple}
           className={simple ? 'view-active' : ''}
           tooltip="Chat mode"
-          shortcut={`${mod}${railViews.length + 1}`}
+          shortcut={shortcutKeys(SHORTCUT_IDS.chatMode)}
           onClick={toggleChatMode}
         >
           <RailIcon name="chat" />

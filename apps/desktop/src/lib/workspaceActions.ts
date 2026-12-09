@@ -15,6 +15,7 @@ import { arrangeNow } from './arrange'
 import { exportSettings, importSettings } from './settingsBackup'
 import { railViews, selectPanel, selectRailView, useRail } from './rail'
 import { goToPreviousPlace, PLACE_SWITCH_SHORTCUT } from './recentPlaces'
+import { openTutorial } from './onboarding'
 
 export interface WorkspaceAction {
   id: string
@@ -140,6 +141,13 @@ export function useWorkspaceActions(): WorkspaceAction[] {
       group: 'settings',
       enabled: true,
       run: setting('notifications'),
+    },
+    {
+      id: 'tutorial',
+      title: 'Tutorial and shortcuts…',
+      group: 'settings',
+      enabled: true,
+      run: () => openTutorial(),
     },
     {
       id: 'settings-export',
