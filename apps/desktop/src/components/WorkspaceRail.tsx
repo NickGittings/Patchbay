@@ -21,6 +21,7 @@ import {
   togglePanel,
   useRail,
   type UtilityPanel,
+  toggleChatMode,
 } from '../lib/rail'
 import { mod } from '../lib/platform'
 import SessionsPanel from './SessionsPanel'
@@ -263,9 +264,10 @@ export default function WorkspaceRail() {
           disabled={!project}
           aria-label="Chat mode"
           aria-pressed={simple}
-          className={simple ? 'toggle-active' : ''}
+          className={simple ? 'view-active' : ''}
           tooltip="Chat mode"
-          onClick={() => useStore.getState().setChatMode(!simple)}
+          shortcut={`${mod}${railViews.length + 1}`}
+          onClick={toggleChatMode}
         >
           <RailIcon name="chat" />
           <span className="rail-label">Chat mode</span>
