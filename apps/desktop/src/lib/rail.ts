@@ -60,6 +60,11 @@ export function selectRailView(view: View) {
   if (s.chatMode) s.setChatMode(false)
   s.setView(view)
 }
+/** The rail's Chat mode button and ⌘5: enter Chat, or leave it for the last Full view. */
+export function toggleChatMode() {
+  const s = useStore.getState()
+  if (s.project) s.setChatMode(!s.chatMode)
+}
 export function selectedRailView(): View | null {
   const s = useStore.getState()
   return s.chatMode ? null : s.view

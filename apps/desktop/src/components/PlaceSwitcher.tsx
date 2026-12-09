@@ -125,10 +125,7 @@ export default function PlaceSwitcher() {
             }}
           >
             <span className="place-switcher-project">{row.project}</span>
-            <span className="place-switcher-worktree">
-              {row.worktree}
-              {row.current && <span className="worktree-tag">Current</span>}
-            </span>
+            <span className="place-switcher-worktree">{row.worktree}</span>
             {row.branch && <small title={row.branch}>{row.branch}</small>}
           </div>
         ))}

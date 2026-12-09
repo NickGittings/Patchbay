@@ -140,10 +140,10 @@ mode, Activity, Stack, Sessions or Usage. The Git panel fetches, pulls and pushe
 commits. Click a selected utility icon again to close its panel. Panel width is
 remembered locally, and panels stay open while switching workspace views.
 
-Use the Chat toggle in the rail to enable Chat mode for the current project. In Chat mode,
+Use the Chat toggle in the rail, or Cmd/Ctrl+5, to enable Chat mode for the current project. In Chat mode,
 the conversation sits beside the map or story board. The Navigation, Plan, Build and Review
 buttons, and Cmd/Ctrl+1–4, leave Chat and open the corresponding full workspace view.
-Toggling Chat off restores the last full workspace view.
+Toggling Chat off (the same button or Cmd/Ctrl+5) restores the last full workspace view.
 
 On macOS, Project and Settings commands are in the native menu bar. On Windows and Linux,
 Project commands are in its panel and Settings is at the rail's foot. Project contains map-save

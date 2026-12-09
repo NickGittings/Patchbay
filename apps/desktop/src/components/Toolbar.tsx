@@ -5,7 +5,7 @@ import PlaceSwitcher from './PlaceSwitcher'
 import { runWorkspaceAction, type WorkspaceAction } from '../lib/workspaceActions'
 import Menu, { MenuItem } from './Menu'
 import WindowControls from './WindowControls'
-import { railViews, selectRailShortcut } from '../lib/rail'
+import { railViews, selectRailShortcut, toggleChatMode } from '../lib/rail'
 
 /** Main-window title bar; macOS keeps its native menus and traffic lights. */
 export default function Toolbar({ actions }: { actions: WorkspaceAction[] }) {
@@ -16,10 +16,11 @@ export default function Toolbar({ actions }: { actions: WorkspaceAction[] }) {
       // (except Ctrl+Tab, which PlaceSwitcher takes for switching projects and worktrees).
       if (e.ctrlKey && !e.metaKey && e.target instanceof Element && e.target.closest('.xterm'))
         return
-      if (!e.shiftKey && !e.altKey && /^[1-4]$/.test(e.key)) {
+      if (!e.shiftKey && !e.altKey && /^[1-5]$/.test(e.key)) {
         e.preventDefault()
         e.stopPropagation()
-        selectRailShortcut(railViews[Number(e.key) - 1].id)
+        if (e.key === '5') toggleChatMode()
+        else selectRailShortcut(railViews[Number(e.key) - 1].id)
       }
     }
     window.addEventListener('keydown', key, true)
