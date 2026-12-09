@@ -29,6 +29,9 @@ pub struct ExtensionManifest {
     /// Origins the `network` permission may reach, such as `https://api.github.com`.
     #[serde(default)]
     pub network: Vec<String>,
+    /// Project-relative globs `files:write` may write, such as `docs/**/*.md`.
+    #[serde(default)]
+    pub file_writes: Vec<String>,
     #[serde(default)]
     pub contributes: Contributes,
 }
@@ -40,6 +43,8 @@ pub const PERMISSIONS: &[&str] = &[
     "project:read",
     "files:read",
     "files:pick",
+    "files:write",
+    "project:write",
     "sessions:read",
     "urls:open",
     "stories:read",
@@ -208,6 +213,8 @@ pub struct Grant {
     pub permissions: BTreeSet<String>,
     pub network: BTreeSet<String>,
     pub activation_events: BTreeSet<String>,
+    #[serde(default)]
+    pub file_writes: BTreeSet<String>,
     /// SHA-256 of the commands it may launch (`run` blocks and `terminalCommands`).
     pub commands: String,
     /// SHA-256 of every file in its folder, so edits on disk need approving again.
@@ -283,6 +290,7 @@ pub fn grant_for(manifest: &ExtensionManifest, dir: &Path, content: bool) -> Res
         permissions: manifest.permissions.iter().cloned().collect(),
         network: manifest.network.iter().cloned().collect(),
         activation_events: manifest.activation_events.iter().cloned().collect(),
+        file_writes: manifest.file_writes.iter().cloned().collect(),
         commands: sha256_hex(serde_json::to_vec(&(runs, &c.terminal_commands))?),
         content: content.then(|| content_hash(dir)).transpose()?,
     })
@@ -305,6 +313,10 @@ pub fn grant_change(granted: &Grant, current: &Grant) -> Option<String> {
     let events = added(&current.activation_events, &granted.activation_events);
     if !events.is_empty() {
         return Some(format!("Starts on new events: {events}"));
+    }
+    let writes = added(&current.file_writes, &granted.file_writes);
+    if !writes.is_empty() {
+        return Some(format!("Writes new files: {writes}"));
     }
     if current.commands != granted.commands {
         return Some("Its commands changed".into());
@@ -383,6 +395,18 @@ pub fn validate(dir: &Path) -> Result<ExtensionManifest> {
     }
     for origin in &manifest.network {
         crate::net::HostPattern::parse(origin)?;
+    }
+    if !manifest.file_writes.is_empty() && !manifest.permissions.iter().any(|p| p == "files:write")
+    {
+        bail!("fileWrites require the files:write permission");
+    }
+    if manifest.permissions.iter().any(|p| p == "files:write") && manifest.file_writes.is_empty() {
+        bail!("files:write needs fileWrites globs");
+    }
+    for pattern in &manifest.file_writes {
+        if !relative(&pattern.replace(['*', '?'], "x")) || pattern.split('/').any(|p| p == "..") {
+            bail!("fileWrites pattern {pattern} must be project-relative");
+        }
     }
     let c = &manifest.contributes;
     for list in [
@@ -559,6 +583,207 @@ pub fn declared_command(
         filled = filled.replace(&format!("{{{}}}", arg.name), value);
     }
     Ok(filled)
+}
+
+/// Whether a `/`-separated glob matches `path`: `*` and `?` stay within one segment, and a
+/// `**` segment matches any number of segments.
+fn glob_match(pattern: &str, path: &str) -> bool {
+    fn segment(pattern: &[u8], text: &[u8]) -> bool {
+        match (pattern.first(), text.first()) {
+            (None, None) => true,
+            (Some(b'*'), _) => {
+                segment(&pattern[1..], text) || (!text.is_empty() && segment(pattern, &text[1..]))
+            }
+            (Some(b'?'), Some(_)) => segment(&pattern[1..], &text[1..]),
+            (Some(p), Some(t)) if p == t => segment(&pattern[1..], &text[1..]),
+            _ => false,
+        }
+    }
+    fn parts(pattern: &[&str], path: &[&str]) -> bool {
+        match (pattern.first(), path.first()) {
+            (None, None) => true,
+            (Some(&"**"), _) => {
+                parts(&pattern[1..], path) || (!path.is_empty() && parts(pattern, &path[1..]))
+            }
+            (Some(p), Some(t)) => {
+                segment(p.as_bytes(), t.as_bytes()) && parts(&pattern[1..], &path[1..])
+            }
+            _ => false,
+        }
+    }
+    let pattern: Vec<_> = pattern.split('/').collect();
+    let path: Vec<_> = path.split('/').collect();
+    parts(&pattern, &path)
+}
+/// Check that `extension` may write the project-relative `path`.
+/// # Errors
+/// Fails without `files:write` or for a path outside its `fileWrites` globs.
+pub fn check_write(extension: &Extension, path: &str) -> Result<()> {
+    if !extension
+        .manifest
+        .permissions
+        .iter()
+        .any(|p| p == "files:write")
+    {
+        bail!("extension permission denied");
+    }
+    if !relative(path) || path.len() > 1024 {
+        bail!("Write to a project-relative path");
+    }
+    if !extension
+        .manifest
+        .file_writes
+        .iter()
+        .any(|pattern| glob_match(pattern, path))
+    {
+        bail!("{path} isn't in this extension's fileWrites");
+    }
+    Ok(())
+}
+
+/// A map edit an extension proposes and the person reviews. Agent terminals are refused.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MapChange {
+    #[serde(rename_all = "camelCase")]
+    AddTerminal {
+        component_id: String,
+        terminal: ProposedTerminal,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddLink {
+        source: String,
+        target: String,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetLinkLabel {
+        link_id: String,
+        label: Option<String>,
+    },
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedTerminal {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default = "task_kind")]
+    pub kind: TerminalKind,
+    #[serde(default)]
+    pub ready_when: String,
+}
+/// Apply `changes` to `project`, describing each for the review. All or nothing.
+/// # Errors
+/// Fails for unknown components or links, duplicates, agent terminals or oversized text.
+pub fn apply_map_changes(
+    project: &Project,
+    changes: &[MapChange],
+) -> Result<(Project, Vec<String>)> {
+    if changes.is_empty() || changes.len() > 32 {
+        bail!("Propose 1–32 map changes");
+    }
+    let mut draft = project.clone();
+    let mut descriptions = vec![];
+    for change in changes {
+        match change {
+            MapChange::AddTerminal {
+                component_id,
+                terminal,
+            } => {
+                if terminal.kind == TerminalKind::Agent {
+                    bail!("Extensions can't add agent terminals");
+                }
+                if !valid_id(&terminal.id)
+                    || ["shell", "claude"].contains(&terminal.id.as_str())
+                    || terminal.name.trim().is_empty()
+                    || terminal.name.len() > 80
+                    || terminal.command.len() > 4096
+                    || terminal.ready_when.len() > 200
+                {
+                    bail!("Invalid terminal {}", terminal.id);
+                }
+                let component = draft
+                    .components
+                    .iter_mut()
+                    .find(|c| c.id == *component_id)
+                    .with_context(|| format!("Unknown component {component_id}"))?;
+                if component.terminals.iter().any(|t| t.id == terminal.id) {
+                    bail!("{} already has a terminal {}", component.name, terminal.id);
+                }
+                descriptions.push(if terminal.command.is_empty() {
+                    format!("Add a shell “{}” to {}", terminal.name, component.name)
+                } else {
+                    format!(
+                        "Add “{}” to {}, running: {}",
+                        terminal.name, component.name, terminal.command
+                    )
+                });
+                component.terminals.push(TerminalSpec {
+                    device: None,
+                    stop_command: String::new(),
+                    adapter: None,
+                    id: terminal.id.clone(),
+                    name: terminal.name.clone(),
+                    command: terminal.command.clone(),
+                    kind: terminal.kind,
+                    ready_when: terminal.ready_when.clone(),
+                    action: None,
+                });
+            }
+            MapChange::AddLink {
+                source,
+                target,
+                label,
+            } => {
+                let name = |id: &str| {
+                    draft
+                        .component(id)
+                        .map(|c| c.name.clone())
+                        .with_context(|| format!("Unknown component {id}"))
+                };
+                let (from, to) = (name(source)?, name(target)?);
+                if source == target
+                    || draft
+                        .links
+                        .iter()
+                        .any(|l| l.source == *source && l.target == *target)
+                {
+                    bail!("{from} already depends on {to}");
+                }
+                if label.as_ref().is_some_and(|l| l.len() > 80) {
+                    bail!("Link labels are at most 80 bytes");
+                }
+                descriptions.push(format!("Link {from} → {to}"));
+                draft.links.push(crate::model::Link {
+                    detection: None,
+                    id: format!("{source}->{target}"),
+                    source: source.clone(),
+                    target: target.clone(),
+                    label: label.clone(),
+                });
+            }
+            MapChange::SetLinkLabel { link_id, label } => {
+                if label.as_ref().is_some_and(|l| l.len() > 80) {
+                    bail!("Link labels are at most 80 bytes");
+                }
+                let link = draft
+                    .links
+                    .iter_mut()
+                    .find(|l| l.id == *link_id)
+                    .with_context(|| format!("Unknown link {link_id}"))?;
+                descriptions.push(match label {
+                    Some(label) => format!("Label link {link_id} “{label}”"),
+                    None => format!("Remove the label of link {link_id}"),
+                });
+                link.label.clone_from(label);
+            }
+        }
+    }
+    draft.validate()?;
+    Ok((draft, descriptions))
 }
 
 /// Resolve an extension asset, rejecting traversal and symlink escapes.
@@ -1551,6 +1776,100 @@ mod tests {
         );
         assert!(!registry.extensions[0].enabled);
         assert!(registry.extensions[0].approval.is_some());
+    }
+    #[test]
+    fn file_writes_match_only_declared_globs() {
+        for (pattern, path, matches) in [
+            ("docs/*.md", "docs/a.md", true),
+            ("docs/*.md", "docs/sub/a.md", false),
+            ("docs/**/*.md", "docs/a.md", true),
+            ("docs/**/*.md", "docs/sub/deep/a.md", true),
+            ("docs/**/*.md", "src/a.md", false),
+            ("CHANGELOG.md", "CHANGELOG.md", true),
+            ("?.txt", "a.txt", true),
+            ("?.txt", "ab.txt", false),
+            ("**", "anything/at/all", true),
+        ] {
+            assert_eq!(glob_match(pattern, path), matches, "{pattern} {path}");
+        }
+        let f = Fixture::new();
+        f.manifest(
+            "a",
+            serde_json::json!({"permissions": ["files:write"], "fileWrites": ["docs/**/*.md"]}),
+        );
+        let registry = load_from(&f.0, &HashSet::new());
+        let extension = registry.allowed("acme.docker", None).unwrap();
+        assert!(check_write(extension, "docs/guide/a.md").is_ok());
+        for path in [
+            "src/main.rs",
+            "docs/../src/a.md",
+            "/etc/docs/a.md",
+            "docs/a.md.sh",
+        ] {
+            assert!(check_write(extension, path).is_err(), "{path}");
+        }
+        for bad in [
+            serde_json::json!({"fileWrites": ["docs/*.md"]}),
+            serde_json::json!({"permissions": ["files:write"]}),
+            serde_json::json!({"permissions": ["files:write"], "fileWrites": ["../x"]}),
+            serde_json::json!({"permissions": ["files:write"], "fileWrites": ["/etc/*"]}),
+        ] {
+            assert!(validate(&f.manifest("bad", bad.clone())).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn map_changes_apply_all_or_nothing_without_agents() {
+        let component = |id: &str| Component {
+            detection: None,
+            id: id.into(),
+            name: id.to_uppercase(),
+            kind: ComponentKind::Service,
+            path: id.into(),
+            notes: String::new(),
+            terminals: vec![],
+            position: Default::default(),
+        };
+        let project = Project {
+            worktree_setup: None,
+            instances: None,
+            schema_version: 2,
+            name: "p".into(),
+            root: "/tmp/p".into(),
+            components: vec![component("api"), component("db")],
+            links: vec![],
+            groups: vec![],
+        };
+        let changes: Vec<MapChange> = serde_json::from_value(serde_json::json!([
+            {"kind": "addTerminal", "componentId": "api", "terminal": {"id": "dev", "name": "Dev", "command": "npm run dev"}},
+            {"kind": "addLink", "source": "api", "target": "db", "label": "SQL"},
+        ]))
+        .unwrap();
+        let (draft, descriptions) = apply_map_changes(&project, &changes).unwrap();
+        assert_eq!(
+            draft.component("api").unwrap().terminals[0].command,
+            "npm run dev"
+        );
+        assert_eq!(draft.links[0].label.as_deref(), Some("SQL"));
+        assert_eq!(descriptions.len(), 2);
+        assert!(descriptions[0].contains("npm run dev"));
+        for bad in [
+            serde_json::json!([{"kind": "addTerminal", "componentId": "api", "terminal": {"id": "x", "name": "X", "command": "claude", "kind": "agent"}}]),
+            serde_json::json!([{"kind": "addTerminal", "componentId": "nope", "terminal": {"id": "x", "name": "X"}}]),
+            serde_json::json!([{"kind": "addLink", "source": "api", "target": "api"}]),
+            serde_json::json!([{"kind": "setLinkLabel", "linkId": "missing", "label": "x"}]),
+            serde_json::json!([]),
+        ] {
+            let changes: Vec<MapChange> = serde_json::from_value(bad.clone()).unwrap();
+            assert!(apply_map_changes(&project, &changes).is_err(), "{bad}");
+        }
+        // One bad change leaves the map untouched.
+        let mixed: Vec<MapChange> = serde_json::from_value(serde_json::json!([
+            {"kind": "addLink", "source": "api", "target": "db"},
+            {"kind": "addLink", "source": "api", "target": "db"},
+        ]))
+        .unwrap();
+        assert!(apply_map_changes(&project, &mixed).is_err());
+        assert!(project.links.is_empty());
     }
     #[test]
     fn preview_validation_denies_non_browser_urls_and_credentials() {

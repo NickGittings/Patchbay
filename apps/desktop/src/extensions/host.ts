@@ -15,6 +15,7 @@ import {
 import { serveContextRequests, setContextCollector } from './context'
 import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
 import { promptSecret } from './secretPrompt'
+import { requestReview } from './reviewPrompt'
 import { announceLaunch } from '../lib/launchNotice'
 import { linkWorkspaceTerminals } from '../lib/linkTerminals'
 
@@ -34,8 +35,15 @@ const INTERACTIVE_TIMEOUT = 10 * 60000
 /** The native broker gives up on a request after 25 seconds. */
 const NETWORK_TIMEOUT = 40000
 /** How long the host waits on `method` before failing the call. Mirrored in `bootstrap.js`. */
+/** Calls that wait for the person; mirrored in bootstrap.js. */
+const INTERACTIVE_METHODS = [
+  'files.pick',
+  'files.write',
+  'project.proposeChanges',
+  'secrets.prompt',
+]
 export function apiTimeout(method: string) {
-  if (method === 'files.pick' || method === 'secrets.prompt') return INTERACTIVE_TIMEOUT
+  if (INTERACTIVE_METHODS.includes(method)) return INTERACTIVE_TIMEOUT
   if (method === 'http.fetch') return NETWORK_TIMEOUT
   if (method === STORY_UPSERT_METHOD) return STORY_UPSERT_TIMEOUT
   if (method === 'commands.execute') return IMPORT_COMMAND_TIMEOUT + TIMEOUT
@@ -616,6 +624,45 @@ async function api(runtime: Runtime, method: string, args: unknown[]): Promise<u
         ? options.extensions.filter((e): e is string => typeof e === 'string').slice(0, 16)
         : []
       return ipc.extensionFilePick(id, title, extensions)
+    }
+    case 'files.write': {
+      permission(runtime, 'files:write')
+      const path = text(0, 1024)
+      const content = text(1, 2 * 1024 * 1024)
+      // The backend checks the path against `fileWrites` before showing anything.
+      const preview = await ipc.extensionFilePreview(
+        runtime.projectId,
+        id,
+        path,
+        runtime.taskId ?? undefined,
+      )
+      if (preview.current?.text === content) return true
+      return requestReview({
+        kind: 'file',
+        extensionId: id,
+        extensionName: runtime.extension.manifest.displayName ?? id,
+        projectId: runtime.projectId,
+        taskId: runtime.taskId,
+        path,
+        text: content,
+        current: preview.current,
+      })
+    }
+    case 'project.proposeChanges': {
+      permission(runtime, 'project:write')
+      if (!s.project) throw new Error('Open a project first')
+      const changes = args[0]
+      if (!Array.isArray(changes) || JSON.stringify(changes).length > 256 * 1024)
+        throw new Error('Invalid argument')
+      const descriptions = await ipc.extensionMapPreview(id, s.toProject(), changes)
+      return requestReview({
+        kind: 'map',
+        extensionId: id,
+        extensionName: runtime.extension.manifest.displayName ?? id,
+        projectId: runtime.projectId,
+        changes,
+        descriptions,
+      })
     }
     case 'http.fetch': {
       permission(runtime, 'network')

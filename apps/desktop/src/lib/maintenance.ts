@@ -228,3 +228,7 @@ export const provenanceLabel = (detector?: string) =>
       : detector?.startsWith('extension:')
         ? detector.slice('extension:'.length)
         : (detector ?? 'Unclassified')
+/** Accept a map an extension's approved proposal produced; the map's own autosave persists it. */
+export function acceptExtensionMap(before: Project, project: Project) {
+  return acceptEdit(before, { project, lease: null })
+}

@@ -81,6 +81,22 @@ export interface StoryImportReport {
   updated: number;
   unchanged: number;
 }
+/** A map edit an extension proposes; see `project.proposeChanges`. */
+export type MapChange =
+  | {
+      kind: "addTerminal";
+      componentId: string;
+      terminal: {
+        id: string;
+        name: string;
+        /** Empty for an interactive shell. */
+        command?: string;
+        kind?: "task" | "shell";
+        readyWhen?: string;
+      };
+    }
+  | { kind: "addLink"; source: string; target: string; label?: string | null }
+  | { kind: "setLinkLabel"; linkId: string; label: string | null };
 export interface HttpRequest {
   url: string;
   method?: "GET" | "POST" | "HEAD";
@@ -135,10 +151,16 @@ export interface Patchbay {
     registerCommand(id: string, fn: (...args: unknown[]) => unknown | Promise<unknown>): Disposable
     executeCommand(id: string, ...args: unknown[]): Promise<unknown>
   }
-  /** Requires project:read. */
+  /** get and onDidChange require project:read. */
   project: {
     get(): Promise<Project | null>
     onDidChange(fn: (project: Project | null) => void): Disposable
+    /**
+     * Requires project:write. Patchbay lists the changes for the person, who accepts or
+     * rejects them all; resolves true once applied. Agent terminals are refused. The map saves
+     * as it does after any edit.
+     */
+    proposeChanges(changes: MapChange[]): Promise<boolean>
   }
   selection: {
     readonly component: Component | null
@@ -214,6 +236,13 @@ export interface Patchbay {
    * null when they cancel. */
   files: {
     read(relPath: string): Promise<string>;
+    /**
+     * Requires files:write. `relPath` must match one of the manifest's `fileWrites` globs
+     * (`*` within a folder, `**` across folders). Patchbay shows the person a diff; resolves
+     * true once they accept and it is written, false if they reject. A new file's folder must
+     * already exist. Writes go to this host's task worktree. At most 2 MiB of text.
+     */
+    write(relPath: string, text: string): Promise<boolean>;
     pick(options?: {
       title?: string;
       /** Extensions without dots, such as ['csv', 'json']. */

@@ -8,6 +8,8 @@ export const PERMISSION_LABELS: Record<string, string> = {
   'project:read': 'Read the map and Git status',
   'files:read': 'Read project files',
   'files:pick': 'Read files you choose',
+  'files:write': 'Propose file changes you review first',
+  'project:write': 'Propose map changes you review first',
   'sessions:read': 'See terminal URLs',
   'urls:open': 'Open links in your browser',
   'stories:read': 'Read the story board',
@@ -80,6 +82,18 @@ export default function ExtensionApproval({
               {manifest.network.map((host) => (
                 <li key={host}>
                   <code>{host}</code>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {(manifest.fileWrites?.length ?? 0) > 0 && (
+          <>
+            <h4>Files it may propose to write</h4>
+            <ul>
+              {manifest.fileWrites?.map((pattern) => (
+                <li key={pattern}>
+                  <code>{pattern}</code>
                 </li>
               ))}
             </ul>

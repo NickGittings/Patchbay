@@ -4226,6 +4226,10 @@ pub fn run() {
                 extension_storage_get,
                 extension_storage_set,
                 extension_file_read,
+                extension_file_preview,
+                extension_file_write,
+                extension_map_preview,
+                extension_map_apply,
                 extension_sessions_list,
                 extension_url_open,
                 extension_stories_list,
@@ -4665,6 +4669,155 @@ async fn extension_storage_set(
     .await
 }
 
+/// A task's worktree, which becomes the only root for an extension acting there.
+fn task_worktree_root(root: &Path, task: &str) -> CmdResult<PathBuf> {
+    let task = tasks::stored(root, task).map_err(err)?;
+    let (mapped_root, _) = git::in_worktree(root, vec![], Some(&task.worktree)).map_err(err)?;
+    Ok(mapped_root)
+}
+
+/// The roots an extension's file write uses: the task's worktree, else the project's.
+fn extension_write_roots(
+    state: &AppState,
+    project_id: &str,
+    task: Option<&str>,
+) -> CmdResult<Vec<PathBuf>> {
+    let scoped = state.project(project_id)?;
+    let root = scoped
+        .access
+        .snapshot()
+        .root()
+        .ok_or("Project unavailable")?;
+    match task {
+        Some(task) => Ok(vec![task_worktree_root(&root, task)?]),
+        None => Ok(scoped.roots()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionFilePreview {
+    /// The file as it is now, or `None` for a new file.
+    current: Option<files::TextFile>,
+}
+
+/// What an extension's `files.write` would replace, for Patchbay's review dialog.
+#[tauri::command]
+async fn extension_file_preview(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    project_id: String,
+    extension_id: String,
+    path: String,
+    task: Option<String>,
+) -> CmdResult<ExtensionFilePreview> {
+    main_only(&window)?;
+    let roots = extension_write_roots(&state, &project_id, task.as_deref())?;
+    let extensions = state.extensions.clone();
+    blocking(move || {
+        let registry = extensions.get();
+        let extension = registry
+            .allowed(&extension_id, Some("files:write"))
+            .map_err(err)?;
+        extensions::check_write(extension, &path).map_err(err)?;
+        let exists = files::resolve(&roots, Path::new(&path)).is_ok();
+        Ok(ExtensionFilePreview {
+            current: if exists {
+                Some(files::read_text(&roots, Path::new(&path)).map_err(err)?)
+            } else {
+                None
+            },
+        })
+    })
+    .await
+}
+
+/// Write the text the person approved in Patchbay's review dialog: replace the file they saw
+/// (`expected` fingerprint), or create it when `expected` is `None`. Only that dialog calls this.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn extension_file_write(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    project_id: String,
+    extension_id: String,
+    path: String,
+    text: String,
+    expected: Option<String>,
+    task: Option<String>,
+) -> CmdResult<()> {
+    main_only(&window)?;
+    let roots = extension_write_roots(&state, &project_id, task.as_deref())?;
+    let extensions = state.extensions.clone();
+    blocking(move || {
+        let registry = extensions.get();
+        let extension = registry
+            .allowed(&extension_id, Some("files:write"))
+            .map_err(err)?;
+        extensions::check_write(extension, &path).map_err(err)?;
+        let path = Path::new(&path);
+        match expected {
+            Some(expected) => files::save_text(&roots, path, &text, &expected).map_err(err)?,
+            None => files::create_text(&roots, path, &text).map_err(err)?,
+        };
+        Ok(())
+    })
+    .await?;
+    let _ = app.emit(FILE_ACCESS_EVENT, ());
+    let _ = app.emit(GIT_DIRTY_EVENT, ());
+    Ok(())
+}
+
+/// Describe an extension's proposed map changes, checking them against the map.
+#[tauri::command]
+async fn extension_map_preview(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    extension_id: String,
+    project: Project,
+    changes: Vec<extensions::MapChange>,
+) -> CmdResult<Vec<String>> {
+    main_only(&window)?;
+    let extensions = state.extensions.clone();
+    blocking(move || {
+        extensions
+            .get()
+            .allowed(&extension_id, Some("project:write"))
+            .map_err(err)?;
+        Ok(extensions::apply_map_changes(&project, &changes)
+            .map_err(err)?
+            .1)
+    })
+    .await
+}
+
+/// The map with the extension's changes the person approved. Saving stays the map's own.
+#[tauri::command]
+async fn extension_map_apply(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    project_id: String,
+    extension_id: String,
+    mut project: Project,
+    changes: Vec<extensions::MapChange>,
+) -> CmdResult<Project> {
+    main_only(&window)?;
+    let scoped = state.project(&project_id)?;
+    let extensions = state.extensions.clone();
+    blocking(move || {
+        extensions
+            .get()
+            .allowed(&extension_id, Some("project:write"))
+            .map_err(err)?;
+        scoped.access.snapshot().trust(&mut project).map_err(err)?;
+        Ok(extensions::apply_map_changes(&project, &changes)
+            .map_err(err)?
+            .0)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn extension_file_read(
     window: WebviewWindow,
@@ -4689,10 +4842,7 @@ async fn extension_file_read(
             .allowed(&extension_id, Some("files:read"))
             .map_err(err)?;
         if let Some(task) = task {
-            let task = tasks::stored(&root, &task).map_err(err)?;
-            let (mapped_root, _) =
-                git::in_worktree(&root, vec![], Some(&task.worktree)).map_err(err)?;
-            roots = vec![mapped_root];
+            roots = vec![task_worktree_root(&root, &task)?];
         }
         extensions::read_file(&roots, Path::new(&path)).map_err(err)
     })

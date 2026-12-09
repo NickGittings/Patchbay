@@ -124,7 +124,7 @@ Use `project:read` for project/selection snapshots, Git status, and badge/contex
 `sessions:read` for component task-terminal URL summaries; the separate `urls:open`
 permission for native-validated HTTP/HTTPS browser opening; `files:pick` for a file the person
 chooses in a native dialog (at most 1 MiB); `stories:read` and `stories:write` for the story
-board; `network` for brokered HTTP; and `secrets` for keychain credentials. `workspace.get` reports the
+board; `files:write` and `project:write` for reviewed file and map changes; `network` for brokered HTTP; and `secrets` for keychain credentials. `workspace.get` reports the
 host’s stable project/task identity. Commands and file reads use that task’s worktree. Storage is
 per extension under `~/.patchbay/extension-data/` (alongside an overridden registry). No raw
 filesystem or network API is exposed. `terminals.run` returns captured output and exit status,
@@ -139,6 +139,19 @@ Context and badge providers have a two-second response deadline. Views use
 `views.registerWebviewView(id, { resolve(view), onMessage(message) })`; `view.render(html)`
 mounts sandboxed HTML, and `patchbayView.postMessage` / `patchbayView.onMessage` communicate
 with the extension's handler. HTML may use inline styles and scripts, with no network access.
+
+## Writing files and the map
+
+With `files:write`, `files.write(path, text)` proposes a file write. The manifest's
+`fileWrites` globs (`"fileWrites": ["docs/**/*.md"]`, `*` within a folder, `**` across folders)
+limit which project-relative paths it may name, and the approval screen lists them. Patchbay
+shows the person a diff and writes only if they accept; the call resolves `true` once written
+and `false` if they reject. A new file's folder must already exist, the write goes to the host's
+task worktree, and it fails if the file changed after the diff was shown.
+
+With `project:write`, `project.proposeChanges(changes)` proposes map edits: `addTerminal` (task
+or shell terminals only, never agents), `addLink` and `setLinkLabel`. Patchbay lists them for the
+person, who accepts or rejects them all; an accepted change saves like any other map edit.
 
 ## Story board, network and secrets
 
@@ -186,5 +199,5 @@ PATCHBAY_EXTENSIONS_DIR="$PWD/examples/extensions" cargo run -p patchbay-cli -- 
 ```
 
 Run `npm run smoke:extensions` from `apps/desktop` to check the example inside the desktop app,
-including the iframe IPC sandbox. Project-local extensions, marketplace/URL installs,
-extension views in pop-out windows, and writing back to trackers are future work.
+including the iframe IPC sandbox. Project-local extensions, marketplace/URL installs and
+extension views in pop-out windows are future work.

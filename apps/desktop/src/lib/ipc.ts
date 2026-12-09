@@ -537,6 +537,35 @@ export const extensionTerminalStart = (
     terminalId,
     task,
   })
+/** What an extension's `files.write` would replace (null: a new file), for the review dialog. */
+export const extensionFilePreview = (
+  projectId: string,
+  extensionId: string,
+  path: string,
+  task?: string,
+) =>
+  invoke<{ current: { path: string; text: string; fingerprint: string } | null }>(
+    'extension_file_preview',
+    { projectId, extensionId, path, task },
+  )
+/** Only Patchbay's review dialog calls this, with the text the person approved. */
+export const extensionFileWrite = (
+  projectId: string,
+  extensionId: string,
+  path: string,
+  text: string,
+  expected: string | null,
+  task?: string,
+) => invoke<void>('extension_file_write', { projectId, extensionId, path, text, expected, task })
+export const extensionMapPreview = (extensionId: string, project: Project, changes: unknown[]) =>
+  invoke<string[]>('extension_map_preview', { extensionId, project, changes })
+/** Only Patchbay's review dialog calls this; the result goes through the map's own save. */
+export const extensionMapApply = (
+  projectId: string,
+  extensionId: string,
+  project: Project,
+  changes: unknown[],
+) => invoke<Project>('extension_map_apply', { projectId, extensionId, project, changes })
 export const extensionStorageGet = (extensionId: string) =>
   invoke<Record<string, unknown>>('extension_storage_get', { extensionId })
 export const extensionStorageSet = (extensionId: string, data: Record<string, unknown>) =>

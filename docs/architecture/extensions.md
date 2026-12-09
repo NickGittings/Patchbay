@@ -24,6 +24,14 @@
   `lib/untrusted.ts` `agentGoal` does the same for provider runs. Recovery prompts never paste
   the goal. The lead's `startAuto` refuses `autonomous: true` for an imported story and
   `leadAuto.prepare` never makes one autonomous (both flows).
+- Reviewed writes: `files.write` → `extension_file_preview` (permission and `check_write`
+  globs, then the current `TextFile`) → `ExtensionReviewHost` (`reviewPrompt.ts`, a diff from
+  `lib/textDiff.ts`) → on accept `extension_file_write`, which re-checks and uses
+  `files::save_text` with the previewed fingerprint or `files::create_text` for a new file.
+  `project.proposeChanges` → `extension_map_preview` (`extensions::apply_map_changes`, which
+  describes and validates `MapChange`s, refusing agent terminals) → on accept
+  `extension_map_apply` (trusts the map like `save_project`) → `acceptExtensionMap`, so the
+  map's autosave persists it. Only the review host calls the write/apply commands.
 - `crates/patchbay-core/src/extensions.rs` validates local manifests (`engines.patchbay`), isolates
   errors, persists disabled ids (disabled extensions claim no contribution ids; enabling one whose
   ids an active extension holds is refused), installs folders, serves extension assets
@@ -41,7 +49,8 @@
 - Backend commands ↔ `lib/ipc.ts`: `list_extensions`, `set_extension_enabled`, `reload_extensions`,
   `install_extension`, `approve_extension`, `reveal_extensions_dir`, `command_run`,
   `extension_terminal_run`, `extension_terminal_start`,
-  `extension_storage_get`, `extension_storage_set`, `extension_file_read`. Terminal/context
+  `extension_storage_get`, `extension_storage_set`, `extension_file_read`,
+  `extension_file_preview`, `extension_file_write`, `extension_map_preview`, `extension_map_apply`. Terminal/context
   commands accept optional `extraContext` for code providers, added to core-owned file sections.
   The frontend collects it only for agent terminals and briefings (`extensions/context.ts`);
   pop-outs ask the main window over `patchbay://context-request`/`-reply`, so every window gives

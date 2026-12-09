@@ -6,9 +6,11 @@
   const listeners = new Map()
   const providers = new Map()
   const views = new Map()
+  // Calls that wait for the person, mirrored from `INTERACTIVE_METHODS` in host.ts.
+  const INTERACTIVE = ['files.pick', 'files.write', 'project.proposeChanges', 'secrets.prompt']
   // Longer than the host's own deadlines (`apiTimeout` in host.ts), so its error arrives first.
   const timeout = (method) => {
-    if (method === 'files.pick' || method === 'secrets.prompt') return 10 * 60000 + 5000
+    if (INTERACTIVE.includes(method)) return 10 * 60000 + 5000
     if (method === 'commands.execute') return 15 * 60000 + 15000
     if (method === 'stories.upsert') return 2 * 60000 + 5000
     if (method === 'http.fetch') return 45000
@@ -46,7 +48,11 @@
       registerCommand: (id, fn) => register(commands, id, fn, 'commands.register'),
       executeCommand: (id, ...args) => call('commands.execute', id, args),
     },
-    project: { get: () => call('project.get'), onDidChange: (fn) => on('project', fn) },
+    project: {
+      get: () => call('project.get'),
+      onDidChange: (fn) => on('project', fn),
+      proposeChanges: (changes) => call('project.proposeChanges', changes),
+    },
     workspace: { get: () => call('workspace.get') },
     sessions: { list: (componentId) => call('sessions.list', componentId) },
     urls: { open: (url) => call('urls.open', url) },
@@ -76,6 +82,7 @@
     files: {
       read: (path) => call('files.read', path),
       pick: (options) => call('files.pick', options ?? {}),
+      write: (path, text) => call('files.write', path, text),
     },
     stories: {
       list: () => call('stories.list'),

@@ -1237,6 +1237,8 @@ export interface ExtensionManifest {
   permissions: string[]
   /** Origins the `network` permission reaches. */
   network: string[]
+  /** Project-relative globs `files:write` may write. */
+  fileWrites?: string[]
   contributes: {
     devices: DeviceManifest[]
     detectors: DetectorContribution[]

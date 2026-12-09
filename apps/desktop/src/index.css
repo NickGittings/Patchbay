@@ -4142,6 +4142,18 @@ kbd {
 .settings-dialog details > :not(summary) {
   margin-top: 12px;
 }
+.extension-review-diff {
+  max-height: 50vh;
+  overflow: auto;
+  font-size: var(--text-2xs);
+  margin: 0;
+}
+.extension-review-diff [data-kind='add'] {
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+}
+.extension-review-diff [data-kind='remove'] {
+  background: color-mix(in srgb, var(--danger-text) 18%, transparent);
+}
 .extension-approval {
   padding: 12px 16px;
   margin-bottom: 16px;

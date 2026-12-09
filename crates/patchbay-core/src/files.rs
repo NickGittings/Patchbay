@@ -147,6 +147,30 @@ mod tests {
     }
 
     #[test]
+    fn create_text_makes_only_new_files_inside_the_roots() {
+        let fixture = Fixture::new();
+        fs::create_dir_all(fixture.0.join("docs")).unwrap();
+        let made = create_text(fixture.roots(), Path::new("docs/new.md"), "hello").unwrap();
+        assert_eq!(made.text, "hello");
+        // Never over an existing file, into a missing folder, or outside the roots.
+        assert!(create_text(fixture.roots(), Path::new("docs/new.md"), "again").is_err());
+        assert!(create_text(fixture.roots(), Path::new("missing/new.md"), "x").is_err());
+        assert!(create_text(fixture.roots(), Path::new("../escape.md"), "x").is_err());
+        assert!(create_text(fixture.roots(), Path::new("docs/bin"), "a\0b").is_err());
+        #[cfg(unix)]
+        {
+            let outside = Fixture::new();
+            std::os::unix::fs::symlink(&outside.0, fixture.0.join("link")).unwrap();
+            assert!(create_text(fixture.roots(), Path::new("link/new.md"), "x").is_err());
+            assert!(!outside.0.join("new.md").exists());
+        }
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("docs/new.md")).unwrap(),
+            "hello"
+        );
+    }
+
+    #[test]
     fn text_save_preserves_line_endings_and_rejects_conflicts() {
         let fixture = Fixture::new();
         let path = fixture.0.join("text.txt");
@@ -380,6 +404,32 @@ pub fn read_text(roots: &[PathBuf], path: &Path) -> Result<TextFile> {
         text,
         fingerprint,
     })
+}
+
+/// Create a new text file whose folder already exists inside the allowed roots.
+/// # Errors
+/// Fails when the file exists, its folder is outside the roots, or the text is too large.
+pub fn create_text(roots: &[PathBuf], path: &Path, text: &str) -> Result<TextFile> {
+    use std::io::Write;
+    anyhow::ensure!(
+        text.len() as u64 <= MAX_TEXT_BYTES && !text.contains('\0'),
+        "Draft is too large or contains binary data"
+    );
+    let name = path
+        .file_name()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Name a file"))?;
+    let parent = path.parent().unwrap_or(Path::new(""));
+    let folder = resolve(roots, parent)?;
+    anyhow::ensure!(folder.is_dir(), "The folder doesn't exist");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(folder.join(name))
+        .map_err(|e| anyhow::anyhow!("Could not create the file: {e}"))?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    read_text(roots, path)
 }
 
 /// Save a draft only while the file still matches its read fingerprint.

@@ -8,6 +8,7 @@ import ComponentWindow from './components/ComponentWindow'
 import ProviderSetupDialog from './components/ProviderSetupDialog'
 import ConfirmHost from './components/ConfirmHost'
 import SecretPromptHost from './extensions/SecretPromptHost'
+import ExtensionReviewHost from './extensions/ExtensionReviewHost'
 import { trackActiveWindow } from './lib/windows'
 
 // The main window takes file drops in the page (`dragDropEnabled: false`) so Chat's composer
@@ -30,5 +31,6 @@ createRoot(document.getElementById('root')!).render(
     <ProviderSetupDialog />
     <ConfirmHost />
     {component === null && <SecretPromptHost />}
+    {component === null && <ExtensionReviewHost />}
   </StrictMode>,
 )
