@@ -1,6 +1,6 @@
 // Imports a GitHub repository's issues into the story board: the repository becomes an epic,
 // each milestone a feature, and each issue a story (under its milestone, if it has one).
-// Import only: Patchbay never writes to GitHub.
+// With "Sync status back" on, finishing a story closes its issue and reopening it reopens it.
 let pb;
 let panel;
 let disposables = [];
@@ -123,8 +123,70 @@ async function settings() {
   const key = `settings:${workspace?.projectId ?? ""}`;
   return {
     key,
-    value: (await pb.storage.get(key)) ?? { repo: "", labels: "", api: "" },
+    value: (await pb.storage.get(key)) ?? {
+      repo: "",
+      labels: "",
+      api: "",
+      sync: false,
+    },
   };
+}
+
+const SELF = "patchbay.github-issues";
+/** The issue update a board status move asks for: done closes, leaving done reopens. */
+export function issueUpdate(change) {
+  if (change.to === "done" && change.from !== "done")
+    return { state: "closed", state_reason: "completed" };
+  if (change.from === "done" && change.to !== "done") return { state: "open" };
+  return null;
+}
+/**
+ * Write status moves of issues this extension imported back to GitHub. Returns the issues it
+ * couldn't update, with why.
+ */
+export async function syncBack(http, { api }, stories, changes) {
+  const failed = [];
+  for (const change of changes ?? []) {
+    const source = stories.find((story) => story.id === change.id)?.source;
+    if (source?.extension !== SELF) continue;
+    const match = source.externalId.match(/^([^#]+)#(\d+)$/);
+    const update = match && issueUpdate(change);
+    if (!update) continue;
+    const response = await http
+      .fetch({
+        url: `${apiBase(api)}/repos/${parseRepo(match[1])}/issues/${match[2]}`,
+        method: "PATCH",
+        headers: [
+          ["Accept", "application/vnd.github+json"],
+          ["X-GitHub-Api-Version", "2022-11-28"],
+          ["Content-Type", "application/json"],
+        ],
+        body: JSON.stringify(update),
+        auth: { secret: TOKEN, scheme: "bearer" },
+      })
+      .catch((e) => ({ status: 0, error: String(e?.message ?? e) }));
+    if (response.status !== 200)
+      failed.push(
+        `${source.externalId}: ${response.error ?? (response.status === 403 || response.status === 404 ? "the token can't write this repository's issues" : `GitHub answered ${response.status}`)}`,
+      );
+  }
+  return failed;
+}
+async function onStories(stories, changes) {
+  if (!changes?.length) return;
+  const { value } = await settings();
+  if (!value.sync) return;
+  if (!(await pb.secrets.has(TOKEN))) {
+    await pb.window.showMessage(
+      "GitHub Issues: set a token with read and write Issues access to sync status back.",
+    );
+    return;
+  }
+  const failed = await syncBack(pb.http, value, stories, changes);
+  if (failed.length)
+    await pb.window.showMessage(
+      `GitHub Issues couldn't sync: ${failed.join("; ")}`,
+    );
 }
 
 /** Every open issue (or those with `labels`), following pagination up to MAX_ISSUES. */
@@ -209,6 +271,7 @@ button{padding:6px 10px;margin:0 6px 6px 0}p{line-height:1.5;color:#aaa}.status{
 <label>Repository<input name="repo" placeholder="owner/name" value="${escape(value.repo)}"></label>
 <label>Labels (optional, comma-separated)<input name="labels" placeholder="ready,customer" value="${escape(value.labels)}"></label>
 <label>API address (GitHub Enterprise only)<input name="api" placeholder="${DEFAULT_API}" value="${escape(value.api)}"></label>
+<label><span><input type="checkbox" name="sync" ${value.sync ? "checked" : ""}> Sync status back: finishing a story closes its issue</span></label>
 <button type="submit">Save</button>
 </form>
 <p>Token: ${token ? "saved in your keychain" : "none (public repositories only, with low rate limits)"}</p>
@@ -218,7 +281,7 @@ button{padding:6px 10px;margin:0 6px 6px 0}p{line-height:1.5;color:#aaa}.status{
 <p>The repository becomes an epic, milestones become features and issues become stories. Importing again updates their text; status and worktree links stay in Patchbay. GitHub Enterprise servers must first be approved in Settings → Extensions.</p>
 <script>
 const send=(m)=>patchbayView.postMessage(m)
-document.querySelector('#f').onsubmit=(e)=>{e.preventDefault();const d=new FormData(e.target);send({action:'save',repo:d.get('repo'),labels:d.get('labels'),api:d.get('api')})}
+document.querySelector('#f').onsubmit=(e)=>{e.preventDefault();const d=new FormData(e.target);send({action:'save',repo:d.get('repo'),labels:d.get('labels'),api:d.get('api'),sync:d.get('sync')==='on'})}
 document.querySelector('#token').onclick=()=>send({action:'token'})
 document.querySelector('#forget')?.addEventListener('click',()=>send({action:'forget'}))
 document.querySelector('#import').onclick=()=>send({action:'import'})
@@ -235,13 +298,14 @@ async function onMessage(message) {
         repo,
         labels: String(message.labels ?? "").slice(0, 200),
         api,
+        sync: message.sync === true,
       });
       status = "Saved.";
     } else if (message?.action === "token") {
       const saved = await pb.secrets.prompt(TOKEN, {
         label: "GitHub token",
         description:
-          "A fine-grained personal access token with read-only Issues access to the repository.",
+          "A fine-grained personal access token with Issues access to the repository: read-only to import, read and write to sync status back.",
       });
       status = saved ? "Token saved." : "";
     } else if (message?.action === "forget") {
@@ -261,6 +325,9 @@ export async function activate(patchbay) {
   pb = patchbay;
   disposables = [
     pb.commands.registerCommand("patchbay.github-issues.import", importIssues),
+    pb.stories.onDidChange((stories, changes) =>
+      void onStories(stories, changes).catch(() => {}),
+    ),
     pb.views.registerWebviewView(VIEW, {
       resolve(view) {
         panel = view;

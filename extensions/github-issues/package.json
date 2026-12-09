@@ -9,11 +9,13 @@
   },
   "main": "extension.js",
   "activationEvents": [
+    "onProjectOpen",
     "onView:patchbay.github-issues.panel",
     "onCommand:patchbay.github-issues.import"
   ],
   "permissions": [
     "project:read",
+    "stories:read",
     "stories:write",
     "network",
     "secrets"

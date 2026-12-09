@@ -178,7 +178,10 @@ Status, components, order, worktree links and Auto links stay Patchbay's. Epics 
 features, then stories. A feature's `parent` must name an imported epic, and a story that names a
 parent that was never imported is unassigned. Each call applies all or none of its items, up to
 2,000 items and a 64 MiB serialized message. Imported cards show their tracker id, and the editor
-links back to the tracker. An extension can only update items it imported.
+links back to the tracker. An extension can only update items it imported. `stories.onDidChange(fn)` calls
+`fn(stories, changes)`, where `changes` lists items whose status moved since the previous call
+(`{ id, field: "status", from, to }`); it is empty after a project switch. Tracker extensions use
+it with `http.fetch` to write status back.
 
 Imported text was written by whoever can edit the tracker item, so agents get it as untrusted
 data too: the story briefing wraps an imported item's description and criteria in an
@@ -188,7 +191,7 @@ from, and an autonomous run needs an extra confirmation. The Chat lead can start
 imported story, but never autonomously; its questions come to you.
 
 Extension frames still have no network access. `http.fetch` goes through the native broker,
-which allows GET, POST and HEAD to the origins in the manifest's `network` list
+which allows GET, POST, PATCH and HEAD to the origins in the manifest's `network` list
 (`https://host[:port]` or `https://*.domain`; plain `http` only for localhost) plus origins the
 person approves under **Settings → Extensions**, for example an on-premises server. Every
 redirect is checked against the same list, responses are capped at 4 MiB, and requests time out

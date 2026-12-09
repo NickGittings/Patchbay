@@ -1,6 +1,7 @@
 // Imports a Linear team's open issues into the story board: initiatives become epics, projects
 // features and issues stories. Projects outside any initiative go under one epic for the team.
-// Import only: Patchbay never writes to Linear.
+// With "Sync status back" on, moving a story on the board moves its issue between Linear's
+// unstarted, started and completed states.
 let pb;
 let panel;
 let disposables = [];
@@ -166,8 +167,89 @@ async function settings() {
   const key = `settings:${workspace?.projectId ?? ""}`;
   return {
     key,
-    value: (await pb.storage.get(key)) ?? { team: "", includeClosed: false },
+    value: (await pb.storage.get(key)) ?? {
+      team: "",
+      includeClosed: false,
+      sync: false,
+    },
   };
+}
+
+const SELF = "patchbay.linear";
+export const STATES_QUERY = `query PatchbayStates($team: String!) {
+  workflowStates(filter: { team: { key: { eq: $team } } }) { nodes { id type position } }
+}`;
+export const UPDATE_MUTATION = `mutation PatchbayIssueState($id: String!, $state: String!) {
+  issueUpdate(id: $id, input: { stateId: $state }) { success }
+}`;
+const ACTIVE = ["building", "reviewing", "merging"];
+const stateType = (status) =>
+  status === "done" ? "completed" : ACTIVE.includes(status) ? "started" : "unstarted";
+/** The Linear state type a board move asks for, or null when it stays in the same kind. */
+export function stateTypeFor(change) {
+  const from = stateType(change.from);
+  const to = stateType(change.to);
+  return from === to ? null : to;
+}
+async function graphql(http, query, variables) {
+  const response = await http.fetch({
+    url: ENDPOINT,
+    method: "POST",
+    headers: [["Content-Type", "application/json"]],
+    body: JSON.stringify({ query, variables }),
+    auth: { secret: KEY, scheme: "raw" },
+  });
+  if (response.status === 401 || response.status === 403)
+    throw new Error("Linear rejected the API key");
+  const data = JSON.parse(response.body);
+  if (data.errors?.length) throw new Error(data.errors[0].message);
+  return data.data;
+}
+/**
+ * Move issues this extension imported to the first Linear state of the type their board status
+ * asks for. Returns the issues it couldn't update, with why.
+ */
+export async function syncBack(http, team, stories, changes) {
+  const moves = (changes ?? []).flatMap((change) => {
+    const source = stories.find((story) => story.id === change.id)?.source;
+    const type = stateTypeFor(change);
+    // Stories are imported under their issue identifier, such as ENG-12.
+    return source?.extension === SELF && type && /^[A-Z0-9_]+-\d+$/.test(source.externalId)
+      ? [{ id: source.externalId, type }]
+      : [];
+  });
+  if (!moves.length) return [];
+  let states;
+  try {
+    states = (await graphql(http, STATES_QUERY, { team })).workflowStates.nodes;
+  } catch (e) {
+    return [`${team}: ${String(e?.message ?? e)}`];
+  }
+  const failed = [];
+  for (const move of moves) {
+    const state = states
+      .filter((s) => s.type === move.type)
+      .sort((a, b) => a.position - b.position)[0];
+    if (!state) {
+      failed.push(`${move.id}: ${team} has no ${move.type} state`);
+      continue;
+    }
+    try {
+      const result = await graphql(http, UPDATE_MUTATION, { id: move.id, state: state.id });
+      if (!result?.issueUpdate?.success) failed.push(`${move.id}: Linear refused the update`);
+    } catch (e) {
+      failed.push(`${move.id}: ${String(e?.message ?? e)}`);
+    }
+  }
+  return failed;
+}
+async function onStories(stories, changes) {
+  if (!changes?.length) return;
+  const { value } = await settings();
+  if (!value.sync || !value.team || !(await pb.secrets.has(KEY))) return;
+  const failed = await syncBack(pb.http, parseTeam(value.team), stories, changes);
+  if (failed.length)
+    await pb.window.showMessage(`Linear couldn't sync: ${failed.join("; ")}`);
 }
 
 async function importIssues() {
@@ -214,6 +296,7 @@ button{padding:6px 10px;margin:0 6px 6px 0}p{line-height:1.5;color:#aaa}.status{
 <form id="f">
 <label>Team key<input name="team" placeholder="ENG" value="${escape(value.team)}"></label>
 <label class="check"><input type="checkbox" name="closed" ${value.includeClosed ? "checked" : ""}> Include completed and canceled issues</label>
+<label class="check"><input type="checkbox" name="sync" ${value.sync ? "checked" : ""}> Sync status back: moving a story moves its issue</label>
 <button type="submit">Save</button>
 </form>
 <p>API key: ${key ? "saved in your keychain" : "not set"}</p>
@@ -223,7 +306,7 @@ button{padding:6px 10px;margin:0 6px 6px 0}p{line-height:1.5;color:#aaa}.status{
 <p>Initiatives become epics, projects features and issues stories. Importing again updates their text; status and worktree links stay in Patchbay.</p>
 <script>
 const send=(m)=>patchbayView.postMessage(m)
-document.querySelector('#f').onsubmit=(e)=>{e.preventDefault();const d=new FormData(e.target);send({action:'save',team:d.get('team'),includeClosed:d.get('closed')==='on'})}
+document.querySelector('#f').onsubmit=(e)=>{e.preventDefault();const d=new FormData(e.target);send({action:'save',team:d.get('team'),includeClosed:d.get('closed')==='on',sync:d.get('sync')==='on'})}
 document.querySelector('#key').onclick=()=>send({action:'key'})
 document.querySelector('#forget')?.addEventListener('click',()=>send({action:'forget'}))
 document.querySelector('#import').onclick=()=>send({action:'import'})
@@ -238,6 +321,7 @@ async function onMessage(message) {
       await pb.storage.set(key, {
         team,
         includeClosed: !!message.includeClosed,
+        sync: message.sync === true,
       });
       status = "Saved.";
     } else if (message?.action === "key") {
@@ -264,6 +348,9 @@ export async function activate(patchbay) {
   pb = patchbay;
   disposables = [
     pb.commands.registerCommand("patchbay.linear.import", importIssues),
+    pb.stories.onDidChange((stories, changes) =>
+      void onStories(stories, changes).catch(() => {}),
+    ),
     pb.views.registerWebviewView(VIEW, {
       resolve(view) {
         panel = view;

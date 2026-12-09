@@ -671,7 +671,7 @@ export const extensionFilePick = (
   })
 export interface ExtensionHttpRequest {
   url: string
-  method?: 'GET' | 'POST' | 'HEAD'
+  method?: 'GET' | 'POST' | 'PATCH' | 'HEAD'
   headers?: [string, string][]
   body?: string | null
   auth?: { secret: string; scheme: 'bearer' | 'basic' | 'raw'; username?: string } | null

@@ -87,7 +87,8 @@
     stories: {
       list: () => call('stories.list'),
       upsert: (items) => call('stories.upsert', items),
-      onDidChange: (fn) => on('stories', fn),
+      // Older hosts got the board alone; `changes` lists status moves since the last event.
+      onDidChange: (fn) => on('stories', (value) => fn(value.stories, value.changes)),
     },
     http: { fetch: (request) => call('http.fetch', request) },
     auto: { onDidChange: (fn) => on('auto', fn) },

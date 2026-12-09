@@ -41,6 +41,10 @@
   call for them, then `runReviewChecks` (host `runChecks`, 60-second deadline, failures logged
   and skipped). Their findings, wrapped by `lib/untrusted.ts`, join `validationFindings`, which
   already block `reviewDecision` and reach the fix agent's brief.
+- Write-back: `notifyStories` sends `{ stories, changes }` (`storyChanges`, saved status only,
+  none across a project switch); `bootstrap.js` unwraps it to `fn(stories, changes)`. `net::fetch`
+  allows PATCH with a body and follows only 307/308 for it. GitHub Issues and Linear sync behind
+  a per-project toggle in their storage.
 - `crates/patchbay-core/src/extensions.rs` validates local manifests (`engines.patchbay`), isolates
   errors, persists disabled ids (disabled extensions claim no contribution ids; enabling one whose
   ids an active extension holds is refused), installs folders, serves extension assets

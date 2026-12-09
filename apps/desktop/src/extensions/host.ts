@@ -11,6 +11,7 @@ import {
   type ExtensionBadge,
   type ExtensionRunCommand,
   type Project,
+  type Story,
 } from '../types'
 import { serveContextRequests, setContextCollector } from './context'
 import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
@@ -219,15 +220,26 @@ function retireStale() {
   }
 }
 /** Tell current hosts that may read the board about its latest state. */
-function notifyStories() {
+/** Status moves between two boards of the same project, for `stories.onDidChange`. */
+export function storyChanges(before: Story[], after: Story[]) {
+  const previous = new Map(before.map((story) => [story.id, story.status]))
+  return after.flatMap((story) => {
+    const from = previous.get(story.id)
+    return from !== undefined && from !== story.status
+      ? [{ id: story.id, field: 'status' as const, from, to: story.status }]
+      : []
+  })
+}
+function notifyStories(previous: Story[] | null) {
   const { stories } = useStore.getState()
+  const changes = previous ? storyChanges(previous, stories) : []
   for (const runtime of runtimes.values())
     if (
       isCurrent(runtime) &&
       !runtime.disposed &&
       runtime.extension.manifest.permissions.includes(STORIES_READ_PERMISSION)
     )
-      send(runtime, { method: 'event', event: 'stories', value: stories })
+      send(runtime, { method: 'event', event: 'stories', value: { stories, changes } })
 }
 function notify(runtime: Runtime, events = { project: true, selection: true }) {
   if (!runtime.extension.manifest.permissions.includes('project:read')) return
@@ -1003,7 +1015,9 @@ export function startExtensionHost() {
     return collectContext(projectFromState(entry.state), ids, undefined, task)
   })
   const unsubscribe = useStore.subscribe((s, previous) => {
-    if (s.stories !== previous.stories) notifyStories()
+    if (s.stories !== previous.stories)
+      // Another project's board is no earlier state of this one.
+      notifyStories(s.project?.id === previous.project?.id ? previous.stories : null)
     if (
       s.project !== previous.project ||
       s.activeTask !== previous.activeTask ||

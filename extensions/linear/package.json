@@ -9,11 +9,13 @@
   },
   "main": "extension.js",
   "activationEvents": [
+    "onProjectOpen",
     "onView:patchbay.linear.panel",
     "onCommand:patchbay.linear.import"
   ],
   "permissions": [
     "project:read",
+    "stories:read",
     "stories:write",
     "network",
     "secrets"

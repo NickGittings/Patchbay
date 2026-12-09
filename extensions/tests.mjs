@@ -595,3 +595,75 @@ console.log(
   assert.equal(calls[0].method, 'stories.upsert')
   assert.equal(calls[0].args[0], items)
 }
+
+// Writing status back: only this extension's imported issues, PATCH for GitHub, GraphQL for Linear.
+{
+  assert.deepEqual(github.issueUpdate({ from: 'reviewing', to: 'done' }), {
+    state: 'closed',
+    state_reason: 'completed',
+  })
+  assert.deepEqual(github.issueUpdate({ from: 'done', to: 'planned' }), { state: 'open' })
+  assert.equal(github.issueUpdate({ from: 'planned', to: 'building' }), null)
+  const sent = []
+  const http = {
+    fetch: async (request) => {
+      sent.push(request)
+      return { status: request.url.endsWith('/7') ? 403 : 200, body: '{}', headers: [] }
+    },
+  }
+  const stories = [
+    { id: 'a', source: { extension: 'patchbay.github-issues', externalId: 'acme/app#5' } },
+    { id: 'b', source: { extension: 'acme.other', externalId: 'acme/app#6' } },
+    { id: 'c', source: null },
+    { id: 'd', source: { extension: 'patchbay.github-issues', externalId: 'acme/app#7' } },
+  ]
+  const failed = await github.syncBack(http, { api: '' }, stories, [
+    { id: 'a', field: 'status', from: 'merging', to: 'done' },
+    { id: 'b', field: 'status', from: 'merging', to: 'done' },
+    { id: 'c', field: 'status', from: 'merging', to: 'done' },
+    { id: 'd', field: 'status', from: 'done', to: 'planned' },
+  ])
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].method, 'PATCH')
+  assert.equal(sent[0].url, 'https://api.github.com/repos/acme/app/issues/5')
+  assert.deepEqual(JSON.parse(sent[0].body), { state: 'closed', state_reason: 'completed' })
+  assert.deepEqual(sent[0].auth, { secret: 'token', scheme: 'bearer' })
+  assert.equal(failed.length, 1)
+  assert.match(failed[0], /acme\/app#7: the token can't write/)
+
+  assert.equal(linear.stateTypeFor({ from: 'planned', to: 'building' }), 'started')
+  assert.equal(linear.stateTypeFor({ from: 'building', to: 'reviewing' }), null)
+  assert.equal(linear.stateTypeFor({ from: 'merging', to: 'done' }), 'completed')
+  assert.equal(linear.stateTypeFor({ from: 'done', to: 'backlog' }), 'unstarted')
+  const calls = []
+  const linearHttp = {
+    fetch: async (request) => {
+      const { query, variables } = JSON.parse(request.body)
+      calls.push(variables)
+      const data = query.includes('workflowStates')
+        ? {
+            workflowStates: {
+              nodes: [
+                { id: 's2', type: 'started', position: 2 },
+                { id: 's1', type: 'started', position: 1 },
+                { id: 'c1', type: 'completed', position: 1 },
+              ],
+            },
+          }
+        : { issueUpdate: { success: true } }
+      return { status: 200, body: JSON.stringify({ data }), headers: [] }
+    },
+  }
+  const board = [
+    { id: 'x', source: { extension: 'patchbay.linear', externalId: 'ENG-12' } },
+    { id: 'p', source: { extension: 'patchbay.linear', externalId: 'project:abc' } },
+  ]
+  const linearFailed = await linear.syncBack(linearHttp, 'ENG', board, [
+    { id: 'x', field: 'status', from: 'planned', to: 'building' },
+    { id: 'p', field: 'status', from: 'planned', to: 'building' },
+  ])
+  assert.deepEqual(linearFailed, [])
+  assert.deepEqual(calls, [{ team: 'ENG' }, { id: 'ENG-12', state: 's1' }])
+  assert.deepEqual(await linear.syncBack(linearHttp, 'ENG', board, []), [])
+  console.log('PASS tracker write-back: status maps, scoping and requests')
+}

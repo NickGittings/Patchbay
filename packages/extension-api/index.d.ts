@@ -76,6 +76,12 @@ export interface ExternalStoryItem {
   /** An http(s) link back to the tracker item. */
   url?: string | null;
 }
+export interface StoryChange {
+  id: string;
+  field: "status";
+  from: StoryStatus;
+  to: StoryStatus;
+}
 export interface StoryImportReport {
   created: number;
   updated: number;
@@ -118,10 +124,10 @@ export interface ReviewFinding {
 }
 export interface HttpRequest {
   url: string;
-  method?: "GET" | "POST" | "HEAD";
+  method?: "GET" | "POST" | "PATCH" | "HEAD";
   /** No Authorization, Cookie, Host, Proxy-* or framing headers. */
   headers?: [string, string][];
-  /** POST only; at most 1 MiB. */
+  /** POST and PATCH only; at most 1 MiB. A PATCH follows only 307 and 308 redirects. */
   body?: string;
   /**
    * The broker adds `Authorization` from a keychain secret (see `secrets`), and only for the
@@ -276,7 +282,9 @@ export interface Patchbay {
      * an omitted parent keeps the board's grouping. Status, components, order and worktree links
      * stay Patchbay's. Each call applies all or none of its items (up to 2,000 and 64 MiB). */
     upsert(items: ExternalStoryItem[]): Promise<StoryImportReport>;
-    onDidChange(fn: (stories: Story[]) => void): Disposable;
+    /** `changes` lists items whose status moved since the previous call, for writing back to
+     * a tracker. It is empty when the whole board was replaced, such as on a project switch. */
+    onDidChange(fn: (stories: Story[], changes: StoryChange[]) => void): Disposable;
   };
   /** Requires auto:read. Hears an Auto run in this host's project and worktree whenever its
    * stage or status changes. With the `onAutoRun` activation event, a run starts the host. */

@@ -52,12 +52,18 @@ unambiguous. Supply the old ID explicitly for ambiguous rows. Fixtures are in `s
 ## GitHub Issues and Linear
 
 Both add a rail button under **Extensions** and an import button in the story board header.
-They only read from the tracker.
+They only read from the tracker unless you turn on **Sync status back** in their panel. Then
+moving one of their imported stories on the board updates the issue: GitHub closes an issue
+when its story is done and reopens it when the story leaves done; Linear moves the issue to the
+team's first unstarted, started or completed state. Failures appear as a message. Sync needs
+a token that can write issues, and both extensions now start with a project so they hear
+board changes.
 
 - **GitHub Issues** imports a repository's open issues (optionally filtered by labels): the
   repository becomes an epic, milestones become features and issues become stories. Task-list
   items in an issue become acceptance criteria. Pull requests are skipped. Public repositories
-  work without a token; set a fine-grained token with read-only Issues access for private ones.
+  work without a token; set a fine-grained token with read-only Issues access for private ones,
+  or read and write access to sync status back.
   For GitHub Enterprise Server, enter its API address (`https://host/api/v3`) and approve that
   origin in **Settings → Extensions**.
 - **Linear** imports a team's issues (open only, unless you include completed ones):

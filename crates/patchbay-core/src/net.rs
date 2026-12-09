@@ -175,8 +175,8 @@ pub struct HttpResponse {
 
 fn check_request(request: &HttpRequest) -> Result<()> {
     ensure!(
-        matches!(request.method.as_str(), "GET" | "POST" | "HEAD"),
-        "only GET, POST and HEAD requests are allowed"
+        matches!(request.method.as_str(), "GET" | "POST" | "PATCH" | "HEAD"),
+        "only GET, POST, PATCH and HEAD requests are allowed"
     );
     ensure!(
         request.headers.len() <= MAX_HEADERS,
@@ -207,8 +207,8 @@ fn check_request(request: &HttpRequest) -> Result<()> {
         "request body exceeds 1 MiB"
     );
     ensure!(
-        request.body.is_none() || request.method == "POST",
-        "only POST requests carry a body"
+        request.body.is_none() || matches!(request.method.as_str(), "POST" | "PATCH"),
+        "only POST and PATCH requests carry a body"
     );
     Ok(())
 }
@@ -292,7 +292,10 @@ pub fn fetch(
         }
         .with_context(|| format!("request to {} failed", url.origin().ascii_serialization()))?;
         let status = response.status().as_u16();
+        // A PATCH follows only redirects that keep its method and body (307, 308); any other
+        // is returned to the extension, so an update never turns into a different request.
         if (300..400).contains(&status)
+            && (method != "PATCH" || matches!(status, 307 | 308))
             && let Some(location) = response
                 .headers()
                 .get("location")
@@ -422,6 +425,7 @@ mod tests {
         };
         assert!(check_request(&request(vec![("Accept", "application/json")], "GET", None)).is_ok());
         assert!(check_request(&request(vec![], "POST", Some("{}"))).is_ok());
+        assert!(check_request(&request(vec![], "PATCH", Some("{}"))).is_ok());
         for bad in [
             request(vec![("Authorization", "Bearer x")], "GET", None),
             request(vec![("cookie", "a=b")], "GET", None),
@@ -429,6 +433,8 @@ mod tests {
             request(vec![("Host", "evil")], "GET", None),
             request(vec![("X-Bad", "a\r\nb")], "GET", None),
             request(vec![], "DELETE", None),
+            request(vec![], "PUT", Some("{}")),
+            request(vec![], "HEAD", Some("body")),
             request(vec![], "GET", Some("body")),
         ] {
             assert!(check_request(&bad).is_err(), "{bad:?}");
