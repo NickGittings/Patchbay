@@ -51,6 +51,9 @@ export default function ExtensionApproval({
   const { manifest } = extension
   const c = manifest.contributes
   const runs = c.commands.filter((command) => command.run)
+  const detectorTerminals = c.detectors.flatMap((detector) =>
+    detector.terminals.map((terminal) => ({ detector: detector.id, terminal })),
+  )
   const broad = manifest.permissions.filter((p) => BROAD.has(p))
   return (
     <div className="extension-approval">
@@ -101,18 +104,46 @@ export default function ExtensionApproval({
             </ul>
           </>
         )}
-        {(c.terminalCommands?.length ?? 0) + runs.length > 0 && (
+        {(c.terminalCommands?.length ?? 0) +
+          runs.length +
+          c.devices.length +
+          detectorTerminals.length >
+          0 && (
           <>
             <h4>Commands</h4>
             <ul>
               {runs.map((command) => (
-                <li key={command.id}>
+                <li key={`run:${command.id}`}>
                   <code>{command.run?.command}</code>
                 </li>
               ))}
               {c.terminalCommands?.map((command) => (
-                <li key={command.id}>
+                <li key={`cmd:${command.id}`}>
                   <code>{command.command}</code>
+                </li>
+              ))}
+              {c.devices.map((device) => (
+                <li key={`device:${device.id}`}>
+                  Preset {device.name} (<code>{device.id}</code>)
+                  {device.command ? (
+                    <>
+                      : <code>{device.command}</code>
+                    </>
+                  ) : (
+                    ' (shell)'
+                  )}
+                </li>
+              ))}
+              {detectorTerminals.map(({ detector, terminal }) => (
+                <li key={`detector:${detector}:${terminal.id}`}>
+                  Detector {detector} — {terminal.name}
+                  {terminal.command ? (
+                    <>
+                      : <code>{terminal.command}</code>
+                    </>
+                  ) : (
+                    ' (shell)'
+                  )}
                 </li>
               ))}
             </ul>
@@ -155,7 +186,11 @@ export default function ExtensionApproval({
           <button disabled={busy} onClick={onCancel}>
             Not now
           </button>
-          <button className="primary" disabled={busy} onClick={onApprove}>
+          <button
+            className="primary"
+            disabled={busy || !extension.approvalDigest}
+            onClick={onApprove}
+          >
             Approve and enable
           </button>
         </div>

@@ -137,7 +137,9 @@ export default function ExtensionsPanel() {
           onCancel={() => setReviewing(null)}
           onApprove={() =>
             void perform(async () => {
-              await refreshExtensions(await approveExtension(pending.id))
+              await refreshExtensions(
+                await approveExtension(pending.id, pending.approvalDigest ?? ''),
+              )
               setReviewing(null)
             })
           }

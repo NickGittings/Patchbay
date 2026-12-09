@@ -140,21 +140,29 @@ export function issueUpdate(change) {
   if (change.from === "done" && change.to !== "done") return { state: "open" };
   return null;
 }
-/**
- * Write status moves of issues this extension imported back to GitHub. Returns the issues it
- * couldn't update, with why.
- */
-export async function syncBack(http, { api }, stories, changes) {
-  const failed = [];
+/** Issues imported by this extension whose board status move asks for a GitHub update. */
+export function pendingUpdates(stories, changes) {
+  const updates = [];
   for (const change of changes ?? []) {
     const source = stories.find((story) => story.id === change.id)?.source;
     if (source?.extension !== SELF) continue;
     const match = source.externalId.match(/^([^#]+)#(\d+)$/);
     const update = match && issueUpdate(change);
     if (!update) continue;
+    updates.push({ source, repo: match[1], number: match[2], update });
+  }
+  return updates;
+}
+/**
+ * Write status moves of issues this extension imported back to GitHub. Returns the issues it
+ * couldn't update, with why.
+ */
+export async function syncBack(http, { api }, stories, changes) {
+  const failed = [];
+  for (const { source, repo, number, update } of pendingUpdates(stories, changes)) {
     const response = await http
       .fetch({
-        url: `${apiBase(api)}/repos/${parseRepo(match[1])}/issues/${match[2]}`,
+        url: `${apiBase(api)}/repos/${parseRepo(repo)}/issues/${number}`,
         method: "PATCH",
         headers: [
           ["Accept", "application/vnd.github+json"],
@@ -173,7 +181,7 @@ export async function syncBack(http, { api }, stories, changes) {
   return failed;
 }
 async function onStories(stories, changes) {
-  if (!changes?.length) return;
+  if (!pendingUpdates(stories, changes).length) return;
   const { value } = await settings();
   if (!value.sync) return;
   if (!(await pb.secrets.has(TOKEN))) {

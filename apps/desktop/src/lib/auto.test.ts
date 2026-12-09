@@ -6670,3 +6670,49 @@ test('extension review checks validate a light run and their findings go to fix 
     setCheckRunner(null)
   }
 })
+
+test('auto.onDidChange reports storyId on startAuto and across resumeAuto before relink saves', async () => {
+  load()
+  const story = {
+    id: 'story-1',
+    kind: 'story' as const,
+    parent: null,
+    title: 'Ship auth',
+    description: '',
+    acceptance: [],
+    components: [],
+    task: 't',
+    autoRunId: null as string | null,
+    status: 'backlog' as const,
+    createdMs: 1,
+    updatedMs: 1,
+    order: 0,
+  }
+  useStore.getState().patchProject('p', { stories: [story] })
+  const events: { stage: string; status: string; storyId: string | null }[] = []
+  const stop = onAutoChange((c) =>
+    events.push({ stage: c.stage, status: c.status, storyId: c.storyId }),
+  )
+  try {
+    await startAuto('p', 't', {
+      goal: 'Ship auth',
+      storyId: 'story-1',
+      effort: 'light',
+      merge: { mode: 'ask', destinationBranch: 'main' },
+      device: 'codex',
+    })
+    expect(events[0]).toMatchObject({ status: 'running', storyId: 'story-1' })
+
+    const startedRunId = autoRun('p', 't')!.runId
+    // Simulate linkAutoStory having saved the original runId, then pause and resume.
+    useStore.getState().patchProject('p', {
+      stories: [{ ...story, autoRunId: startedRunId }],
+    })
+    pauseAuto('p', 't', 'Wait for user')
+    events.length = 0
+    await resumeAuto('p', 't')
+    expect(events[0]).toMatchObject({ status: 'running', storyId: 'story-1' })
+  } finally {
+    stop()
+  }
+})

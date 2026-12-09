@@ -656,14 +656,63 @@ console.log(
   }
   const board = [
     { id: 'x', source: { extension: 'patchbay.linear', externalId: 'ENG-12' } },
+    { id: 'other', source: { extension: 'patchbay.linear', externalId: 'OPS-9' } },
     { id: 'p', source: { extension: 'patchbay.linear', externalId: 'project:abc' } },
   ]
   const linearFailed = await linear.syncBack(linearHttp, 'ENG', board, [
     { id: 'x', field: 'status', from: 'planned', to: 'building' },
+    { id: 'other', field: 'status', from: 'planned', to: 'building' },
     { id: 'p', field: 'status', from: 'planned', to: 'building' },
   ])
   assert.deepEqual(linearFailed, [])
   assert.deepEqual(calls, [{ team: 'ENG' }, { id: 'ENG-12', state: 's1' }])
   assert.deepEqual(await linear.syncBack(linearHttp, 'ENG', board, []), [])
+  assert.equal(
+    github.pendingUpdates(
+      [{ id: 'local', source: null }],
+      [{ id: 'local', field: 'status', from: 'planned', to: 'done' }],
+    ).length,
+    0,
+  )
   console.log('PASS tracker write-back: status maps, scoping and requests')
+}
+
+// Awaited event calls in bootstrap.js wait for async auto.onDidChange listeners before replying.
+{
+  const source = readFileSync(
+    new URL('../apps/desktop/src/extensions/bootstrap.js', import.meta.url),
+    'utf8',
+  )
+  const replies = []
+  const window = {}
+  let receive
+  const parent = {
+    postMessage(message) {
+      replies.push(message)
+    },
+  }
+  runInNewContext(source, {
+    window,
+    parent,
+    setTimeout,
+    clearTimeout,
+    addEventListener: (name, listener) => {
+      assert.equal(name, 'message')
+      receive = listener
+    },
+  })
+  let finished = false
+  window.patchbay.auto.onDidChange(async (change) => {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    finished = change.stage === 'done'
+  })
+  await receive({
+    source: parent,
+    data: { patchbay: 1, method: 'call', id: 99, target: 'event', key: 'auto', args: [{ stage: 'done' }] },
+  })
+  assert.equal(finished, true)
+  assert.equal(replies.length, 1)
+  assert.equal(replies[0].reply, 99)
+  assert.equal(replies[0].result, null)
+  console.log('PASS bootstrap: awaited auto event waits for async listener')
 }

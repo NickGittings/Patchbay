@@ -16,7 +16,10 @@ Enable or disable extensions in the panel; those settings and your approvals liv
 An approval covers what you saw. When an installed extension later asks for a new permission,
 server or activation event, changes its commands, or any file in its folder changes, it stops
 and shows **Needs approval** until you review it again. Asking for less stays approved.
-Extensions that were enabled before approvals existed are approved once, as they stand.
+When upgrading from a version before approvals existed, extensions that were already enabled
+are approved once if `~/.patchbay/extensions.json` already existed; if that file was never
+created (for example, if you never changed extension settings before), installed extensions
+wait for one-time approval in **Settings → Extensions…**.
 **Reload** reloads manifests and restarts code hosts. Invalid manifests stay visible with errors
 while other extensions continue loading.
 
@@ -109,7 +112,7 @@ Code runs commands with `terminals.run(componentId, { id, args })`, naming one o
 ```
 
 Patchbay fills the template in the backend. Each `{name}` must be a declared argument, and each
-value must match its pattern in full and use only letters, digits and `._/:@+,=-` (not starting
+value must match its pattern in full and use only letters, digits and `._/:+-` (not starting
 with `-`), so it means the same unquoted in every shell. Declared commands need `terminals`.
 A free-form command string needs the separate `terminals:any` permission. That lets the
 extension do anything you can, including reading any file and reaching any server, and the

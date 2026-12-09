@@ -3,29 +3,53 @@ import Dialog from '../components/Dialog'
 import { extensionFileWrite, extensionMapApply } from '../lib/ipc'
 import { acceptExtensionMap } from '../lib/maintenance'
 import { projectOf } from '../store'
-import { lineDiff } from '../lib/textDiff'
-import { pendingReview, settleReview, subscribeReview, type PendingReview } from './reviewPrompt'
+import { collapseDiff, lineDiff } from '../lib/textDiff'
+import {
+  pendingReview,
+  setReviewAccepting,
+  settleReview,
+  subscribeReview,
+  type PendingReview,
+} from './reviewPrompt'
 
-/** Lines shown before the diff is cut short; the person can still read the whole new file. */
-const SHOWN_LINES = 2000
+/** Collapsed diff rows shown before offering to expand the rest. */
+const SHOWN_ROWS = 2000
 
 function FileDiff({ before, after }: { before: string; after: string }) {
+  const [showAll, setShowAll] = useState(false)
   const lines = lineDiff(before, after)
   const changed = lines.filter((l) => l.kind !== 'same').length
+  const rows = changed > 0 ? collapseDiff(lines) : []
+  const shown = showAll ? rows : rows.slice(0, SHOWN_ROWS)
+  const hidden = rows.length - shown.length
   return (
     <>
       <p className="hint">
-        {changed} changed line{changed === 1 ? '' : 's'}
+        {changed === 0 ? 'No changes' : `${changed} changed line${changed === 1 ? '' : 's'}`}
       </p>
-      <pre className="extension-review-diff">
-        {lines.slice(0, SHOWN_LINES).map((line, i) => (
-          <div key={i} data-kind={line.kind}>
-            {line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '- ' : '  '}
-            {line.text}
-          </div>
-        ))}
-        {lines.length > SHOWN_LINES && <div>… {lines.length - SHOWN_LINES} more lines</div>}
-      </pre>
+      {rows.length > 0 && (
+        <pre className="extension-review-diff">
+          {shown.map((row, i) =>
+            row.kind === 'skip' ? (
+              <div key={i} data-kind="skip">
+                … {row.count} unchanged line{row.count === 1 ? '' : 's'} …
+              </div>
+            ) : (
+              <div key={i} data-kind={row.kind}>
+                {row.kind === 'add' ? '+ ' : row.kind === 'remove' ? '- ' : '  '}
+                {row.text}
+              </div>
+            ),
+          )}
+          {hidden > 0 && (
+            <div>
+              <button type="button" onClick={() => setShowAll(true)}>
+                Show remaining {hidden} line{hidden === 1 ? '' : 's'}
+              </button>
+            </div>
+          )}
+        </pre>
+      )}
     </>
   )
 }
@@ -37,6 +61,7 @@ function Review({ request }: { request: PendingReview }) {
   const accept = async () => {
     setBusy(true)
     setError(null)
+    setReviewAccepting(request.id, true)
     try {
       if (request.kind === 'file')
         await extensionFileWrite(
@@ -50,6 +75,8 @@ function Review({ request }: { request: PendingReview }) {
       else {
         const before = projectOf(request.projectId)
         if (!before) throw new Error('The project closed')
+        if (JSON.stringify(before) !== request.beforeSignature)
+          throw new Error('The map changed since this proposal was previewed')
         const project = await extensionMapApply(
           request.projectId,
           request.extensionId,
@@ -60,6 +87,7 @@ function Review({ request }: { request: PendingReview }) {
       }
       settleReview(request.id, true)
     } catch (e) {
+      setReviewAccepting(request.id, false)
       setError(String(e))
       setBusy(false)
     }

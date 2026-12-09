@@ -1,46 +1,69 @@
 ### Extensions
 
 - Approvals: `extensions.json` `grants` record what the person approved (`Grant`: permissions,
-  network, activation events, a hash of `run`/`terminalCommands`, and a SHA-256 of every file).
+  network, activation events, `fileWrites`, a hash of `run`/`terminalCommands`, and a SHA-256 of
+  every non-dotfile/non-OS-clutter file; `resolve_asset` also refuses dotfiles/OS clutter on both
+  the requested and canonical relative path).
   `load_with` enables an extension only when its grant covers the manifest on disk
-  (`grant_change`); otherwise `Extension::approval` says why and it claims no ids. Settings
-  without `grants` approve the already-enabled extensions once. `PATCHBAY_EXTENSIONS_DIR` loads
-  with `Trust::All`. `approve_extension` is called only by `ExtensionApproval.tsx`; install
-  returns the new id so the panel opens that screen. Nothing activates before approval because
-  hosts only start for enabled extensions.
+  (`grant_change`); otherwise `Extension::approval` says why and it claims no ids. Missing or
+  corrupt `extensions.json` fails closed (nothing approved), and `edit_settings` initializes new
+  settings files with empty `grants` so saving hosts/disabled state never triggers migration; only
+  an existing, readable pre-approval settings file without `grants` migrates active extensions
+  once. `PATCHBAY_EXTENSIONS_DIR` loads with `Trust::All`. `approve_extension` is called only by
+  `ExtensionApproval.tsx` (which also lists contributed devices and detector terminals) with the
+  `approvalDigest` shown in the dialog, and `Registry::approve` re-validates and re-hashes from
+  disk, refusing on mismatch; install returns the new id so the panel opens that screen. Nothing
+  activates before approval because hosts only start for enabled extensions.
 - Commands: `terminals.run({ id, args })` → `extension_terminal_run` with `commandId`, filled by
   `extensions::declared_command` (patterns plus `safe_arg`, no shell quoting) and recorded in
   `session::Metadata::declared` so restarts refill it. A string needs `terminals:any`, checked in
   the backend. `terminals.start` → `extension_terminal_start`, which refuses agent terminals;
-  manifests can't declare agent `run` blocks.
+  manifests can't declare agent `run` blocks or agent `detectors[].terminals`.
 - Untrusted text: `ContextSection::source` marks a section Patchbay didn't write.
   `append_sections` writes `UNTRUSTED_NOTE` once, then each sourced body through
-  `context::untrusted`. `Registry::sections` sets `source` and builds every title
-  (`From extension <name>: …`); an `extraContext` section must name an active extension with
-  `project:read` in `source` or it is dropped, so Patchbay's own sections ("Worktree setup",
-  `plan_start`'s `transferredPlan`) never travel through `extraContext`. `stories::section`
-  wraps imported items, `agent stories` adds `importedFrom`, and `AutoBrief::imported_from`
-  (from `AutoRun.importedFrom`, set in `AutoDialog` and `leadAuto.prepare`) wraps the goal;
-  `lib/untrusted.ts` `agentGoal` does the same for provider runs. Recovery prompts never paste
-  the goal. The lead's `startAuto` refuses `autonomous: true` for an imported story and
-  `leadAuto.prepare` never makes one autonomous (both flows).
-- Reviewed writes: `files.write` → `extension_file_preview` (permission and `check_write`
-  globs, then the current `TextFile`) → `ExtensionReviewHost` (`reviewPrompt.ts`, a diff from
+  `context::untrusted` (case-insensitive tag escaping). `Registry::sections` sets `source` and
+  builds every title (`From extension <name>: …`); an `extraContext` section must name an active
+  extension with `project:read` in `source` or it is dropped, so Patchbay's own sections
+  ("Worktree setup", `plan_start`'s `transferredPlan`) never travel through `extraContext`.
+  `stories::section` wraps all tracker-authored fields (ancestor path, title, URL, description,
+  acceptance) of imported items, `agent stories` adds `importedFrom`, and
+  `AutoBrief::imported_from` (from `AutoRun.importedFrom`, set in `AutoDialog` and
+  `leadAuto.prepare` via `importedSource`, covering imported descendants too, and preserved by
+  `replacementAutoDraft`) wraps the goal; `lib/untrusted.ts` `agentGoal` (mirrored by
+  `AutoBrief::agent_goal` for `plan_start`'s `orchestration::planner_section` scan match) does the
+  same for provider runs. Recovery prompts never paste the goal. `AutoDialog` (shared by both
+  regular views and Chat UI) allows autonomous runs on imported stories only after an explicit
+  human confirmation checkbox; the Chat lead has no human confirmation step, so `orchestration/chat`
+  refuses `autonomous: true` for imported stories or descendants (`stories::imported_source`) and
+  `leadAuto.prepare` never makes one autonomous.
+- Reviewed writes: `files.write` (UTF-8 byte length capped at 2 MiB in both host and core) →
+  `extension_file_preview` (permission and `check_write_in` on a blocking worker, resolving
+  symlinks inside the project root and checking both requested and canonical paths against
+  linear-time `fileWrites` globs, then the current `TextFile`) → queued `ExtensionReviewHost`
+  (`reviewPrompt.ts` FIFO queue, closed on API timeout or host shutdown unless an Accept write is
+  in flight, and closed immediately if a cancelled Accept fails; collapsed hunks from
   `lib/textDiff.ts`) → on accept `extension_file_write`, which re-checks and uses
   `files::save_text` with the previewed fingerprint or `files::create_text` for a new file.
   `project.proposeChanges` → `extension_map_preview` (`extensions::apply_map_changes`, which
-  describes and validates `MapChange`s, refusing agent terminals) → on accept
-  `extension_map_apply` (trusts the map like `save_project`) → `acceptExtensionMap`, so the
-  map's autosave persists it. Only the review host calls the write/apply commands.
+  describes and validates `MapChange`s, refusing agent terminals) → on accept verifies the map
+  signature didn't change since preview, calls `extension_map_apply` (trusts the map like
+  `save_project`) → `acceptExtensionMap`, so the map's autosave persists it. Only the review host
+  calls the write/apply commands.
 - Auto hooks: `extensions/autoEvents.ts` is a bus between `lib/auto.ts` and the host, so
-  neither imports the other. `auto.ts` `patch()` emits an `AutoChange` whenever stage or status
-  moves; the host sends it to `auto:read` hosts of that project and task (activating
-  `onAutoRun` ones), holding them like a briefing does. `startAuto` records the enabled
-  extensions' `reviewChecks` on the run; `validates(run)` then routes through the validate
-  stage, which runs project actions only when the effort, earlier findings or `revalidate`
-  call for them, then `runReviewChecks` (host `runChecks`, 60-second deadline, failures logged
-  and skipped). Their findings, wrapped by `lib/untrusted.ts`, join `validationFindings`, which
-  already block `reviewDecision` and reach the fix agent's brief.
+  neither imports the other. `auto.ts` `startAuto()` and `patch()` emit an `AutoChange` whenever
+  a run starts or its stage or status moves, including `storyId` on start (via `AutoSettings.storyId`)
+  and across resumes before `relinkAutoStories` finishes; the host awaits any in-flight host
+  activation (`existing.ready`), sends it to `auto:read` hosts of that project and task (activating
+  `onAutoRun` ones) as an awaited event call inside `holding(...)` so background worktree listeners
+  can finish async work before `retireStale()` runs (and `retireStale` never stops a host with
+  in-flight API calls). `startAuto` records the enabled extensions' `reviewChecks` on the run;
+  `validates(run)` then routes through the validate stage (including `needsValidation` and
+  stale-source recovery), keeping `controller.validating` active while running project actions
+  (when the effort, previous project action failures or `revalidate` call for them) and
+  `runReviewChecks` (host `runChecks`, 60-second deadline, failures and non-array responses logged
+  and skipped; disposing a check removes it from `runtime.checks`). Their findings, wrapped by
+  `lib/untrusted.ts`, join `validationFindings`, which already block `reviewDecision` and reach the
+  fix agent's brief.
 - Write-back: `notifyStories` sends `{ stories, changes }` (`storyChanges`, saved status only,
   none across a project switch); `bootstrap.js` unwraps it to `fn(stories, changes)`. `net::fetch`
   allows PATCH with a body and follows only 307/308 for it. GitHub Issues and Linear sync behind

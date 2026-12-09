@@ -5,8 +5,8 @@
 export function untrusted(source: string, text: string) {
   const name = source.replace(/[^A-Za-z0-9._:/-]/g, '')
   const body = text
-    .replaceAll('</untrusted', '<\\/untrusted')
-    .replaceAll('<untrusted', '<\\untrusted')
+    .replace(/<\/untrusted/gi, (m) => `<\\/${m.slice(2)}`)
+    .replace(/<untrusted/gi, (m) => `<\\${m.slice(1)}`)
   return `<untrusted source="${name}">\n${body}\n</untrusted>`
 }
 

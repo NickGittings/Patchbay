@@ -2,7 +2,7 @@ import { LEAD_BUSY_ELSEWHERE, autoOwnership, completeAutoTask } from './chatTeam
 import { requireDeviceAuth, ProviderSetupRequired } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
 import { agentGoal, untrusted } from './untrusted'
-import { emitAutoChange, runReviewChecks } from '../extensions/autoEvents'
+import { emitAutoChange, runReviewChecks, type CheckFindings } from '../extensions/autoEvents'
 import {
   createProviderRun,
   controlProviderRun,
@@ -272,14 +272,17 @@ export function inferStage(snapshot: AutoSnapshot, run: AutoRun, fresh = false):
     return { stage: 'implement', status: 'running', reason: 'Saved plan is ready' }
   return { stage: 'plan', status: 'running', reason: 'Describe the task to plan' }
 }
+/** Whether the project's own validation actions reported any failing task. */
+const hasActionFailures = (run: AutoRun) =>
+  !!run.validation?.some((report) => report.results.some((result) => !taskPassed(result)))
 /** Validation runs the project's checks (by effort) and the extensions' review checks. */
 const validates = (run: AutoRun) =>
   effortSettings(run).validate || !!run.validationFindings || !!run.reviewChecks?.length
 /** Whether validation runs the project's own actions, not only extension checks. */
 const runsActions = (run: AutoRun) =>
   effortSettings(run).validate ||
-  !!run.validationFindings ||
   !!run.revalidate ||
+  hasActionFailures(run) ||
   !run.reviewChecks?.length
 export function nextStep(
   run: AutoRun,
@@ -340,9 +343,10 @@ export function nextStep(
 function needsValidation(snapshot: AutoSnapshot, run: AutoRun) {
   return (
     run.merge.mode === 'auto' &&
-    effortSettings(run).validate &&
+    validates(run) &&
     (run.validationHead !== snapshot.source.head ||
       !run.validation ||
+      !!run.validationFindings ||
       run.validation.some((report) => report.results.some((result) => !taskPassed(result))) ||
       (!!snapshot.workMark && run.validationMark !== snapshot.workMark))
   )
@@ -398,6 +402,24 @@ function pauseDefaults(update: Partial<AutoRun>): Partial<AutoRun> {
   }
   return update
 }
+/** The story linked to `run`, including across a resume before `relinkAutoStories` finishes
+ * or right at start before `linkAutoStory` saves. */
+function linkedStoryId(
+  projectId: string,
+  run: AutoRun,
+  previousRunId?: string,
+  pendingStoryId?: string,
+) {
+  const stories = projectStateOf(projectId)?.stories ?? []
+  const ids = new Set(
+    [run.runId, previousRunId, run.ownershipId].filter((id): id is string => !!id),
+  )
+  const linked = stories.find((story) => !!story.autoRunId && ids.has(story.autoRunId))
+  if (linked) return linked.id
+  return pendingStoryId && stories.some((story) => story.id === pendingStoryId)
+    ? pendingStoryId
+    : null
+}
 function patch(
   projectId: string,
   task: string | null,
@@ -429,22 +451,7 @@ function patch(
     (next.stage !== 'implement' || next.sessionId)
   )
     update.plannerTurn = false
-  if (next.stage !== run.stage || next.status !== run.status) {
-    const s = useStore.getState()
-    emitAutoChange({
-      projectId,
-      taskId: task,
-      runId: next.runId,
-      storyId:
-        s.project?.id === projectId
-          ? (s.stories.find((story) => story.autoRunId === next.runId)?.id ?? null)
-          : null,
-      stage: next.stage,
-      status: next.status,
-      previousStage: run.stage,
-      previousStatus: run.status,
-    })
-  }
+  const moved = next.stage !== run.stage || next.status !== run.status
   useStore.getState().patchTask(projectId, task, {
     auto: {
       ...run,
@@ -456,6 +463,18 @@ function patch(
       log: text ? [...run.log, { atMs: Date.now(), text }].slice(-100) : run.log,
     },
   })
+  if (moved) {
+    emitAutoChange({
+      projectId,
+      taskId: task,
+      runId: next.runId,
+      storyId: linkedStoryId(projectId, next, run.runId),
+      stage: next.stage,
+      status: next.status,
+      previousStage: run.stage,
+      previousStatus: run.status,
+    })
+  }
   if (update.status === 'done' || (update.status === 'stopped' && releaseOwnership))
     void autoOwnership(projectId, task, false, run.ownershipId ?? run.runId)
       .then(() => (update.status === 'done' ? completeAutoTask(projectId, task) : undefined))
@@ -816,6 +835,8 @@ export type AutoSettings = Pick<
   | 'resumeOnUsageReset'
 > & {
   stage?: AutoStage
+  /** Story being linked to this run once it starts, so the initial `auto.onDidChange` names it. */
+  storyId?: string
 }
 /** The preset `stage` launches: its own, else the run's single preset. */
 export const agentFor = (run: Pick<AutoRun, 'device' | 'agents'>, stage: AgentRole) =>
@@ -965,8 +986,9 @@ export async function startAuto(projectId: string, task: string | null, settings
       .getState()
       .extensions.extensions.filter((e) => e.enabled && !e.errors.length)
       .flatMap((e) => (e.manifest.contributes.reviewChecks ?? []).map((c) => `${e.id}:${c.id}`))
+    const { storyId, ...baseSettings } = settings
     const run: AutoRun = {
-      ...settings,
+      ...baseSettings,
       ...(reviewChecks.length ? { reviewChecks } : {}),
       runId,
       ownershipId: runId,
@@ -1012,18 +1034,27 @@ export async function startAuto(projectId: string, task: string | null, settings
     await autoOwnership(projectId, task, true, run.ownershipId)
     const reviewedHead = snapshot.inPlace ? undefined : mergeableHead(snapshot, run)
     // Starting at Merge skips the gate, so a branch not reviewed clean still waits for approval.
-    useStore.getState().patchTask(projectId, task, {
-      auto: {
-        ...run,
-        ...pauseDefaults(stage ? { ...decision, stage, status: 'running' } : decision),
-        branch: snapshot.source.branch,
-        sessionStartedMs: decision.sessionId ? startedOf(decision.sessionId) : undefined,
-        reviewedHead,
-        // An adopted planner must still save a plan other than the one it started with.
-        planMark: decision.stage === 'plan' && decision.sessionId ? snapshot.planMark : undefined,
-        plannerTurn: decision.stage === 'plan' && !!decision.sessionId,
-        log: [{ atMs: Date.now(), text: decision.reason }],
-      },
+    const started: AutoRun = {
+      ...run,
+      ...pauseDefaults(stage ? { ...decision, stage, status: 'running' } : decision),
+      branch: snapshot.source.branch,
+      sessionStartedMs: decision.sessionId ? startedOf(decision.sessionId) : undefined,
+      reviewedHead,
+      // An adopted planner must still save a plan other than the one it started with.
+      planMark: decision.stage === 'plan' && decision.sessionId ? snapshot.planMark : undefined,
+      plannerTurn: decision.stage === 'plan' && !!decision.sessionId,
+      log: [{ atMs: Date.now(), text: decision.reason }],
+    }
+    useStore.getState().patchTask(projectId, task, { auto: started })
+    emitAutoChange({
+      projectId,
+      taskId: task,
+      runId: started.runId,
+      storyId: linkedStoryId(projectId, started, undefined, task ? storyId : undefined),
+      stage: started.stage,
+      status: started.status,
+      previousStage: null,
+      previousStatus: null,
     })
   } finally {
     controller.starting = false
@@ -2897,8 +2928,8 @@ async function drive(projectId: string, task: string | null) {
             ...(run.stage === 'fix' && decision.stage === 'validate'
               ? {
                   validationFindings: undefined,
-                  // The project's actions run again even when only extension checks validate.
-                  ...(run.validationFindings ? { revalidate: true } : {}),
+                  // Only re-run the project's own actions when they failed previously.
+                  ...(hasActionFailures(run) ? { revalidate: true } : {}),
                 }
               : {}),
             reason:
@@ -3055,45 +3086,48 @@ async function drive(projectId: string, task: string | null) {
         return
       }
       const reports: ActionReport[] = []
+      let checks: CheckFindings[] = []
       controller.validating = true
       try {
-        if (runsActions(run) && snapshot.changedComponents.length) {
-          const request = {
-            kind: 'validateChanged' as const,
-            componentIds: snapshot.changedComponents,
+        try {
+          if (runsActions(run) && snapshot.changedComponents.length) {
+            const request = {
+              kind: 'validateChanged' as const,
+              componentIds: snapshot.changedComponents,
+            }
+            reports.push(await graphActionIn(projectId, task, project, request))
           }
-          reports.push(await graphActionIn(projectId, task, project, request))
-        }
-      } catch (e) {
-        // Another worktree's action or a stopping environment clears up by itself: the next poll
-        // retries. Anything else pauses for a Resume.
-        if (live()) {
-          if (actionBusyElsewhere(e) && !waited()) {
-            const reason = 'Waiting for another worktree’s validation or environment to finish'
-            if (autoRun(projectId, task)?.reason !== reason)
-              patch(projectId, task, { reason }, reason)
-          } else {
-            // One that never clears, such as a hung environment start, needs the user.
-            controller.validationWait = undefined
-            pause(`Validation couldn't run: ${e}`, 'interrupted')
+        } catch (e) {
+          // Another worktree's action or a stopping environment clears up by itself: the next poll
+          // retries. Anything else pauses for a Resume.
+          if (live()) {
+            if (actionBusyElsewhere(e) && !waited()) {
+              const reason = 'Waiting for another worktree’s validation or environment to finish'
+              if (autoRun(projectId, task)?.reason !== reason)
+                patch(projectId, task, { reason }, reason)
+            } else {
+              // One that never clears, such as a hung environment start, needs the user.
+              controller.validationWait = undefined
+              pause(`Validation couldn't run: ${e}`, 'interrupted')
+            }
           }
+          return
         }
-        return
+        controller.validationWait = undefined
+        if (!live()) return
+        checks = run.reviewChecks?.length
+          ? await runReviewChecks({
+              projectId,
+              taskId: task,
+              componentIds: snapshot.changedComponents,
+              severityFloor: effortSettings(run).severityFloor,
+            }).catch(() => [])
+          : []
       } finally {
         controller.validating = false
       }
-      controller.validationWait = undefined
       if (!live()) return
       const records = useStore.getState().sessionRecords
-      const checks = run.reviewChecks?.length
-        ? await runReviewChecks({
-            projectId,
-            taskId: task,
-            componentIds: snapshot.changedComponents,
-            severityFloor: effortSettings(run).severityFloor,
-          })
-        : []
-      if (!live()) return
       // An extension wrote these findings, so the fix agent reads them as data.
       const failures = [
         validationFailures(reports, (id) => records.find((r) => r.id === id)?.metadata.name ?? id),
@@ -3458,7 +3492,7 @@ async function drive(projectId: string, task: string | null) {
             projectId,
             task,
             'The source changed since review',
-            effortSettings(latest).validate ? 'validate' : 'review',
+            validates(latest) ? 'validate' : 'review',
           )
         )
           return

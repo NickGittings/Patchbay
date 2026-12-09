@@ -152,6 +152,7 @@ mod tests {
                 errors: vec![],
                 approved_hosts: vec![],
                 approval: None,
+                approval_digest: None,
             }],
             errors: vec![],
         };

@@ -213,8 +213,11 @@ export async function syncBack(http, team, stories, changes) {
   const moves = (changes ?? []).flatMap((change) => {
     const source = stories.find((story) => story.id === change.id)?.source;
     const type = stateTypeFor(change);
-    // Stories are imported under their issue identifier, such as ENG-12.
-    return source?.extension === SELF && type && /^[A-Z0-9_]+-\d+$/.test(source.externalId)
+    // Stories are imported under their team's issue identifier, such as ENG-12.
+    return source?.extension === SELF &&
+      type &&
+      /^[A-Z0-9_]+-\d+$/.test(source.externalId) &&
+      source.externalId.startsWith(`${team}-`)
       ? [{ id: source.externalId, type }]
       : [];
   });

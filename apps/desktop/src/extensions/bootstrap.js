@@ -122,6 +122,20 @@
     }
     if (message.method === 'call') {
       try {
+        if (message.target === 'event') {
+          const fns = [...(listeners.get(message.key) ?? [])]
+          await Promise.all(
+            fns.map((fn) =>
+              Promise.resolve()
+                .then(() => fn(...message.args))
+                .catch(() => {
+                  /* isolate listeners */
+                }),
+            ),
+          )
+          parent.postMessage({ patchbay: 1, reply: message.id, result: null }, '*')
+          return
+        }
         const fn =
           message.target === 'command' ? commands.get(message.key) : providers.get(message.key)
         if (!fn) throw new Error('Provider is not registered')

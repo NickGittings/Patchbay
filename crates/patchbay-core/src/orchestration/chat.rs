@@ -1397,11 +1397,11 @@ pub fn command(
                             found.is_some(),
                             "Unknown story {story:?}. Run `agent stories` for the board's ids."
                         );
-                        // A tracker's text can't start unattended work: the person answers
-                        // the run's questions.
+                        // A tracker's text (on the story or any descendant) can't start
+                        // unattended work: the person answers the run's questions.
                         ensure!(
                             action != WorkflowAction::StartAuto
-                                || found.is_none_or(|s| s.source.is_none())
+                                || crate::stories::imported_source(&stories, story).is_none()
                                 || settings.get("autonomous")
                                     != Some(&serde_json::Value::Bool(true)),
                             "Story {story:?} was imported from a tracker, so its Auto run can't be autonomous. \

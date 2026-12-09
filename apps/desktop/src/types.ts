@@ -1271,6 +1271,8 @@ export interface Extension {
   approvedHosts: string[]
   /** Why the person must approve it before it runs; null once approved. */
   approval?: string | null
+  /** Digest of the manifest and files checked at load time; verified on approve. */
+  approvalDigest?: string | null
 }
 export interface ExtensionRegistry {
   extensions: Extension[]

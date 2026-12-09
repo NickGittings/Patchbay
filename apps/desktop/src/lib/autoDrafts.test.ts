@@ -4,6 +4,7 @@ import {
   autoDrafts,
   emptyAutoDraft,
   forgetAutoDrafts,
+  replacementAutoDraft,
   savedAutoDraft,
 } from './autoDrafts'
 
@@ -35,4 +36,24 @@ test('a blank goal or destination is inferred again rather than kept', () => {
   const draft = { ...emptyAutoDraft(), goal: '  \n ', destination: '', mode: 'auto' as const }
   expect(savedAutoDraft(draft)).toEqual({ ...draft, goal: undefined, destination: undefined })
   expect(savedAutoDraft({ ...draft, goal: ' Goal ' }).goal).toBe(' Goal ')
+})
+
+test('replacing a stopped imported-story run keeps its importedFrom taint', () => {
+  const replacement = replacementAutoDraft(
+    {
+      runId: 'r1',
+      stage: 'plan',
+      status: 'stopped',
+      goal: 'Tracker issue',
+      importedFrom: 'patchbay.github-issues',
+      effort: 'standard',
+      merge: { mode: 'ask', destinationBranch: 'main' },
+      device: 'claude',
+      round: 0,
+      log: [],
+      autonomous: true,
+    },
+    'r1',
+  )
+  expect(replacement.importedFrom).toBe('patchbay.github-issues')
 })

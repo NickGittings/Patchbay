@@ -403,6 +403,11 @@ export function descendants(stories: Story[], item: Story): Story[] {
       ])
 }
 
+/** The tracker source of `story` or any descendant whose text `storyGoal` includes. */
+export function importedSource(story: Story, stories: Story[] = []) {
+  return story.source ?? descendants(stories, story).find((d) => d.source)?.source
+}
+
 export function storyGoal(story: Story, stories: Story[] = []): string {
   const text = (s: Story) =>
     [

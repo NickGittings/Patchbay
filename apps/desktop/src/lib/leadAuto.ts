@@ -421,11 +421,14 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     ...requested,
     ...(fresh ? { background: true } : {}),
     // A story's own text is the goal, as in the Auto panel, even beside a requested goal.
-    ...(story ? { goal: stories!.storyGoal(story, state.stories) } : {}),
-    // A tracker's text never runs unattended: the user answers an imported story's questions.
-    ...(story?.source
-      ? { importedFrom: story.source.extension, autonomous: false, resumeOnUsageReset: false }
-      : {}),
+    ...(story ? { goal: stories!.storyGoal(story, state.stories), storyId: story.id } : {}),
+    // A tracker's text (on the story or any descendant) never runs unattended.
+    ...(() => {
+      const imported = story ? stories!.importedSource(story, state.stories) : undefined
+      return imported
+        ? { importedFrom: imported.extension, autonomous: false, resumeOnUsageReset: false }
+        : {}
+    })(),
     device: resolved.device,
     agents: resolved.agents,
     reviewers: resolved.reviewers.length > 1 ? resolved.reviewers : undefined,

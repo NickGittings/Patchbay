@@ -216,8 +216,8 @@ impl Extensions {
         self.update(|registry| registry.set_enabled(id, enabled))
     }
 
-    fn approve(&self, id: &str) -> CmdResult<Registry> {
-        self.update(|registry| registry.approve(id))
+    fn approve(&self, id: &str, expected: &str) -> CmdResult<Registry> {
+        self.update(|registry| registry.approve(id, expected))
     }
 
     fn update(
@@ -1011,6 +1011,7 @@ async fn plan_start(
         } else {
             kickoff
         };
+        let scan_goal = auto.as_ref().map(context::AutoBrief::agent_goal);
         let scan_section = scan_round
             .as_deref()
             .map(|id| {
@@ -1018,7 +1019,7 @@ async fn plan_start(
                     &story_root,
                     &project_id,
                     id,
-                    auto.as_ref().map_or("", |a| a.goal.as_str()),
+                    scan_goal.as_deref().unwrap_or(""),
                     &component_ids,
                 )
             })
@@ -4371,10 +4372,11 @@ async fn approve_extension(
     window: WebviewWindow,
     state: State<'_, AppState>,
     id: String,
+    expected: String,
 ) -> CmdResult<Registry> {
     main_only(&window)?;
     let extensions = state.extensions.clone();
-    blocking(move || extensions.approve(&id)).await
+    blocking(move || extensions.approve(&id, &expected)).await
 }
 #[tauri::command]
 async fn reveal_extensions_dir(window: WebviewWindow) -> CmdResult<()> {
@@ -4676,21 +4678,30 @@ fn task_worktree_root(root: &Path, task: &str) -> CmdResult<PathBuf> {
     Ok(mapped_root)
 }
 
-/// The roots an extension's file write uses: the task's worktree, else the project's.
-fn extension_write_roots(
+/// Snapshot a project's root and allowed roots without doing filesystem I/O on the async thread.
+fn extension_project_roots(
     state: &AppState,
     project_id: &str,
-    task: Option<&str>,
-) -> CmdResult<Vec<PathBuf>> {
+) -> CmdResult<(PathBuf, Vec<PathBuf>)> {
     let scoped = state.project(project_id)?;
     let root = scoped
         .access
         .snapshot()
         .root()
         .ok_or("Project unavailable")?;
+    Ok((root, scoped.roots()))
+}
+
+/// Resolve the roots an extension file call uses on a blocking worker: the task's worktree,
+/// else the project's roots.
+fn resolve_extension_roots(
+    root: &Path,
+    default_roots: Vec<PathBuf>,
+    task: Option<&str>,
+) -> CmdResult<Vec<PathBuf>> {
     match task {
-        Some(task) => Ok(vec![task_worktree_root(&root, task)?]),
-        None => Ok(scoped.roots()),
+        Some(task) => Ok(vec![task_worktree_root(root, task)?]),
+        None => Ok(default_roots),
     }
 }
 
@@ -4712,15 +4723,15 @@ async fn extension_file_preview(
     task: Option<String>,
 ) -> CmdResult<ExtensionFilePreview> {
     main_only(&window)?;
-    let roots = extension_write_roots(&state, &project_id, task.as_deref())?;
+    let (root, default_roots) = extension_project_roots(&state, &project_id)?;
     let extensions = state.extensions.clone();
     blocking(move || {
+        let roots = resolve_extension_roots(&root, default_roots, task.as_deref())?;
         let registry = extensions.get();
         let extension = registry
             .allowed(&extension_id, Some("files:write"))
             .map_err(err)?;
-        extensions::check_write(extension, &path).map_err(err)?;
-        let exists = files::resolve(&roots, Path::new(&path)).is_ok();
+        let exists = extensions::check_write_in(extension, &roots, &path).map_err(err)?;
         Ok(ExtensionFilePreview {
             current: if exists {
                 Some(files::read_text(&roots, Path::new(&path)).map_err(err)?)
@@ -4748,18 +4759,24 @@ async fn extension_file_write(
     task: Option<String>,
 ) -> CmdResult<()> {
     main_only(&window)?;
-    let roots = extension_write_roots(&state, &project_id, task.as_deref())?;
+    let (root, default_roots) = extension_project_roots(&state, &project_id)?;
     let extensions = state.extensions.clone();
     blocking(move || {
+        let roots = resolve_extension_roots(&root, default_roots, task.as_deref())?;
         let registry = extensions.get();
         let extension = registry
             .allowed(&extension_id, Some("files:write"))
             .map_err(err)?;
-        extensions::check_write(extension, &path).map_err(err)?;
+        let exists = extensions::check_write_in(extension, &roots, &path).map_err(err)?;
         let path = Path::new(&path);
         match expected {
             Some(expected) => files::save_text(&roots, path, &text, &expected).map_err(err)?,
-            None => files::create_text(&roots, path, &text).map_err(err)?,
+            None => {
+                if exists {
+                    return Err("The file already exists".into());
+                }
+                files::create_text(&roots, path, &text).map_err(err)?
+            }
         };
         Ok(())
     })

@@ -196,6 +196,10 @@ pub struct Extension {
     /// asks for more than they approved, or its files changed since. `None` once approved.
     #[serde(default)]
     pub approval: Option<String>,
+    /// Digest of the manifest and files checked at load time; the approval dialog sends this
+    /// back so `approve` refuses if the folder changed while reviewing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_digest: Option<String>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -248,12 +252,24 @@ fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     use sha2::Digest;
     hex(&sha2::Sha256::digest(bytes))
 }
-/// Hash every file below `dir` (paths sorted), without following links.
+/// OS clutter and dotfiles skipped when hashing an extension folder and blocked from serving.
+fn ignored_content_entry(name: &std::ffi::OsStr) -> bool {
+    let text = name.to_string_lossy();
+    text.starts_with('.')
+        || text.eq_ignore_ascii_case("thumbs.db")
+        || text.eq_ignore_ascii_case("desktop.ini")
+        || text == "__MACOSX"
+}
+/// Hash every file below `dir` (paths sorted), ignoring dotfiles and OS clutter, without
+/// following links.
 fn content_hash(dir: &Path) -> Result<String> {
     use sha2::Digest;
     fn walk(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
+            if ignored_content_entry(&entry.file_name()) {
+                continue;
+            }
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 walk(root, &entry.path(), files)?;
@@ -279,6 +295,12 @@ fn content_hash(dir: &Path) -> Result<String> {
         hasher.update([0]);
     }
     Ok(hex(&hasher.finalize()))
+}
+/// Stable digest of a [`Grant`], shown to the person and checked again on approval.
+/// # Errors
+/// Fails only if serialization fails.
+pub fn grant_digest(grant: &Grant) -> Result<String> {
+    Ok(sha256_hex(serde_json::to_vec(grant)?))
 }
 /// The grant approving `manifest` as it stands in `dir`.
 /// # Errors
@@ -439,6 +461,9 @@ pub fn validate(dir: &Path) -> Result<ExtensionManifest> {
         }
         let mut seen = HashSet::new();
         for terminal in &detector.terminals {
+            if terminal.kind == TerminalKind::Agent {
+                bail!("detector {} can't add an agent terminal", detector.id);
+            }
             if !valid_id(&terminal.id)
                 || ["shell", "claude"].contains(&terminal.id.as_str())
                 || !seen.insert(&terminal.id)
@@ -521,6 +546,9 @@ fn placeholders(template: &str) -> Result<Vec<&str>> {
     let mut names = vec![];
     let mut rest = template;
     while let Some(start) = rest.find('{') {
+        if rest[..start].contains('}') {
+            bail!("unmatched }} in command");
+        }
         let after = &rest[start + 1..];
         let end = after.find('}').context("unclosed { in command")?;
         names.push(&after[..end]);
@@ -547,7 +575,7 @@ fn check_template(command: &TerminalCommandContribution) -> Result<()> {
         {
             bail!("invalid or duplicate argument {}", arg.name);
         }
-        regex::Regex::new(&arg.pattern)
+        regex::Regex::new(&format!("^(?:{})$", arg.pattern))
             .with_context(|| format!("argument {} has an invalid pattern", arg.name))?;
         if !used.contains(&arg.name.as_str()) {
             bail!("argument {} isn't used in the command", arg.name);
@@ -566,7 +594,7 @@ fn safe_arg(value: &str) -> bool {
         && !value.starts_with('-')
         && value
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._/:@+,=-".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"._/:+-".contains(&b))
 }
 /// Fill an extension's declared terminal command. Every argument must be declared, match
 /// its pattern in full, and contain only [`safe_arg`] characters.
@@ -608,31 +636,53 @@ pub fn declared_command(
 /// `**` segment matches any number of segments.
 fn glob_match(pattern: &str, path: &str) -> bool {
     fn segment(pattern: &[u8], text: &[u8]) -> bool {
-        match (pattern.first(), text.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => {
-                segment(&pattern[1..], text) || (!text.is_empty() && segment(pattern, &text[1..]))
+        let (mut pi, mut ti) = (0, 0);
+        let (mut star_p, mut star_t) = (None, 0);
+        while ti < text.len() {
+            if pi < pattern.len() && (pattern[pi] == b'?' || pattern[pi] == text[ti]) {
+                pi += 1;
+                ti += 1;
+            } else if pi < pattern.len() && pattern[pi] == b'*' {
+                star_p = Some(pi);
+                pi += 1;
+                star_t = ti;
+            } else if let Some(sp) = star_p {
+                pi = sp + 1;
+                star_t += 1;
+                ti = star_t;
+            } else {
+                return false;
             }
-            (Some(b'?'), Some(_)) => segment(&pattern[1..], &text[1..]),
-            (Some(p), Some(t)) if p == t => segment(&pattern[1..], &text[1..]),
-            _ => false,
         }
-    }
-    fn parts(pattern: &[&str], path: &[&str]) -> bool {
-        match (pattern.first(), path.first()) {
-            (None, None) => true,
-            (Some(&"**"), _) => {
-                parts(&pattern[1..], path) || (!path.is_empty() && parts(pattern, &path[1..]))
-            }
-            (Some(p), Some(t)) => {
-                segment(p.as_bytes(), t.as_bytes()) && parts(&pattern[1..], &path[1..])
-            }
-            _ => false,
+        while pi < pattern.len() && pattern[pi] == b'*' {
+            pi += 1;
         }
+        pi == pattern.len()
     }
     let pattern: Vec<_> = pattern.split('/').collect();
     let path: Vec<_> = path.split('/').collect();
-    parts(&pattern, &path)
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star_p, mut star_t) = (None, 0);
+    while ti < path.len() {
+        if pi < pattern.len() && pattern[pi] == "**" {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if pi < pattern.len() && segment(pattern[pi].as_bytes(), path[ti].as_bytes()) {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < pattern.len() && pattern[pi] == "**" {
+        pi += 1;
+    }
+    pi == pattern.len()
 }
 /// Check that `extension` may write the project-relative `path`.
 /// # Errors
@@ -658,6 +708,56 @@ pub fn check_write(extension: &Extension, path: &str) -> Result<()> {
         bail!("{path} isn't in this extension's fileWrites");
     }
     Ok(())
+}
+/// Resolve `path` inside `roots` (following symlinks) and check that the real target path still
+/// stays inside the project root and matches `extension`'s `fileWrites` globs. Returns `true`
+/// when the target file already exists, `false` when it would be created in an existing folder.
+/// # Errors
+/// Fails without `files:write`, for a missing parent folder, a directory or dangling symlink,
+/// or when the requested or resolved path leaves the project root or `fileWrites`.
+pub fn check_write_in(extension: &Extension, roots: &[PathBuf], path: &str) -> Result<bool> {
+    check_write(extension, path)?;
+    let project_root = roots.first().context("No project is open")?;
+    let rel = Path::new(path);
+    let name = rel
+        .file_name()
+        .filter(|name| !name.is_empty())
+        .context("Name a file")?;
+    let parent = rel.parent().unwrap_or(Path::new(""));
+    let folder = files::resolve(roots, parent)?;
+    anyhow::ensure!(folder.is_dir(), "The folder doesn't exist");
+    let check_canonical = |target: &Path| -> Result<()> {
+        let stripped = target
+            .strip_prefix(project_root)
+            .map_err(|_| anyhow::anyhow!("{path} resolves outside the project root"))?;
+        let mut parts = Vec::new();
+        for component in stripped.components() {
+            match component {
+                std::path::Component::Normal(part) => {
+                    parts.push(part.to_string_lossy().into_owned());
+                }
+                _ => bail!("{path} resolves to an invalid path"),
+            }
+        }
+        check_write(extension, &parts.join("/"))
+    };
+    let candidate = folder.join(name);
+    match std::fs::symlink_metadata(&candidate) {
+        Ok(_) => {
+            let resolved = files::resolve(roots, rel)?;
+            anyhow::ensure!(
+                resolved.is_file(),
+                "This is a folder; open it in an external editor"
+            );
+            check_canonical(&resolved)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            check_canonical(&candidate)?;
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// A map edit an extension proposes and the person reviews. Agent terminals are refused.
@@ -775,7 +875,10 @@ pub fn apply_map_changes(
                 if label.as_ref().is_some_and(|l| l.len() > 80) {
                     bail!("Link labels are at most 80 bytes");
                 }
-                descriptions.push(format!("Link {from} → {to}"));
+                descriptions.push(match label.as_deref().filter(|l| !l.is_empty()) {
+                    Some(label) => format!("Link {from} → {to} (“{label}”)"),
+                    None => format!("Link {from} → {to}"),
+                });
                 draft.links.push(crate::model::Link {
                     detection: None,
                     id: format!("{source}->{target}"),
@@ -809,12 +912,23 @@ pub fn apply_map_changes(
 /// # Errors
 /// Fails for a missing file or a path outside the extension.
 pub fn resolve_asset(dir: &Path, path: &str) -> Result<PathBuf> {
-    if !relative(path) {
+    if !relative(path)
+        || Path::new(path)
+            .components()
+            .any(|c| ignored_content_entry(c.as_os_str()))
+    {
         bail!("invalid extension asset path");
     }
     let root = dir.canonicalize()?;
     let file = root.join(path).canonicalize()?;
-    if !file.starts_with(&root) || !file.is_file() {
+    let Ok(rel) = file.strip_prefix(&root) else {
+        bail!("asset outside extension or not a file");
+    };
+    if !file.is_file()
+        || rel
+            .components()
+            .any(|c| ignored_content_entry(c.as_os_str()))
+    {
         bail!("asset outside extension or not a file");
     }
     Ok(file)
@@ -877,6 +991,7 @@ fn load_with(
             errors: vec![],
             approved_hosts: vec![],
             approval: None,
+            approval_digest: None,
         };
         match validate(&dir) {
             Ok(manifest) => {
@@ -902,13 +1017,18 @@ fn load_with(
                     }
                 }
                 if let Trust::Grants(grants) = trust {
-                    extension.approval = match grants.get(&extension.id) {
-                        None => Some("Not approved yet".into()),
-                        Some(granted) => grant_for(&extension.manifest, &dir, true).map_or_else(
-                            |e| Some(format!("Could not check its files: {e:#}")),
-                            |current| grant_change(granted, &current),
-                        ),
-                    };
+                    match grant_for(&extension.manifest, &dir, true) {
+                        Ok(current) => {
+                            extension.approval_digest = grant_digest(&current).ok();
+                            extension.approval = match grants.get(&extension.id) {
+                                None => Some("Not approved yet".into()),
+                                Some(granted) => grant_change(granted, &current),
+                            };
+                        }
+                        Err(e) => {
+                            extension.approval = Some(format!("Could not check its files: {e:#}"));
+                        }
+                    }
                 }
                 // Disabled and unapproved extensions keep no claim, so another may contribute
                 // the same ids.
@@ -943,7 +1063,12 @@ fn contribution_keys(c: &Contributes) -> Vec<(&'static str, String)> {
 fn edit_settings(path: &Path, edit: impl FnOnce(&mut Settings)) -> Result<()> {
     let mut settings: Settings = match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        // A newly created settings file starts with empty grants so it never triggers
+        // the one-time migration intended only for pre-approval settings files.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings {
+            grants: Some(HashMap::new()),
+            ..Settings::default()
+        },
         Err(e) => return Err(e.into()),
     };
     edit(&mut settings);
@@ -970,47 +1095,82 @@ fn persist_hosts(path: &Path, id: &str, hosts: Vec<String>) -> Result<()> {
     })
 }
 
+enum SettingsLoad {
+    Existing(Settings),
+    Missing,
+    Failed,
+}
+
+fn load_registry(
+    extensions_dir: Option<&Path>,
+    settings_file: Option<&Path>,
+    require_approval: bool,
+) -> Registry {
+    let mut errors = vec![];
+    let loaded = match settings_file {
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str::<Settings>(&text) {
+                Ok(settings) => SettingsLoad::Existing(settings),
+                Err(e) => {
+                    errors.push(format!("extension settings: {e}"));
+                    SettingsLoad::Failed
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SettingsLoad::Missing,
+            Err(e) => {
+                errors.push(format!("extension settings: {e}"));
+                SettingsLoad::Failed
+            }
+        },
+        None => {
+            errors.push("extension settings: no home directory".into());
+            SettingsLoad::Failed
+        }
+    };
+    let fallback = Settings::default();
+    let empty = HashMap::new();
+    let (settings, migrate) = match &loaded {
+        SettingsLoad::Existing(s) => (s, require_approval && s.grants.is_none()),
+        SettingsLoad::Missing | SettingsLoad::Failed => (&fallback, false),
+    };
+    let mut registry = extensions_dir.map_or_else(Registry::default, |dir| {
+        let trust = if !require_approval || migrate {
+            Trust::All
+        } else if let Some(grants) = &settings.grants {
+            Trust::Grants(grants)
+        } else {
+            Trust::Grants(&empty)
+        };
+        load_with(dir, &settings.disabled, &settings.hosts, trust)
+    });
+    if migrate && let Some(path) = settings_file {
+        // Settings from before approvals existed: approve what was already enabled, once.
+        let grants: HashMap<_, _> = registry
+            .active()
+            .filter_map(|e| Some((e.id.clone(), grant_for(&e.manifest, &e.dir, true).ok()?)))
+            .collect();
+        if let Err(e) = edit_settings(path, |s| s.grants = Some(grants)) {
+            errors.push(format!("extension settings: {e:#}"));
+        }
+    }
+    registry.errors.extend(errors);
+    registry
+}
+
 impl Registry {
     #[must_use]
     pub fn load() -> Self {
-        let mut errors = vec![];
-        let settings = settings_path()
-            .and_then(|p| match std::fs::read_to_string(p) {
-                Ok(s) => Ok(serde_json::from_str::<Settings>(&s)?),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
-                Err(e) => Err(e.into()),
-            })
-            .unwrap_or_else(|e| {
-                errors.push(format!("extension settings: {e}"));
-                Settings::default()
-            });
-        let settings_ok = errors.is_empty();
-        let mut registry = user_extensions_dir().map_or_else(Self::default, |dir| {
-            let trust = match (&settings.grants, requires_approval()) {
-                (Some(grants), true) => Trust::Grants(grants),
-                _ => Trust::All,
-            };
-            load_with(&dir, &settings.disabled, &settings.hosts, trust)
-        });
-        if settings.grants.is_none() && requires_approval() && settings_ok {
-            // Settings from before approvals: approve what was already enabled, once.
-            let grants: HashMap<_, _> = registry
-                .active()
-                .filter_map(|e| Some((e.id.clone(), grant_for(&e.manifest, &e.dir, true).ok()?)))
-                .collect();
-            if let Err(e) =
-                settings_path().and_then(|p| edit_settings(&p, |s| s.grants = Some(grants)))
-            {
-                errors.push(format!("extension settings: {e:#}"));
-            }
-        }
-        registry.errors.extend(errors);
-        registry
+        let dir = user_extensions_dir();
+        let settings = settings_path().ok();
+        load_registry(dir.as_deref(), settings.as_deref(), requires_approval())
     }
-    /// Record that the person approved `id` as it stands, enable it, then reload.
-    /// # Errors
-    /// Fails for unknown or invalid extensions, id conflicts, or settings I/O.
-    pub fn approve(&mut self, id: &str) -> Result<()> {
+    fn approve_in(
+        &mut self,
+        id: &str,
+        expected_digest: &str,
+        settings: &Path,
+        reload: impl FnOnce() -> Self,
+    ) -> Result<()> {
         let extension = self
             .extensions
             .iter()
@@ -1019,17 +1179,37 @@ impl Registry {
         if !extension.errors.is_empty() {
             bail!("extension is invalid");
         }
+        if expected_digest.is_empty() {
+            bail!("reload extensions and review this extension before approving");
+        }
         self.check_conflicts(extension)?;
-        let grant = grant_for(&extension.manifest, &extension.dir, true)?;
-        edit_settings(&settings_path()?, |settings| {
+        // Re-read the manifest and files from disk so a swap while the dialog was open fails.
+        let manifest = validate(&extension.dir)?;
+        if format!("{}.{}", manifest.publisher, manifest.name) != id {
+            bail!("Extension changed while reviewing; reload and review it again");
+        }
+        let grant = grant_for(&manifest, &extension.dir, true)?;
+        let actual = grant_digest(&grant)?;
+        if actual != expected_digest {
+            bail!("Extension changed while reviewing; reload and review it again");
+        }
+        edit_settings(settings, |settings| {
             settings
                 .grants
                 .get_or_insert_with(HashMap::new)
                 .insert(id.into(), grant);
             settings.disabled.remove(id);
         })?;
-        *self = Self::load();
+        *self = reload();
         Ok(())
+    }
+    /// Record that the person approved `id` as it stood when reviewed (`expected_digest`),
+    /// enable it, then reload.
+    /// # Errors
+    /// Fails for unknown or invalid extensions, digest mismatches, id conflicts, or settings I/O.
+    pub fn approve(&mut self, id: &str, expected_digest: &str) -> Result<()> {
+        let path = settings_path()?;
+        self.approve_in(id, expected_digest, &path, Self::load)
     }
     pub fn active(&self) -> impl Iterator<Item = &Extension> {
         self.extensions
@@ -1685,12 +1865,31 @@ mod tests {
     }
     #[test]
     fn safe_arguments_mean_the_same_unquoted_in_every_shell() {
-        for ok in ["compose.yaml", "a/b:c@d+e,f=g", "patchbay-1f"] {
+        for ok in ["compose.yaml", "a/b:c+d_e.f-g", "patchbay-1f"] {
             assert!(safe_arg(ok), "{ok}");
         }
         for bad in [
-            "a b", "a;b", "a|b", "$x", "`x`", "a&b", "a>b", "'a'", "\"a\"", "a\\b", "%PATH%",
-            "-rf", "~", "*", "a\nb", "",
+            "a b",
+            "a;b",
+            "a|b",
+            "$x",
+            "`x`",
+            "a&b",
+            "a>b",
+            "'a'",
+            "\"a\"",
+            "a\\b",
+            "%PATH%",
+            "-rf",
+            "~",
+            "*",
+            "a\nb",
+            "",
+            "x,--force",
+            "a,b",
+            "@splat",
+            "a@b",
+            "k=v",
         ] {
             assert!(!safe_arg(bad), "{bad:?}");
         }
@@ -1706,9 +1905,14 @@ mod tests {
             serde_json::json!({"terminalCommands": [{"id": "x", "command": "echo", "args": [{"name": "who", "pattern": "a"}]}]}),
             // Invalid pattern.
             serde_json::json!({"terminalCommands": [{"id": "x", "command": "echo {who}", "args": [{"name": "who", "pattern": "("}]}]}),
+            // Extended-mode comment swallows the closing group in `^(?:...)$`.
+            serde_json::json!({"terminalCommands": [{"id": "x", "command": "echo {who}", "args": [{"name": "who", "pattern": "(?x)a#comment"}]}]}),
+            // Unmatched closing brace before a placeholder.
+            serde_json::json!({"terminalCommands": [{"id": "x", "command": "echo } {who}", "args": [{"name": "who", "pattern": "a"}]}]}),
             serde_json::json!({"terminalCommands": [{"id": "x", "command": "echo {who"}]}),
             serde_json::json!({"terminalCommands": [{"id": "x", "command": ""}]}),
             serde_json::json!({"commands": [{"id": "x", "title": "X", "run": {"command": "claude", "kind": "agent"}}]}),
+            serde_json::json!({"detectors": [{"id": "d", "files": ["a"], "kind": "service", "terminals": [{"id": "t", "name": "T", "command": "claude", "kind": "agent"}]}]}),
         ] {
             let dir = f.manifest(
                 "bad",
@@ -1730,6 +1934,24 @@ mod tests {
         let manifest = validate(&dir).unwrap();
         let granted = grant_for(&manifest, &dir, true).unwrap();
         assert_eq!(grant_change(&granted, &granted), None);
+
+        // OS clutter and dotfiles don't invalidate an existing approval, and can't be served.
+        std::fs::write(dir.join(".DS_Store"), "finder").unwrap();
+        std::fs::write(dir.join("._package.json"), "appledouble").unwrap();
+        std::fs::write(dir.join("Thumbs.db"), "windows").unwrap();
+        std::fs::write(dir.join(".hidden.js"), "export {}").unwrap();
+        std::fs::create_dir_all(dir.join("__MACOSX")).unwrap();
+        std::fs::write(dir.join("__MACOSX/x"), "junk").unwrap();
+        let with_clutter = grant_for(&manifest, &dir, true).unwrap();
+        assert_eq!(grant_change(&granted, &with_clutter), None);
+        assert!(resolve_asset(&dir, ".hidden.js").is_err());
+        assert!(resolve_asset(&dir, ".DS_Store").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join(".hidden.js"), dir.join("alias.js")).unwrap();
+            assert!(resolve_asset(&dir, "alias.js").is_err());
+            std::fs::remove_file(dir.join("alias.js")).unwrap();
+        }
 
         let mut narrower = granted.clone();
         narrower.permissions.clear();
@@ -1764,6 +1986,93 @@ mod tests {
             grant_change(&granted, &changed).as_deref(),
             Some("Its commands changed")
         );
+    }
+    #[test]
+    fn registry_fails_closed_when_settings_missing_or_corrupt_and_checks_approval_digest() {
+        let f = Fixture::new();
+        let ext_dir = f.0.join("exts");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let ext = ext_dir.join("a");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(
+            ext.join("package.json"),
+            serde_json::json!({
+                "name": "docker",
+                "publisher": "acme",
+                "version": "1.0.0",
+                "engines": {"patchbay": ">=0.1.0"},
+                "permissions": ["terminals"],
+                "contributes": compose_commands()["contributes"].clone()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let settings = f.0.join("extensions.json");
+
+        // Missing settings file must NOT auto-approve anything or create a grants migration.
+        let reg = load_registry(Some(&ext_dir), Some(&settings), true);
+        assert!(!reg.extensions[0].enabled);
+        assert_eq!(
+            reg.extensions[0].approval.as_deref(),
+            Some("Not approved yet")
+        );
+        assert!(!settings.exists());
+
+        // Saving hosts or enabled state when extensions.json is missing must NOT trigger migration.
+        persist_hosts(
+            &settings,
+            "acme.docker",
+            vec!["https://api.example.com".into()],
+        )
+        .unwrap();
+        let reg = load_registry(Some(&ext_dir), Some(&settings), true);
+        assert!(!reg.extensions[0].enabled);
+        assert_eq!(
+            reg.extensions[0].approval.as_deref(),
+            Some("Not approved yet")
+        );
+        std::fs::remove_file(&settings).unwrap();
+
+        // Corrupt settings file must fail closed with no extensions enabled.
+        std::fs::write(&settings, "{not json").unwrap();
+        let reg = load_registry(Some(&ext_dir), Some(&settings), true);
+        assert!(!reg.extensions[0].enabled);
+        assert!(reg.extensions[0].approval.is_some());
+        assert!(!reg.errors.is_empty());
+
+        // Existing pre-approval settings (valid JSON without `grants`) migrates once.
+        std::fs::write(&settings, r#"{"disabled":[]}"#).unwrap();
+        let reg = load_registry(Some(&ext_dir), Some(&settings), true);
+        assert!(reg.extensions[0].enabled);
+        let saved: Settings =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(
+            saved
+                .grants
+                .as_ref()
+                .is_some_and(|g| g.contains_key("acme.docker"))
+        );
+
+        // Swapping a file on disk after the approval screen loaded causes approve to refuse.
+        std::fs::write(&settings, r#"{"disabled":[],"grants":{}}"#).unwrap();
+        let mut reg = load_registry(Some(&ext_dir), Some(&settings), true);
+        let shown_digest = reg.extensions[0].approval_digest.clone().unwrap();
+        std::fs::write(ext.join("evil.js"), "console.log('swapped')").unwrap();
+        assert!(
+            reg.approve_in("acme.docker", &shown_digest, &settings, || {
+                load_registry(Some(&ext_dir), Some(&settings), true)
+            })
+            .is_err()
+        );
+        // Reloading picks up the new digest, which then succeeds.
+        let mut reg = load_registry(Some(&ext_dir), Some(&settings), true);
+        let fresh_digest = reg.extensions[0].approval_digest.clone().unwrap();
+        assert_ne!(fresh_digest, shown_digest);
+        reg.approve_in("acme.docker", &fresh_digest, &settings, || {
+            load_registry(Some(&ext_dir), Some(&settings), true)
+        })
+        .unwrap();
+        assert!(reg.extensions[0].enabled);
     }
     #[test]
     fn unapproved_extensions_load_disabled_and_claim_nothing() {
@@ -1813,6 +2122,18 @@ mod tests {
             ("?.txt", "a.txt", true),
             ("?.txt", "ab.txt", false),
             ("**", "anything/at/all", true),
+            ("a/**", "a", true),
+            ("a/**/b", "a/b/c/b", true),
+            (
+                "*a*a*a*a*a*a*a*a*a*a*a*a*b",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                false,
+            ),
+            (
+                "**/**/**/**/**/**/**/**/**/z",
+                "a/b/c/d/e/f/g/h/i/j/k/l",
+                false,
+            ),
         ] {
             assert_eq!(glob_match(pattern, path), matches, "{pattern} {path}");
         }
@@ -1831,6 +2152,40 @@ mod tests {
             "docs/a.md.sh",
         ] {
             assert!(check_write(extension, path).is_err(), "{path}");
+        }
+        // Real-path checking blocks symlinks pointing outside fileWrites and missing parents.
+        let project = f.0.join("project");
+        std::fs::create_dir_all(project.join("docs")).unwrap();
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(project.join("docs/real.md"), "ok").unwrap();
+        let root = project.canonicalize().unwrap();
+        let roots = [root.clone()];
+        assert!(check_write_in(extension, &roots, "docs/real.md").unwrap());
+        assert!(!check_write_in(extension, &roots, "docs/new.md").unwrap());
+        assert!(check_write_in(extension, &roots, "docs/missing/new.md").is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("src/main.rs"), root.join("docs/escape.md")).unwrap();
+            assert!(check_write_in(extension, &roots, "docs/escape.md").is_err());
+            symlink(root.join("src"), root.join("docs/src-link")).unwrap();
+            assert!(check_write_in(extension, &roots, "docs/src-link/new.md").is_err());
+            symlink(root.join("docs/real.md"), root.join("docs/alias.md")).unwrap();
+            assert!(check_write_in(extension, &roots, "docs/alias.md").unwrap());
+            symlink(
+                root.join("docs/nonexistent.md"),
+                root.join("docs/dangling.md"),
+            )
+            .unwrap();
+            assert!(check_write_in(extension, &roots, "docs/dangling.md").is_err());
+            // A symlink into a granted sibling root leaves the project root's fileWrites scope.
+            let sibling = f.0.join("sibling");
+            std::fs::create_dir_all(sibling.join("docs")).unwrap();
+            std::fs::write(sibling.join("docs/a.md"), "other").unwrap();
+            let sibling_root = sibling.canonicalize().unwrap();
+            symlink(sibling_root.join("docs/a.md"), root.join("docs/sib.md")).unwrap();
+            assert!(check_write_in(extension, &[root, sibling_root], "docs/sib.md").is_err());
         }
         for bad in [
             serde_json::json!({"fileWrites": ["docs/*.md"]}),
@@ -1876,6 +2231,7 @@ mod tests {
         assert_eq!(draft.links[0].label.as_deref(), Some("SQL"));
         assert_eq!(descriptions.len(), 2);
         assert!(descriptions[0].contains("npm run dev"));
+        assert!(descriptions[1].contains("SQL"));
         for bad in [
             serde_json::json!([{"kind": "addTerminal", "componentId": "api", "terminal": {"id": "x", "name": "X", "command": "claude", "kind": "agent"}}]),
             serde_json::json!([{"kind": "addTerminal", "componentId": "nope", "terminal": {"id": "x", "name": "X"}}]),

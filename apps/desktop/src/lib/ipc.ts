@@ -485,9 +485,9 @@ export const setExtensionEnabled = (id: string, enabled: boolean) =>
 /** The new extension waits, disabled, until the person approves it. */
 export const installExtension = () =>
   invoke<{ registry: ExtensionRegistry; id: string } | null>('install_extension')
-/** Only Patchbay's own approval dialog calls this. */
-export const approveExtension = (id: string) =>
-  invoke<ExtensionRegistry>('approve_extension', { id })
+/** Only Patchbay's own approval dialog calls this, with the digest it displayed. */
+export const approveExtension = (id: string, expected: string) =>
+  invoke<ExtensionRegistry>('approve_extension', { id, expected })
 export const revealExtensionsDir = () => invoke<void>('reveal_extensions_dir')
 export const commandRun = (
   project: Project,

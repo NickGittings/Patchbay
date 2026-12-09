@@ -1,4 +1,37 @@
 export type DiffLine = { kind: 'same' | 'add' | 'remove'; text: string }
+export type CollapsedDiffRow = DiffLine | { kind: 'skip'; count: number }
+
+/**
+ * Collapse long runs of unchanged lines outside `context` lines of a change, so edits deep in a
+ * large file are always visible at the top of the review.
+ */
+export function collapseDiff(lines: DiffLine[], context = 3): CollapsedDiffRow[] {
+  const keep = new Uint8Array(lines.length)
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].kind === 'same') continue
+    const from = Math.max(0, i - context)
+    const to = Math.min(lines.length - 1, i + context)
+    for (let j = from; j <= to; j++) keep[j] = 1
+  }
+  const out: CollapsedDiffRow[] = []
+  let skipped = 0
+  const flush = () => {
+    if (skipped > 0) {
+      out.push({ kind: 'skip', count: skipped })
+      skipped = 0
+    }
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if (keep[i]) {
+      flush()
+      out.push(lines[i])
+    } else {
+      skipped++
+    }
+  }
+  flush()
+  return out
+}
 
 /** Lines beyond which a diff shows the new text whole instead of comparing (LCS is n·m). */
 const MAX_CELLS = 4_000_000

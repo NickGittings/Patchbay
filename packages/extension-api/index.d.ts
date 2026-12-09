@@ -196,7 +196,7 @@ export interface Patchbay {
    * `start` launches a task or shell terminal on the map, never an agent.
    * `run` takes `{ id, args }` naming one of the manifest's `terminalCommands`: Patchbay fills
    * its template after checking each argument against its pattern (letters, digits and
-   * `._/:@+,=-` only, not starting with `-`). A free-form command string needs the separate
+   * `._/:+-` only, not starting with `-`). A free-form command string needs the separate
    * `terminals:any` permission, which lets the extension do anything you can.
    * `run` reuses one session per command and component (at most eight per extension) and
    * rejects while that command is still running there.

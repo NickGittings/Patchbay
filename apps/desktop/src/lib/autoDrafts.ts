@@ -17,6 +17,8 @@ export interface AutoDraft {
   cleanup?: AutoRun['merge']['cleanup']
   /** Story to link once this draft successfully starts a run. */
   story?: string
+  /** Tracker extension carried forward when replacing a stopped imported-story run. */
+  importedFrom?: string
   autonomous?: boolean
   background?: boolean
   resumeOnUsageReset?: boolean
@@ -73,6 +75,7 @@ export function replacementAutoDraft(run: AutoRun, stoppedRunId: string): AutoDr
     replacementFor: stoppedRunId,
     replacementEffort: run.effort,
     goal: run.goal,
+    ...(run.importedFrom ? { importedFrom: run.importedFrom } : {}),
     overrides: run.overrides ?? {},
     mode: run.merge.mode,
     cleanup: run.merge.cleanup,

@@ -14,8 +14,9 @@ describe('checkFindingsText', () => {
     )
     expect(text).toBe('- [high] Secret committed (.env)\n  Remove it')
   })
-  it('is empty when nothing blocks and says so for a malformed answer', () => {
+  it('is empty when nothing blocks and null for a malformed answer', () => {
     expect(checkFindingsText([], 'low')).toBe('')
-    expect(checkFindingsText({ findings: [] }, 'low')).toMatch(/other than a list/)
+    expect(checkFindingsText({ findings: [] }, 'low')).toBeNull()
+    expect(checkFindingsText(undefined, 'low')).toBeNull()
   })
 })

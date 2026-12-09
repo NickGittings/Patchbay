@@ -55,9 +55,9 @@ export function runReviewChecks(request: CheckRequest): Promise<CheckFindings[]>
 
 /** A review check's answer, up to this many findings. */
 const MAX_CHECK_FINDINGS = 50
-/** Findings at or above `floor`, as plain text; a malformed answer is reported as such. */
-export function checkFindingsText(raw: unknown, floor: string) {
-  if (!Array.isArray(raw)) return 'The check returned something other than a list of findings.'
+/** Findings at or above `floor`, as plain text; `null` when the check didn't return a list. */
+export function checkFindingsText(raw: unknown, floor: string): string | null {
+  if (!Array.isArray(raw)) return null
   const rank = (severity: unknown) => SEVERITIES.indexOf(severity as Severity)
   const limit = rank(floor) < 0 ? SEVERITIES.length - 1 : rank(floor)
   return raw

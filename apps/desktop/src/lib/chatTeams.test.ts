@@ -37,6 +37,7 @@ vi.mock('./stories', () => ({
     components: [],
   })),
   storyGoal: vi.fn(() => 'Import\n\n- [ ] Works'),
+  importedSource: vi.fn((story: { source?: unknown }) => story.source),
   linkAutoStory: vi.fn(async () => {}),
   updateStory: vi.fn(async () => {}),
   descendants: vi.fn(() => []),

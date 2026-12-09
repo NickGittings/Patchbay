@@ -16,7 +16,7 @@ import {
 import { serveContextRequests, setContextCollector } from './context'
 import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
 import { promptSecret } from './secretPrompt'
-import { requestReview } from './reviewPrompt'
+import { cancelReviewsFor, requestReview } from './reviewPrompt'
 import {
   onAutoChange,
   checkFindingsText,
@@ -37,13 +37,21 @@ const STORY_UPSERT_TIMEOUT = 2 * 60000
 const STORY_UPSERT_LIMIT = 64 * 1024 * 1024
 const STORY_UPSERT_METHOD = 'stories.upsert'
 const STORIES_WRITE_PERMISSION = 'stories:write'
+/** Maximum UTF-8 byte length of a file written via `files.write`, matching `files::MAX_TEXT_BYTES`. */
+const FILE_WRITE_MAX_BYTES = 2 * 1024 * 1024
+/** Room for a 2 MiB UTF-8 file payload plus JSON escaping and RPC framing. */
+const FILE_WRITE_LIMIT = 4 * 1024 * 1024
+const FILE_WRITE_METHOD = 'files.write'
+const FILES_WRITE_PERMISSION = 'files:write'
+const FILES_READ_PERMISSION = 'files:read'
+const REVIEWS_REGISTER_METHOD = 'reviews.register'
+const REVIEW_CHECK_PREFIX = 'check:'
 /** API calls such as `terminals.run` poll for up to 8s after spawning. */
 const API_TIMEOUT = 30000
 /** Calls that wait on the person (a file dialog, a credential prompt). */
 const INTERACTIVE_TIMEOUT = 10 * 60000
 /** The native broker gives up on a request after 25 seconds. */
 const NETWORK_TIMEOUT = 40000
-/** How long the host waits on `method` before failing the call. Mirrored in `bootstrap.js`. */
 /** Calls that wait for the person; mirrored in bootstrap.js. */
 const INTERACTIVE_METHODS = [
   'files.pick',
@@ -51,6 +59,7 @@ const INTERACTIVE_METHODS = [
   'project.proposeChanges',
   'secrets.prompt',
 ]
+/** How long the host waits on `method` before failing the call. Mirrored in `bootstrap.js`. */
 export function apiTimeout(method: string) {
   if (INTERACTIVE_METHODS.includes(method)) return INTERACTIVE_TIMEOUT
   if (method === 'http.fetch') return NETWORK_TIMEOUT
@@ -160,6 +169,7 @@ function shutdown(runtime: Runtime, failed = true) {
   runtime.rejectReady(new Error('Extension stopped'))
   runtime.frame.remove()
   const key = runtimeKey(runtime.projectId, runtime.taskId, runtime.extension.id)
+  cancelReviewsFor(key)
   // A retired runtime may already have been replaced under its key.
   if (runtimes.get(key) === runtime) runtimes.delete(key)
   for (const pending of runtime.pending.values()) {
@@ -214,12 +224,13 @@ function retireStale() {
     if (!runtime.projectId || runtime.disposed) continue
     if (entry && (!entry.state || entry.state.activeTask === runtime.taskId)) continue
     if (entry && collecting.has(collectingKey(runtime.projectId, runtime.taskId))) continue
+    // Keep a background host alive while an API call (such as an Auto listener's http.fetch) runs.
+    if (entry && runtime.inflight > 0) continue
     // Mark it gone now, so a reactivation for the same key starts a fresh frame.
     runtimes.delete(runtimeKey(runtime.projectId, runtime.taskId, runtime.extension.id))
     void deactivate(runtime)
   }
 }
-/** Tell current hosts that may read the board about its latest state. */
 /** Status moves between two boards of the same project, for `stories.onDidChange`. */
 export function storyChanges(before: Story[], after: Story[]) {
   const previous = new Map(before.map((story) => [story.id, story.status]))
@@ -230,6 +241,7 @@ export function storyChanges(before: Story[], after: Story[]) {
       : []
   })
 }
+/** Tell current hosts that may read the board about its latest state. */
 function notifyStories(previous: Story[] | null) {
   const { stories } = useStore.getState()
   const changes = previous ? storyChanges(previous, stories) : []
@@ -526,7 +538,12 @@ async function runTerminal(runtime: Runtime, componentId: string, run: Extension
   }
 }
 const storageQueues = new Map<string, Promise<unknown>>()
-async function api(runtime: Runtime, method: string, args: unknown[]): Promise<unknown> {
+async function api(
+  runtime: Runtime,
+  method: string,
+  args: unknown[],
+  signal?: AbortSignal,
+): Promise<unknown> {
   const s = stateForRuntime(runtime)
   const id = runtime.extension.id
   const text = (i: number, max = 32768) => {
@@ -596,10 +613,10 @@ async function api(runtime: Runtime, method: string, args: unknown[]): Promise<u
     case 'files.read':
       permission(runtime, 'files:read')
       return ipc.extensionFileRead(id, text(0), runtime.projectId, runtime.taskId ?? undefined)
-    case 'reviews.register': {
+    case REVIEWS_REGISTER_METHOD: {
       permission(runtime, 'auto:read')
       const key = text(0)
-      const check = key.startsWith('check:') ? key.slice(6) : ''
+      const check = key.startsWith(REVIEW_CHECK_PREFIX) ? key.slice(REVIEW_CHECK_PREFIX.length) : ''
       if (!runtime.extension.manifest.contributes.reviewChecks?.some((c) => c.id === check))
         throw new Error('Review check must be contributed by this extension')
       runtime.checks.add(check)
@@ -658,27 +675,39 @@ async function api(runtime: Runtime, method: string, args: unknown[]): Promise<u
       return ipc.extensionFilePick(id, title, extensions)
     }
     case 'files.write': {
-      permission(runtime, 'files:write')
+      permission(runtime, FILES_WRITE_PERMISSION)
       const path = text(0, 1024)
-      const content = text(1, 2 * 1024 * 1024)
-      // The backend checks the path against `fileWrites` before showing anything.
+      const content = text(1, FILE_WRITE_MAX_BYTES)
+      if (new TextEncoder().encode(content).length > FILE_WRITE_MAX_BYTES)
+        throw new Error('Draft exceeds 2 MiB')
+      if (content.includes('\0')) throw new Error('Draft contains binary data')
+      // The backend resolves the real target path and checks `fileWrites` before showing anything.
       const preview = await ipc.extensionFilePreview(
         runtime.projectId,
         id,
         path,
         runtime.taskId ?? undefined,
       )
-      if (preview.current?.text === content) return true
-      return requestReview({
-        kind: 'file',
-        extensionId: id,
-        extensionName: runtime.extension.manifest.displayName ?? id,
-        projectId: runtime.projectId,
-        taskId: runtime.taskId,
-        path,
-        text: content,
-        current: preview.current,
-      })
+      // Only skip the dialog for a no-op write when the extension can already read files;
+      // otherwise silently returning true would act as a file-content oracle.
+      if (
+        runtime.extension.manifest.permissions.includes(FILES_READ_PERMISSION) &&
+        preview.current?.text === content
+      )
+        return true
+      return requestReview(
+        {
+          kind: 'file',
+          extensionId: id,
+          extensionName: runtime.extension.manifest.displayName ?? id,
+          projectId: runtime.projectId,
+          taskId: runtime.taskId,
+          path,
+          text: content,
+          current: preview.current,
+        },
+        { ownerKey: runtimeKey(runtime.projectId, runtime.taskId, id), signal },
+      )
     }
     case 'project.proposeChanges': {
       permission(runtime, 'project:write')
@@ -686,15 +715,20 @@ async function api(runtime: Runtime, method: string, args: unknown[]): Promise<u
       const changes = args[0]
       if (!Array.isArray(changes) || JSON.stringify(changes).length > 256 * 1024)
         throw new Error('Invalid argument')
-      const descriptions = await ipc.extensionMapPreview(id, s.toProject(), changes)
-      return requestReview({
-        kind: 'map',
-        extensionId: id,
-        extensionName: runtime.extension.manifest.displayName ?? id,
-        projectId: runtime.projectId,
-        changes,
-        descriptions,
-      })
+      const before = s.toProject()
+      const descriptions = await ipc.extensionMapPreview(id, before, changes)
+      return requestReview(
+        {
+          kind: 'map',
+          extensionId: id,
+          extensionName: runtime.extension.manifest.displayName ?? id,
+          projectId: runtime.projectId,
+          beforeSignature: JSON.stringify(before),
+          changes,
+          descriptions,
+        },
+        { ownerKey: runtimeKey(runtime.projectId, runtime.taskId, id), signal },
+      )
     }
     case 'http.fetch': {
       permission(runtime, 'network')
@@ -754,6 +788,9 @@ async function api(runtime: Runtime, method: string, args: unknown[]): Promise<u
       else if (registration === 'views.register') {
         runtime.views.delete(key)
         setRuntimeView(runtime, key, '')
+      } else if (registration === REVIEWS_REGISTER_METHOD) {
+        if (key.startsWith(REVIEW_CHECK_PREFIX))
+          runtime.checks.delete(key.slice(REVIEW_CHECK_PREFIX.length))
       } else {
         runtime.providers.delete(key)
         scheduleBadges()
@@ -790,6 +827,10 @@ async function onMessage(event: MessageEvent) {
     message.reply === undefined &&
     message.method === STORY_UPSERT_METHOD &&
     runtime.extension.manifest.permissions.includes(STORIES_WRITE_PERMISSION)
+  const isFileWrite =
+    message.reply === undefined &&
+    message.method === FILE_WRITE_METHOD &&
+    runtime.extension.manifest.permissions.includes(FILES_WRITE_PERMISSION)
   if (isImport) {
     if (
       encoded.length > STORY_UPSERT_LIMIT ||
@@ -798,6 +839,12 @@ async function onMessage(event: MessageEvent) {
     ) {
       if (Number.isSafeInteger(message.id))
         send(runtime, { reply: message.id, error: 'The story import exceeds 64 MiB' })
+      return
+    }
+  } else if (isFileWrite) {
+    if (encoded.length > FILE_WRITE_LIMIT) {
+      if (Number.isSafeInteger(message.id))
+        send(runtime, { reply: message.id, error: 'The file write exceeds 2 MiB' })
       return
     }
   } else if (encoded.length > 1024 * 1024) {
@@ -846,14 +893,15 @@ async function onMessage(event: MessageEvent) {
     return
   }
   let timer: ReturnType<typeof setTimeout> | undefined
+  const controller = new AbortController()
   try {
     const result = await Promise.race([
-      api(runtime, message.method, message.args),
+      api(runtime, message.method, message.args, controller.signal),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('API call timed out')),
-          apiTimeout(message.method),
-        )
+        timer = setTimeout(() => {
+          controller.abort()
+          reject(new Error('API call timed out'))
+        }, apiTimeout(message.method))
       }),
     ])
     if (!runtime.disposed) send(runtime, { reply: message.id, result: result ?? null })
@@ -862,6 +910,7 @@ async function onMessage(event: MessageEvent) {
   } finally {
     clearTimeout(timer)
     runtime.inflight--
+    if (runtime.inflight === 0) retireStale()
   }
 }
 /** Start the extensions that activate eagerly, except `caller`, which may still be activating. */
@@ -1064,6 +1113,9 @@ export function startExtensionHost() {
   }
 }
 const CHECK_TIMEOUT = 60_000
+/** Time an `auto.onDidChange` listener has to finish async work (such as a webhook) before a
+ * background worktree's host may retire. */
+const AUTO_EVENT_TIMEOUT = 60_000
 /** Hold a project/task's hosts while Auto needs them, even for a worktree on no screen. */
 async function holding<T>(projectId: string, taskId: string | null, work: () => Promise<T>) {
   const hold = collectingKey(projectId, taskId)
@@ -1105,12 +1157,18 @@ async function runChecks(req: CheckRequest): Promise<CheckFindings[]> {
               const raw = await request(
                 runtime,
                 'provider',
-                `check:${check.id}`,
+                `${REVIEW_CHECK_PREFIX}${check.id}`,
                 [{ taskId: req.taskId, componentIds: req.componentIds }],
                 CHECK_TIMEOUT,
                 false,
               )
               const text = checkFindingsText(raw, req.severityFloor)
+              if (text === null) {
+                error(
+                  `${extension.id}: review check ${check.id} returned something other than a list of findings`,
+                )
+                return null
+              }
               return text
                 ? { extensionId: extension.id, extensionName: name, title: check.title, text }
                 : null
@@ -1126,26 +1184,32 @@ async function runChecks(req: CheckRequest): Promise<CheckFindings[]> {
   })
 }
 /** Tell hosts with `auto:read` in the run's project and worktree that it moved, starting
- * those that activate `onAutoRun`. */
+ * those that activate `onAutoRun`, and holding background worktree hosts until async listeners
+ * settle. */
 async function notifyAuto(change: AutoChange) {
   const project = projectFor(change.projectId)
   if (!project) return
   const readers = active().filter((e) => e.manifest.permissions.includes('auto:read'))
   if (!readers.length) return
   await holding(change.projectId, change.taskId, async () => {
-    for (const extension of readers) {
-      const key = runtimeKey(change.projectId, change.taskId, extension.id)
-      const runtime =
-        runtimes.get(key) ??
-        (extension.manifest.activationEvents.includes('onAutoRun')
-          ? await activateExtension(extension, project, change.taskId).catch((e) => {
-              error(e)
-              return undefined
-            })
-          : undefined)
-      if (runtime && !runtime.disposed)
-        send(runtime, { method: 'event', event: 'auto', value: change })
-    }
+    await Promise.all(
+      readers.map(async (extension) => {
+        const key = runtimeKey(change.projectId, change.taskId, extension.id)
+        const existing = runtimes.get(key)
+        // Wait for a host that is still activating so its `auto.onDidChange` listener is registered.
+        const runtime = existing
+          ? await existing.ready.then(() => existing).catch(() => undefined)
+          : extension.manifest.activationEvents.includes('onAutoRun')
+            ? await activateExtension(extension, project, change.taskId).catch((e) => {
+                error(e)
+                return undefined
+              })
+            : undefined
+        if (runtime && !runtime.disposed) {
+          await request(runtime, 'event', 'auto', [change], AUTO_EVENT_TIMEOUT, false).catch(error)
+        }
+      }),
+    )
   })
 }
 export async function refreshExtensions(registry?: Awaited<ReturnType<typeof ipc.listExtensions>>) {
