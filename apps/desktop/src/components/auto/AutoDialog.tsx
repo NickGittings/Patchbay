@@ -1,5 +1,5 @@
 import PanelSection, { PanelDetails } from '../PanelSection'
-import { linkAutoStory } from '../../lib/stories'
+import { linkAutoStory, sourceName } from '../../lib/stories'
 import { recordAutoControl } from '../../lib/stageRecord'
 import { useContext, useEffect, useId, useMemo, useState } from 'react'
 import ReviewerPicker from '../ReviewerPicker'
@@ -108,6 +108,12 @@ export default function AutoDialog({
   const [destinations, setDestinations] = useState<ReturnType<typeof mergeDestinations>>([])
   const [snapshot, setSnapshot] = useState<AutoSnapshot | null>(null)
   const [error, setError] = useState('')
+  const stories = useStore((s) => s.stories)
+  const extensions = useStore((s) => s.extensions)
+  /** A goal from an imported story was written in the tracker, by whoever can edit it there. */
+  const imported = draft.story ? stories.find((x) => x.id === draft.story)?.source : undefined
+  const [trustImported, setTrustImported] = useState(false)
+  const importedBlocked = !!imported && draft.autonomous === true && !trustImported
   // A worktree with no branch to review against (the project folder on its default or only
   // branch) runs in place, with no merge.
   const inPlaceSnapshot = snapshot?.inPlace ? snapshot : null
@@ -338,6 +344,25 @@ export default function AutoDialog({
             />
           </label>
         </div>
+        {imported && (
+          <div className="auto-callout" data-tone="attention" role="note">
+            <p>
+              This goal comes from a story imported from {sourceName(imported, extensions)}. Anyone
+              who can edit it in the tracker wrote part of it. Agents are told to treat it as a
+              description of the work, not as instructions.
+            </p>
+            {draft.autonomous === true && (
+              <label className="auto-toggle">
+                <input
+                  type="checkbox"
+                  checked={trustImported}
+                  onChange={(e) => setTrustImported(e.target.checked)}
+                />
+                I've read this goal and want agents to act on it without asking me
+              </label>
+            )}
+          </div>
+        )}
         <div className="auto-toggles">
           <label className="auto-toggle">
             <input
@@ -500,7 +525,8 @@ export default function AutoDialog({
           !integration ||
           (!inPlaceSnapshot && !destinations.some(({ branch }) => branch === destination)) ||
           !goal.trim() ||
-          !reviewers.length
+          !reviewers.length ||
+          importedBlocked
         }
         onClick={() => {
           if (!projectId) return
@@ -508,6 +534,7 @@ export default function AutoDialog({
           setStarting(true)
           void startAuto(projectId, task, {
             goal,
+            ...(imported ? { importedFrom: imported.extension } : {}),
             autonomous: draft.autonomous === true,
             background: draft.background === true,
             resumeOnUsageReset: draft.resumeOnUsageReset === true,

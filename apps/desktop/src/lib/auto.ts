@@ -1,6 +1,7 @@
 import { LEAD_BUSY_ELSEWHERE, autoOwnership, completeAutoTask } from './chatTeams'
 import { requireDeviceAuth, ProviderSetupRequired } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
+import { agentGoal } from './untrusted'
 import {
   createProviderRun,
   controlProviderRun,
@@ -778,6 +779,7 @@ export async function autoSnapshot(
 export type AutoSettings = Pick<
   AutoRun,
   | 'goal'
+  | 'importedFrom'
   | 'effort'
   | 'overrides'
   | 'merge'
@@ -1208,7 +1210,7 @@ async function resume(
         r.kind === 'implementation' &&
         r.id === run.implementationLaunch &&
         r.task === task &&
-        r.goal === run.goal &&
+        r.goal === agentGoal(run) &&
         r.state !== 'stopped',
     )
     if (build && autoRun(projectId, task) === run) {
@@ -1930,6 +1932,7 @@ function briefing(run: AutoRun): AutoBrief {
   return {
     autonomous: run.autonomous === true,
     goal: run.goal,
+    ...(run.importedFrom ? { importedFrom: run.importedFrom } : {}),
     fixFloor: run.stage === 'fix' ? effortSettings(run).severityFloor : null,
     effortNote:
       EFFORT[run.effort].note +
@@ -2096,7 +2099,7 @@ async function recoverAuto(
           terminalPrompt(
             prompt.sessionId,
             prompt.snapshot!.generation!,
-            `Continue autonomous execution of this goal: ${run.goal}\n` +
+            `Continue autonomous execution of the goal in your Auto mode briefing.\n` +
               `Resolve your question using the goal and available context, make a reasonable decision, and continue. ` +
               `Complete the ${run.stage} stage and save its required artifacts. ${reason}. ` +
               `Preserve command permissions and report authentication or permission blockers explicitly.`,
@@ -2292,7 +2295,7 @@ async function recoverProviderRun(projectId: string, task: string | null, provid
             terminalPrompt(
               prompt.id,
               prompt.generation,
-              `Continue autonomous execution of ${run.goal}. Resolve your question from the goal and available context. ` +
+              `Continue autonomous execution of the goal in your briefing. Resolve your question from the goal and available context. ` +
                 `Finish provider job ${job.id} and submit its required artifacts using the Patchbay agent commands. ` +
                 `Preserve command permissions and report permission or authentication blockers explicitly.`,
             ),
@@ -2463,7 +2466,7 @@ async function drive(projectId: string, task: string | null) {
         await createProviderRun(
           project,
           'scan',
-          run.goal,
+          agentGoal(run),
           scope,
           task,
           presets,

@@ -293,6 +293,7 @@ pub fn section(
         .collect::<Vec<_>>()
         .join("\n");
     (!body.is_empty()).then_some(ContextSection {
+        source: None,
         title: "Applied assignments".into(),
         body,
     })

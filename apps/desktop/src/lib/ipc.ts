@@ -211,10 +211,11 @@ export const planContext = async (
     planningScope: planningScope(task),
     extraContext: await extraContext(project, componentIds),
   })
-function transferredPlanContext(projectId: string, task: string | null) {
+/** The simple-mode planning conversation a planner continues, as Patchbay's own section. */
+function transferredPlan(projectId: string, task: string | null) {
   const state = projectStateOf(projectId)
   const simple = state && workspaceOf(state, task).simple
-  if (!simple?.transferredFrom) return []
+  if (!simple?.transferredFrom) return undefined
   const text = simple.log
     .flatMap((e) =>
       e.kind === 'prompt' || e.kind === 'reply'
@@ -223,8 +224,7 @@ function transferredPlanContext(projectId: string, task: string | null) {
     )
     .join('\n\n')
 
-  const excerpt = Array.from(text).slice(-16000).join('')
-  return excerpt ? [{ title: 'Transferred planning conversation', body: excerpt }] : []
+  return Array.from(text).slice(-16000).join('') || undefined
 }
 /** A legacy shared artifact migrates only when saved launch/Auto facts identify one owner. */
 function legacyPlanClaims(projectId: string) {
@@ -311,10 +311,8 @@ export const planStart = async (
     resume,
     ...(freshConversation ? { freshConversation } : {}),
     ...(manual ? { manual } : {}),
-    extraContext: [
-      ...(await extraContext(project, componentIds)),
-      ...transferredPlanContext(project.projectId ?? '', task),
-    ],
+    extraContext: await extraContext(project, componentIds),
+    transferredPlan: transferredPlan(project.projectId ?? '', task),
   })
 
 const activeId = () => useStore.getState().project?.id

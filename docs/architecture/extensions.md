@@ -13,6 +13,17 @@
   `session::Metadata::declared` so restarts refill it. A string needs `terminals:any`, checked in
   the backend. `terminals.start` → `extension_terminal_start`, which refuses agent terminals;
   manifests can't declare agent `run` blocks.
+- Untrusted text: `ContextSection::source` marks a section Patchbay didn't write.
+  `append_sections` writes `UNTRUSTED_NOTE` once, then each sourced body through
+  `context::untrusted`. `Registry::sections` sets `source` and builds every title
+  (`From extension <name>: …`); an `extraContext` section must name an active extension with
+  `project:read` in `source` or it is dropped, so Patchbay's own sections ("Worktree setup",
+  `plan_start`'s `transferredPlan`) never travel through `extraContext`. `stories::section`
+  wraps imported items, `agent stories` adds `importedFrom`, and `AutoBrief::imported_from`
+  (from `AutoRun.importedFrom`, set in `AutoDialog` and `leadAuto.prepare`) wraps the goal;
+  `lib/untrusted.ts` `agentGoal` does the same for provider runs. Recovery prompts never paste
+  the goal. The lead's `startAuto` refuses `autonomous: true` for an imported story and
+  `leadAuto.prepare` never makes one autonomous (both flows).
 - `crates/patchbay-core/src/extensions.rs` validates local manifests (`engines.patchbay`), isolates
   errors, persists disabled ids (disabled extensions claim no contribution ids; enabling one whose
   ids an active extension holds is refused), installs folders, serves extension assets

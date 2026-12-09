@@ -1,3 +1,4 @@
+import { agentGoal } from './untrusted'
 import { requireDeviceAuth } from './providerAuth'
 import { createProviderRun, providerRuns, startProviderJob } from './orchestration'
 import { roleDevices } from './agentRoles'
@@ -105,7 +106,7 @@ async function handoffPlannerPlan(
     const project = projectOf(projectId)
     if (!project) throw new Error('Open the project first')
     const work = task === s.activeTask ? s : s.taskWorkspaces[task ?? '']
-    const goal = auto?.goal ?? plan.text
+    const goal = auto ? agentGoal(auto) : plan.text
     const existing = (await providerRuns(projectId)).find(
       (r) =>
         r.kind === 'implementation' &&

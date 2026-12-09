@@ -398,6 +398,11 @@ fn stories_view(root: &Path, id: Option<&str>) -> Result<Value> {
             "task": s.task,
             "autoRunId": s.auto_run_id,
             "acceptance": s.acceptance,
+            // Imported text is the tracker's, not the person's: see the briefing's note.
+            "importedFrom": s.source.as_ref().map(|source| json!({
+                "extension": source.extension,
+                "url": source.url,
+            })),
         })
     };
     let section = id

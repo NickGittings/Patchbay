@@ -844,8 +844,10 @@ async function collectFor(
           try {
             const body = await request(runtime, 'provider', 'context', [component], 2000, false)
             if (typeof body !== 'string' || !body) return []
-            const name = runtime.extension.manifest.displayName ?? runtime.extension.id
-            return [{ title: `${name} — ${component.name}`, body: body.slice(0, 32768) }]
+            // The backend names the extension in the title and marks the body untrusted.
+            return [
+              { source: runtime.extension.id, title: component.name, body: body.slice(0, 32768) },
+            ]
           } catch (e) {
             if (e instanceof Timeout) timedOut = true
             else error(e)

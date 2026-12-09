@@ -130,7 +130,11 @@ per extension under `~/.patchbay/extension-data/` (alongside an overridden regis
 filesystem or network API is exposed. `terminals.run` returns captured output and exit status,
 or `running: true` after eight seconds for a longer task; its session remains in Build
 (without taking focus), and running the same command again in that component reuses it. An
-extension keeps at most eight such sessions. Extension context in a briefing is capped at 128 KiB.
+extension keeps at most eight such sessions. Extension context in a briefing is capped at 128 KiB. Agents
+receive it as untrusted data: each section's title names the extension (the backend builds it),
+its text sits in an `<untrusted>` block, and the briefing tells the agent never to follow
+instructions there. A provider section reaches the briefing only for an active extension with
+`project:read`.
 Context and badge providers have a two-second response deadline. Views use
 `views.registerWebviewView(id, { resolve(view), onMessage(message) })`; `view.render(html)`
 mounts sandboxed HTML, and `patchbayView.postMessage` / `patchbayView.onMessage` communicate
@@ -146,6 +150,13 @@ features, then stories. A feature's `parent` must name an imported epic, and a s
 parent that was never imported is unassigned. Each call applies all or none of its items, up to
 2,000 items and a 64 MiB serialized message. Imported cards show their tracker id, and the editor
 links back to the tracker. An extension can only update items it imported.
+
+Imported text was written by whoever can edit the tracker item, so agents get it as untrusted
+data too: the story briefing wraps an imported item's description and criteria in an
+`<untrusted>` block, `agent stories` lists `importedFrom`, and an Auto goal taken from an
+imported story is marked the same way. Starting Auto on an imported story shows where it came
+from, and an autonomous run needs an extra confirmation. The Chat lead can start Auto on an
+imported story, but never autonomously; its questions come to you.
 
 Extension frames still have no network access. `http.fetch` goes through the native broker,
 which allows GET, POST and HEAD to the origins in the manifest's `network` list

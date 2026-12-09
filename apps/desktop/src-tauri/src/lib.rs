@@ -931,6 +931,8 @@ async fn plan_start(
     story: Option<String>,
     scan_round: Option<String>,
     plan_request: Option<String>,
+    // The person's simple-mode planning conversation this planner continues.
+    transferred_plan: Option<String>,
     planning_scope: patchbay_core::planning::PlanningScope,
     manual: Option<bool>,
 ) -> CmdResult<String> {
@@ -1032,10 +1034,20 @@ async fn plan_start(
                 .chain(scan_section)
                 .chain(story_section)
                 .chain(plan_request.map(|body| ContextSection {
+                    source: None,
                     title: context::PLAN_REQUEST_TITLE.into(),
                     body,
                 }))
-                .chain(auto.as_ref().map(context::AutoBrief::plan_section)),
+                .chain(auto.as_ref().map(context::AutoBrief::plan_section))
+                .chain(
+                    transferred_plan
+                        .filter(|text| !text.trim().is_empty())
+                        .map(|body| ContextSection {
+                            source: None,
+                            title: "Transferred planning conversation".into(),
+                            body,
+                        }),
+                ),
             extra_context,
         );
         let mut metadata = service::metadata(&project_id, &project, model::PLAN_SCOPE, &terminal);
@@ -1731,11 +1743,13 @@ async fn story_complete_auto(
 }
 
 /// Tell an agent launched after a failed worktree setup, in its briefing.
-fn setup_warning(extra_context: &mut Option<Vec<ContextSection>>, warning: String) {
-    extra_context.get_or_insert_default().push(ContextSection {
+/// Patchbay's own note that a task worktree's setup failed, for an agent starting there.
+fn setup_warning(warning: String) -> ContextSection {
+    ContextSection {
+        source: None,
         title: "Worktree setup".into(),
         body: warning,
-    });
+    }
 }
 
 #[tauri::command]
@@ -2143,7 +2157,7 @@ async fn terminal_start(
     blocking(move || {
         let ids = std::slice::from_ref(&component_id);
         let project = access.restrict(project, ids).map_err(err)?;
-        let mut extra_context = extra_context;
+        let mut setup = None;
         if let Some(id) = task.as_deref()
             && project
                 .component(&component_id)
@@ -2156,7 +2170,7 @@ async fn terminal_start(
             )
             .map_err(err)?
         {
-            setup_warning(&mut extra_context, warning);
+            setup = Some(setup_warning(warning));
         }
         let (project, roots, section) = for_task(project, task.as_deref(), ids, roots)?;
         let terminal = project
@@ -2174,7 +2188,7 @@ async fn terminal_start(
             &project,
             ids,
             &roots,
-            section.into_iter().chain(handoff),
+            section.into_iter().chain(handoff).chain(setup),
             extra_context,
         );
         let mut metadata = service::metadata(&project_id, &project, &component_id, terminal);
@@ -2231,7 +2245,7 @@ async fn task_root_start(
     let bridge = state.service.clone();
     let agent_server = state.agent_commands.lock().unwrap().clone();
     blocking(move || {
-        let mut extra_context = extra_context;
+        let mut setup = None;
         if terminal.kind == model::TerminalKind::Agent
             && let Some(id) = task.as_deref()
             && let Some(warning) = patchbay_core::worktree_setup::require_ready(
@@ -2241,7 +2255,7 @@ async fn task_root_start(
             )
             .map_err(err)?
         {
-            setup_warning(&mut extra_context, warning);
+            setup = Some(setup_warning(warning));
         }
         let fix =
             match (kickoff, review_session) {
@@ -2291,7 +2305,11 @@ async fn task_root_start(
             kickoff
         };
         let auto_section = auto.as_ref().map(|a| a.root_section(kickoff));
-        let own = auto_section.into_iter().chain(section).chain(handoff);
+        let own = auto_section
+            .into_iter()
+            .chain(section)
+            .chain(handoff)
+            .chain(setup);
         let sections = briefing_sections(
             &extensions.get(),
             &project,

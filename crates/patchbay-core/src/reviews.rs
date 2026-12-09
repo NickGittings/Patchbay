@@ -1644,6 +1644,7 @@ pub fn handoff(root: &Path, session: &Session) -> Result<context::ContextSection
     let lanes = saved(&worktree, branch, HANDOFF_LIMIT);
     let body = findings_body(lanes.shown(), branch, true).ok_or_else(|| no_findings(branch))?;
     Ok(context::ContextSection {
+        source: None,
         title: "Review findings".into(),
         body,
     })
@@ -1661,6 +1662,7 @@ pub fn merge_handoff(root: &Path, branch: &str, head: &str) -> Option<context::C
         .iter()
         .all(|s| s.fresh() && s.started.head == head);
     Some(context::ContextSection {
+        source: None,
         title: "Review findings".into(),
         body: format!(
             "Review saved at Unix milliseconds: {modified_ms}\nReviewed HEAD matches source HEAD: {matches}\n\nRead these findings and mention unresolved findings in your report. Do not fix them unless the merge requires it.\n\n{body}"
@@ -2015,6 +2017,7 @@ mod tests {
         git::run(git::git(&f.dir).args(["branch", &f.request.base, "main"])).unwrap();
         let base = git::run(git::git(&f.dir).args(["rev-parse", "main"])).unwrap();
         let auto = context::AutoBrief {
+            imported_from: None,
             autonomous: false,
             goal: "Fix lost writes".into(),
             fix_floor: Some(Severity::High),

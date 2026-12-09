@@ -25,6 +25,7 @@ function restoredBrief(value: AutoRun['sessionBrief']): AutoRun['sessionBrief'] 
     auto: {
       ...(auto.autonomous === true ? { autonomous: true } : {}),
       goal: auto.goal,
+      ...(typeof auto.importedFrom === 'string' ? { importedFrom: auto.importedFrom } : {}),
       fixFloor: auto.fixFloor,
       effortNote: auto.effortNote,
       commit: auto.commit,
@@ -135,6 +136,7 @@ export function restoredAuto(value: unknown): AutoRun | null {
     ...(typeof r.ownershipId === 'string' ? { ownershipId: r.ownershipId } : {}),
     stage: r.stage,
     goal: r.goal,
+    ...(typeof r.importedFrom === 'string' ? { importedFrom: r.importedFrom } : {}),
     effort: r.effort,
     overrides: r.overrides,
     merge: {

@@ -776,6 +776,7 @@ pub fn context_section(project: &Project, task: &Task, dropped: &[String]) -> Co
         );
     }
     ContextSection {
+        source: None,
         title: "Task".into(),
         body,
     }

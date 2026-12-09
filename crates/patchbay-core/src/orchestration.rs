@@ -848,6 +848,7 @@ pub fn planner_section(
         "Scan reports are stale: goal, scope or source changed"
     );
     Ok(ContextSection {
+        source: None,
         title: "Scan findings".into(),
         body: format!(
             "Goal: {}\nSource revision: {}\nSource checkout: {}\nSource branch: {}\nSource HEAD: {}\nCode references are relative to the source checkout; investigate there when resolving disagreements. Reports are independent investigations, not review verdicts.\n{}",
@@ -1624,6 +1625,7 @@ mod tests {
         let r = f.create(Kind::Scan);
         modify(&f.root, |store| {
             get(store, &r.id)?.auto = Some(context::AutoBrief {
+                imported_from: None,
                 autonomous: true,
                 goal: "goal".into(),
                 fix_floor: None,

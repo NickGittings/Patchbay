@@ -1391,9 +1391,21 @@ pub fn command(
                             "Auto can take a story only in a worktree. Use newWorktree: true or ask the user to start one."
                         );
                         let story = story.as_str().unwrap_or_default();
+                        let stories = crate::stories::load(root)?;
+                        let found = stories.iter().find(|s| s.id == story);
                         ensure!(
-                            crate::stories::load(root)?.iter().any(|s| s.id == story),
+                            found.is_some(),
                             "Unknown story {story:?}. Run `agent stories` for the board's ids."
+                        );
+                        // A tracker's text can't start unattended work: the person answers
+                        // the run's questions.
+                        ensure!(
+                            action != WorkflowAction::StartAuto
+                                || found.is_none_or(|s| s.source.is_none())
+                                || settings.get("autonomous")
+                                    != Some(&serde_json::Value::Bool(true)),
+                            "Story {story:?} was imported from a tracker, so its Auto run can't be autonomous. \
+                             Start it without autonomous: true; the user answers its questions."
                         );
                     }
                     ensure!(
@@ -2856,7 +2868,7 @@ Run each command below as {cli}.
   - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list, mergeAnyway: optional-true}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. With uncommitted changes it fails and lists them: ask the user, and only if they agree retry under a new id with exactly those entries as `commitSource`. It also fails, naming why, while a reviewer still writes or the branch is unreviewed, changed since review, reviewed against another base, or reviewed with findings: tell the user, and retry with `mergeAnyway: true` only if they ask to merge regardless. A confirmed merge arrives as a note with the next message rather than waking you: mention it in your next reply.
   - `startPlan`, `startBuild`, `startReview`, `startFix`, `startMerge`, `startCouncilReview` and `startAuto` also take `worktree` (a worktree id from `agent team`) to run in that worktree. Without it they run in the project folder.
   - Only one `startPlan`, `startBuild`, `startFix`, `startReview`, `startCouncilReview` or `startMerge` can be active at a time in each worktree.
-  - `startAuto` accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode: ask, destinationBranch, cleanup}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `team.agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or needing the user. Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
+  - `startAuto` accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode: ask, destinationBranch, cleanup}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background, except for a story imported from a tracker (`importedFrom` in `agent stories`), whose run is never autonomous and asks the user its questions); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `team.agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or needing the user. Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
   - `pauseAuto`, `resumeAuto` and `stopAuto` settings: `{request: optional-startAuto-request-id}` or `{worktree: worktree-id}`. Without either they control the project folder's Auto; with `request`, the run that `startAuto` request started, such as a backlog story's worktree; with `worktree`, that worktree's run.
   - Backlog runs: when the user asks you to work through the board (for example "up to 6 stories, 3 at a time"; at most 3 at a time unless they say otherwise), read `agent stories` and start `next` with `startAuto` and `newWorktree: true`, under a new request id each time, until that many runs are active. Each settled result frees its slot: record it and start the next `next`, so a story that needs the user never holds up the rest. A run the user stopped or paused frees no slot: it ends the backlog run, so report and ask before starting more. A story whose Auto did not start returns to the backlog: skip it for the following story rather than retrying it, unless the user asks. Stop starting stories at the user's total or when `next` is empty. Never merge, approve merges or answer agents' questions for the user. Resume a paused story only after the user agrees. When the last run settles, summarize every story's worktree branch and state, those needing the user first.
   - `startCouncilReview` settings: `{base: branch-name, focus: optional-review-focus}`, only when `team.council.enabled`. Use only this workflow for a council and wait for its durable result. It uses additional model usage. Summarize its findings with reviewer attribution, consolidate duplicates, explain disagreements and incomplete coverage, and never discard findings by majority vote or treat failed/stale reviews as clean. Council review does not authorize fixes or merges.
@@ -3643,6 +3655,7 @@ fn prepare_lead(
             // current when delivered and free to be compacted away. The briefing keeps only the
             // checkpoint, for input that reaches the lead first (a prompt typed in its terminal).
             &[ContextSection {
+                source: None,
                 title: "Persistent chat lead".into(),
                 body: replacement_note(&t),
             }],
@@ -5248,6 +5261,40 @@ mod tests {
             "auto",
             "startAuto",
             serde_json::json!({"story": story.id, "newWorktree": true}),
+        ))
+        .unwrap();
+        // A story imported from a tracker never starts an autonomous run.
+        crate::stories::upsert_external(
+            &f.dir,
+            "acme.tracker",
+            vec![crate::stories::ExternalItem {
+                external_id: "issue-1".into(),
+                kind: crate::stories::StoryKind::Story,
+                title: "Tracker issue".into(),
+                parent: None,
+                description: String::new(),
+                acceptance: vec![],
+                url: None,
+            }],
+        )
+        .unwrap();
+        let imported = crate::stories::load(&f.dir)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.source.is_some())
+            .unwrap();
+        let error = f
+            .cmd(request(
+                "imported",
+                "startAuto",
+                serde_json::json!({"story": imported.id, "newWorktree": true, "autonomous": true}),
+            ))
+            .unwrap_err();
+        assert!(error.to_string().contains("can't be autonomous"));
+        f.cmd(request(
+            "imported",
+            "startAuto",
+            serde_json::json!({"story": imported.id, "newWorktree": true}),
         ))
         .unwrap();
         for (action, settings) in [

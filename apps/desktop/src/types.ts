@@ -125,6 +125,8 @@ export interface AutoBrief {
   fixFloor: Severity | null
   effortNote: string
   commit: boolean
+  /** The extension that imported this goal's story; the backend writes it as untrusted. */
+  importedFrom?: string | null
 }
 /** The jobs an agent preset can be assigned to globally in workspace settings. */
 export type AgentRole =
@@ -237,6 +239,8 @@ export interface AutoRun {
   pausedMs?: number
   stage: AutoStage
   goal: string
+  /** The extension that imported the story this goal came from: its text is the tracker's. */
+  importedFrom?: string
   effort: 'light' | 'standard' | 'thorough'
   overrides?: Partial<EffortSettings>
   merge: { mode: 'ask' | 'auto'; destinationBranch: string; cleanup?: MergeCleanup }
@@ -1189,6 +1193,9 @@ export interface TaskPatch {
 }
 
 export interface ContextSection {
+  /** Who wrote the body when Patchbay didn't: an extension id on the way in. The backend
+   * builds the title and writes the body as untrusted data (`context::ContextSection`). */
+  source?: string | null
   title: string
   body: string
 }

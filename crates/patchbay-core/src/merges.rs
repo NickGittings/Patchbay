@@ -1706,6 +1706,7 @@ mod tests {
     fn auto_context_is_opt_in_for_jobs() {
         let f = Fixture::new();
         let auto = context::AutoBrief {
+            imported_from: None,
             autonomous: false,
             goal: "Goal".into(),
             fix_floor: None,

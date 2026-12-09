@@ -425,6 +425,7 @@ pub fn section(root: &Path, task: Option<&str>) -> Option<ContextSection> {
         String::new()
     };
     Some(ContextSection {
+        source: None,
         title: "Shared plan".into(),
         body: format!(
             "The planner agreed this plan for the change{when}; the selected scope \
