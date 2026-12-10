@@ -117,13 +117,21 @@ prompt, was prompted since that state, belongs to another chat, or is the lead, 
 while Auto owns the worktree.
 Stopped agents keep their conversations, so messaging one resumes it.
 
-The task itself finishes on a confirmed merge into `main` whose worktree is kept, or when
+The task itself finishes on a confirmed merge into `main` (whether the worktree is kept or deleted;
+`CleanupJob.task` captures the source task id before deletion), or when
 an Auto run in place reaches `done`. A merge agent's finish is a passive notice, so it does not give
 the lead a turn that would count as moving on. The cleanup choice is final immediately: `contextPending` on
 the job, or `taskDoneAtMs` on the run, keeps retrying `completeTeamTask` across restarts. Its
 `completeTask` control carries a stable `task-done-<id>`, recorded in `Team.finished.tasks`, so each
-completion is decided once. A lead that is busy, has had a turn since the merge or run finished, or
-has active rounds or open requests keeps its conversation. Otherwise the completion queues a fresh
+completion is decided once. For a worktree task, `completeTeamTask` sends `completeTask` with
+`worktree` to the project team (while still completing any non-stopped legacy per-worktree team):
+core settles an active `startMerge` for that worktree (queueing its passive `workflow-<id>`
+confirmation note), moves that worktree's settled rounds, information requests and workflow requests
+(including `newWorktree` Auto runs and their controls) created/run at or before `sinceMs` into
+`Team.finished`, skips anything newer than `sinceMs`, and neither resets the project lead's
+conversation nor checks `LEAD_BUSY_ELSEWHERE`. For the project folder's own task (or an older per-worktree team), a lead
+that is busy, has had a turn since the merge or run finished, or has active rounds or open requests
+keeps its conversation. Otherwise the completion queues a fresh
 conversation or joins one already pending; without a lead session it clears the task at once.
 Stopped teams stay stopped; paused teams keep the reset queued until **Continue work**. Once the
 replacement is confirmed, the checkpoint's goal, decisions, remaining work and validation, the saved
@@ -135,7 +143,7 @@ The composer subscribes to provider usage and the shared clock. Only after the p
 
 ### Chat history
 
-A project keeps many saved chats, one open at a time, so it still has one lead. The **History** button in the Chat header (`ChatHistory.tsx`) replaces the conversation with the History view, as a maximized terminal does (`SimpleUi.history`, not saved; it closes a user-opened terminal drawer while keeping any active agent input drawer ready to return on close, and shows an attention bar when an agent needs input). It lists them newest first by title (the user's name, else `shortTitle` of the first message), with the open one marked: **New chat**, rename (✎) and delete (×, not the open one). Choosing another chat previews its saved transcript read-only (`savedItems`); **Continue this chat** opens it. ← or Escape goes back from a preview to the list, then to the conversation. Chats never change while the lead's replacement is pending or an action is in flight, and not before a team exists. Worktrees, sub-builders, assignments, held requests, Auto runs, workflow facts and the checkpoint belong to the project, not a chat: the open chat's lead reports on all of them, and a reopened chat's recovery handoff carries the project's current checkpoint. Regular views have no conversation, so Chat history exists only in Chat.
+A project keeps many saved chats, one open at a time, so it still has one lead. The **History** button in the Chat header (`ChatHistory.tsx`) replaces the conversation with the History view, as a maximized terminal does (`SimpleUi.history`, not saved; it closes a user-opened terminal drawer while keeping any active agent input drawer ready to return on close, and shows an attention bar when an agent needs input). It lists them newest first by title (the user's name, else `shortTitle` of the first message), with the open one marked: **New chat**, rename (✎) and delete (×, not the open one). Choosing another chat previews its saved transcript read-only (`savedItems`); **Continue this chat** opens it. ← or Escape goes back from a preview to the list, then to the conversation. Chats never change while the lead's replacement is pending or an action is in flight, and not before a team exists. Worktrees, open sub-builders, assignments, held requests, Auto runs and workflow facts belong to the project, not a chat: the open chat's lead reports on open work and unread results, while starting a **New chat**, **Clear lead context**, or **Switch lead** archives settled rounds and requests to `Team.finished` and clears the checkpoint, saved plan copy, saved conversation and retained briefing (the plan file stays on disk). A reopened chat keeps its fallback transcript when its provider conversation is unavailable. Regular views have no conversation, so Chat history exists only in Chat.
 
 `lib/chatHistory.ts` owns the saved document (`SavedChat`: id, optional title, times, the lead that last held it with its provider conversation, its prompts and lead replies bounded by `boundedSimpleLog` and prompt text caps, and `archivedFor` marks). Core stores it whole per project (`chat_history.rs`, `chat_history_read`/`chat_history_write`), beside `orchestration.json`. At most `CHAT_LIMIT` (30) chats are kept (trimmed further if needed to stay under core's 8 MiB cap); the least recently used goes first, never the one opening, empty chats are never saved, and an unreadable or newer-version file refuses writes instead of wiping stored history. `SimpleState.chatId` names the open chat (restored by `restoredSimple`). Its saved messages show read-only above the live conversation (`savedItems`, prefixed with `SAVED_ITEM_PREFIX` so `ChatModeTimeline` never attaches live status to them); they never return to `SimpleState.log`, whose clear boundary and workflow facts the regular views read.
 
@@ -196,9 +204,10 @@ launch sets only when it injected the briefing's full text. An adopted conversat
 briefing, a Codex briefing too long to inline (Codex reads it once from a file), and a command
 Patchbay could not decorate (shell operators or `--`, a wrapper or local-model launcher, an
 unsupported Codex subcommand) all get the full role; a lead briefed with its role gets a one-line
-pointer instead. A replacement lead's briefing carries the role, a note and the checkpoint at
-launch, for input that reaches it first; its full handoff arrives with its first message, current
-when delivered. A lead delivery puts a pending handoff ahead of the messages that piled up during
+pointer instead. A replacement lead's briefing carries the role, a note and (for forgotten-lead
+recovery, not Switch lead) any non-empty checkpoint fields at launch, for input that reaches it
+first; its full handoff arrives with its first message, current when delivered, omitting empty
+sections. A lead delivery puts a pending handoff ahead of the messages that piled up during
 the replacement. The lead works in one of two modes, chosen by the **Workflow** toggle chip in the
 Chat composer or the **Patchbay workflow** checkbox in Settings → Agent roles → Chat agent
 (`chatWorkflowSettings.ts`, portable workspace setting `chatWorkflow`, off by default). `initializeTeam` passes it as `Initialize.workflow` (so a new lead
@@ -258,8 +267,11 @@ coordination is initialized; existing conversations migrate paused, preserving t
 recipient without launching sub-builders. **Switch lead** queues an explicit durable provider-conversation
 replacement that stops the current lead at once, even mid-turn (after an inline confirmation) or
 while work is paused; a queued prompt for that lead returns as a draft. Without a team (coordination couldn't start, or waits for a project-folder Auto run) it starts a fresh agent of the chosen preset as the recipient instead, like a first start. The picker and composer call the conversation's partner the lead, and another agent picked to talk to an agent; the lead popover notes that switching also starts a fresh conversation while sub-builders keep running. **Clear lead context** runs immediately without a dialog, archiving the chat to History and showing an undo tray row to reopen it, while resetting provider context and replacing visible
-history with a concise handoff. It uses the same durable replacement while retaining
-sub-builders, assignments, results, inbox messages and checkpoints. Unless rounds or requests are active,
+history with a concise handoff. On confirmation, **New chat**, **Clear lead context** (`/clear`)
+and **Switch lead** move settled rounds, information requests and workflow requests to `Team.finished`
+and clear the checkpoint, saved plan copy, saved conversation and retained briefing (which
+`retain_briefing` never refills afterwards); open work (running, unintegrated, unanswered) and
+pending unread messages stay, and held requests follow the existing `drop_held` behavior. Unless rounds or requests are active,
 the replacement's handoff is passive, like every recovery handoff (`deliver_at`): it travels with the user's next message
 and starts no turn. Pending send/workflow actions and an existing reset
 disable clearing. Failed replacement preserves history. Typing `/` at the
@@ -390,9 +402,18 @@ Exited or superseded recipients produce a durable failure notice without launchi
 The lead synthesizes reported results and validation for the user and follows up on outstanding requests.
 
 Provider-native compaction remains in control of context size. An observed compaction, provider
-conversation change or lead generation change schedules one recovery update at a ready prompt. It
-contains the current checkpoint and structured assignment/integration state, followed by unread
-messages; delivered messages and full transcripts are never replayed. New lead presets receive
+conversation change or lead generation change schedules one recovery update at a ready prompt. Core
+records the conversation, compaction timestamp and SHA-256 hash of the last delivered handoff
+(`Team.last_handoff`, promoted from `Team.pending_handoff` on delivery, `NotesDelivered` or
+`ResolveDelivery`; delivering a mode or role-update note invalidates the stored hash so a mode
+toggle during recovery is never skipped as unchanged, and adopting a fresh lead's first conversation
+ID binds any pre-ID handoff record to it). On relaunch or **Continue work** into the same
+uncompacted conversation, `deliver_at` sends nothing when mode and open work are unchanged, and
+otherwise sends only mode, open work and `RESUME_RULE`. Compaction and new conversations still
+receive the full handoff (omitting empty sections), and `deliver_at` waits on any `Sending` or
+`Uncertain` lead delivery rather than replacing its pending record, while replacing any undelivered
+`Pending` handoff instead of queuing a second one. Delivered messages and full transcripts are never
+replayed. New lead presets receive
 these instructions in their briefing too. Recovery updates exceeding the inbox message limit use
 an abbreviated checkpoint and recent round counts, with an instruction to inspect `agent team`
 before continuing; complete checkpoint text, assignments and results remain in durable storage.

@@ -467,3 +467,45 @@ test('a superseded merge cannot clear Chat after its Git read completes', async 
   expect(await pending).toBe(false)
   expect(useStore.getState().simple).toBe(simple)
 })
+
+test('deleting a merged worktree still completes its task context on the project team', async () => {
+  vi.mocked(completeTeamTask).mockClear()
+  vi.mocked(gitWorktrees).mockResolvedValue([])
+  useStore.setState({ tasks: [{ id: 'wt-1', worktree: '/feature' } as Task] })
+  trackMergeCleanup(project, request, 'session', 'merge-wt1', 'delete', false)
+  const tracked = cleanupJobs()[0]
+  expect(tracked.task).toBe('wt-1')
+
+  vi.mocked(mergeCleanup).mockResolvedValueOnce(true)
+  vi.mocked(refreshTasks).mockImplementationOnce(async () => {
+    useStore.setState({ tasks: [] })
+  })
+  await deleteMergedWork(tracked)
+  expect(useStore.getState().tasks).toEqual([])
+  await finishCleanup(tracked)
+  expect(completeTeamTask).toHaveBeenCalledWith(
+    'p',
+    'wt-1',
+    'task-done-merge-wt1',
+    tracked.startedMs,
+  )
+
+  // Older persisted jobs without a saved `task` still capture it before deletion, even when
+  // `finishCleanup` is called with the pre-deletion job object from dialog state.
+  vi.mocked(completeTeamTask).mockClear()
+  useStore.setState({ tasks: [{ id: 'wt-2', worktree: '/feature' } as Task] })
+  const legacyJob = { ...tracked, id: 'legacy-merge', task: undefined, handled: false }
+  useStore.setState({ workspaceSettings: { mergeCleanupJobs: [legacyJob] } })
+  vi.mocked(mergeCleanup).mockResolvedValueOnce(true)
+  vi.mocked(refreshTasks).mockImplementationOnce(async () => {
+    useStore.setState({ tasks: [] })
+  })
+  await deleteMergedWork(legacyJob)
+  await finishCleanup(legacyJob)
+  expect(completeTeamTask).toHaveBeenCalledWith(
+    'p',
+    'wt-2',
+    'task-done-legacy-merge',
+    legacyJob.startedMs,
+  )
+})

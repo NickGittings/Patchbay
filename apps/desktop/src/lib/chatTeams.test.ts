@@ -223,6 +223,50 @@ test('a completed task leaves stopped teams alone', async () => {
   await completeTeamTask('p', null, 'task-done-merge')
   expect(invoke).not.toHaveBeenCalledWith('chat_team_control', expect.anything())
 })
+test('a completed worktree task marks settled work finished on the project team', async () => {
+  vi.mocked(invoke).mockClear()
+  const project = team({ id: 'project-lead', task: null })
+  answerTeams([project])
+  await completeTeamTask('p', 'wt-1', 'task-done-wt1', 42)
+  expect(invoke).toHaveBeenCalledWith('chat_team_control', {
+    projectId: 'p',
+    id: 'project-lead',
+    control: { kind: 'completeTask', id: 'task-done-wt1', sinceMs: 42, worktree: 'wt-1' },
+  })
+})
+test('a completed worktree task preserves older per-worktree teams and skips stopped ones', async () => {
+  vi.mocked(invoke).mockClear()
+  const project = team({ id: 'project-lead', task: null })
+  const legacy = team({ id: 'legacy-wt1', task: 'wt-1', state: 'running' })
+  answerTeams([legacy, project])
+  await completeTeamTask('p', 'wt-1', 'task-done-wt1', 42)
+  expect(invoke).toHaveBeenCalledWith('chat_team_control', {
+    projectId: 'p',
+    id: 'legacy-wt1',
+    control: { kind: 'completeTask', id: 'task-done-wt1', sinceMs: 42 },
+  })
+  expect(invoke).toHaveBeenCalledWith('chat_team_control', {
+    projectId: 'p',
+    id: 'project-lead',
+    control: { kind: 'completeTask', id: 'task-done-wt1', sinceMs: 42, worktree: 'wt-1' },
+  })
+
+  // A retired legacy team is skipped while the running project team still marks worktree work finished.
+  vi.mocked(invoke).mockClear()
+  answerTeams([{ ...legacy, state: 'stopped' }, project])
+  await completeTeamTask('p', 'wt-1', 'task-done-wt1')
+  const calls = vi
+    .mocked(invoke)
+    .mock.calls.filter(([cmd]) => cmd === 'chat_team_control')
+    .map(([, args]) => args)
+  expect(calls).toEqual([
+    {
+      projectId: 'p',
+      id: 'project-lead',
+      control: { kind: 'completeTask', id: 'task-done-wt1', sinceMs: undefined, worktree: 'wt-1' },
+    },
+  ])
+})
 test('a rejected reset releases the composer', async () => {
   vi.mocked(invoke).mockRejectedValueOnce(new Error('Auto or another owner controls'))
   await expect(resetLead(team())).rejects.toThrow('another owner')

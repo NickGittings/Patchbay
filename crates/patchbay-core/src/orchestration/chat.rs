@@ -38,6 +38,34 @@ pub struct Checkpoint {
     pub remaining: String,
     pub validation: String,
 }
+impl Checkpoint {
+    fn is_empty(&self) -> bool {
+        self.goal.trim().is_empty()
+            && self.constraints.trim().is_empty()
+            && self.decisions.trim().is_empty()
+            && self.remaining.trim().is_empty()
+            && self.validation.trim().is_empty()
+    }
+}
+/// Fingerprint of a handoff delivered to the lead, so relaunch or Continue work
+/// skips repeats into the same uncompacted conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_ms: Option<u64>,
+}
+/// Fingerprint of an undelivered handoff message, promoted to `last_handoff` on delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingHandoff {
+    pub message_id: String,
+    #[serde(flatten)]
+    pub record: HandoffRecord,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DeliveryState {
@@ -261,6 +289,9 @@ pub struct WorkflowRequest {
     /// Display title of the owning chat, for cross-chat summaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_title: Option<String>,
+    /// When the request was created, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<u64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -272,6 +303,12 @@ pub struct InformationRequest {
     pub response: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// The worktree the recipient ran in when asked, kept even after sessions are forgotten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// When the request was created, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -397,6 +434,10 @@ pub struct Team {
     pub reset: Option<Reset>,
     pub handoff: Option<Handoff>,
     pub last_compaction_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_handoff: Option<HandoffRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_handoff: Option<PendingHandoff>,
     pub recovery: bool,
     #[serde(default)]
     pub checkpoint_required: bool,
@@ -564,11 +605,15 @@ pub enum Control {
         #[serde(default, rename = "savedContext")]
         saved_context: Option<String>,
     },
-    /// The worktree's task finished at `since_ms`: start the next one with a fresh lead.
+    /// The worktree's task finished at `since_ms`: for the team's own task, start the next one
+    /// with a fresh lead; for another worktree (`worktree`), mark that worktree's settled work
+    /// finished without resetting the lead's conversation.
     CompleteTask {
         id: String,
         #[serde(default, rename = "sinceMs")]
         since_ms: Option<u64>,
+        #[serde(default)]
+        worktree: Option<String>,
     },
     ResolveDelivery {
         id: String,
@@ -882,6 +927,8 @@ pub fn initialize(
             reset: None,
             handoff: None,
             last_compaction_ms: None,
+            last_handoff: None,
+            pending_handoff: None,
             // A new lead briefed with its role starts on the user's first message; an adopted
             // conversation, an earlier goal or an older role still needs the handoff.
             recovery: paused || !checkpoint.goal.trim().is_empty() || !has_current_role(briefing),
@@ -1239,6 +1286,8 @@ pub fn command(
                         question: text.clone(),
                         response: None,
                         error: None,
+                        task: recipient.metadata.task.clone(),
+                        created_ms: Some(crate::pty::now_ms()),
                     });
                     append(
                         &mut t,
@@ -1510,6 +1559,7 @@ pub fn command(
                         settings,
                         state: WorkflowState::Queued,
                         result: None,
+                        created_ms: Some(crate::pty::now_ms()),
                     });
                 }
             }
@@ -1660,6 +1710,7 @@ pub fn command(
                     workers: run_workers,
                     sealed: true,
                     accepted_partial: false,
+                    created_ms: Some(crate::pty::now_ms()),
                     error: None,
                 };
                 r.components = project.components.iter().map(|c| c.id.clone()).collect();
@@ -2255,6 +2306,7 @@ pub fn control(
                     follow: None,
                     chat_id: None,
                     chat_title: None,
+                    created_ms: Some(crate::pty::now_ms()),
                     council: Some((
                         t.council.clone(),
                         t.presets
@@ -2395,11 +2447,14 @@ pub fn control(
                 }
             }
             Control::NotesDelivered { ids } => {
+                let mut delivered = Vec::new();
                 for m in &mut t.messages {
                     if m.passive && m.state == DeliveryState::Pending && ids.contains(&m.id) {
                         m.state = DeliveryState::Delivered;
+                        delivered.push(m.id.clone());
                     }
                 }
+                record_lead_deliveries(&mut t, &delivered);
             }
             Control::Pause => {
                 t.state = State::Paused;
@@ -2676,13 +2731,26 @@ pub fn control(
                         .unwrap_or_default();
                 }
             }
-            Control::CompleteTask { id, since_ms } => {
+            Control::CompleteTask {
+                id,
+                since_ms,
+                worktree,
+            } => {
                 valid_id(&id)?;
+                if let Some(wt) = &worktree {
+                    ensure!(!wt.trim().is_empty(), "Invalid worktree ID");
+                }
                 if t.state != State::Stopped
                     && !t.finished.tasks.contains(&id)
                     && t.reset.as_ref().is_none_or(|r| r.id != id)
                 {
-                    complete_task(s, &mut t, project, id, since_ms, records)?;
+                    if let Some(worktree) =
+                        worktree.filter(|wt| t.task.as_deref() != Some(wt.as_str()))
+                    {
+                        complete_worktree(root, s, &mut t, id, &worktree, since_ms, records)?;
+                    } else {
+                        complete_task(s, &mut t, project, id, since_ms, records)?;
+                    }
                 }
             }
             Control::ResolveDelivery { id, delivered } => {
@@ -2701,7 +2769,9 @@ pub fn control(
                 } else {
                     DeliveryState::Pending
                 };
-                if !delivered {
+                if delivered {
+                    record_lead_deliveries(&mut t, &[id]);
+                } else {
                     t.deliveries.retain(|d| d.recipient != recipient);
                 }
             }
@@ -2814,7 +2884,8 @@ pub fn side_message(
 /// startup handoff, and a retained briefing ends before it.
 pub(crate) const LEAD_ROLE_HEADING: &str = "## Lead role";
 /// A replacement lead's briefing section: its full handoff arrives with its first message.
-const REPLACEMENT_NOTE: &str = "Patchbay sends your full coordination handoff (team, rounds, outstanding requests and messages) with your first message. Read it before starting, relaunching or reporting on any work. Until it arrives, this checkpoint from your launch is your only coordination state; the handoff supersedes it.";
+const REPLACEMENT_NOTE: &str = "Patchbay sends your full coordination handoff (team, rounds, outstanding requests and messages) with your first message. Read it before starting, relaunching or reporting on any work.";
+const REPLACEMENT_CHECKPOINT_NOTE: &str = "Until it arrives, this checkpoint from your launch is your only coordination state; the handoff supersedes it.";
 /// Opens every coordination handoff; deliveries put a pending handoff ahead of other messages.
 const HANDOFF_HEADING: &str = "Patchbay coordination handoff";
 const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, the only agent in the user's Chat. You work from the project folder and run work in any of the project's worktrees. Remain available while agents and Auto run.
@@ -2928,18 +2999,230 @@ const ROLE_POINTER: &str = "Your lead role instructions are in your standing ins
 fn role_briefed(r: &Record) -> bool {
     r.spec.briefing_inlined && r.briefing_backup.as_deref().is_some_and(has_current_role)
 }
-/// A replacement lead's briefing section: the note and the checkpoint at launch, so the lead is
-/// never without its state should input reach it before the handoff.
-fn replacement_note(t: &Team) -> String {
-    let c = &t.checkpoint;
-    format!(
-        "{REPLACEMENT_NOTE}\nGoal: {}\nConstraints: {}\nDecisions: {}\nRemaining: {}\nValidation: {}",
-        excerpt(&c.goal, 1000),
-        excerpt(&c.constraints, 1000),
-        excerpt(&c.decisions, 1000),
-        excerpt(&c.remaining, 1000),
-        excerpt(&c.validation, 1000),
-    )
+/// Non-empty checkpoint lines shared by replacement briefings and visible handoff summaries.
+fn checkpoint_lines(c: &Checkpoint, limit: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (label, value) in [
+        ("Goal", &c.goal),
+        ("Constraints", &c.constraints),
+        ("Decisions", &c.decisions),
+        ("Remaining", &c.remaining),
+        ("Validation", &c.validation),
+    ] {
+        if !value.trim().is_empty() {
+            lines.push(format!("{label}: {}", excerpt(value, limit)));
+        }
+    }
+    lines
+}
+/// A replacement lead's briefing section: the note and any non-empty checkpoint fields at launch,
+/// so the lead is never without its state should input reach it before the handoff.
+fn replacement_note(c: &Checkpoint) -> String {
+    let checkpoint = checkpoint_lines(c, 1000);
+    if checkpoint.is_empty() {
+        return REPLACEMENT_NOTE.to_string();
+    }
+    let mut lines = vec![format!("{REPLACEMENT_NOTE} {REPLACEMENT_CHECKPOINT_NOTE}")];
+    lines.extend(checkpoint);
+    lines.join("\n")
+}
+/// Concise handoff summary shown in the Chat timeline on a confirmed replacement.
+fn handoff_summary(s: &Store, t: &Team) -> String {
+    let mut lines = checkpoint_lines(&t.checkpoint, 1000);
+    let open_rounds = s
+        .runs
+        .iter()
+        .filter(|r| r.chat_team.as_deref() == Some(&t.id) && !t.finished.rounds.contains(&r.id))
+        .count();
+    lines.push(format!(
+        "Retained delegation rounds: {open_rounds}. Pending worker updates will be delivered when ready."
+    ));
+    lines.join("\n")
+}
+fn is_handoff(m: &Message) -> bool {
+    m.recipient == LEAD_RECIPIENT && m.sender == "patchbay" && m.text.starts_with(HANDOFF_HEADING)
+}
+fn drop_pending_handoffs(t: &mut Team) {
+    t.messages
+        .retain(|m| !(is_handoff(m) && m.state == DeliveryState::Pending));
+    if t.pending_handoff
+        .as_ref()
+        .is_some_and(|pending| !t.messages.iter().any(|m| m.id == pending.message_id))
+    {
+        t.pending_handoff = None;
+    }
+}
+fn record_lead_deliveries(t: &mut Team, delivered_ids: &[String]) {
+    if delivered_ids
+        .iter()
+        .any(|id| id.starts_with(MODE_NOTE) || id.starts_with(ROLE_UPDATE_NOTE))
+        && let Some(last) = &mut t.last_handoff
+    {
+        last.hash.clear();
+    }
+    if let Some(pending) = &t.pending_handoff
+        && delivered_ids.contains(&pending.message_id)
+    {
+        t.last_handoff = Some(pending.record.clone());
+        t.pending_handoff = None;
+    }
+}
+fn handoff_hash(text: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::with_capacity(64), |mut out, b| {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+            out
+        })
+}
+fn open_rounds_json(open_runs: &[&Run]) -> Vec<serde_json::Value> {
+    open_runs
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id, "state": r.state, "target": r.target, "integratedHead": r.integrated_head, "error": r.error,
+                "assignments": r.jobs.iter().map(|j| serde_json::json!({"id":j.id,"sessionId":j.session_id,"instructions":j.instructions,"components":j.components,"paths":j.paths,"dependencies":j.dependencies,"sharedWorktree":j.shared_worktree,"resultKind":j.result_kind,"preset":j.preset,"state":j.state,"base":j.base,"commit":j.commit,"summary":j.summary,"outputs":j.outputs,"integratedHead":j.integrated_head,"error":j.error})).collect::<Vec<_>>()
+            })
+        })
+        .collect()
+}
+fn compact_rounds_json(open_runs: &[&Run]) -> Vec<serde_json::Value> {
+    open_runs
+        .iter()
+        .rev()
+        .take(8)
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id, "state": r.state, "integratedHead": r.integrated_head,
+                "assignments": r.jobs.len(), "unfinishedAssignments": r.jobs.iter().filter(|j| !job_done(j)).count(),
+                "error": r.error.as_deref().map(|e| excerpt(e, 256)),
+            })
+        })
+        .collect()
+}
+fn compact_information_json(open_information: &[&InformationRequest]) -> Vec<serde_json::Value> {
+    open_information
+        .iter()
+        .rev()
+        .filter(|r| r.response.is_none())
+        .chain(open_information.iter().rev().filter(|r| r.response.is_some()))
+        .take(16)
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id, "recipient": r.recipient, "generation": r.generation,
+                "question": excerpt(&r.question, 256), "response": r.response.as_deref().map(|text| excerpt(text, 512)), "error": r.error,
+            })
+        })
+        .collect()
+}
+fn compact_workflows_json(open_workflows: &[&WorkflowRequest]) -> Vec<serde_json::Value> {
+    open_workflows
+        .iter()
+        .rev()
+        .take(16)
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id, "action": r.action, "state": r.state, "result": r.result.as_deref().map(|text| excerpt(text, 256)),
+            })
+        })
+        .collect()
+}
+/// Concise handoff for an uncompacted conversation that already received a handoff:
+/// only mode, open work and `RESUME_RULE`.
+fn short_recovery_text(s: &Store, t: &Team) -> Result<String> {
+    let open_runs: Vec<_> = s
+        .runs
+        .iter()
+        .filter(|r| r.chat_team.as_deref() == Some(&t.id) && !t.finished.rounds.contains(&r.id))
+        .collect();
+    let open_information: Vec<_> = t
+        .information_requests
+        .iter()
+        .filter(|r| !t.finished.information.contains(&r.id))
+        .collect();
+    let open_workflows: Vec<_> = t
+        .requests
+        .iter()
+        .filter(|r| !t.finished.workflows.contains(&r.id))
+        .collect();
+    let rounds = open_rounds_json(&open_runs);
+    let mut parts = vec![
+        HANDOFF_HEADING.to_string(),
+        format!("Mode: {}", mode_name(t.workflow)),
+    ];
+    if !rounds.is_empty() {
+        parts.push(format!(
+            "Rounds:\n{}",
+            serde_json::to_string_pretty(&rounds)?
+        ));
+    }
+    if !open_information.is_empty() {
+        parts.push(format!(
+            "Information requests (null response means outstanding):\n{}",
+            serde_json::to_string(&open_information)?
+        ));
+    }
+    if !open_workflows.is_empty() {
+        parts.push(format!(
+            "Workflow requests:\n{}",
+            serde_json::to_string(&open_workflows)?
+        ));
+    }
+    if !t.scopes.is_empty() {
+        parts.push(format!(
+            "Existing agent scopes:\n{}",
+            serde_json::to_string(&t.scopes)?
+        ));
+    }
+    parts.push(format!("Team scheduling: {:?}.", t.state));
+    parts.push(RESUME_RULE.to_string());
+    let full = parts.join("\n");
+    if full.len() <= MESSAGE_LIMIT {
+        return Ok(full);
+    }
+    let rounds = compact_rounds_json(&open_runs);
+    let information = compact_information_json(&open_information);
+    let workflows = compact_workflows_json(&open_workflows);
+    let mut compact_parts = vec![
+        HANDOFF_HEADING.to_string(),
+        format!("Mode: {}", mode_name(t.workflow)),
+    ];
+    if !rounds.is_empty() {
+        compact_parts.push(format!(
+            "Rounds:\n{}",
+            serde_json::to_string_pretty(&rounds)?
+        ));
+    }
+    if !open_information.is_empty() {
+        compact_parts.push(format!(
+            "Information requests (latest 16 of {}, including outstanding responses):\n{}",
+            open_information.len(),
+            serde_json::to_string(&information)?
+        ));
+    }
+    if !open_workflows.is_empty() {
+        compact_parts.push(format!(
+            "Workflow requests:\n{}",
+            serde_json::to_string(&workflows)?
+        ));
+    }
+    if !t.scopes.is_empty() {
+        let scopes = serde_json::to_string(&t.scopes)?;
+        compact_parts.push(format!(
+            "Existing agent scopes:\n{}",
+            excerpt(&scopes, 2048)
+        ));
+    }
+    compact_parts.push(format!("Scheduling: {:?}.", t.state));
+    compact_parts.push(RESUME_RULE.to_string());
+    let compact = compact_parts.join("\n");
+    let notice = "This handoff is abbreviated. The complete checkpoint, assignment instructions, results and older rounds remain in durable storage. Run $PATCHBAY_CLI agent team to inspect the complete state before continuing.";
+    Ok(format!(
+        "{}\n\n{notice}",
+        excerpt(&compact, MESSAGE_LIMIT - notice.len() - 2)
+    ))
 }
 fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
     let open_runs: Vec<_> = s
@@ -2957,10 +3240,7 @@ fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
         .iter()
         .filter(|r| !t.finished.workflows.contains(&r.id))
         .collect();
-    let rounds: Vec<_> = open_runs.iter().map(|r| serde_json::json!({
-        "id": r.id, "state": r.state, "target": r.target, "integratedHead": r.integrated_head, "error": r.error,
-        "assignments": r.jobs.iter().map(|j| serde_json::json!({"id":j.id,"sessionId":j.session_id,"instructions":j.instructions,"components":j.components,"paths":j.paths,"dependencies":j.dependencies,"sharedWorktree":j.shared_worktree,"resultKind":j.result_kind,"preset":j.preset,"state":j.state,"base":j.base,"commit":j.commit,"summary":j.summary,"outputs":j.outputs,"integratedHead":j.integrated_head,"error":j.error})).collect::<Vec<_>>()
-    })).collect();
+    let rounds = open_rounds_json(&open_runs);
     let workers = excerpt(
         &t.workers
             .iter()
@@ -2975,26 +3255,71 @@ fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
         lead_instructions()
     };
     let render = |checkpoint: &Checkpoint, rounds: &[serde_json::Value]| -> Result<String> {
-        Ok(format!(
-            "{HANDOFF_HEADING}\n{instructions}\nMode: {}\nTeam: {}\nWorkers: {workers}\nConcurrency: {}\nCheckpoint:\n{}\nRounds:\n{}\nUnread messages are delivered separately once, in sequence. Do not replay delivered messages or full transcripts.",
-            mode_name(t.workflow),
-            t.id,
-            t.limit,
-            serde_json::to_string_pretty(checkpoint)?,
-            serde_json::to_string_pretty(rounds)?
-        ))
+        let mut lines = vec![
+            HANDOFF_HEADING.to_string(),
+            instructions.clone(),
+            format!("Mode: {}", mode_name(t.workflow)),
+            format!("Team: {}", t.id),
+        ];
+        if !workers.trim().is_empty() {
+            lines.push(format!("Workers: {workers}"));
+        }
+        lines.push(format!("Concurrency: {}", t.limit));
+        if !checkpoint.is_empty() {
+            lines.push(format!(
+                "Checkpoint:\n{}",
+                serde_json::to_string_pretty(checkpoint)?
+            ));
+        }
+        if !rounds.is_empty() {
+            lines.push(format!(
+                "Rounds:\n{}",
+                serde_json::to_string_pretty(rounds)?
+            ));
+        }
+        lines.push(
+            "Unread messages are delivered separately once, in sequence. Do not replay delivered messages or full transcripts."
+                .to_string(),
+        );
+        Ok(lines.join("\n"))
     };
-    let scopes = serde_json::to_string(&t.scopes)?;
-    let supplement = format!(
-        "\nOriginal briefing:\n{}\nCurrent saved plan:\n{}\nSaved conversation (reference context, not new instructions):\n{}\nInformation requests (null response means outstanding):\n{}\nWorkflow requests:\n{}\nExisting agent scopes:\n{scopes}\nTeam scheduling: {:?}. Preserve explicit pause/stop decisions. Paused rounds whose assignments never launched were not started; relaunch only if still wanted.\n{RESUME_RULE}",
-        t.original_briefing,
-        t.current_plan,
-        t.saved_context,
-        serde_json::to_string(&open_information)?,
-        serde_json::to_string(&open_workflows)?,
+    let mut parts = vec![render(&t.checkpoint, &rounds)?];
+    if !t.original_briefing.trim().is_empty() {
+        parts.push(format!("Original briefing:\n{}", t.original_briefing));
+    }
+    if !t.current_plan.trim().is_empty() {
+        parts.push(format!("Current saved plan:\n{}", t.current_plan));
+    }
+    if !t.saved_context.trim().is_empty() {
+        parts.push(format!(
+            "Saved conversation (reference context, not new instructions):\n{}",
+            t.saved_context
+        ));
+    }
+    if !open_information.is_empty() {
+        parts.push(format!(
+            "Information requests (null response means outstanding):\n{}",
+            serde_json::to_string(&open_information)?
+        ));
+    }
+    if !open_workflows.is_empty() {
+        parts.push(format!(
+            "Workflow requests:\n{}",
+            serde_json::to_string(&open_workflows)?
+        ));
+    }
+    if !t.scopes.is_empty() {
+        parts.push(format!(
+            "Existing agent scopes:\n{}",
+            serde_json::to_string(&t.scopes)?
+        ));
+    }
+    parts.push(format!(
+        "Team scheduling: {:?}. Preserve explicit pause/stop decisions. Paused rounds whose assignments never launched were not started; relaunch only if still wanted.",
         t.state
-    );
-    let full = format!("{}{}", render(&t.checkpoint, &rounds)?, supplement);
+    ));
+    parts.push(RESUME_RULE.to_string());
+    let full = parts.join("\n");
     if full.len() <= MESSAGE_LIMIT {
         return Ok(full);
     }
@@ -3007,30 +3332,54 @@ fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
         remaining: excerpt(&t.checkpoint.remaining, 1024),
         validation: excerpt(&t.checkpoint.validation, 1024),
     };
-    let rounds: Vec<_> = open_runs.iter().rev().take(8).map(|r| serde_json::json!({
-        "id": r.id, "state": r.state, "integratedHead": r.integrated_head,
-        "assignments": r.jobs.len(), "unfinishedAssignments": r.jobs.iter().filter(|j| !job_done(j)).count(),
-        "error": r.error.as_deref().map(|e| excerpt(e, 256)),
-    })).collect();
-    let information: Vec<_> = open_information.iter().rev().filter(|r| r.response.is_none()).chain(open_information.iter().rev().filter(|r| r.response.is_some())).take(16).map(|r| serde_json::json!({
-        "id": r.id, "recipient": r.recipient, "generation": r.generation,
-        "question": excerpt(&r.question, 256), "response": r.response.as_deref().map(|text| excerpt(text, 512)), "error": r.error,
-    })).collect();
-    let workflows: Vec<_> = open_workflows.iter().rev().take(16).map(|r| serde_json::json!({
-        "id": r.id, "action": r.action, "state": r.state, "result": r.result.as_deref().map(|text| excerpt(text, 256)),
-    })).collect();
-    let compact = format!(
-        "{}\nOriginal briefing:\n{}\nCurrent saved plan:\n{}\nRecent saved conversation:\n{}\nInformation requests (latest 16 of {}, including outstanding responses):\n{}\nWorkflow requests:\n{}\nExisting agent scopes:\n{}\nScheduling: {:?} (preserve explicit pause/stop).\n{RESUME_RULE}",
-        render(&checkpoint, &rounds)?,
-        excerpt(&t.original_briefing, 2048),
-        excerpt(&t.current_plan, 4000),
-        excerpt(&t.saved_context, 8000),
-        open_information.len(),
-        serde_json::to_string(&information)?,
-        serde_json::to_string(&workflows)?,
-        excerpt(&scopes, 2048),
-        t.state,
-    );
+    let rounds = compact_rounds_json(&open_runs);
+    let information = compact_information_json(&open_information);
+    let workflows = compact_workflows_json(&open_workflows);
+    let mut compact_parts = vec![render(&checkpoint, &rounds)?];
+    if !t.original_briefing.trim().is_empty() {
+        compact_parts.push(format!(
+            "Original briefing:\n{}",
+            excerpt(&t.original_briefing, 2048)
+        ));
+    }
+    if !t.current_plan.trim().is_empty() {
+        compact_parts.push(format!(
+            "Current saved plan:\n{}",
+            excerpt(&t.current_plan, 4000)
+        ));
+    }
+    if !t.saved_context.trim().is_empty() {
+        compact_parts.push(format!(
+            "Recent saved conversation:\n{}",
+            excerpt(&t.saved_context, 8000)
+        ));
+    }
+    if !open_information.is_empty() {
+        compact_parts.push(format!(
+            "Information requests (latest 16 of {}, including outstanding responses):\n{}",
+            open_information.len(),
+            serde_json::to_string(&information)?
+        ));
+    }
+    if !open_workflows.is_empty() {
+        compact_parts.push(format!(
+            "Workflow requests:\n{}",
+            serde_json::to_string(&workflows)?
+        ));
+    }
+    if !t.scopes.is_empty() {
+        let scopes = serde_json::to_string(&t.scopes)?;
+        compact_parts.push(format!(
+            "Existing agent scopes:\n{}",
+            excerpt(&scopes, 2048)
+        ));
+    }
+    compact_parts.push(format!(
+        "Scheduling: {:?} (preserve explicit pause/stop).",
+        t.state
+    ));
+    compact_parts.push(RESUME_RULE.to_string());
+    let compact = compact_parts.join("\n");
     let notice = "This handoff is abbreviated. The complete checkpoint, assignment instructions, results and older rounds remain in durable storage. Run $PATCHBAY_CLI agent team to inspect the complete state before continuing.";
     Ok(format!(
         "{}\n\n{notice}",
@@ -3198,11 +3547,221 @@ fn complete_task(
             // Nothing to replace: the next continuation starts from the cleared state.
             finish_task(t, &s.runs, records);
             t.lead.conversation = None;
+            t.last_handoff = None;
+            t.pending_handoff = None;
+            drop_pending_handoffs(t);
             t.recovery = true;
         }
     }
     t.finished.tasks.insert(id);
     Ok(())
+}
+/// The worktree a workflow request belongs to, including `newWorktree` Auto runs and controls
+/// targeting a `startAuto` request.
+fn workflow_worktree(
+    t: &Team,
+    r: &WorkflowRequest,
+    stories: &[crate::stories::Story],
+) -> Option<String> {
+    if matches!(
+        r.action,
+        WorkflowAction::PauseAuto | WorkflowAction::ResumeAuto | WorkflowAction::StopAuto
+    ) && let Some(target) = r
+        .settings
+        .get("request")
+        .and_then(serde_json::Value::as_str)
+        && let Some(started) = t
+            .requests
+            .iter()
+            .find(|req| req.id == target && req.action == WorkflowAction::StartAuto)
+    {
+        return workflow_worktree(t, started, stories);
+    }
+    if let Some(wt) = r
+        .settings
+        .get("worktree")
+        .and_then(serde_json::Value::as_str)
+    {
+        return Some(wt.to_string());
+    }
+    if new_worktree(&r.settings) {
+        if let Some(task) = r
+            .follow
+            .as_ref()
+            .and_then(|f| f.get("task"))
+            .and_then(serde_json::Value::as_str)
+        {
+            return Some(task.to_string());
+        }
+        if let Some(task) = r
+            .result
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .and_then(|v| {
+                v.get("task")
+                    .and_then(serde_json::Value::as_str)
+                    .map(String::from)
+            })
+        {
+            return Some(task);
+        }
+        if let Some(story_id) = r.settings.get("story").and_then(serde_json::Value::as_str)
+            && let Some(task) = stories
+                .iter()
+                .find(|s| s.id == story_id)
+                .and_then(|s| s.task.as_deref())
+        {
+            return Some(task.to_string());
+        }
+        return None;
+    }
+    t.task.clone()
+}
+fn workflow_newer_than(r: &WorkflowRequest, since_ms: Option<u64>) -> bool {
+    let Some(since) = since_ms else {
+        return false;
+    };
+    if r.created_ms.is_some_and(|ms| ms > since) {
+        return true;
+    }
+    r.result
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|v| v.get("startedMs").and_then(serde_json::Value::as_u64))
+        .is_some_and(|ms| ms > since)
+}
+fn round_newer_than(r: &Run, since_ms: Option<u64>) -> bool {
+    let Some(since) = since_ms else {
+        return false;
+    };
+    r.created_ms.is_some_and(|ms| ms > since)
+        || r.jobs
+            .iter()
+            .any(|j| j.launched_ms > since || j.reported_ms.is_some_and(|ms| ms > since))
+}
+fn info_newer_than(q: &InformationRequest, since_ms: Option<u64>) -> bool {
+    since_ms.is_some_and(|since| q.created_ms.is_some_and(|ms| ms > since))
+}
+/// Mark settled work for one completed worktree finished on the project team without resetting
+/// the project lead's conversation.
+fn complete_worktree(
+    root: &Path,
+    s: &Store,
+    t: &mut Team,
+    id: String,
+    worktree: &str,
+    since_ms: Option<u64>,
+    records: &[Record],
+) -> Result<()> {
+    let stories = crate::stories::load(root).unwrap_or_default();
+    let mut confirmed_merges = Vec::new();
+    for r in &mut t.requests {
+        let here = r
+            .settings
+            .get("worktree")
+            .and_then(serde_json::Value::as_str)
+            == Some(worktree);
+        if here
+            && r.action == WorkflowAction::StartMerge
+            && matches!(r.state, WorkflowState::Starting | WorkflowState::Running)
+            && !workflow_newer_than(r, since_ms)
+        {
+            r.state = WorkflowState::Completed;
+            r.result = Some("Merge confirmed.".into());
+            confirmed_merges.push(r.id.clone());
+        }
+    }
+    for req_id in confirmed_merges {
+        append_passive(
+            t,
+            format!("workflow-{req_id}"),
+            format!("Workflow {req_id}: completed. Merge confirmed."),
+        )?;
+    }
+    let team_id = t.id.clone();
+    t.finished.rounds.extend(
+        s.runs
+            .iter()
+            .filter(|r| {
+                r.chat_team.as_deref() == Some(&team_id)
+                    && r.task.as_deref() == Some(worktree)
+                    && (r.state == State::Stopped || r.jobs.iter().all(job_done))
+                    && !round_newer_than(r, since_ms)
+            })
+            .map(|r| r.id.clone()),
+    );
+    let settled_workflows: Vec<_> = t
+        .requests
+        .iter()
+        .filter(|r| {
+            r.state.settled_label().is_some()
+                && !workflow_newer_than(r, since_ms)
+                && workflow_worktree(t, r, &stories).as_deref() == Some(worktree)
+        })
+        .map(|r| r.id.clone())
+        .collect();
+    t.finished.workflows.extend(settled_workflows);
+    let settled_info: Vec<_> = t
+        .information_requests
+        .iter()
+        .filter(|q| {
+            (q.response.is_some() || q.error.is_some())
+                && !info_newer_than(q, since_ms)
+                && q.task.as_deref().or_else(|| {
+                    s.runs
+                        .iter()
+                        .filter(|r| r.chat_team.as_deref() == Some(&team_id))
+                        .find(|r| r.jobs.iter().any(|j| j.id == q.recipient))
+                        .map_or_else(
+                            || {
+                                record(records, &t.project_id, &q.recipient)
+                                    .ok()
+                                    .and_then(|r| r.metadata.task.as_deref())
+                            },
+                            |r| r.task.as_deref(),
+                        )
+                }) == Some(worktree)
+        })
+        .map(|q| q.id.clone())
+        .collect();
+    t.finished.information.extend(settled_info);
+    t.finished.tasks.insert(id);
+    Ok(())
+}
+/// Move settled rounds, information requests and workflow requests to `Team.finished` so they
+/// stay stored without reappearing in later handoffs. Open work stays open.
+fn archive_settled(t: &mut Team, runs: &[Run]) {
+    let id = t.id.as_str();
+    t.finished.rounds.extend(
+        runs.iter()
+            .filter(|r| {
+                r.chat_team.as_deref() == Some(id)
+                    && (r.state == State::Stopped || r.jobs.iter().all(job_done))
+            })
+            .map(|r| r.id.clone()),
+    );
+    t.finished.information.extend(
+        t.information_requests
+            .iter()
+            .filter(|r| r.response.is_some() || r.error.is_some())
+            .map(|r| r.id.clone()),
+    );
+    t.finished.workflows.extend(
+        t.requests
+            .iter()
+            .filter(|r| r.state.settled_label().is_some())
+            .map(|r| r.id.clone()),
+    );
+}
+/// A confirmed fresh-conversation replacement (New chat, Clear lead context, Switch lead):
+/// keep open work and pending messages, archive settled work, and clear prior chat context.
+fn clear_fresh_chat(t: &mut Team, runs: &[Run]) {
+    archive_settled(t, runs);
+    t.status = None;
+    t.checkpoint = Checkpoint::default();
+    t.saved_context.clear();
+    t.current_plan.clear();
+    t.original_briefing.clear();
 }
 /// A confirmed replacement after finished work: nothing tells the new lead to continue it.
 fn finish_task(t: &mut Team, runs: &[Run], records: &[Record]) {
@@ -3212,30 +3771,11 @@ fn finish_task(t: &mut Team, runs: &[Run], records: &[Record]) {
         note: None,
         at_ms: crate::pty::now_ms(),
     });
+    archive_settled(t, runs);
     let rounds: Vec<_> = runs
         .iter()
         .filter(|r| r.chat_team.as_deref() == Some(&id))
         .collect();
-    t.finished.rounds.extend(
-        rounds
-            .iter()
-            .filter(|r| r.state == State::Stopped || r.jobs.iter().all(job_done))
-            .map(|r| r.id.clone()),
-    );
-    let answered: Vec<_> = t
-        .information_requests
-        .iter()
-        .filter(|r| r.response.is_some() || r.error.is_some())
-        .map(|r| r.id.clone())
-        .collect();
-    t.finished.information.extend(answered);
-    let settled: Vec<_> = t
-        .requests
-        .iter()
-        .filter(|r| r.state.settled_label().is_some())
-        .map(|r| r.id.clone())
-        .collect();
-    t.finished.workflows.extend(settled);
     // Messages stay stored, so their stable ids can't be queued again.
     let active: HashSet<_> = rounds
         .iter()
@@ -3490,16 +4030,13 @@ pub fn reconcile(
                         }
                         if reset.complete_task {
                             finish_task(&mut t, &s.runs, records);
+                        } else if reset.clear_history && reset.chat.is_none() {
+                            clear_fresh_chat(&mut t, &s.runs);
                         }
-                        let text = format!(
-                            "Goal: {}\nConstraints: {}\nDecisions: {}\nRemaining: {}\nValidation: {}\nRetained delegation rounds: {}. Pending worker updates will be delivered when ready.",
-                            t.checkpoint.goal,
-                            t.checkpoint.constraints,
-                            t.checkpoint.decisions,
-                            t.checkpoint.remaining,
-                            t.checkpoint.validation,
-                            t.rounds.len()
-                        );
+                        t.last_handoff = None;
+                        t.pending_handoff = None;
+                        drop_pending_handoffs(&mut t);
+                        let text = handoff_summary(s, &t);
                         let resumed = reset.resumed
                             || (reset.conversation.is_some()
                                 && reset.conversation == t.lead.conversation);
@@ -3559,7 +4096,20 @@ pub fn reconcile(
                     .and_then(|a| a.conversation_id.clone())
                     .or_else(|| r.metadata.conversation_id.clone());
                 if conversation.is_some() && conversation != t.lead.conversation {
-                    t.lead.conversation = conversation;
+                    let adopted_first = t.lead.conversation.is_none();
+                    t.lead.conversation.clone_from(&conversation);
+                    if adopted_first {
+                        if let Some(last) = &mut t.last_handoff
+                            && last.conversation.is_none()
+                        {
+                            last.conversation.clone_from(&conversation);
+                        }
+                        if let Some(pending) = &mut t.pending_handoff
+                            && pending.record.conversation.is_none()
+                        {
+                            pending.record.conversation = conversation;
+                        }
+                    }
                     t.recovery = true;
                 }
                 let compact = r
@@ -3691,6 +4241,11 @@ fn prepare_lead(
             return Ok(t);
         }
         let mapped = target_project(project, t.task.as_deref(), &[])?;
+        let launch_checkpoint = if clear_history {
+            Checkpoint::default()
+        } else {
+            t.checkpoint.clone()
+        };
         let mut spec = context::chat_session_spec(
             &mapped,
             &[],
@@ -3699,11 +4254,11 @@ fn prepare_lead(
             &AllowAll,
             // The role ends this briefing; the full handoff follows with the first message,
             // current when delivered and free to be compacted away. The briefing keeps only the
-            // checkpoint, for input that reaches the lead first (a prompt typed in its terminal).
+            // checkpoint for recovery launches, for input that reaches the lead first.
             &[ContextSection {
                 source: None,
                 title: "Persistent chat lead".into(),
-                body: replacement_note(&t),
+                body: replacement_note(&launch_checkpoint),
             }],
         )?;
         // Recorded as the regular flow's `service::metadata` records it: the linked preset's
@@ -3753,7 +4308,10 @@ fn prepare_lead(
 pub fn retain_briefing(root: &Path, project: &str, id: &str, text: &str) -> Result<Team> {
     modify(root, |s| {
         let t = team(s, project, id)?;
-        if t.original_briefing.is_empty() {
+        if t.original_briefing.is_empty()
+            && t.last_reset_id.is_none()
+            && t.finished.tasks.is_empty()
+        {
             t.original_briefing = retained_briefing(text);
         }
         Ok(t.clone())
@@ -4145,21 +4703,61 @@ fn deliver_at(
         }
         let lead = record(records, project, &t.lead.session_id).ok();
         if t.recovery
+            && !t.messages.iter().any(|m| {
+                m.recipient == LEAD_RECIPIENT
+                    && matches!(m.state, DeliveryState::Sending | DeliveryState::Uncertain)
+            })
             && lead.is_some_and(|r| {
                 ready(r)
                     && !limit_held(r, now_ms, &mut exhausted)
                     && generation(r).ok() == Some(t.lead.generation)
             })
         {
-            settle_pending_mode_notes(&mut t);
-            let text = recovery_text(s, &t, lead.is_some_and(role_briefed))?;
-            // A handoff wakes the lead only to follow work still running. Otherwise (a cleared
-            // conversation, a relaunch, a restart, Continue work, or work paused or stopped) it
-            // waits for the user's next message, so nothing starts without them.
-            if t.state != State::Running || !team_active(s, &t) {
-                append_passive(&mut t, new_id(), text)?;
-            } else {
-                append(&mut t, new_id(), "patchbay", LEAD_RECIPIENT, None, text)?;
+            let delta = short_recovery_text(s, &t)?;
+            let hash = handoff_hash(&delta);
+            let same_conv = t.lead.conversation.as_deref().is_some_and(|conv| {
+                t.last_handoff.as_ref().is_some_and(|h| {
+                    h.conversation.as_deref() == Some(conv)
+                        && h.compaction_ms == t.last_compaction_ms
+                })
+            });
+            // Replace any undelivered handoff instead of queuing a second one.
+            drop_pending_handoffs(&mut t);
+            let unchanged = same_conv
+                && t.last_handoff
+                    .as_ref()
+                    .is_some_and(|h| !h.hash.is_empty() && h.hash == hash);
+            if !unchanged {
+                settle_pending_mode_notes(&mut t);
+                let text = if same_conv {
+                    delta
+                } else {
+                    recovery_text(s, &t, lead.is_some_and(role_briefed))?
+                };
+                let msg_id = new_id();
+                // A handoff wakes the lead only to follow work still running. Otherwise (a cleared
+                // conversation, a relaunch, a restart, Continue work, or work paused or stopped) it
+                // waits for the user's next message, so nothing starts without them.
+                if t.state != State::Running || !team_active(s, &t) {
+                    append_passive(&mut t, msg_id.clone(), text)?;
+                } else {
+                    append(
+                        &mut t,
+                        msg_id.clone(),
+                        "patchbay",
+                        LEAD_RECIPIENT,
+                        None,
+                        text,
+                    )?;
+                }
+                t.pending_handoff = Some(PendingHandoff {
+                    message_id: msg_id,
+                    record: HandoffRecord {
+                        conversation: t.lead.conversation.clone(),
+                        hash,
+                        compaction_ms: t.last_compaction_ms,
+                    },
+                });
             }
             t.recovery = false;
         }
@@ -4241,8 +4839,7 @@ fn deliver_at(
                 .filter(|m| m.recipient == recipient && m.state == DeliveryState::Pending)
                 .collect();
             // A lead reads its handoff before the messages that piled up while it was replaced.
-            messages
-                .sort_by_key(|m| !(m.sender == "patchbay" && m.text.starts_with(HANDOFF_HEADING)));
+            messages.sort_by_key(|m| !is_handoff(m));
             let messages: Vec<_> = messages.into_iter().take(32).cloned().collect();
             let ids: Vec<_> = messages.iter().map(|m| m.id.clone()).collect();
             let text = messages
@@ -4315,6 +4912,9 @@ fn deliver_at(
                         Err(_) => DeliveryState::Uncertain,
                     };
                 }
+            }
+            if result.is_ok() && recipient == LEAD_RECIPIENT {
+                record_lead_deliveries(&mut t, &ids);
             }
             if let Err(e) = result
                 && !e.is::<DeliveryRefused>()
@@ -5202,6 +5802,7 @@ mod tests {
                 Control::CompleteTask {
                     id: "done".into(),
                     since_ms: None,
+                    worktree: None,
                 },
                 std::slice::from_ref(&f.lead),
             )
@@ -6715,6 +7316,7 @@ mod tests {
             Control::CompleteTask {
                 id: "task-done-1".into(),
                 since_ms: None,
+                worktree: None,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -6797,6 +7399,7 @@ mod tests {
             Control::CompleteTask {
                 id: "task-done-1".into(),
                 since_ms,
+                worktree: None,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -6866,7 +7469,9 @@ mod tests {
         assert!(!t.recovery);
         let handoff = t.messages.last().unwrap();
         assert!(handoff.passive && handoff.state == DeliveryState::Pending);
-        assert!(handoff.text.contains("Build feature"));
+        assert!(handoff.text.starts_with(HANDOFF_HEADING));
+        assert!(!handoff.text.contains("Build feature"));
+        assert!(!handoff.text.contains("Checkpoint:"));
     }
 
     #[test]
@@ -6965,6 +7570,7 @@ mod tests {
             Control::CompleteTask {
                 id: "task-done-1".into(),
                 since_ms: None,
+                worktree: None,
             },
             &[],
         )
@@ -7770,8 +8376,8 @@ mod tests {
         assert_eq!(briefing.matches(LEAD_ROLE_HEADING).count(), 1);
         assert!(briefing.contains(REPLACEMENT_NOTE));
         assert!(
-            briefing.contains("Goal: Build feature"),
-            "the checkpoint covers input that arrives before the handoff"
+            !briefing.contains("Build feature") && !briefing.contains("Goal:"),
+            "switching leads starts clean without the previous chat's checkpoint"
         );
         assert!(!briefing.contains(HANDOFF_HEADING));
         assert!(!briefing.contains("Current saved plan:"));
@@ -8461,6 +9067,8 @@ mod tests {
                 question: "OUTSTANDING-DEPENDENCY".into(),
                 response: None,
                 error: None,
+                task: None,
+                created_ms: None,
             });
             for i in 0..30 {
                 t.information_requests.push(InformationRequest {
@@ -8470,6 +9078,8 @@ mod tests {
                     question: "Question".into(),
                     response: Some("Answer".repeat(300)),
                     error: None,
+                    task: None,
+                    created_ms: None,
                 });
             }
             Ok(())
@@ -8907,6 +9517,7 @@ mod tests {
                 Control::CompleteTask {
                     id: "done".into(),
                     since_ms: None,
+                    worktree: None,
                 }
             )
             .is_err()
@@ -9662,6 +10273,1052 @@ mod tests {
                 .starts_with("Task qt-newchat finished (from another chat 'Promo'):"),
             "unexpected report text: {}",
             report_msg.text
+        );
+    }
+
+    #[test]
+    fn new_chat_starts_clean_and_retains_open_work_and_pending_messages() {
+        let mut f = Fixture::new();
+        f.cmd(Command::Checkpoint {
+            checkpoint: Checkpoint {
+                goal: "Old chat goal".into(),
+                constraints: "Old constraint".into(),
+                decisions: "Old decision".into(),
+                remaining: "Old remaining".into(),
+                validation: "Old validation".into(),
+            },
+        })
+        .unwrap();
+        retain_briefing(&f.dir, "p", &f.team.id, "Old original briefing").unwrap();
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.current_plan = "Old saved plan".into();
+            t.saved_context = "Old saved conversation".into();
+            Ok(())
+        })
+        .unwrap();
+        // Settled round (report submitted) and open round (running worker).
+        f.cmd(Command::DelegateShared {
+            id: "round-settled".into(),
+            assignments: vec![assignment("done-worker", ResultKind::Report, &[])],
+            worktree: None,
+        })
+        .unwrap();
+        let mut done_worker = None;
+        super::super::launch(
+            &f.dir,
+            "p",
+            "round-settled",
+            "done-worker",
+            &f.project,
+            |l| {
+                let sid =
+                    crate::model::task_session_id("p", l.scope, &l.terminal.id, l.task.as_deref());
+                let mut r = session(&l.spec.cwd, &sid);
+                r.metadata.component_id = WORKER_SCOPE.into();
+                r.metadata.task = l.task;
+                r.request_ids = vec![l.request_id];
+                if let Some(path) = context::owned_briefing(&l.spec) {
+                    context::remove_owned_briefing_file(&path);
+                }
+                done_worker = Some(r);
+                Ok(sid)
+            },
+        )
+        .unwrap();
+        f.worker_cmd(
+            done_worker.as_ref().unwrap(),
+            Command::Report {
+                summary: "Settled worker result".into(),
+                outputs: vec![],
+            },
+        )
+        .unwrap();
+        f.cmd(Command::DelegateShared {
+            id: "round-open".into(),
+            assignments: vec![assignment("open-worker", ResultKind::Report, &[])],
+            worktree: None,
+        })
+        .unwrap();
+        // Settled and open workflow requests.
+        plan_request(&f, "wf-settled");
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "wf-settled".into(),
+                state: WorkflowState::Completed,
+                result: Some("Done".into()),
+                passive: false,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+            },
+        )
+        .unwrap();
+        plan_request(&f, "wf-open");
+        // Settled and open information requests + an unread pending message + prior status.
+        f.cmd(Command::Status {
+            step: "reviewing".into(),
+            note: Some("Old chat status".into()),
+        })
+        .unwrap();
+        let existing = session(&f.dir, "existing");
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.information_requests.push(InformationRequest {
+                id: "info-settled".into(),
+                recipient: existing.id.clone(),
+                generation: 1,
+                question: "Answered question".into(),
+                response: Some("Answered".into()),
+                error: None,
+                task: None,
+                created_ms: None,
+            });
+            t.information_requests.push(InformationRequest {
+                id: "info-open".into(),
+                recipient: existing.id.clone(),
+                generation: 1,
+                question: "Still open question".into(),
+                response: None,
+                error: None,
+                task: None,
+                created_ms: None,
+            });
+            Ok(())
+        })
+        .unwrap();
+        f.send("unread-msg", "Unread lead update");
+
+        // Confirm New chat / Clear lead context while `existing` is still running.
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Reset {
+                id: "new-chat".into(),
+                session: f.lead.id.clone(),
+                clear_history: true,
+            },
+            &[f.lead.clone(), existing.clone()],
+        )
+        .unwrap();
+        let mut lead = f.lead.clone();
+        lead.request_ids.push("new-chat".into());
+        lead.snapshot.as_mut().unwrap().generation = 2;
+        reconcile(&f.dir, "p", &[lead.clone(), existing.clone()], false).unwrap();
+        let t = f.state();
+        assert!(t.status.is_none());
+        assert!(t.checkpoint.is_empty());
+        assert!(t.current_plan.is_empty());
+        assert!(t.saved_context.is_empty());
+        assert!(t.original_briefing.is_empty());
+        assert!(t.finished.rounds.contains("round-settled"));
+        assert!(!t.finished.rounds.contains("round-open"));
+        assert!(t.finished.workflows.contains("wf-settled"));
+        assert!(!t.finished.workflows.contains("wf-open"));
+        assert!(t.finished.information.contains("info-settled"));
+        assert!(!t.finished.information.contains("info-open"));
+        // Visible handoff summary omits empty checkpoint labels and counts only open rounds.
+        let handoff_text = &t.handoff.as_ref().unwrap().text;
+        assert!(!handoff_text.contains("Goal:"));
+        assert!(!handoff_text.contains("Constraints:"));
+        assert!(!handoff_text.contains("Decisions:"));
+        assert!(!handoff_text.contains("Remaining:"));
+        assert!(!handoff_text.contains("Validation:"));
+        assert!(handoff_text.contains("Retained delegation rounds: 1."));
+        // Pending messages stay undelivered for the new chat's lead.
+        assert!(
+            t.messages
+                .iter()
+                .any(|m| m.id == "unread-msg" && m.state == DeliveryState::Pending)
+        );
+        // `retain_briefing` must not refill the cleared briefing with old text.
+        retain_briefing(&f.dir, "p", &f.team.id, "Old original briefing").unwrap();
+        assert!(f.state().original_briefing.is_empty());
+        // `recovery_text` keeps open work and omits settled items and empty sections.
+        let text = recovery_text(&load(&f.dir).unwrap(), &t, true).unwrap();
+        assert!(text.contains("round-open"));
+        assert!(text.contains("wf-open"));
+        assert!(text.contains("info-open"));
+        assert!(!text.contains("round-settled"));
+        assert!(!text.contains("wf-settled"));
+        assert!(!text.contains("info-settled"));
+        assert!(!text.contains("Old chat goal"));
+        assert!(!text.contains("Old saved plan"));
+        assert!(!text.contains("Old saved conversation"));
+        assert!(!text.contains("Old original briefing"));
+        assert!(!text.contains("Checkpoint:"));
+        assert!(!text.contains("Original briefing:"));
+        assert!(!text.contains("Current saved plan:"));
+        assert!(!text.contains("Saved conversation"));
+        // `replacement_note` omits empty checkpoint lines and checkpoint wording when empty.
+        assert_eq!(replacement_note(&Checkpoint::default()), REPLACEMENT_NOTE);
+        assert!(!replacement_note(&Checkpoint::default()).contains("checkpoint"));
+        let partial = replacement_note(&Checkpoint {
+            goal: "Only goal".into(),
+            ..Default::default()
+        });
+        assert!(partial.contains(REPLACEMENT_CHECKPOINT_NOTE));
+        assert!(partial.contains("Goal: Only goal"));
+        assert!(!partial.contains("Constraints:"));
+        assert!(!partial.contains("Validation:"));
+
+        // Opening a saved chat without provider history keeps its fallback context and checkpoint.
+        f.lead = lead.clone();
+        f.cmd(Command::Checkpoint {
+            checkpoint: Checkpoint {
+                goal: "Keep for reopen".into(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::OpenChat {
+                id: "reopen".into(),
+                session: lead.id.clone(),
+                chat: "earlier".into(),
+                conversation: None,
+                saved_context: Some("Earlier fallback transcript".into()),
+            },
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+        lead.request_ids.push("reopen".into());
+        lead.snapshot.as_mut().unwrap().generation = 3;
+        reconcile(&f.dir, "p", &[lead, existing], false).unwrap();
+        let reopened = f.state();
+        assert_eq!(reopened.checkpoint.goal, "Keep for reopen");
+        assert!(
+            reopened
+                .saved_context
+                .contains("Earlier fallback transcript")
+        );
+        assert!(
+            reopened
+                .handoff
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("Goal: Keep for reopen")
+        );
+    }
+
+    #[test]
+    fn same_conversation_skips_unchanged_handoff_and_sends_only_delta_when_work_changes() {
+        let mut f = Fixture::new();
+        retain_briefing(&f.dir, "p", &f.team.id, "Original project briefing").unwrap();
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.current_plan = "Saved plan content".into();
+            Ok(())
+        })
+        .unwrap();
+        // Initial handoff is queued passively and confirmed delivered via NotesDelivered.
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("idle handoff should wait passively"),
+        )
+        .unwrap();
+        let initial = f.state().messages.last().unwrap().clone();
+        assert!(initial.passive && initial.text.contains("Build feature"));
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![initial.id.clone()],
+            },
+        )
+        .unwrap();
+        assert!(f.state().last_handoff.is_some());
+
+        // Relaunch (restart + generation bump in same conversation, even with growing saved_context)
+        // and Continue work with no compaction and no state change: send nothing.
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.saved_context = "User: hello\nLead: hi".into();
+            Ok(())
+        })
+        .unwrap();
+        f.lead.snapshot.as_mut().unwrap().generation = 2;
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        ctl(&f, Control::Pause).unwrap();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Resume,
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        let before_count = f.state().messages.len();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("unchanged same-conversation relaunch should not prompt"),
+        )
+        .unwrap();
+        assert_eq!(f.state().messages.len(), before_count);
+        assert!(!f.state().recovery);
+
+        // When mode or open work changes in the same uncompacted conversation, send only
+        // mode, open work and RESUME_RULE (no checkpoint, plan, briefing or full role).
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Catalog {
+                presets: vec![preset()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+                workflow: Some(true),
+            },
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Resume,
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("passive delta should wait for next message"),
+        )
+        .unwrap();
+        let delta = f.state().messages.last().unwrap().clone();
+        assert!(delta.text.starts_with(HANDOFF_HEADING));
+        assert!(delta.text.contains("Mode: Workflow mode"));
+        assert!(delta.text.contains(RESUME_RULE));
+        assert!(!delta.text.contains("Build feature"));
+        assert!(!delta.text.contains("Original project briefing"));
+        assert!(!delta.text.contains("Saved plan content"));
+        assert!(!delta.text.contains("Agents do the work"));
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![delta.id.clone()],
+            },
+        )
+        .unwrap();
+
+        // Another Continue work after delivering the delta sends nothing again.
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Resume,
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        let count_after_delta = f.state().messages.len();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("second unchanged resume should send nothing"),
+        )
+        .unwrap();
+        assert_eq!(f.state().messages.len(), count_after_delta);
+
+        // Compaction still gets a full handoff.
+        f.lead
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .context
+            .last_compaction_ms = Some(200);
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("idle compaction handoff waits passively"),
+        )
+        .unwrap();
+        let compacted = f.state().messages.last().unwrap().clone();
+        assert!(compacted.text.contains("Build feature"));
+        assert!(compacted.text.contains("Original project briefing"));
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![compacted.id],
+            },
+        )
+        .unwrap();
+
+        // A new conversation still gets a full handoff.
+        f.lead
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .conversation_id = Some("c2".into());
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("idle new conversation handoff waits passively"),
+        )
+        .unwrap();
+        let new_conv = f.state().messages.last().unwrap().clone();
+        assert!(new_conv.text.contains("Build feature"));
+        assert!(new_conv.text.contains("Saved plan content"));
+    }
+
+    #[test]
+    fn deliver_replaces_undelivered_handoff_instead_of_queuing_a_second_one() {
+        let f = Fixture::new();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("idle handoff waits passively"),
+        )
+        .unwrap();
+        let first_handoffs: Vec<_> = f
+            .state()
+            .messages
+            .into_iter()
+            .filter(|m| is_handoff(m) && m.state == DeliveryState::Pending)
+            .collect();
+        assert_eq!(first_handoffs.len(), 1);
+        assert!(first_handoffs[0].text.contains("Mode: Chat mode"));
+
+        // Change state and trigger recovery again before the first handoff is delivered.
+        ctl(
+            &f,
+            Control::Catalog {
+                presets: vec![preset()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+                workflow: Some(true),
+            },
+        )
+        .unwrap();
+        ctl(&f, Control::Resume).unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("idle replaced handoff waits passively"),
+        )
+        .unwrap();
+        let replaced_handoffs: Vec<_> = f
+            .state()
+            .messages
+            .into_iter()
+            .filter(|m| is_handoff(m) && m.state == DeliveryState::Pending)
+            .collect();
+        assert_eq!(replaced_handoffs.len(), 1);
+        assert_ne!(replaced_handoffs[0].id, first_handoffs[0].id);
+        assert!(replaced_handoffs[0].text.contains("Mode: Workflow mode"));
+    }
+
+    #[test]
+    fn worktree_completion_marks_worktree_work_finished_without_resetting_project_lead() {
+        let f = Fixture::new();
+        let wt1 = crate::tasks::create(
+            &f.dir,
+            crate::tasks::TaskDraft {
+                title: "Auth".into(),
+                branch: "feat/auth".into(),
+                base: None,
+                components: vec![],
+            },
+        )
+        .unwrap();
+        let wt2 = crate::tasks::create(
+            &f.dir,
+            crate::tasks::TaskDraft {
+                title: "Billing".into(),
+                branch: "feat/billing".into(),
+                base: None,
+                components: vec![],
+            },
+        )
+        .unwrap();
+        let story = crate::stories::create(
+            &f.dir,
+            crate::stories::StoryDraft {
+                kind: crate::stories::StoryKind::Story,
+                title: "Auth story".into(),
+                parent: None,
+                description: String::new(),
+                acceptance: vec![],
+                components: vec![],
+            },
+        )
+        .unwrap();
+        // Settled and open quick-task rounds in wt1, plus a settled round in wt2.
+        for (round_id, wt, done) in [
+            ("wt1-done-round", &wt1.id, true),
+            ("wt1-open-round", &wt1.id, false),
+            ("wt2-done-round", &wt2.id, true),
+        ] {
+            f.cmd(Command::DelegateShared {
+                id: round_id.into(),
+                assignments: vec![assignment(round_id, ResultKind::Task, &[])],
+                worktree: Some(wt.clone()),
+            })
+            .unwrap();
+            if done {
+                let mut worker = None;
+                super::super::launch(&f.dir, "p", round_id, round_id, &f.project, |l| {
+                    let sid = crate::model::task_session_id(
+                        "p",
+                        l.scope,
+                        &l.terminal.id,
+                        l.task.as_deref(),
+                    );
+                    let mut r = session(&l.spec.cwd, &sid);
+                    r.metadata.component_id = WORKER_SCOPE.into();
+                    r.metadata.task = l.task;
+                    r.request_ids = vec![l.request_id];
+                    if let Some(path) = context::owned_briefing(&l.spec) {
+                        context::remove_owned_briefing_file(&path);
+                    }
+                    worker = Some(r);
+                    Ok(sid)
+                })
+                .unwrap();
+                f.worker_cmd(
+                    worker.as_ref().unwrap(),
+                    Command::Report {
+                        summary: format!("{round_id} done"),
+                        outputs: vec![],
+                    },
+                )
+                .unwrap();
+            }
+        }
+        // Workflow requests across wt1, wt2, and the project folder.
+        f.cmd(Command::Request {
+            id: "wt1-plan".into(),
+            action: "startPlan".into(),
+            settings: serde_json::json!({"goal": "Plan auth", "worktree": wt1.id}),
+        })
+        .unwrap();
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "wt1-plan".into(),
+                state: WorkflowState::Completed,
+                result: Some("Planned".into()),
+                passive: false,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+            },
+        )
+        .unwrap();
+        f.cmd(Command::Request {
+            id: "wt1-auto".into(),
+            action: "startAuto".into(),
+            settings: serde_json::json!({"story": story.id, "newWorktree": true}),
+        })
+        .unwrap();
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "wt1-auto".into(),
+                state: WorkflowState::Completed,
+                result: Some("Auto done".into()),
+                passive: false,
+                follow: Some(
+                    serde_json::json!({"task": wt1.id, "ownershipId": "o1", "runId": "r1"}),
+                ),
+                chat_id: None,
+                chat_title: None,
+            },
+        )
+        .unwrap();
+        f.cmd(Command::Request {
+            id: "wt1-pause".into(),
+            action: "pauseAuto".into(),
+            settings: serde_json::json!({"request": "wt1-auto"}),
+        })
+        .unwrap();
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "wt1-pause".into(),
+                state: WorkflowState::Completed,
+                result: Some("Paused".into()),
+                passive: false,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+            },
+        )
+        .unwrap();
+        f.cmd(Command::Request {
+            id: "wt1-merge".into(),
+            action: "startMerge".into(),
+            settings: serde_json::json!({"worktree": wt1.id}),
+        })
+        .unwrap();
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "wt1-merge".into(),
+                state: WorkflowState::Running,
+                result: Some("{}".into()),
+                passive: false,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+            },
+        )
+        .unwrap();
+        // Active work in wt2 must NOT block wt1 completion.
+        f.cmd(Command::Request {
+            id: "wt2-build".into(),
+            action: "startBuild".into(),
+            settings: serde_json::json!({"worktree": wt2.id}),
+        })
+        .unwrap();
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "wt2-build".into(),
+                state: WorkflowState::Running,
+                result: Some("{}".into()),
+                passive: false,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+            },
+        )
+        .unwrap();
+        plan_request(&f, "home-plan");
+        ctl(
+            &f,
+            Control::RequestState {
+                id: "home-plan".into(),
+                state: WorkflowState::Completed,
+                result: Some("Home plan".into()),
+                passive: false,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+            },
+        )
+        .unwrap();
+        // Settled information requests for an agent in wt1 vs wt2.
+        let mut wt1_agent = session(Path::new(&wt1.worktree), "wt1-agent");
+        wt1_agent.metadata.task = Some(wt1.id.clone());
+        let mut wt2_agent = session(Path::new(&wt2.worktree), "wt2-agent");
+        wt2_agent.metadata.task = Some(wt2.id.clone());
+        let since_ms = crate::pty::now_ms();
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.information_requests.push(InformationRequest {
+                id: "wt1-info".into(),
+                recipient: wt1_agent.id.clone(),
+                generation: 1,
+                question: "Auth status?".into(),
+                response: Some("Done".into()),
+                error: None,
+                task: Some(wt1.id.clone()),
+                created_ms: Some(since_ms),
+            });
+            t.information_requests.push(InformationRequest {
+                id: "wt2-info".into(),
+                recipient: wt2_agent.id.clone(),
+                generation: 1,
+                question: "Billing status?".into(),
+                response: Some("Done".into()),
+                error: None,
+                task: Some(wt2.id.clone()),
+                created_ms: Some(since_ms),
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        // Work created after `since_ms` in wt1 must NOT be closed or archived by an older completion.
+        let later_ms = since_ms + 5_000;
+        f.cmd(Command::DelegateShared {
+            id: "wt1-newer-round".into(),
+            assignments: vec![assignment("wt1-newer-round", ResultKind::Task, &[])],
+            worktree: Some(wt1.id.clone()),
+        })
+        .unwrap();
+        modify(&f.dir, |s| {
+            let run = s
+                .runs
+                .iter_mut()
+                .find(|r| r.id == "wt1-newer-round")
+                .unwrap();
+            run.created_ms = Some(later_ms);
+            run.state = State::Stopped;
+            let t = team(s, "p", &f.team.id)?;
+            t.requests.push(WorkflowRequest {
+                id: "wt1-newer-merge".into(),
+                action: WorkflowAction::StartMerge,
+                settings: serde_json::json!({"worktree": wt1.id}),
+                state: WorkflowState::Running,
+                result: Some(
+                    serde_json::json!({"sessionId": "m2", "startedMs": later_ms}).to_string(),
+                ),
+                council: None,
+                council_run: None,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+                created_ms: Some(later_ms),
+            });
+            t.requests.push(WorkflowRequest {
+                id: "wt1-newer-plan".into(),
+                action: WorkflowAction::StartPlan,
+                settings: serde_json::json!({"goal": "Next auth work", "worktree": wt1.id}),
+                state: WorkflowState::Completed,
+                result: Some("Next plan".into()),
+                council: None,
+                council_run: None,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+                created_ms: Some(later_ms),
+            });
+            t.information_requests.push(InformationRequest {
+                id: "wt1-newer-info".into(),
+                recipient: wt1_agent.id.clone(),
+                generation: 1,
+                question: "Newer auth question?".into(),
+                response: Some("Later answer".into()),
+                error: None,
+                task: Some(wt1.id.clone()),
+                created_ms: Some(later_ms),
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        // Empty worktree string is rejected.
+        assert!(
+            control(
+                &f.dir,
+                "p",
+                &f.team.id,
+                Control::CompleteTask {
+                    id: "bad-wt".into(),
+                    since_ms: Some(since_ms),
+                    worktree: Some(String::new()),
+                },
+                std::slice::from_ref(&f.lead),
+            )
+            .is_err()
+        );
+
+        // Pin the camelCase wire spelling for Control::CompleteTask with worktree.
+        let complete: Control = serde_json::from_value(serde_json::json!({
+            "kind": "completeTask",
+            "id": "wt1-done",
+            "sinceMs": since_ms,
+            "worktree": wt1.id
+        }))
+        .unwrap();
+        // Omit `wt1_agent` from records to verify `InformationRequest.task` survives forgotten sessions.
+        let records = [f.lead.clone(), wt2_agent];
+        let t = control(&f.dir, "p", &f.team.id, complete, &records).unwrap();
+        assert!(t.reset.is_none(), "project lead conversation is not reset");
+        assert_eq!(t.checkpoint.goal, "Build feature");
+        assert!(t.finished.tasks.contains("wt1-done"));
+        assert!(t.finished.rounds.contains("wt1-done-round"));
+        assert!(!t.finished.rounds.contains("wt1-open-round"));
+        assert!(!t.finished.rounds.contains("wt1-newer-round"));
+        assert!(!t.finished.rounds.contains("wt2-done-round"));
+        assert!(t.finished.workflows.contains("wt1-plan"));
+        assert!(t.finished.workflows.contains("wt1-auto"));
+        assert!(t.finished.workflows.contains("wt1-pause"));
+        assert!(t.finished.workflows.contains("wt1-merge"));
+        assert!(!t.finished.workflows.contains("wt1-newer-merge"));
+        assert!(!t.finished.workflows.contains("wt1-newer-plan"));
+        assert_eq!(
+            t.requests
+                .iter()
+                .find(|r| r.id == "wt1-merge")
+                .unwrap()
+                .state,
+            WorkflowState::Completed
+        );
+        assert_eq!(
+            t.requests
+                .iter()
+                .find(|r| r.id == "wt1-newer-merge")
+                .unwrap()
+                .state,
+            WorkflowState::Running
+        );
+        // Settling an active `startMerge` queues the passive merge-confirmation note for the lead.
+        assert!(t.messages.iter().any(|m| {
+            m.id == "workflow-wt1-merge"
+                && m.passive
+                && m.state == DeliveryState::Pending
+                && m.text.contains("completed. Merge confirmed.")
+        }));
+        assert!(!t.finished.workflows.contains("wt2-build"));
+        assert!(!t.finished.workflows.contains("home-plan"));
+        assert!(t.finished.information.contains("wt1-info"));
+        assert!(!t.finished.information.contains("wt1-newer-info"));
+        assert!(!t.finished.information.contains("wt2-info"));
+        let text = recovery_text(&load(&f.dir).unwrap(), &t, true).unwrap();
+        assert!(!text.contains("wt1-done-round"));
+        assert!(!text.contains("wt1-plan"));
+        assert!(!text.contains("wt1-info"));
+        assert!(text.contains("wt1-open-round"));
+        assert!(text.contains("wt1-newer-round"));
+        assert!(text.contains("wt1-newer-merge"));
+        assert!(text.contains("wt1-newer-plan"));
+        assert!(text.contains("wt1-newer-info"));
+        assert!(text.contains("wt2-done-round"));
+        assert!(text.contains("wt2-build"));
+        assert!(text.contains("home-plan"));
+        assert!(text.contains("wt2-info"));
+    }
+
+    #[test]
+    fn mode_toggle_during_restart_recovery_still_delivers_delta_after_mode_note() {
+        let f = Fixture::new();
+        // Initial handoff delivered in Chat mode.
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("idle handoff waits passively"),
+        )
+        .unwrap();
+        let initial = f.state().messages.last().unwrap().clone();
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![initial.id],
+            },
+        )
+        .unwrap();
+
+        // User turns Workflow on; the mode note is delivered to the lead.
+        ctl(
+            &f,
+            Control::Catalog {
+                presets: vec![preset()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+                workflow: Some(true),
+            },
+        )
+        .unwrap();
+        let mode_note = f
+            .state()
+            .messages
+            .into_iter()
+            .find(|m| m.id.starts_with(MODE_NOTE) && m.state == DeliveryState::Pending)
+            .unwrap();
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![mode_note.id],
+            },
+        )
+        .unwrap();
+
+        // Restart recovery begins, and the user toggles Workflow back off before `deliver`.
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        ctl(&f, Control::Resume).unwrap();
+        ctl(
+            &f,
+            Control::Catalog {
+                presets: vec![preset()],
+                roles: BTreeMap::new(),
+                council: CouncilSettings::default(),
+                workflow: Some(false),
+            },
+        )
+        .unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("idle delta handoff waits passively"),
+        )
+        .unwrap();
+        let delta = f.state().messages.last().unwrap().clone();
+        assert!(delta.text.starts_with(HANDOFF_HEADING));
+        assert!(delta.text.contains("Mode: Chat mode"));
+        assert!(!delta.text.contains("Build feature"));
+    }
+
+    #[test]
+    fn uncertain_handoff_preserves_pending_record_and_waits_for_resolution() {
+        let mut f = Fixture::new();
+        // Active work forces an active (non-passive) handoff delivery.
+        plan_request(&f, "open-plan");
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |request| match request {
+                Request::Prompt { .. } => Err(anyhow!("transport lost reply")),
+                _ => Ok(serde_json::Value::Null),
+            },
+        )
+        .unwrap();
+        let uncertain = f
+            .state()
+            .messages
+            .into_iter()
+            .find(|m| is_handoff(m) && m.state == DeliveryState::Uncertain)
+            .unwrap();
+        assert_eq!(
+            f.state()
+                .pending_handoff
+                .as_ref()
+                .map(|p| p.message_id.as_str()),
+            Some(uncertain.id.as_str())
+        );
+
+        // Recovery triggered while uncertain must not wipe pending_handoff or queue a second handoff.
+        f.lead.snapshot.as_mut().unwrap().generation = 2;
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("must wait for uncertain delivery resolution"),
+        )
+        .unwrap();
+        assert_eq!(
+            f.state().messages.iter().filter(|m| is_handoff(m)).count(),
+            1
+        );
+        assert_eq!(
+            f.state()
+                .pending_handoff
+                .as_ref()
+                .map(|p| p.message_id.as_str()),
+            Some(uncertain.id.as_str())
+        );
+
+        // Confirming delivery promotes pending_handoff so recovery does not send a second handoff.
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::ResolveDelivery {
+                id: uncertain.id,
+                delivered: true,
+            },
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        assert!(f.state().last_handoff.is_some());
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("unchanged resolved handoff must not send a second one"),
+        )
+        .unwrap();
+        assert_eq!(
+            f.state().messages.iter().filter(|m| is_handoff(m)).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn fresh_lead_without_initial_conversation_deduplicates_once_conversation_id_arrives() {
+        let mut f = Fixture::new();
+        // Fresh session before its first turn has no conversation_id yet.
+        f.lead.metadata.conversation_id = None;
+        f.lead
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .conversation_id = None;
+        modify(&f.dir, |s| {
+            team(s, "p", &f.team.id)?.lead.conversation = None;
+            Ok(())
+        })
+        .unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("idle handoff waits passively"),
+        )
+        .unwrap();
+        let initial = f.state().messages.last().unwrap().clone();
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![initial.id],
+            },
+        )
+        .unwrap();
+        assert!(f.state().last_handoff.is_some());
+
+        // Turn 1 assigns the session's first conversation ID: must not queue a second full handoff.
+        f.lead
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .conversation_id = Some("first-conv".into());
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        let before = f.state().messages.len();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| panic!("adopting first conversation id should not send a duplicate handoff"),
+        )
+        .unwrap();
+        assert_eq!(f.state().messages.len(), before);
+        assert_eq!(
+            f.state()
+                .last_handoff
+                .as_ref()
+                .and_then(|h| h.conversation.as_deref()),
+            Some("first-conv")
         );
     }
 }

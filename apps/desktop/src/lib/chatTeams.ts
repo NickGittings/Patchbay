@@ -190,7 +190,7 @@ export type TeamControl =
       conversation?: string
       savedContext?: string
     }
-  | { kind: 'completeTask'; id: string; sinceMs?: number }
+  | { kind: 'completeTask'; id: string; sinceMs?: number; worktree?: string }
   | { kind: 'resolveDelivery'; id: string; delivered: boolean }
   | { kind: 'handoffApplied'; id: string }
   | { kind: 'note'; id: string; text: string; sessions: string[] }
@@ -661,9 +661,11 @@ export async function openSavedChat(team: ChatTeam, chat: SavedChat) {
 /** Mirrors core: a completion waits while the lead runs work in other worktrees; retry later. */
 export const LEAD_BUSY_ELSEWHERE = 'The lead is still at work in other worktrees'
 /**
- * Start the next task with a fresh lead, unless the lead has moved on since `sinceMs`. `id` must
- * be stable for this completion, so retries apply once. Reads durable teams, because the cache may
- * not be loaded yet after a restart. A stopped team stays stopped.
+ * Start the next task with a fresh lead (for the project folder or an older per-worktree team),
+ * unless the lead has moved on since `sinceMs`. For a completed worktree, also mark that
+ * worktree's settled work finished on the project team without resetting its conversation. `id`
+ * must be stable for this completion, so retries apply once. Reads durable teams, because the
+ * cache may not be loaded yet after a restart. Stopped teams stay stopped.
  */
 export async function completeTeamTask(
   projectId: string,
@@ -672,9 +674,16 @@ export async function completeTeamTask(
   sinceMs?: number,
 ) {
   const teams = await readChatTeams(projectId)
-  const team = teams.find((t) => t.task === task)
-  if (!team || team.state === 'stopped') return
-  await controlTeam(team, { kind: 'completeTask', id, sinceMs })
+  const own = teams.find((t) => t.task === task)
+  if (own && own.state !== 'stopped') {
+    await controlTeam(own, { kind: 'completeTask', id, sinceMs })
+  }
+  if (task !== LEAD_HOME_TASK) {
+    const project = teams.find((t) => t.task === LEAD_HOME_TASK)
+    if (project && project.state !== 'stopped') {
+      await controlTeam(project, { kind: 'completeTask', id, sinceMs, worktree: task })
+    }
+  }
 }
 /** Complete a finished in-place run's task. The saved mark keeps this retrying across restarts. */
 export async function completeAutoTask(projectId: string, task: string | null) {

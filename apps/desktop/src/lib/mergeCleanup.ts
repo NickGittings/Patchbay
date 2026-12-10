@@ -25,6 +25,8 @@ export interface CleanupJob {
   handled?: boolean
   /** When the merge was started, to tell later lead work from the merged task's. */
   startedMs?: number
+  /** The source worktree's task id (or null for the project folder), kept after deletion. */
+  task?: string | null
   /** Handled, but the lead hasn't been told the task is complete yet. */
   contextPending?: boolean
 }
@@ -48,6 +50,7 @@ export function trackMergeCleanup(
   autoOwnershipId?: string,
 ) {
   if (!project.projectId) return
+  const task = sourceChatFor(project.projectId, request.source)
   useStore.setState((s) => ({
     workspaceSettings: {
       ...s.workspaceSettings,
@@ -70,6 +73,7 @@ export function trackMergeCleanup(
           auto,
           autoOwnershipId,
           startedMs: Date.now(),
+          ...(task !== undefined ? { task } : {}),
         },
       ],
     },
@@ -150,9 +154,10 @@ export async function completeMergeChat(job: CleanupJob) {
 }
 
 /**
- * The merge into `main` finished the task and its worktree stays: stop the merge agent and give
- * the worktree's lead a fresh conversation. False or a rejection means it should be retried.
- * After a deletion the team is already retired, so there is no lead left to replace.
+ * The merge into `main` finished the task: stop the merge agent and complete its task context
+ * (starting a fresh lead for the project folder or an older per-worktree team, and marking a
+ * worktree's settled work finished on the project team even after deletion). False or a rejection
+ * means it should be retried.
  */
 export async function completeTaskContext(job: CleanupJob) {
   if (!mergeEndsTask(job.request)) return true
@@ -178,17 +183,26 @@ export async function finishCleanup(job: CleanupJob) {
   await settleTaskContext(job)
 }
 
+/** The Chat of a merge source path: a task id, null for the project folder, undefined if none. */
+function sourceChatFor(projectId: string, sourcePath: string) {
+  const state = projectStateOf(projectId)
+  const source = state?.tasks.find((t) => t.worktree === sourcePath)
+  if (source) return source.id
+  return sourcePath === state?.project?.root ? null : undefined
+}
+
 /** The Chat of a job's source: a task, null for the project folder, undefined if it has none. */
 function sourceChat(job: CleanupJob) {
-  const state = projectStateOf(job.projectId)
-  const source = state?.tasks.find((t) => t.worktree === job.request.source)
-  if (source) return source.id
-  return job.request.source === state?.project?.root ? null : undefined
+  const live = sourceChatFor(job.projectId, job.request.source)
+  if (live !== undefined) return live
+  const saved = job.task !== undefined ? job.task : cleanupJobs().find((j) => j.id === job.id)?.task
+  return saved
 }
 
 export async function deleteMergedWork(job: CleanupJob) {
-  // Read first: the deleted worktree's task is about to disappear.
+  // Read and persist first: the deleted worktree's task is about to disappear.
   const chat = sourceChat(job)
+  if (chat !== undefined && job.task === undefined) patchCleanup(job.id, { task: chat })
   let cleaned = false
   try {
     const project = projectOf(job.projectId)

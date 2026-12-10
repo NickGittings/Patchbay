@@ -200,6 +200,8 @@ pub struct Run {
     pub workers: Vec<TerminalSpec>,
     pub sealed: bool,
     pub accepted_partial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<u64>,
     pub error: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
@@ -510,6 +512,7 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
             },
             sealed: false,
             accepted_partial: false,
+            created_ms: Some(crate::pty::now_ms()),
             error: None,
         };
         run.source_revision = source_revision(&run)?;
