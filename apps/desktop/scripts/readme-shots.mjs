@@ -5,7 +5,14 @@
 // docs/screenshots, so a failed run leaves the committed ones alone. Run through
 // `npm run screenshots`.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -60,8 +67,32 @@ writeFileSync(
   join(state, 'devices/claude.device.json'),
   JSON.stringify({ ...builtin, command: `"${dirname(process.env.PATCHBAY_SMOKE_ROOT)}/claude"` }),
 )
+// Nor the user's usage limits, which the app shows as a warning. Codex's come from its logs, so it
+// gets an empty home. Antigravity's come from running `agy` off the login-shell PATH, so a stand-in
+// shell answers that probe with a PATH holding only node and the system tools.
+const codexHome = join(state, 'codex-home')
+mkdirSync(codexHome)
+const bin = join(state, 'bin')
+mkdirSync(bin)
+symlinkSync(process.execPath, join(bin, 'node'))
+const shell = join(state, 'shell')
+writeFileSync(
+  shell,
+  `#!/bin/sh
+case "\${2:-}" in
+  *PATCHBAY_EDITOR_PATH*)
+    printf '\\0PATCHBAY_EDITOR_PATH\\0%s\\0' '${bin}:/usr/bin:/bin:/usr/sbin:/sbin'
+    exit 0
+    ;;
+esac
+exec /bin/zsh "$@"
+`,
+  { mode: 0o755 },
+)
 const env = {
   ...process.env,
+  SHELL: shell,
+  CODEX_HOME: codexHome,
   PATCHBAY_STATE_DIR: state,
   PATCHBAY_EXTENSIONS_DIR: extensions,
   PATCHBAY_SMOKE_FOREGROUND: '1',
