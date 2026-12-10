@@ -28,6 +28,7 @@ import { liveDeclined } from './lib/validators'
 import { forgetAutoDrafts } from './lib/autoDrafts'
 import { unseenFinished } from './lib/taskActions'
 import { editTerminal } from './lib/presetLinks'
+import { themeExtensionsChanged } from './lib/themes'
 import type {
   AgentRoles,
   Story,
@@ -880,6 +881,7 @@ const createState: StateCreator<State> = (set, get) => ({
           continue
         menus[slot] = [...(menus[slot] ?? []), ...entries]
       }
+    themeExtensionsChanged(extensions.extensions)
     set({
       extensions,
       commands: active.flatMap((e) => e.manifest.contributes.commands),

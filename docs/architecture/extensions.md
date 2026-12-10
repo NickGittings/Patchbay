@@ -68,6 +68,21 @@
   none across a project switch); `bootstrap.js` unwraps it to `fn(stories, changes)`. `net::fetch`
   allows PATCH with a body and follows only 307/308 for it. GitHub Issues and Linear sync behind
   a per-project toggle in their storage.
+- Themes: `Contributes::themes` (`ThemeContribution`) is declarative; `validate` allows only
+  `THEME_COLORS` names (a test checks each is defined in `index.css` `:root`) with hex values,
+  so a theme cannot inject other CSS. Theme ids are scoped to their extension (no registry
+  claim). `lib/themes.ts` owns applying themes: `data-theme` picks the built-in Dark (`:root`)
+  or Light (`:root[data-theme='light']`) palette, and an extension theme's colors are inline
+  properties on the root element. The choice (`patchbay.theme`) and what the main window
+  resolved it to (`patchbay.themeColors`, `{ choice, kind?, colors? }`, written after the choice)
+  live in localStorage. Other windows follow only the `themeColors` `storage` event, so they never
+  pair a new choice with old colors, and need no extension registry. `setExtensions` re-resolves
+  and republishes, falling back to System while the extension is unavailable. `index.html`'s
+  inline script paints the saved theme before the stylesheet's dark default, from the same keys
+  (a test pins them). Terminals follow through `terminals.ts`'s root observer
+  (`followTerminalTheme` for ones outside the registry, such as provider login). Extension views
+  get `viewThemeCss()` (the `VIEW_THEME_VARIABLES` palette) in a `<style>` in their document,
+  updated by a `patchbayTheme` message on `THEME_CHANGE_EVENT` rather than a reload.
 - `crates/patchbay-core/src/extensions.rs` validates local manifests (`engines.patchbay`), isolates
   errors, persists disabled ids (disabled extensions claim no contribution ids; enabling one whose
   ids an active extension holds is refused), installs folders, serves extension assets

@@ -136,6 +136,13 @@ export function useWorkspaceActions(): WorkspaceAction[] {
       run: setting('roles'),
     },
     {
+      id: 'appearance',
+      title: 'Appearance and theme…',
+      group: 'settings',
+      enabled: true,
+      run: setting('appearance'),
+    },
+    {
       id: 'notifications',
       title: 'Notifications',
       group: 'settings',

@@ -364,6 +364,12 @@ because its suspend inhibitor also blocks manual sleep. The panel reports when p
 or inhibition is unavailable. Unplugging releases sleep prevention within five seconds;
 plugging back in reacquires it if eligible work remains.
 
+## Appearance
+
+Choose **Settings → Appearance and theme…** to switch between System (the default, following
+your operating system), Dark, Light, and themes added by [extensions](docs/extensions.md#themes).
+The choice applies to every Patchbay window immediately.
+
 ## Editor navigation
 
 Choose **Settings → Preferred editor…** to select VS Code (the default), Cursor, Zed, or a custom

@@ -36,6 +36,7 @@ import AgentProfilesPanel from './AgentProfilesPanel'
 import LocalModelsPanel from './LocalModelsPanel'
 import AgentRolesPanel from './AgentRolesPanel'
 import NotificationsPanel from './NotificationsPanel'
+import AppearancePanel from './AppearancePanel'
 import PanelContent from './PanelContent'
 import GitPanel from './git/GitPanel'
 import { useSyncEntry, useSyncTracking } from '../lib/gitSync'
@@ -439,6 +440,9 @@ export default function WorkspaceRail() {
       )}
       {settings === 'notifications' && (
         <NotificationsPanel onClose={() => useRail.setState({ settings: null })} />
+      )}
+      {settings === 'appearance' && (
+        <AppearancePanel onClose={() => useRail.setState({ settings: null })} />
       )}
     </>
   )

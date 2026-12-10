@@ -1,7 +1,7 @@
 # Supported local integrations
 
 Install `extensions/docker`, `extensions/preview`, `extensions/story-import`,
-`extensions/github-issues` and `extensions/linear` separately. They use the same opaque-origin
+`extensions/github-issues`, `extensions/linear` and `extensions/themes` separately. They use the same opaque-origin
 sandbox and permission broker as other extensions.
 
 See [extension setup](../docs/extensions.md#installation) for installation, updates, and
@@ -78,3 +78,8 @@ issues.
 Run `node extensions/tests.mjs` for deterministic Docker success/absent/failing/stale results, stable Compose scopes, preview URL storage/validation, stale-action/result checks, and the story import, GitHub Issues and Linear mappings and pagination (with stubbed responses; no tracker account is needed). Core regressions cover native URL validation, permissions, summary boundaries, denied roots and generation/history exclusion. `npm run smoke:integrations` in `apps/desktop` exercises the native broker, task launches/file reads, retained hosts, explicit Docker results, and preview refresh without server start. `npm run smoke:extensions` retains the existing third-party sandbox probe.
 
 macOS native checks are recorded in `VALIDATION.md`. Real Docker daemon operations and packaged Windows/Linux checks are required before claiming release readiness on those platforms.
+
+## Extra themes
+
+Adds **Dusk** (dark) and **Paper** (light) to **Settings → Appearance and theme…**. It is only a
+manifest: no code, no permissions. See [themes](../docs/extensions.md#themes) for the format.

@@ -1,0 +1,57 @@
+{
+  "name": "themes",
+  "publisher": "patchbay",
+  "version": "0.1.0",
+  "license": "MIT",
+  "displayName": "Extra themes",
+  "engines": {
+    "patchbay": "^0.1.0"
+  },
+  "contributes": {
+    "themes": [
+      {
+        "id": "dusk",
+        "label": "Dusk",
+        "kind": "dark",
+        "colors": {
+          "bg": "#16131c",
+          "panel": "#1b1822",
+          "panel-2": "#221e2b",
+          "hover": "#2a2534",
+          "active": "#332d3f",
+          "border": "#2e2838",
+          "border-strong": "#3b3447",
+          "border-hover": "#4b4359",
+          "text": "#eeeaf4",
+          "muted": "#aaa3b8",
+          "faint": "#9c95ab",
+          "accent": "#c084fc",
+          "accent-text": "#dcbcfe",
+          "on-accent": "#1b1024",
+          "terminal-selection": "#4a2f6b"
+        }
+      },
+      {
+        "id": "paper",
+        "label": "Paper",
+        "kind": "light",
+        "colors": {
+          "bg": "#f6f1e7",
+          "panel": "#fdfaf3",
+          "panel-2": "#efe8da",
+          "hover": "#e7dfcf",
+          "active": "#ddd3bf",
+          "border": "#e2d8c5",
+          "border-strong": "#d2c6af",
+          "border-hover": "#bcae94",
+          "text": "#2b2620",
+          "muted": "#5c5347",
+          "faint": "#665c4f",
+          "accent": "#b5531f",
+          "accent-text": "#94410f",
+          "terminal-selection": "#f0cfae"
+        }
+      }
+    ]
+  }
+}
