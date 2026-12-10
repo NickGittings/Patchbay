@@ -22,6 +22,12 @@ const ACTIVE_MS: u64 = 1500;
 const ECHO_MS: u64 = 300;
 /// Give automatic reviewers time to answer before showing a permission prompt.
 const APPROVAL_QUIET_MS: u64 = 3_000;
+/// An Antigravity command or write that hasn't finished, with its terminal this quiet,
+/// is taken to wait on a confirmation Antigravity sends no hook for. Its commands go to
+/// the background after at most 10 seconds and finish their tool call then.
+const TERMINAL_CONFIRM_QUIET_MS: u64 = 15_000;
+/// The input wait shown for such a confirmation.
+const TERMINAL_CONFIRM_MESSAGE: &str = "Antigravity may be waiting for approval in its terminal";
 /// A reported `working` with no output for this long is treated as idle: an
 /// interrupted agent may never report that it stopped, while a working one
 /// keeps animating.
@@ -574,6 +580,9 @@ pub struct Tracker {
     report: Option<AgentReport>,
     /// PermissionRequest may be answered by an automatic reviewer, not the user.
     approval_pending: Option<PendingApproval>,
+    /// When an Antigravity command or write started that may stop on a confirmation
+    /// in its terminal, until its tool call ends or the user types.
+    terminal_wait: Option<u64>,
     /// Text activity excludes cursor redraws and Codex's blinking OSC window title,
     /// which continue even while a real approval dialog waits for input.
     last_text_output_ms: Option<u64>,
@@ -700,6 +709,7 @@ impl Tracker {
         report.approval_pending = false;
         report.limit_stopped_ms = Some(stop.at_ms);
         self.approval_pending = None;
+        self.terminal_wait = None;
         self.interrupted_ms = None;
         self.resolved = None;
         self.turn_closed = true;
@@ -815,6 +825,7 @@ impl Tracker {
             self.status.context = Default::default();
             self.conversation_boundary_ms = event.at_ms;
             self.approval_pending = None;
+            self.terminal_wait = None;
             // Retain retired turn identities even when a provider reuses a conversation.
 
             self.turn_closed = false;
@@ -852,6 +863,7 @@ impl Tracker {
         if event.event == hook_event::USER_PROMPT_SUBMIT && event.turn.is_none() {
             self.report = None;
             self.approval_pending = None;
+            self.terminal_wait = None;
             self.turn_started_ms = None;
             if let Some(turn) = self.hook_turn.take() {
                 self.retired_turns.insert(turn);
@@ -912,6 +924,7 @@ impl Tracker {
                     self.turn_started_ms = None;
                     self.turn_closed = false;
                     self.approval_pending = None;
+                    self.terminal_wait = None;
                     self.report = None;
                     self.resolved = None;
                     self.status.context = Default::default();
@@ -1051,6 +1064,27 @@ impl Tracker {
         let same_turn = previous.as_ref().filter(|r| {
             r.conversation_id.as_ref() == Some(&event.conversation) && r.turn_id == turn
         });
+        // Keep waiting across parallel read/status tools until the command or write finishes.
+        let confirmable_tool = event.tool.as_deref().is_some_and(|tool| {
+            matches!(
+                ActivityKind::of(tool),
+                ActivityKind::Command | ActivityKind::Edit
+            )
+        });
+        if event.provider == crate::adapters::Adapter::Antigravity
+            && event.event == hook_event::PRE_TOOL_USE
+            && state == AgentState::Working
+            && confirmable_tool
+        {
+            self.terminal_wait = Some(event.at_ms);
+        } else if !matches!(
+            event.event.as_str(),
+            hook_event::PRE_TOOL_USE | hook_event::POST_TOOL_USE
+        ) || confirmable_tool
+            || state != AgentState::Working
+        {
+            self.terminal_wait = None;
+        }
         // Codex may hand a request to its automatic reviewer; Claude sends the hook
         // only for a dialog it shows.
         let state = if event.event == hook_event::PERMISSION_REQUEST
@@ -1104,6 +1138,8 @@ impl Tracker {
         // Mouse and focus reports must not hide spinner output arriving right after them.
         if !is_terminal_report(data) {
             self.last_input_ms = Some(now);
+            // The user may be answering the confirmation; a hook tells what happened next.
+            self.terminal_wait = None;
         }
         let Some(effect) = input_effect(data) else {
             return;
@@ -1201,6 +1237,7 @@ impl Tracker {
         report.since_ms = now;
         report.authoritative = true;
         self.approval_pending = None;
+        self.terminal_wait = None;
         self.last_input_ms = Some(now);
         self.heard_ms = now;
         self.turn_closed = true;
@@ -1218,6 +1255,7 @@ impl Tracker {
     /// and seen updates must not promote a pending approval to NeedsInput.
     pub fn on_exit(&mut self, now: u64) {
         self.approval_pending = None;
+        self.terminal_wait = None;
         if let Some(report) = self.report.as_mut().filter(|r| r.authoritative)
             && matches!(report.state, AgentState::Working | AgentState::NeedsInput)
         {
@@ -1378,6 +1416,29 @@ impl Tracker {
         now.saturating_sub(self.last_heard())
     }
 
+    /// Show a suspected Antigravity confirmation as an input wait once the terminal has
+    /// stayed quiet long enough. It is a guess, so it isn't authoritative.
+    fn confirm_terminal_wait(&mut self, now: u64) {
+        let Some(started) = self.terminal_wait else {
+            return;
+        };
+        if now.saturating_sub(started.max(self.last_text_output_ms.unwrap_or(0)))
+            < TERMINAL_CONFIRM_QUIET_MS
+        {
+            return;
+        }
+        self.terminal_wait = None;
+        if let Some(report) = &mut self.report
+            && report.state == AgentState::Working
+        {
+            report.state = AgentState::NeedsInput;
+            report.since_ms = now;
+            report.message = Some(TERMINAL_CONFIRM_MESSAGE.into());
+            report.authoritative = false;
+            self.heard_ms = now;
+        }
+    }
+
     fn confirm_approval(&mut self, now: u64) {
         if self.approval_pending.as_ref().is_some_and(|pending| {
             now.saturating_sub(
@@ -1405,6 +1466,7 @@ impl Tracker {
         let stale = self.quiet_ms(now) > STALE_WORKING_MS;
         let last_heard = self.last_heard();
         self.confirm_approval(now);
+        self.confirm_terminal_wait(now);
         let approval_pending = self.approval_pending.is_some();
         self.status.agent = self.report.clone().map(|mut r| {
             r.approval_pending = approval_pending;
@@ -1876,6 +1938,75 @@ mod tests {
             reply: None,
             source: None,
         }
+    }
+
+    #[test]
+    fn a_quiet_antigravity_command_or_write_reads_as_a_terminal_confirmation() {
+        let antigravity = |event: &str, tool: Option<&str>, sequence: u64| {
+            let mut event = hook(event, Some("turn-1"), sequence);
+            event.provider = crate::adapters::Adapter::Antigravity;
+            event.tool = tool.map(Into::into);
+            event
+        };
+        let started = |tool: &str| {
+            let mut tracker = Tracker::new("", false).with_identity("session", 42);
+            tracker.on_hook(antigravity("UserPromptSubmit", None, 1), 100);
+            tracker.on_hook(antigravity("PreToolUse", Some(tool), 2), 200);
+            tracker
+        };
+        let state = |tracker: &mut Tracker, now| tracker.status(now).agent.unwrap();
+
+        let mut tracker = started("Bash");
+        assert_eq!(state(&mut tracker, 200 + 14_999).state, AgentState::Working);
+        let waiting = state(&mut tracker, 200 + TERMINAL_CONFIRM_QUIET_MS);
+        assert_eq!(waiting.state, AgentState::NeedsInput);
+        assert_eq!(waiting.message.as_deref(), Some(TERMINAL_CONFIRM_MESSAGE));
+        assert!(!waiting.authoritative && !waiting.approval_pending);
+        // Answering in the terminal resumes it.
+        tracker.on_input(b"\r", 20_000);
+        assert_eq!(state(&mut tracker, 20_001).state, AgentState::Working);
+
+        // Text output, the tool finishing, or typing keeps it working.
+        let mut tracker = started("Write");
+        tracker.on_output(b"Running step\r\n", 10_000);
+        assert_eq!(state(&mut tracker, 24_999).state, AgentState::Working);
+        let mut tracker = started("Edit");
+        tracker.on_hook(antigravity("PostToolUse", Some("Edit"), 3), 300);
+        assert_eq!(state(&mut tracker, 60_000).state, AgentState::Working);
+        // Parallel reads don't cancel a pending command or write wait.
+        let mut tracker = started("Bash");
+        tracker.on_hook(antigravity("PreToolUse", Some("Read"), 3), 250);
+        tracker.on_hook(antigravity("PostToolUse", Some("Read"), 4), 260);
+        let parallel_wait = state(&mut tracker, 200 + TERMINAL_CONFIRM_QUIET_MS);
+        assert_eq!(parallel_wait.state, AgentState::NeedsInput);
+        assert_eq!(
+            parallel_wait.message.as_deref(),
+            Some(TERMINAL_CONFIRM_MESSAGE)
+        );
+        let mut tracker = started("Bash");
+        tracker.on_input(b"x", 1_000);
+        assert_ne!(state(&mut tracker, 60_000).state, AgentState::NeedsInput);
+        // Reads, and other providers' tools, never do.
+        let mut tracker = started("Read");
+        assert_eq!(state(&mut tracker, 60_000).state, AgentState::Working);
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn-1"), 1), 100);
+        let mut codex = hook("PreToolUse", Some("turn-1"), 2);
+        codex.tool = Some("Bash".into());
+        tracker.on_hook(codex, 200);
+        assert_ne!(state(&mut tracker, 60_000).state, AgentState::NeedsInput);
+        // A confirmation the reporter predicted reads as its own input wait.
+        let mut tracker = started("Bash");
+        let mut request = antigravity("PermissionRequest", Some("Bash"), 3);
+        request.message = Some("Run outside the sandbox: git push".into());
+        tracker.on_hook(request, 300);
+        let asked = state(&mut tracker, 400);
+        assert_eq!(asked.state, AgentState::NeedsInput);
+        assert_eq!(
+            asked.message.as_deref(),
+            Some("Run outside the sandbox: git push")
+        );
+        assert!(!asked.approval_pending);
     }
 
     #[test]
