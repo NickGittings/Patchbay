@@ -57,11 +57,11 @@ const workSucceeded = ({ target, result }: WorkOutcome) => !!target && typeof re
 const pendingActions = new Set<string>()
 
 /**
- * Run a worktree's work control under its scope's lock, shared by Chat and the Agents view: a
- * second control for the scope while one is pending is refused (resolves false), and the scope's
- * `pendingWorkflow` disables both views' controls meanwhile.
+ * Run a worktree's work control under its scope's lock: a second control for the scope while one
+ * is pending is refused (resolves false), and the scope's `pendingWorkflow` disables the controls
+ * meanwhile.
  */
-export async function withWorkLock(scope: string, fn: () => Promise<void>) {
+async function withWorkLock(scope: string, fn: () => Promise<void>) {
   if (pendingActions.has(scope)) return false
   pendingActions.add(scope)
   useSimpleUi.getState().patch(scope, { pendingWorkflow: true })

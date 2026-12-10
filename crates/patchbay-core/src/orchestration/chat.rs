@@ -2831,7 +2831,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
   - Fix: fix review findings with `startFix`, only when the user asks.
   - Merge: merge with `startMerge`, only when the user asks for it. A clean review is not permission to merge.
   - A complete plan → build → review → merge pipeline goes to `startAuto`.
-- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto and stopAuto; tell the user and wait for them to turn the agent team back on (the power toggle in Chat's header). Never re-request held work: the user resumes or discards it in Chat.
+- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto and stopAuto; tell the user and wait for them to turn the agent team back on (the Team toggle in Chat's composer). Never re-request held work: the user resumes or discards it in Chat.
 - For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
 - Chat shows no plan, review, merge or next-step cards: only your replies. After each stage result, tell the user what happened, summarized, and what the next step is.
 - Do not use provider-native subagents. Use only Patchbay-managed workers and configured presets.
@@ -3060,7 +3060,7 @@ fn team_active(s: &Store, t: &Team) -> bool {
 const RESUME_RULE: &str = "This handoff is context, not a request. Continue only rounds and stages still running. Held workflow requests wait for the user to resume or discard them in Chat: never request them again yourself. Start no new plan, stage or Auto run until the user asks in a new message.";
 /// Why the lead can't start new work: work is paused (by the user, or by Patchbay after a restart)
 /// or stopped.
-pub const WORK_HELD: &str = "Work is paused or stopped, by the user or by Patchbay after a restart. Tell the user, and start nothing until they turn the agent team back on with the power toggle in Chat's header. pauseAuto and stopAuto still work.";
+pub const WORK_HELD: &str = "Work is paused or stopped, by the user or by Patchbay after a restart. Tell the user, and start nothing until they turn the agent team back on with the Team toggle in Chat's composer. pauseAuto and stopAuto still work.";
 /// Why the lead can't request held work again under its id.
 pub const REQUEST_HELD: &str = "This request is held from when work paused or stopped. The user resumes or discards it in Chat's Leftover work: tell them, and don't request it again.";
 /// A lead stage's result when the user's Stop work ended its agent.

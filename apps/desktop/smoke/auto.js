@@ -464,9 +464,9 @@
     smoke.store.setState({ auto: { ...pausedRun, runId: 'chat-stop-auto' } })
     state().setChatMode(true)
     const chat = await until('Chat with paused Auto', () => document.querySelector('.simple-chat'))
-    // Auto's own switch in the header: dim while paused, its options holding Stop Auto.
+    // Auto's own switch in the composer: dim while paused, its options holding Stop Auto.
     const autoSwitch = await until('Chat Auto switch', () =>
-      chat.querySelector('.chat-header [data-switch="auto"]'),
+      chat.querySelector('.simple-composer [data-switch="auto"]'),
     )
     assert(
       autoSwitch.querySelector('.coordination-power')?.getAttribute('aria-pressed') === 'false',

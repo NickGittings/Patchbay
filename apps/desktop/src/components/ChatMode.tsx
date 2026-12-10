@@ -522,21 +522,6 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           toggle={toggleHistory}
         />
         <div className="chat-header-actions">
-          {workTeam && (
-            <CoordinationToggle
-              team={workTeam}
-              disabled={workBlocked}
-              onCommand={(command, selection) => void workflow.work(command, selection)}
-              onStop={askStop}
-            />
-          )}
-          <AutoToggle
-            auto={s.auto}
-            disabled={workBlocked}
-            onCommand={(command, selection) => void workflow.work(command, selection)}
-            onStop={askStop}
-            onHandoff={workflow.openAuto}
-          />
           <button
             type="button"
             className="chat-header-icon"
@@ -819,6 +804,25 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         hidden={drawerShown || !!history}
         actionsRef={composerActionsRef}
         clearLead={chatTeam ? clearLeadNow : undefined}
+        controls={
+          <>
+            <AutoToggle
+              auto={s.auto}
+              disabled={workBlocked}
+              onCommand={(command, selection) => void workflow.work(command, selection)}
+              onStop={askStop}
+              onHandoff={workflow.openAuto}
+            />
+            {workTeam && (
+              <CoordinationToggle
+                team={workTeam}
+                disabled={workBlocked}
+                onCommand={(command, selection) => void workflow.work(command, selection)}
+                onStop={askStop}
+              />
+            )}
+          </>
+        }
         openTerminal={(record: SessionRecord) => {
           // A drawer whose session is gone shows nothing, so the toggle opens it in one click.
           const closing = drawerShown && drawerRecord?.id === record.id && !closingTerminal

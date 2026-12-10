@@ -107,60 +107,6 @@ export default function Popover({
   const contains = (active: Node | null) =>
     !!active && (!!root.current?.contains(active) || !!list.current?.contains(active))
 
-  // Follows the trigger every frame while open, since any reflow (not only a scroll or resize)
-  // can move it; `setPosition` skips unchanged positions, so a still layout doesn't re-render.
-  useLayoutEffect(() => {
-    if (!open || !portal) return
-    let frame = 0
-    const place = () => {
-      const anchor = trigger.current?.getBoundingClientRect()
-      const el = list.current
-      const popup = el?.getBoundingClientRect()
-      if (anchor && el && popup) {
-        // Mid-entrance the popup is scaled about its transform origin, which shifts and shrinks its
-        // rect; undo that so placement uses its laid-out box and it doesn't slide as it grows.
-        const width = el.offsetWidth
-        const height = el.offsetHeight
-        const scale = width ? popup.width / width : 1
-        const [ox = 0, oy = 0] = getComputedStyle(el).transformOrigin.split(' ').map(parseFloat)
-        const boxLeft = popup.left - ox * (1 - scale)
-        const boxTop = popup.top - oy * (1 - scale)
-        // A filtered or transformed ancestor (a dialog's overlay) offsets fixed positioning.
-        const originX = boxLeft - (parseFloat(el.style.left) || 0)
-        const originY = boxTop - (parseFloat(el.style.top) || 0)
-        const viewLeft = Math.max(
-          8,
-          Math.min(
-            open.at ? open.at.x : align === 'right' ? anchor.right - width : anchor.left,
-            window.innerWidth - width - 8,
-          ),
-        )
-        const viewTop = Math.max(
-          8,
-          Math.min(
-            open.at ? open.at.y : above ? anchor.top - height - 4 : anchor.bottom + 4,
-            window.innerHeight - height - 8,
-          ),
-        )
-        const left = viewLeft - originX
-        const top = viewTop - originY
-        // Grow from the point that opened it (the trigger's corner or the pointer), even after
-        // the popup was pushed back inside the window.
-        const pointX = open.at ? open.at.x : align === 'right' ? anchor.right : anchor.left
-        const pointY = open.at ? open.at.y : above ? anchor.top : anchor.bottom
-        const origin = `${Math.round(pointX - viewLeft)}px ${Math.round(pointY - viewTop)}px`
-        setPosition((old) =>
-          old.left === left && old.top === top && old.origin === origin
-            ? old
-            : { left, top, origin },
-        )
-      }
-      frame = requestAnimationFrame(place)
-    }
-    place()
-    return () => cancelAnimationFrame(frame)
-  }, [open, portal, align, above])
-
   useLayoutEffect(() => {
     if (portal) setContainer(portalTarget(root.current))
   }, [portal])
@@ -217,6 +163,66 @@ export default function Popover({
   useEffect(() => {
     latest.current = { close, initialFocus }
   })
+
+  // Follows the trigger every frame while open, since any reflow (not only a scroll or resize)
+  // can move it; `setPosition` skips unchanged positions, so a still layout doesn't re-render.
+  useLayoutEffect(() => {
+    if (!open || !portal) return
+    let frame = 0
+    const place = () => {
+      // A portalled popup lives in document.body, so hiding an ancestor (e.g. Chat's composer
+      // under the terminal drawer or History) leaves it orphaned unless we close it here.
+      if (root.current?.closest('[hidden]')) {
+        latest.current.close(false)
+        return
+      }
+      const anchor = trigger.current?.getBoundingClientRect()
+      const el = list.current
+      const popup = el?.getBoundingClientRect()
+      if (anchor && el && popup) {
+        // Mid-entrance the popup is scaled about its transform origin, which shifts and shrinks its
+        // rect; undo that so placement uses its laid-out box and it doesn't slide as it grows.
+        const width = el.offsetWidth
+        const height = el.offsetHeight
+        const scale = width ? popup.width / width : 1
+        const [ox = 0, oy = 0] = getComputedStyle(el).transformOrigin.split(' ').map(parseFloat)
+        const boxLeft = popup.left - ox * (1 - scale)
+        const boxTop = popup.top - oy * (1 - scale)
+        // A filtered or transformed ancestor (a dialog's overlay) offsets fixed positioning.
+        const originX = boxLeft - (parseFloat(el.style.left) || 0)
+        const originY = boxTop - (parseFloat(el.style.top) || 0)
+        const viewLeft = Math.max(
+          8,
+          Math.min(
+            open.at ? open.at.x : align === 'right' ? anchor.right - width : anchor.left,
+            window.innerWidth - width - 8,
+          ),
+        )
+        const viewTop = Math.max(
+          8,
+          Math.min(
+            open.at ? open.at.y : above ? anchor.top - height - 4 : anchor.bottom + 4,
+            window.innerHeight - height - 8,
+          ),
+        )
+        const left = viewLeft - originX
+        const top = viewTop - originY
+        // Grow from the point that opened it (the trigger's corner or the pointer), even after
+        // the popup was pushed back inside the window.
+        const pointX = open.at ? open.at.x : align === 'right' ? anchor.right : anchor.left
+        const pointY = open.at ? open.at.y : above ? anchor.top : anchor.bottom
+        const origin = `${Math.round(pointX - viewLeft)}px ${Math.round(pointY - viewTop)}px`
+        setPosition((old) =>
+          old.left === left && old.top === top && old.origin === origin
+            ? old
+            : { left, top, origin },
+        )
+      }
+      frame = requestAnimationFrame(place)
+    }
+    place()
+    return () => cancelAnimationFrame(frame)
+  }, [open, portal, align, above])
 
   useEffect(() => {
     if (!open) return

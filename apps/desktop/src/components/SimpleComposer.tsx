@@ -14,7 +14,15 @@ import {
   useChatTeams,
 } from '../lib/chatTeams'
 import { persistReplies } from '../lib/simpleReplies'
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import {
   caretPoint,
   clippingAncestor,
@@ -98,6 +106,7 @@ export default function SimpleComposer({
   hidden,
   clearLead,
   actionsRef,
+  controls,
 }: {
   scopeKey: string
   /** The worktree whose conversation this is: Chat's lead lives in the project folder. */
@@ -115,6 +124,8 @@ export default function SimpleComposer({
   clearLead?: () => string | undefined
   /** Lets ChatStatusTray retry a failed send without lifting composer submission state. */
   actionsRef?: RefObject<ComposerRetryHandle | null>
+  /** Capsule controls placed between Workflow and Terminal (Auto and Team toggles). */
+  controls?: ReactNode
 }) {
   const s = useStore(
     useShallow((s) => ({
@@ -952,6 +963,7 @@ export default function SimpleComposer({
               >
                 Workflow
               </button>
+              {controls}
               <button
                 type="button"
                 className="chat-terminal-toggle"

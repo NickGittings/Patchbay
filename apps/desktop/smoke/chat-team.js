@@ -33,8 +33,8 @@
       button(text, document.querySelector('[role="menu"]') ?? document),
     )
   }
-  // The agent team's power switch in Chat's header, and its options caret's items.
-  const teamSwitch = () => document.querySelector('.chat-header [data-switch="team"]')
+  // The agent team's power switch in Chat's composer, and its options caret's items.
+  const teamSwitch = () => document.querySelector('.simple-composer [data-switch="team"]')
   const teamPower = () => teamSwitch()?.querySelector('.coordination-power')
   const teamOption = async (text) => {
     const trigger = teamSwitch()?.querySelector('[aria-label="Agent team options"]')
@@ -155,6 +155,8 @@
       document.querySelector('.chat-lead-pill')?.getAttribute('aria-label') === 'Lead: Team agent',
       'worker replaced lead identity',
     )
+    button('Close terminal', document.querySelector('.simple-terminal-drawer')).click()
+    await until('worker drawer closed', () => !document.querySelector('.simple-terminal-drawer'))
     // Clear lead context runs immediately (recoverable via History + undo tray row) and stays
     // guarded while another composer action is pending.
     const unchangedGeneration = team().lead.generation

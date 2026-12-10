@@ -50,8 +50,8 @@ function PowerSwitch({
       >
         <svg
           aria-hidden="true"
-          width={14}
-          height={14}
+          width={13}
+          height={13}
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -65,10 +65,12 @@ function PowerSwitch({
       </button>
       <Menu
         label="▾"
+        title={optionsLabel}
         triggerLabel={optionsLabel}
         triggerClassName="coordination-options"
         caret={false}
         align="right"
+        above
         portal
       >
         {options}
@@ -78,9 +80,9 @@ function PowerSwitch({
 }
 
 /**
- * The agent team's power switch, in sight wherever its team is: lit while coordination runs, dim
- * while it is paused or stopped. A click pauses or continues the team (never Auto, which has its
- * own switch); the caret holds Stop work and whether every restart pauses the team.
+ * The agent team's power switch in Chat's composer: lit while coordination runs, dim while it is
+ * paused or stopped. A click pauses or continues the team (never Auto, which has its own switch);
+ * the caret holds Stop work and whether every restart pauses the team.
  */
 export default function CoordinationToggle({
   team,
@@ -91,8 +93,7 @@ export default function CoordinationToggle({
   team: ChatTeam
   disabled?: boolean
   onCommand: (command: WorkCommand, selection: TeamSelection) => void
-  /** Asks to stop the team; without it, the caret offers no Stop. */
-  onStop?: (selection: TeamSelection) => void
+  onStop: (selection: TeamSelection) => void
 }) {
   const pauseAlways = useStore((s) => pauseCoordinationAfterRestart(s.workspaceSettings))
   const toggle = coordinationToggle(team, team.error === RESTART_NOTICE)
@@ -116,7 +117,7 @@ export default function CoordinationToggle({
       optionsLabel="Agent team options"
       options={
         <>
-          {onStop && stop.team && (
+          {stop.team && (
             <>
               <MenuItem disabled={disabled} onClick={() => onStop(stop)}>
                 Stop work…

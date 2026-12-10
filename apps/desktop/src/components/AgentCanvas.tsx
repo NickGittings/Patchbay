@@ -51,12 +51,6 @@ import { useReducedMotion } from '../lib/useReducedMotion'
 import { CANVAS_GESTURES } from '../lib/canvasGestures'
 import { DETAILS_TRANSITIONING, transitionPanels } from '../lib/panelTransition'
 import { useTeamAction, type TeamWork } from '../lib/useTeamWork'
-import { controlWork } from '../lib/chatWork'
-import { simpleKey, useSimpleUi } from '../lib/simpleUi'
-import { withWorkLock } from '../lib/useChatModeWorkflow'
-import { workError, worktreeIdentity } from '../lib/workBlocker'
-import WorkFeedback from './WorkFeedback'
-import CoordinationToggle from './CoordinationToggle'
 import {
   AssignmentReport,
   Instructions,
@@ -259,32 +253,8 @@ function TeamStatus({
     if (undo) undoButton.current?.focus()
   }, [undo])
   const active = jobs.some((job) => workerStatus(job, sessions) !== 'complete')
-  // Its power toggle, as in Chat's header, where the team works: the lead's is the project folder.
-  // It shares Chat's lock for the worktree, so the two never race, and checks against the
-  // worktree it was shown for.
-  const here = useStore((s) => s.project?.id === team.projectId && s.activeTask === team.task)
-  const scope = simpleKey(team.projectId, team.task)
-  const pending = useSimpleUi((u) => !!u.worktrees[scope]?.pendingWorkflow)
-  const [failure, setFailure] = useState<{ teamId: string; error: Error }>()
-  const target = { projectId: team.projectId, task: team.task }
-  const tree = worktreeIdentity(target)
   return (
     <div className="agent-team-status">
-      {here && (
-        <CoordinationToggle
-          team={team}
-          disabled={pending}
-          onCommand={(command, selection) => {
-            setFailure(undefined)
-            void withWorkLock(scope, async () => {
-              const outcomes = await controlWork(command, target, tree, selection)
-              const failed = outcomes.find((o) => o.result instanceof Error)?.result
-              if (failed instanceof Error) setFailure({ teamId: team.id, error: failed })
-            }).catch((error) => setFailure({ teamId: team.id, error: workError(error) }))
-          }}
-        />
-      )}
-      {failure?.teamId === team.id && <WorkFeedback error={failure.error} />}
       <p role="status">
         {team.state === 'running'
           ? active

@@ -162,7 +162,7 @@
     if (team().state === 'paused')
       click(
         await until('team switch', () =>
-          document.querySelector('.chat-header [data-switch="team"] .coordination-power'),
+          document.querySelector('.simple-composer [data-switch="team"] .coordination-power'),
         ),
       )
     await until('coordination running', () => team()?.state === 'running')
