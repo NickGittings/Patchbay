@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process'
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -76,11 +77,14 @@ const bin = join(state, 'bin')
 mkdirSync(bin)
 symlinkSync(process.execPath, join(bin, 'node'))
 const shell = join(state, 'shell')
+// Left by the stand-in when asked for the PATH: without it the real one may have been used.
+const probed = join(state, 'path-probed')
 writeFileSync(
   shell,
   `#!/bin/sh
 case "\${2:-}" in
   *PATCHBAY_EDITOR_PATH*)
+    : > '${probed}'
     printf '\\0PATCHBAY_EDITOR_PATH\\0%s\\0' '${bin}:/usr/bin:/bin:/usr/sbin:/sbin'
     exit 0
     ;;
@@ -179,6 +183,8 @@ const code = await new Promise((done) => {
 })
 stopService(env)
 const missing = EXPECTED.filter((name) => !captured.has(name))
+if (!existsSync(probed))
+  failure ||= 'the stand-in shell was never asked for PATH, so usage limits may be in the shots'
 if (failure) console.error(`README screenshots failed: ${failure}`)
 else if (missing.length) console.error(`README screenshots missing: ${missing.join(', ')}`)
 else if (code === 0 && !interrupted())

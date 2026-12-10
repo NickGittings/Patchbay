@@ -1,10 +1,11 @@
 name: Windows release
 
-# Builds the Windows installer and attaches it to an existing GitHub release.
-# Runs when a release is published, or by hand with a tag.
+# Builds the Windows installer and attaches it to the tag's GitHub release, creating a draft if
+# there is none. Push the tag, add the other installers to the draft, then publish it once this
+# has finished. Can also be run by hand for an existing tag.
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
@@ -12,13 +13,14 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
     runs-on: windows-latest
-    env:
-      TAG: ${{ inputs.tag || github.event.release.tag_name }}
     defaults:
       run:
         shell: bash
@@ -26,18 +28,45 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Set the version from the tag
+        # The app reports the Cargo version (extensions check it), so stamp it, not only Tauri's.
+        run: |
+          version="${TAG#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tag $TAG is not vX.Y.Z"; exit 1; }
+          sed -i "/^\[workspace\.package\]/,/^version/ s/^version = .*/version = \"$version\"/" Cargo.toml
+          grep -qx "version = \"$version\"" Cargo.toml
       - run: npm ci
         working-directory: apps/desktop
       - name: Build installer
         working-directory: apps/desktop
         run: npm run tauri build -- --bundles nsis --config "{\"version\":\"${TAG#v}\"}"
-      - name: Upload to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" target/release/bundle/nsis/*-setup.exe --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+  upload:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+      - name: Attach to the release
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --draft --verify-tag --title "Patchbay $TAG" --generate-notes
+          gh release upload "$TAG" ./*-setup.exe --clobber
