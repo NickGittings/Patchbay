@@ -349,10 +349,95 @@ fn call_bridge(
     crate::agent_bridge::call_with_credentials_within(endpoint, token, action, wait).ok()
 }
 
+/// The diagnostic log of questions and approvals that went to the provider's own menu.
+const ASK_LOG: &str = "ask.log";
+const ASK_LOG_LIMIT: u64 = 64 * 1024;
+
+/// Note in the session's journal folder why a question or approval wasn't answered in
+/// Chat, so a report that it asked in the terminal can be explained. Best effort.
+fn note_unasked(ctx: &ReportContext, input: &Value, reason: &str) {
+    let path = ctx.dir.join(ASK_LOG);
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.len() > ASK_LOG_LIMIT) {
+        return;
+    }
+    let tool = input
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let line = json!({
+        "atMs": crate::pty::now_ms(),
+        "provider": provider_name(ctx.provider),
+        "tool": tool,
+        "reason": reason,
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// Offer questions to Chat through the bridge and wait for one answer per question.
+/// `None`, with the reason noted, when Chat doesn't answer.
+fn ask_bridge(
+    ctx: &ReportContext,
+    input: &Value,
+    questions: Vec<UserQuestion>,
+    permission: bool,
+) -> Option<Vec<String>> {
+    use crate::agent_bridge::Action;
+    let (Some(endpoint), Some(token)) =
+        (ctx.bridge_endpoint.as_deref(), ctx.bridge_token.as_deref())
+    else {
+        note_unasked(ctx, input, "The session has no Patchbay bridge");
+        return None;
+    };
+    let conversation = input
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let expected = questions.len();
+    let action = Action::AskUser {
+        conversation,
+        questions,
+        permission,
+    };
+    let response = match crate::agent_bridge::call_with_credentials_within(
+        endpoint,
+        token,
+        action,
+        ANSWER_WAIT,
+    ) {
+        Ok(response) => response,
+        Err(e) => {
+            note_unasked(ctx, input, &format!("The bridge call failed: {e:#}"));
+            return None;
+        }
+    };
+    if !response.ok {
+        let error = response.error.unwrap_or_default();
+        note_unasked(ctx, input, &format!("The bridge refused: {error}"));
+        return None;
+    }
+    let answers = response
+        .result
+        .and_then(|r| serde_json::from_value::<Vec<String>>(r.get("answers")?.clone()).ok())
+        .filter(|answers| answers.len() == expected);
+    if answers.is_none() {
+        note_unasked(
+            ctx,
+            input,
+            "Chat didn't answer: the session isn't shown in Chat, its card wasn't claimed in time, or the user skipped it or let it expire",
+        );
+    }
+    answers
+}
+
 /// Offer a question to Chat and wait, within the hook's timeout, for the user's answer.
 /// Any failure, a skip, or no answer in time leaves the provider's own menu to ask.
 fn ask_in_chat(ctx: &ReportContext, input: &Value, questions: Vec<UserQuestion>) -> Option<Value> {
-    use crate::agent_bridge::Action;
     // Chat answers what it shows; a call it can't show in full (too many or blank
     // questions) would take answers that can't be handed back, so the menu asks.
     let asked = input
@@ -361,27 +446,15 @@ fn ask_in_chat(ctx: &ReportContext, input: &Value, questions: Vec<UserQuestion>)
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     if asked != questions.len() {
+        note_unasked(ctx, input, "Chat can't show every question of this call");
         return None;
     }
-    let conversation = input
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let response = call_bridge(
-        ctx,
-        Action::AskUser {
-            conversation,
-            questions,
-            permission: false,
-        },
-        ANSWER_WAIT,
-    )?;
-    if !response.ok {
-        return None;
+    let answers = ask_bridge(ctx, input, questions, false)?;
+    let output = answer_output(ctx.provider, input, &answers);
+    if output.is_none() {
+        note_unasked(ctx, input, "The answers can't be handed back to this call");
     }
-    let answers: Vec<String> =
-        serde_json::from_value(response.result?.get("answers")?.clone()).ok()?;
-    answer_output(ctx.provider, input, &answers)
+    output
 }
 
 pub const ALLOW: &str = "Allow";
@@ -390,7 +463,7 @@ pub const DENY: &str = "Deny";
 /// A tool approval as the one question Chat shows: the tool as its header, what it
 /// would run or change as its text. `None` for dialogs Chat answers elsewhere (a
 /// question tool, a plan) or can't describe.
-fn permission_question(input: &Value) -> Option<UserQuestion> {
+fn permission_question(input: &Value, subject_override: Option<&str>) -> Option<UserQuestion> {
     let tool = input.get("tool_name")?.as_str()?;
     if question_tool(tool) || tool == "ExitPlanMode" {
         return None;
@@ -402,9 +475,13 @@ fn permission_question(input: &Value) -> Option<UserQuestion> {
             .as_str()
             .filter(|s| !s.trim().is_empty())
     };
-    let subject = ["command", "file_path", "path", "url", "description"]
-        .iter()
-        .find_map(|name| field(name))
+    let subject = subject_override
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            ["command", "file_path", "path", "url", "description"]
+                .iter()
+                .find_map(|name| field(name))
+        })
         .unwrap_or("Use this tool");
     Some(UserQuestion {
         question: clip(subject, QUESTION_CHARS),
@@ -491,30 +568,16 @@ fn automatic_reviewer(config: &str, profile_file: &dyn Fn(&str) -> Option<String
 
 /// Offer a tool approval to Chat and wait, within the hook's timeout, for Allow or Deny.
 /// Any failure, a skip, or no answer in time leaves the provider's own dialog to ask.
-fn ask_permission_in_chat(ctx: &ReportContext, input: &Value) -> Option<Value> {
-    use crate::agent_bridge::Action;
+fn ask_permission_in_chat(
+    ctx: &ReportContext,
+    input: &Value,
+    subject: Option<&str>,
+) -> Option<Value> {
     if ctx.provider == Adapter::Codex && codex_reviews_automatically() {
         return None;
     }
-    let question = permission_question(input)?;
-    let conversation = input
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let response = call_bridge(
-        ctx,
-        Action::AskUser {
-            conversation,
-            questions: vec![question],
-            permission: true,
-        },
-        ANSWER_WAIT,
-    )?;
-    if !response.ok {
-        return None;
-    }
-    let answers: Vec<String> =
-        serde_json::from_value(response.result?.get("answers")?.clone()).ok()?;
+    let question = permission_question(input, subject)?;
+    let answers = ask_bridge(ctx, input, vec![question], true)?;
     Some(permission_output(answers.first()?))
 }
 
@@ -983,9 +1046,11 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
         }
         let input: Value = serde_json::from_slice(&bytes)?;
         let mut subagent = false;
+        let mut confirmation = None;
         let mut input = match provider {
             Adapter::Antigravity => {
                 subagent = antigravity::subagent(&input);
+                confirmation = antigravity::confirmation(&input);
                 match antigravity::canonical(&input) {
                     Some(input) => input,
                     None => return Ok(()),
@@ -1078,8 +1143,28 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
                 approval = permission;
             }
         }
+        // Antigravity sends no hook for the confirmation it is about to show, so its
+        // tool call reports one: Chat may answer it, and otherwise the input wait shows
+        // until the user answers in the terminal.
+        let mut approval_subject = None;
+        if asked.is_none()
+            && let Some(text) = confirmation
+        {
+            let mut request = input.clone();
+            request["hook_event_name"] = json!(hook_event::PERMISSION_REQUEST);
+            request["message"] = json!(text);
+            if let Some(mut event) = normalize(provider, &request) {
+                event.at_ms = invoked_ms.max(crate::pty::now_ms());
+                event.session.clone_from(&ctx.session);
+                event.generation = ctx.generation;
+                if journal(&ctx.dir, event.clone()).is_ok() {
+                    approval = Some(event);
+                    approval_subject = Some(text);
+                }
+            }
+        }
         if let Some(mut decided) = approval
-            && let Some(output) = ask_permission_in_chat(&ctx, &input)
+            && let Some(output) = ask_permission_in_chat(&ctx, &input, approval_subject.as_deref())
         {
             // The answer ends the input wait; no provider hook reports that until the
             // tool finishes.
@@ -2418,16 +2503,25 @@ mod tests {
     fn tool_approvals_become_one_allow_or_deny_question_with_a_provider_decision() {
         let mut input = json!({"hook_event_name":"PermissionRequest", "session_id":"12345678-session", "turn_id":"12345678-turn",
             "tool_name":"Bash", "tool_input":{"command":"npm test", "description":"Run tests"}});
-        let question = permission_question(&input).unwrap();
+        let question = permission_question(&input, None).unwrap();
         assert_eq!(question.header, "Bash");
         assert_eq!(question.question, "npm test");
         let labels: Vec<_> = question.options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(labels, [ALLOW, DENY]);
+        assert_eq!(
+            permission_question(&input, Some("Run outside the sandbox: npm test"))
+                .unwrap()
+                .question,
+            "Run outside the sandbox: npm test"
+        );
         input["tool_input"] = json!({"file_path":"src/a.rs", "content":"x".repeat(5000)});
-        assert_eq!(permission_question(&input).unwrap().question, "src/a.rs");
+        assert_eq!(
+            permission_question(&input, None).unwrap().question,
+            "src/a.rs"
+        );
         input["tool_input"] = json!({});
         assert_eq!(
-            permission_question(&input).unwrap().question,
+            permission_question(&input, None).unwrap().question,
             "Use this tool"
         );
         // Question tools and plans have their own Chat surfaces.
@@ -2438,7 +2532,7 @@ mod tests {
             "ExitPlanMode",
         ] {
             input["tool_name"] = json!(tool);
-            assert!(permission_question(&input).is_none());
+            assert!(permission_question(&input, None).is_none());
         }
 
         let decision = |answer| permission_output(answer)["hookSpecificOutput"].clone();
@@ -2727,6 +2821,46 @@ mod tests {
         assert_eq!(
             deny_output("x")["hookSpecificOutput"]["permissionDecision"],
             "deny"
+        );
+    }
+
+    #[test]
+    fn unasked_questions_record_why_in_the_journal_log_up_to_its_limit() {
+        let fixture = Fixture::new();
+        let ctx = ReportContext {
+            session: "session".into(),
+            generation: 1,
+            provider: Adapter::Antigravity,
+            dir: fixture.0.clone(),
+            component: None,
+            bridge_endpoint: None,
+            bridge_token: None,
+        };
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": "12345678-session",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git status"},
+        });
+        let question =
+            permission_question(&input, Some("Run outside the sandbox: git status")).unwrap();
+        assert_eq!(ask_bridge(&ctx, &input, vec![question], true), None);
+        let log = std::fs::read_to_string(fixture.0.join(ASK_LOG)).unwrap();
+        let entry: Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(entry["provider"], "antigravity");
+        assert_eq!(entry["tool"], "Bash");
+        assert_eq!(entry["reason"], "The session has no Patchbay bridge");
+
+        // Once the log passes its size limit, further notes are dropped.
+        std::fs::write(
+            fixture.0.join(ASK_LOG),
+            "x".repeat(usize::try_from(ASK_LOG_LIMIT + 1).unwrap()),
+        )
+        .unwrap();
+        note_unasked(&ctx, &input, "later");
+        assert_eq!(
+            std::fs::metadata(fixture.0.join(ASK_LOG)).unwrap().len(),
+            ASK_LOG_LIMIT + 1
         );
     }
 }

@@ -237,16 +237,120 @@ pub(super) fn assign_turn(dir: &Path, input: &mut Value) {
     }
 }
 
-/// A `PreToolUse` decision in Antigravity's own form: `deny` with its reason returns that
-/// reason to the model, which is how Chat answers reach `ask_question`.
+/// Tools that write a file, and the argument fields that name it.
+const WRITE_TOOLS: &[&str] = &[
+    "write_file",
+    "write_to_file",
+    "edit_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+];
+const PATH_FIELDS: &[&str] = &["Path", "TargetFile", "AbsolutePath"];
+
+/// What Antigravity will stop to confirm in its terminal before running this raw
+/// `PreToolUse` call, as Chat's approval text, or `None` when it runs on its own. In its
+/// `auto` mode it confirms a command run outside its sandbox (`BypassSandbox`) and a
+/// write outside every workspace folder. It sends no hook for either confirmation, so the
+/// reporter asks in Chat first. Stricter modes confirm more, which this can't see.
+pub(super) fn confirmation(raw: &Value) -> Option<String> {
+    if raw.get("hookEventName")?.as_str()? != hook_event::PRE_TOOL_USE {
+        return None;
+    }
+    let call = raw.get("toolCall")?;
+    let name = call.get("name")?.as_str()?;
+    let args = call.get("args")?;
+    if name == "run_command" {
+        if args.get("BypassSandbox").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        let command = args.get("CommandLine")?.as_str()?.trim();
+        if command.is_empty() {
+            return None;
+        }
+        return Some(format!("Run outside the sandbox: {command}"));
+    }
+    if !WRITE_TOOLS.contains(&name) {
+        return None;
+    }
+    let path = Path::new(
+        PATH_FIELDS
+            .iter()
+            .find_map(|field| args.get(field)?.as_str())
+            .filter(|path| !path.trim().is_empty())?,
+    );
+    let target = match raw.get("cwd").and_then(Value::as_str) {
+        Some(cwd) if path.is_relative() => lexical(&Path::new(cwd).join(path)),
+        _ => lexical(path),
+    };
+    if !target.is_absolute() {
+        return None;
+    }
+    let absolute = |p: &Value| {
+        p.as_str()
+            .map(Path::new)
+            .filter(|p| p.is_absolute())
+            .map(lexical)
+    };
+    let folders: Vec<_> = raw
+        .get("workspacePaths")?
+        .as_array()?
+        .iter()
+        .filter_map(absolute)
+        .collect();
+    // Without its workspace folders, what it confirms can't be told.
+    if folders.is_empty() {
+        return None;
+    }
+    // The conversation's own artifacts (plans, task lists) are written without asking.
+    let artifacts = raw.get("artifactDirectoryPath").and_then(absolute);
+    if folders
+        .iter()
+        .chain(&artifacts)
+        .any(|folder| target.starts_with(folder))
+    {
+        return None;
+    }
+    Some(format!("Write outside the workspace: {}", target.display()))
+}
+
+/// `path` with `.` and `..` resolved by name, never by reading the file system.
+fn lexical(path: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// A `PreToolUse` decision in Antigravity's own form. `deny` with its reason returns that
+/// reason to the model, which is how Chat answers reach `ask_question`. An approval Chat
+/// answered (a `PermissionRequest` decision) becomes `auto_approve`, which skips the
+/// terminal confirmation; `allow` would only hand the call back to that confirmation.
 pub(super) fn output(value: Value) -> Value {
     let specific = &value["hookSpecificOutput"];
     match specific["permissionDecision"].as_str() {
+        Some("deny") => {
+            return json!({
+                "decision": "deny",
+                "reason": specific["permissionDecisionReason"],
+            });
+        }
+        Some("allow") => return json!({"decision": "allow"}),
+        _ => {}
+    }
+    match specific["decision"]["behavior"].as_str() {
+        Some("allow") => json!({"decision": "auto_approve"}),
         Some("deny") => json!({
             "decision": "deny",
-            "reason": specific["permissionDecisionReason"],
+            "reason": specific["decision"]["message"],
         }),
-        Some("allow") => json!({"decision": "allow"}),
         _ => value,
     }
 }
@@ -480,6 +584,93 @@ mod tests {
         std::fs::write(&path, "  ").unwrap();
         assert!(briefing_message(&path).is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn confirmations_are_predicted_for_sandbox_bypass_and_writes_outside_the_workspace() {
+        let outside = capture("pre-tool-use-outside-write");
+        assert_eq!(
+            confirmation(&outside).as_deref(),
+            Some("Write outside the workspace: /workspace/elsewhere/x.txt")
+        );
+        let with_path = |name: &str, path: &str| {
+            let mut call = outside.clone();
+            call["toolCall"] = json!({"name": name, "args": {"Path": path}});
+            confirmation(&call)
+        };
+        // Inside a workspace folder, or the conversation's artifacts, it writes on its own.
+        assert_eq!(
+            with_path("edit_file", "/workspace/patchbay-fixture/a.rs"),
+            None
+        );
+        assert_eq!(with_path("write_file", "src/a.rs"), None);
+        let artifacts = format!(
+            "{}/plan.md",
+            outside["artifactDirectoryPath"].as_str().unwrap()
+        );
+        assert_eq!(with_path("write_file", &artifacts), None);
+        // `..` can't hide a write outside, and a sibling with the same prefix is outside.
+        assert!(with_path("edit_file", "/workspace/patchbay-fixture/../other/a.rs").is_some());
+        assert!(with_path("edit_file", "/workspace/patchbay-fixture-2/a.rs").is_some());
+        assert!(with_path("replace_file_content", "../a.rs").is_some());
+        // Reads never ask.
+        assert_eq!(with_path("view_file", "/etc/hosts"), None);
+        // Without workspace folders nothing can be told.
+        let mut unknown = outside.clone();
+        unknown["workspacePaths"] = json!([]);
+        assert_eq!(confirmation(&unknown), None);
+        // Only a command run outside the sandbox asks.
+        let command = |args: Value| {
+            let mut call = outside.clone();
+            call["toolCall"] = json!({"name": "run_command", "args": args});
+            confirmation(&call)
+        };
+        assert_eq!(
+            command(json!({"CommandLine": "git worktree remove ../x", "BypassSandbox": true}))
+                .as_deref(),
+            Some("Run outside the sandbox: git worktree remove ../x")
+        );
+        assert_eq!(command(json!({"CommandLine": "ls"})), None);
+        assert_eq!(
+            command(json!({"CommandLine": "ls", "BypassSandbox": false})),
+            None
+        );
+        assert_eq!(
+            command(json!({"CommandLine": "   ", "BypassSandbox": true})),
+            None
+        );
+        // Blank paths never resolve to cwd and confirm, while alternate path fields still do.
+        let mut blank_path = outside.clone();
+        blank_path["cwd"] = json!("/workspace/elsewhere");
+        blank_path["toolCall"] = json!({"name": "write_file", "args": {"Path": "  "}});
+        assert_eq!(confirmation(&blank_path), None);
+        let mut target_file = outside.clone();
+        target_file["toolCall"] =
+            json!({"name": "write_to_file", "args": {"TargetFile": "/workspace/elsewhere/y.txt"}});
+        assert_eq!(
+            confirmation(&target_file).as_deref(),
+            Some("Write outside the workspace: /workspace/elsewhere/y.txt")
+        );
+        let mut multi_workspace = target_file;
+        multi_workspace["workspacePaths"] =
+            json!(["/workspace/patchbay-fixture", "/workspace/elsewhere"]);
+        assert_eq!(confirmation(&multi_workspace), None);
+        // Only before the tool runs.
+        let mut after = outside;
+        after["hookEventName"] = json!("PostToolUse");
+        assert_eq!(confirmation(&after), None);
+    }
+
+    #[test]
+    fn chat_approvals_skip_the_terminal_confirmation_or_deny_with_the_reason() {
+        let allowed = output(super::super::permission_output(super::super::ALLOW));
+        assert_eq!(allowed, json!({"decision": "auto_approve"}));
+        let denied = output(super::super::permission_output("Deny: not that folder"));
+        assert_eq!(denied["decision"], "deny");
+        assert_eq!(
+            denied["reason"],
+            "The user denied this in Patchbay Chat: not that folder"
+        );
     }
 
     #[test]

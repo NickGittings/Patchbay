@@ -1,0 +1,22 @@
+{
+  "artifactDirectoryPath": "/home/patchbay/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000005",
+  "conversationId": "00000000-0000-4000-8000-000000000005",
+  "cwd": "/workspace/patchbay-fixture",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Write x.txt in the folder beside this workspace.",
+  "modelName": "gemini-3.1-pro-low",
+  "rootConversationId": "00000000-0000-4000-8000-000000000005",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "Content": "PATCHBAY_VALIDATION",
+      "Path": "/workspace/elsewhere/x.txt"
+    },
+    "id": "00000000-0000-4000-8000-000000000006",
+    "name": "write_file"
+  },
+  "transcriptPath": "/home/patchbay/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/workspace/patchbay-fixture"
+  ]
+}

@@ -162,6 +162,19 @@ on these results.
   command?" in the terminal after `PreToolUse` returned. No hook reports that
   prompt, so Chat can't show or answer it. The default `auto` mode runs safe
   commands without asking.
+- **Confirmations in `auto` mode.** Checked on 2026-12-09 with Antigravity CLI
+  1.5.22. In signed-in sessions, the CLI log (`tool_confirmation_manager.go`)
+  showed `auto mode: auto-approving file write` for edits inside the workspace,
+  and `Surfacing tool confirmation` for a `run_command` with `BypassSandbox: true`
+  and for an `edit_file` outside `workspacePaths`. Both waited until answered in
+  the terminal. An interactive run against the loopback stub with a `write_file`
+  outside the workspace (`pre-tool-use-outside-write.json`) showed that a
+  `PreToolUse` result of `{"decision":"allow"}` still surfaces the confirmation,
+  `{"decision":"auto_approve"}` skips it and writes the file, and
+  `{"decision":"deny","reason":…}` returns `tool call denied by pre-tool hook:
+  <reason>` to the model. With an API key, `auto` mode is unavailable and the CLI
+  falls back to the default mode, which confirmed a write inside the workspace
+  too, and its tools have no `BypassSandbox` argument.
 - **Folder trust.** A new workspace first asks "Do you trust the contents of
   this project?". The first prompt waits until it's answered.
 - **Sign-in.** `agy usage --json` exits 0 with `"status":"SUCCESS"` and the
@@ -176,7 +189,8 @@ on these results.
   unvalidated, so the usage panel says Muse isn't reported and Muse never holds
   Auto or Chat for usage. Antigravity's quota groups are read from
   `agy usage --json` (core `usage::antigravity_usage`).
-- Approval prompts in Chat. Antigravity sends no hook for them.
+- Antigravity `auto_approve` for a `BypassSandbox` command, whose argument the
+  API-key stub run doesn't offer. The prediction relies on the signed-in log.
 - A nested `agy -p` run started from an Antigravity terminal looks like
   `/clear` and takes over that terminal's status.
 - Muse still needs an authenticated interactive session with a prompt,
@@ -185,5 +199,6 @@ on these results.
 The fixtures under `crates/patchbay-core/tests/fixtures/hooks` are payloads from
 the installed CLIs. The Antigravity model was a loopback stub and Muse used the
 built-in echo provider. Fixture coverage includes Antigravity lifecycle,
-invocation, read and question payloads, and Muse lifecycle, model and subagent
+invocation, read and question payloads, an outside-workspace write captured
+from an interactive stub run (the helper runs print mode only), and Muse lifecycle, model and subagent
 payloads.
