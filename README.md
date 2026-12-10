@@ -4,7 +4,7 @@ See your application one component at a time. Patchbay maps a repo's main parts 
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Status:** early (0.1.0). Patchbay is developed and tested mainly on macOS; the Linux and
+> **Status:** early (0.1.x). Patchbay is developed and tested mainly on macOS; the Linux and
 > Windows code paths exist but are less exercised. Expect rough edges, and please report them.
 
 ## Workspace views
@@ -17,10 +17,11 @@ Usage panels.
 
 Talk to a lead agent beside the component map and follow its replies. Alerts, queued messages
 and undo actions appear in one status tray above the composer. The composer holds the lead
-picker, the **Workflow** toggle, a **Terminal** button and a single Send/Queue/Stop button.
+picker, the **Workflow** toggle, the **Auto** switch, a **Terminal** button and a single
+Send/Queue/Stop button.
 Use the Changes tab to inspect the lead's work without leaving Chat.
 
-![Chat mode showing the Northstar component map beside a product-search conversation and the composer with its lead picker and Workflow toggle](docs/screenshots/chat.png)
+![Chat mode showing the Northstar component map beside a product-search conversation and the composer with its lead picker, Workflow toggle and Auto switch](docs/screenshots/chat.png)
 
 ### Navigation
 
@@ -70,7 +71,26 @@ then refreshes all five images in `docs/screenshots/`.
 
 ## Getting started
 
-There are no prebuilt releases yet, so build Patchbay from source.
+### Download
+
+Get the installer for your computer from the
+[latest release](https://github.com/NickGittings/Patchbay/releases/latest):
+
+| Computer            | File                               |
+| ------------------- | ---------------------------------- |
+| Mac (Apple Silicon) | `Patchbay_<version>_aarch64.dmg`   |
+| Mac (Intel)         | `Patchbay_<version>_x64.dmg`       |
+| Windows (x64)       | `Patchbay_<version>_x64-setup.exe` |
+
+The builds aren't notarized or code-signed, so your system warns you on first launch:
+
+- **macOS:** try to open Patchbay, then go to **System Settings → Privacy & Security** and choose
+  **Open Anyway**.
+- **Windows:** in the SmartScreen dialog, choose **More info → Run anyway**.
+
+### Build from source
+
+On Linux, or to work on Patchbay, build it yourself.
 
 Prerequisites: Rust 1.89+ (via [rustup](https://rustup.rs)), Node.js (20.19+ on 20.x,
 22.12+ on 22.x, or 24+), Git, and the
