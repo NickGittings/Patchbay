@@ -337,7 +337,9 @@ assignments, adopted sessions, stage and review agents, and the workflow agents 
 runs work in) by a line in that agent's role color that runs down the lead's trunk, across to the
 lane (via an outer gutter left of the widest row for wrapped rows) and down its spine into the card's
 side (`agentTreePath`), so lines never cross a card or join two lanes (`agentLayout`'s `leftGutter`
-pads `fitView` so spines and the outer trunk stay in view). A line is still and solid
+pads `fitView` so spines and the outer trunk stay in view); with one lane per row, the layout becomes
+an outline where the lead aligns left over its lanes and every line drops straight from the lead down
+one shared spine. Shared trunks layer working lines over waiting lines over finished lines. A line is still and solid
 unless its agent works, when it flows (unless motion is reduced); it fades and dashes for finished
 work or an ended lead. Agents started outside the team
 have no line. Only the team's own lead takes the lead row. Its card stays, receded, after its session

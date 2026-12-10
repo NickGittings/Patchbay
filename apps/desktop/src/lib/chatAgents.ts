@@ -251,6 +251,8 @@ export interface AgentEdgeData extends Record<string, unknown> {
   trunkX?: number
   /** Where the trunk turns out to `trunkX`, below the lead. */
   topBusY?: number
+  /** Outline layout: the line drops straight down the spine shared by every lane. */
+  drop?: boolean
   /** Its agent is working, so the line flows. */
   active: boolean
 }
@@ -259,12 +261,13 @@ export interface AgentEdgeData extends Record<string, unknown> {
  * The lead on top, and each worktree's agents in a lane beneath it, lanes side by side and wrapped
  * at `columns` per row. The lead's line to every agent whose work it started runs down its trunk,
  * along to the agent's lane (via an outer gutter for wrapped rows), down the lane's spine and into
- * the card's side, so lines never cross a card or join two lanes.
+ * the card's side, so lines never cross a card or join two lanes. With one lane per row the layout
+ * is an outline instead: the lead shifts left over its lanes and they share one straight spine from
+ * the lead, layered working over waiting over finished.
  */
 export function agentLayout(cards: readonly AgentCard[], columns = Infinity) {
   const positions: { card: AgentCard; x: number; y: number }[] = []
   const lead = cards.find((card) => card.row === 'lead')
-  if (lead) positions.push({ card: lead, x: -AGENT_CARD_WIDTH / 2, y: 0 })
   const members = agentLanes(cards)
   const laneWidth = AGENT_LANE_INDENT + AGENT_CARD_WIDTH
   const step = Math.max(1, columns)
@@ -272,11 +275,17 @@ export function agentLayout(cards: readonly AgentCard[], columns = Infinity) {
   for (let start = 0; start < members.length; start += step) {
     rows.push(members.slice(start, start + step))
   }
+  // One lane per row reads as an outline: the lead's left edge lines up with its lanes, so the
+  // agents sit indented beneath it and one spine drops straight from the lead into each of them.
+  const outline = rows.length > 0 && rows.every((row) => row.length === 1)
+  if (lead) {
+    positions.push({ card: lead, x: outline ? -laneWidth / 2 : -AGENT_CARD_WIDTH / 2, y: 0 })
+  }
   const rowWidthOf = (count: number) => count * laneWidth + Math.max(0, count - 1) * GAP_X
   const maxRowWidth = rows.reduce((max, row) => Math.max(max, rowWidthOf(row.length)), 0)
   const topBusY = AGENT_CARD_HEIGHT + GAP_Y / 2
   // Wrapped rows route down an outer gutter left of the widest row so lines never cross a card.
-  const trunkX = rows.length > 1 ? -maxRowWidth / 2 - AGENT_LANE_INDENT / 2 : undefined
+  const trunkX = rows.length > 1 && !outline ? -maxRowWidth / 2 - AGENT_LANE_INDENT / 2 : undefined
   const lanes: AgentLane[] = []
   const laneEdges: { lane: AgentCard[]; spineX: number; busY: number; wrapped: boolean }[] = []
   let rowTop = lead ? AGENT_CARD_HEIGHT + GAP_Y : 0
@@ -314,12 +323,14 @@ export function agentLayout(cards: readonly AgentCard[], columns = Infinity) {
             source: lead.id,
             target: card.id,
             type: 'agentTree' as const,
-            // A flowing line draws over the still ones sharing its trunk.
-            zIndex: card.working ? 1 : 0,
+            // Where lines share a trunk, a flowing line draws over a waiting one, and a waiting
+            // one over finished work.
+            zIndex: card.working ? 2 : card.row === 'finished' ? 0 : 1,
             data: {
               spineX,
               busY,
               ...(wrapped && trunkX !== undefined ? { trunkX, topBusY } : {}),
+              ...(outline ? { drop: true } : {}),
               active: !!card.working,
             } satisfies AgentEdgeData,
             // Each line takes its agent's role color; finished work fades like its card.
@@ -369,12 +380,23 @@ export function agentColumns(
   return best
 }
 
-/** The lead's line to a card: straight down, across (via an outer trunk for wrapped rows), down the lane's spine and in, square turns. */
+/**
+ * The lead's line to a card: straight down, across (via an outer trunk for wrapped rows), down the
+ * lane's spine and in, square turns. In an outline the spine starts under the lead, so every line
+ * drops straight from the lead's bottom edge down the shared spine.
+ */
 export function agentTreePath(
   { x: sx, y: sy }: { x: number; y: number },
   { x: tx, y: ty }: { x: number; y: number },
-  { spineX, busY, trunkX, topBusY }: Pick<AgentEdgeData, 'spineX' | 'busY' | 'trunkX' | 'topBusY'>,
+  {
+    spineX,
+    busY,
+    trunkX,
+    topBusY,
+    drop,
+  }: Pick<AgentEdgeData, 'spineX' | 'busY' | 'trunkX' | 'topBusY' | 'drop'>,
 ) {
+  if (drop) return `M ${spineX},${sy} V ${ty} H ${tx}`
   return trunkX !== undefined && topBusY !== undefined
     ? `M ${sx},${sy} V ${topBusY} H ${trunkX} V ${busY} H ${spineX} V ${ty} H ${tx}`
     : `M ${sx},${sy} V ${busY} H ${spineX} V ${ty} H ${tx}`

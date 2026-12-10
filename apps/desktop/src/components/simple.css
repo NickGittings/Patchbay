@@ -1487,7 +1487,7 @@
   --role: var(--role-merge);
 }
 .react-flow__edge.agent-edge .react-flow__edge-path {
-  stroke: color-mix(in srgb, var(--role) 60%, transparent);
+  stroke: color-mix(in srgb, var(--role) 60%, var(--bg));
 }
 .react-flow__edge.agent-edge .react-flow__edge-path.agent-edge-active {
   stroke: var(--role);
@@ -1495,11 +1495,11 @@
   animation: agent-edge-flow 0.6s linear infinite;
 }
 .react-flow__edge.agent-edge-finished .react-flow__edge-path {
-  stroke: color-mix(in srgb, var(--role) 25%, transparent);
+  stroke: color-mix(in srgb, var(--role) 25%, var(--bg));
   stroke-dasharray: 4 4;
 }
 .react-flow__edge.agent-edge-finished .react-flow__edge-path.agent-edge-active {
-  stroke: color-mix(in srgb, var(--role) 25%, transparent);
+  stroke: color-mix(in srgb, var(--role) 25%, var(--bg));
   stroke-dasharray: 6 6;
 }
 @keyframes agent-edge-flow {
@@ -1581,14 +1581,31 @@ p.simple-turn-time,
   margin: 10px 0;
 }
 .chat-file-card {
+  /* Never shrink to a pre-load height: media that loads later must grow the card. */
+  flex: none;
   display: flex;
   flex-direction: column;
+  /* Media keeps its own size instead of stretching into a black letterbox. */
+  align-items: flex-start;
   gap: 6px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
-  max-width: 520px;
+  max-width: min(520px, 100%);
+  overflow: hidden;
+}
+/* Image and video cards hug the media; the caption and buttons wrap to its width. */
+.chat-file-card:is(.chat-file-card-image, .chat-file-card-video) {
+  width: fit-content;
+  min-width: min(220px, 100%);
+}
+.chat-file-card:is(.chat-file-card-image, .chat-file-card-video) > .chat-file-footer {
+  width: 0;
+  min-width: 100%;
+}
+.chat-file-card > :not(.chat-file-image-trigger, .chat-file-video) {
+  align-self: stretch;
 }
 .chat-file-image-trigger {
   padding: 0;
@@ -1596,10 +1613,14 @@ p.simple-turn-time,
   background: none;
   cursor: zoom-in;
   display: block;
+  max-width: 100%;
+  line-height: 0;
   text-align: left;
 }
 .chat-file-image {
   display: block;
+  width: auto;
+  height: auto;
   max-width: 100%;
   max-height: 280px;
   border-radius: var(--radius-sm);
@@ -1607,10 +1628,12 @@ p.simple-turn-time,
 }
 .chat-file-video {
   display: block;
+  width: auto;
+  height: auto;
   max-width: 100%;
-  max-height: 320px;
+  max-height: 360px;
   border-radius: var(--radius-sm);
-  background: #000;
+  object-fit: contain;
 }
 .chat-file-pdf-wrap {
   position: relative;
@@ -1676,12 +1699,13 @@ p.simple-turn-time,
 }
 .chat-file-footer {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 6px;
+  min-width: 0;
 }
 .chat-file-caption {
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

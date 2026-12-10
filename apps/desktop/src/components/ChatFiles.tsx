@@ -89,7 +89,7 @@ export default function ChatFiles({ paths }: { paths: readonly string[] }) {
         return (
           <div
             key={file.path}
-            className={`chat-file-card chat-file-${file.exists ? file.kind : 'missing'}`}
+            className={`chat-file-card chat-file-card-${file.exists ? file.kind : 'missing'}`}
           >
             {!file.exists ? (
               <div className="chat-file-missing-body">
@@ -108,12 +108,13 @@ export default function ChatFiles({ paths }: { paths: readonly string[] }) {
                 title={`View ${file.name}`}
                 onClick={() => setExpanded(file)}
               >
-                <img className="chat-file-image" src={src} alt={file.name} loading="lazy" />
+                <img className="chat-file-image" src={src} alt={file.name} />
               </button>
             ) : file.kind === 'video' ? (
               <video
                 className="chat-file-video"
-                src={src}
+                // WebKit paints no poster frame for preload="metadata" until a time fragment asks for one.
+                src={`${src}#t=0.001`}
                 controls
                 preload="metadata"
                 aria-label={file.name}
