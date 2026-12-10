@@ -159,7 +159,12 @@
     })
     assert(firstPrompt.mentions.includes('app'), 'consecutive Enter lost mention scope')
     await until('Chat lead started', () => team()?.lead.sessionId === firstPrompt.sessionId)
-    if (team().state === 'paused') click(await chatMenu('Continue work'))
+    if (team().state === 'paused')
+      click(
+        await until('team switch', () =>
+          document.querySelector('.chat-header [data-switch="team"] .coordination-power'),
+        ),
+      )
     await until('coordination running', () => team()?.state === 'running')
     input(document.querySelector('[aria-label="Message agent"]'), 'Queued fixture follow-up @a')
     await until('queue mention options', () =>

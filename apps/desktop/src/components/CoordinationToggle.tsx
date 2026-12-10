@@ -18,6 +18,7 @@ import Menu, { MenuItem, MenuSeparator } from './Menu'
 
 /** A power switch and its options caret: lit while what it controls runs. */
 function PowerSwitch({
+  kind,
   on,
   text,
   label,
@@ -26,6 +27,8 @@ function PowerSwitch({
   optionsLabel,
   options,
 }: {
+  /** Which work it controls, for tests and styling. */
+  kind: 'team' | 'auto'
   on: boolean
   text: string
   label: string
@@ -35,7 +38,7 @@ function PowerSwitch({
   options: ReactNode
 }) {
   return (
-    <div className="coordination-toggle" data-on={on || undefined}>
+    <div className="coordination-toggle" data-switch={kind} data-on={on || undefined}>
       <button
         type="button"
         className="coordination-power"
@@ -96,6 +99,7 @@ export default function CoordinationToggle({
   const stop = teamSelection('stop', team)
   return (
     <PowerSwitch
+      kind="team"
       on={!!toggle?.on}
       text={
         team.state === 'running'
@@ -155,6 +159,7 @@ export function AutoToggle({
   const stop = autoSelection('stop', auto)
   return (
     <PowerSwitch
+      kind="auto"
       on={toggle.on}
       text={toggle.text}
       label={toggle.label}

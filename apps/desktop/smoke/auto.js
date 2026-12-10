@@ -464,17 +464,25 @@
     smoke.store.setState({ auto: { ...pausedRun, runId: 'chat-stop-auto' } })
     state().setChatMode(true)
     const chat = await until('Chat with paused Auto', () => document.querySelector('.simple-chat'))
-    chat.querySelector('[aria-label="Chat menu"]').click()
-    const stopWork = await until('Chat Stop work for Auto alone', () =>
-      autoControl('Stop work', document.querySelector('[role="menu"]') ?? document),
+    // Auto's own switch in the header: dim while paused, its options holding Stop Auto.
+    const autoSwitch = await until('Chat Auto switch', () =>
+      chat.querySelector('.chat-header [data-switch="auto"]'),
+    )
+    assert(
+      autoSwitch.querySelector('.coordination-power')?.getAttribute('aria-pressed') === 'false',
+      'A paused run lit the Auto switch',
+    )
+    autoSwitch.querySelector('[aria-label="Auto options"]').click()
+    const stopWork = await until('Chat Stop Auto for Auto alone', () =>
+      autoControl('Stop Auto…', document.querySelector('[role="menu"]') ?? document),
     )
     stopWork.click()
-    const stop = await until('Auto-only Stop work confirmation', () => stopDialog('Stop work'))
+    const stop = await until('Auto-only Stop Auto confirmation', () => stopDialog('Stop Auto'))
     assert(
       stop.textContent.includes('Auto run') && !stop.textContent.includes('Sub-builder sessions'),
-      'Stop work listed the wrong targets',
+      'Stop Auto listed the wrong targets',
     )
-    autoControl('Stop work', stop).click()
+    autoControl('Stop Auto', stop).click()
     await until(
       'Auto-only Stop work outcome',
       () =>
@@ -482,7 +490,7 @@
         document.querySelector('.chat-status-tray')?.textContent.includes('Auto stopped'),
     )
     await smoke.report(
-      'PASS Auto: review → fix → review → approval → merge → done; native Codex P-tag conversion and process exit, authoritative turns, scoped commit, attention, verified Git outcome, delayed presets, paused restore, autonomous recovery from a missing plan, background description planning/implementation/affected validation and automatic merge without switching worktrees or views, an in-place run on main from plan to Done against its Start commit, paused-run replacement setup, and Chat Stop work for Auto alone',
+      'PASS Auto: review → fix → review → approval → merge → done; native Codex P-tag conversion and process exit, authoritative turns, scoped commit, attention, verified Git outcome, delayed presets, paused restore, autonomous recovery from a missing plan, background description planning/implementation/affected validation and automatic merge without switching worktrees or views, an in-place run on main from plan to Done against its Start commit, paused-run replacement setup, and Chat Stop Auto for Auto alone',
     )
   } catch (e) {
     await smoke.report(

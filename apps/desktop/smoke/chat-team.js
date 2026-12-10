@@ -33,6 +33,16 @@
       button(text, document.querySelector('[role="menu"]') ?? document),
     )
   }
+  // The agent team's power switch in Chat's header, and its options caret's items.
+  const teamSwitch = () => document.querySelector('.chat-header [data-switch="team"]')
+  const teamPower = () => teamSwitch()?.querySelector('.coordination-power')
+  const teamOption = async (text) => {
+    const trigger = teamSwitch()?.querySelector('[aria-label="Agent team options"]')
+    if (trigger?.getAttribute('aria-expanded') !== 'true') trigger?.click()
+    return soon(`team option: ${text}`, () =>
+      button(text, document.querySelector('[role="menu"]') ?? document),
+    )
+  }
   const confirmDialog = (title) => document.querySelector(`[role="dialog"][aria-label="${title}"]`)
   const agentsTab = () =>
     [...document.querySelectorAll('.view-tabs button')].find((b) =>
@@ -201,10 +211,18 @@
     button('Map', results).click()
     await until('Agents canvas closed', () => !document.querySelector('.agent-canvas'))
     assert(!button('Open side thread'), 'Side-thread controls remain in Chat')
-    const pause = await chatMenu('Pause work')
+    const pause = await until('team switch on', () => {
+      const power = teamPower()
+      return power?.getAttribute('aria-pressed') === 'true' && !power.disabled && power
+    })
     assert(
-      !button('Continue work', document.querySelector('[role="menu"]')),
-      'Running work offered Continue work',
+      pause.getAttribute('aria-label') === 'Agent team on. Click to pause it.',
+      'Running team switch did not offer Pause',
+    )
+    assert(
+      !button('Continue work', document.querySelector('[role="menu"]') ?? document) &&
+        !button('Pause work', document.querySelector('[role="menu"]') ?? document),
+      "Chat's menu still offered team work controls",
     )
     pause.click()
     await until('paused team', () => team().state === 'paused')
@@ -243,7 +261,12 @@
     await until('durable information request', () => team().informationRequests?.length === 1)
     assert(!team().informationRequests[0].response, 'Paused scheduling delivered a worker request')
     assert(team().state === 'paused', 'Lead messaging resumed worker scheduling')
-    ;(await chatMenu('Continue work')).click()
+    ;(
+      await until('team switch off', () => {
+        const power = teamPower()
+        return power?.getAttribute('aria-pressed') === 'false' && !power.disabled && power
+      })
+    ).click()
     await until('resumed team', () => team().state === 'running')
     await until('existing agent response', () => team().informationRequests[0].response)
     await until('lead synthesis', () =>
@@ -301,7 +324,7 @@
     )
     state().setActiveTask(null)
     await until('original worktree team', () => agentCount() > 0)
-    ;(await chatMenu('Stop work')).click()
+    ;(await teamOption('Stop work…')).click()
     const stop = await until('stop confirmation', () => confirmDialog('Stop work'))
     assert(
       stop.textContent.includes('Chat coordination and its Sub-builder sessions'),
@@ -310,14 +333,17 @@
     assert(!stop.textContent.includes('Auto run'), 'Stop listed an ineligible Auto run')
     button('Stop work', stop).click()
     await until('stopped team', () => team().state === 'stopped')
-    // Stopped work offers only Start work.
-    await chatMenu('Start work')
-    const stoppedMenu = document.querySelector('[role="menu"]')
-    assert(
-      !button('Stop work', stoppedMenu) && !button('Pause work', stoppedMenu),
-      'Stopped work still offered Stop or Pause work',
+    // A stopped team's switch starts it, and its options offer no Stop.
+    await until(
+      'stopped team switch',
+      () => teamPower()?.getAttribute('aria-label') === 'Agent team stopped. Click to start.',
     )
-    document.querySelector('[aria-label="Chat menu"]')?.click()
+    await teamOption('Pause after every restart')
+    assert(
+      !button('Stop work…', document.querySelector('[role="menu"]')),
+      'Stopped team still offered Stop work',
+    )
+    teamSwitch()?.querySelector('[aria-label="Agent team options"]')?.click()
     assert(
       jobs().every((j) => j.task && j.summary),
       'Stop discarded worktrees or completed results',
