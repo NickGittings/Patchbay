@@ -4,6 +4,7 @@ import {
   AGENT_CARD_HEIGHT,
   agentColumns,
   agentDismissible,
+  AGENT_LANE_INDENT,
   agentLayout,
   agentSnippet,
   agentTreePath,
@@ -371,6 +372,68 @@ test('the tree path turns down, across, down the spine and in, all straight', ()
       { spineX: 50, busY: 420, trunkX: -400, topBusY: 172 },
     ),
   ).toBe('M 0,140 V 172 H -400 V 420 H 50 V 500 H 100')
+})
+
+test('one lane per row draws an outline: agents indented under the lead, one straight spine', () => {
+  const at = (id: string, worktree: string | null) =>
+    card({ id, row: 'other', roleKey: 'builder', worktree, place: worktree ?? '', led: true })
+  const lead = card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null })
+  const one = agentLayout([lead, at('task', null)])
+  const p = (id: string) => one.positions.find((c) => c.card.id === id)!
+  expect(p('task').x).toBe(p('lead').x + AGENT_LANE_INDENT)
+  const [edge] = one.edges
+  expect(edge.data.drop).toBe(true)
+  expect(edge.data.trunkX).toBeUndefined()
+  expect(edge.data.spineX).toBeGreaterThan(p('lead').x)
+  expect(one.leftGutter).toBe(0)
+
+  const stacked = agentLayout([lead, at('a', 'x'), at('b', 'y')], 1)
+  expect(new Set(stacked.edges.map((e) => e.data.spineX)).size).toBe(1)
+  expect(stacked.edges.every((e) => e.data.drop && e.data.trunkX === undefined)).toBe(true)
+  // Side-by-side lanes keep the bus routing.
+  expect(agentLayout([lead, at('a', 'x'), at('b', 'y')]).edges[0].data.drop).toBeUndefined()
+
+  expect(
+    agentTreePath({ x: 300, y: 140 }, { x: 40, y: 400 }, { spineX: 16, busY: 172, drop: true }),
+  ).toBe('M 16,140 V 400 H 40')
+})
+
+test('stacked outline lanes keep every line anchored to the lead and layer working over waiting over finished', () => {
+  const lead = card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null })
+  const at = (id: string, worktree: string, extra: Partial<AgentCard> = {}) =>
+    card({ id, row: 'other', roleKey: 'builder', worktree, place: worktree, led: true, ...extra })
+  const layout = agentLayout(
+    [
+      lead,
+      at('done', 'x', { row: 'finished' }),
+      at('busy', 'y', { working: true }),
+      at('waiting', 'z'),
+    ],
+    1,
+  )
+  const edge = (id: string) => layout.edges.find((e) => e.target === id)!
+  expect(layout.edges.every((e) => e.data.drop && e.data.trunkX === undefined)).toBe(true)
+  expect(new Set(layout.edges.map((e) => e.data.spineX)).size).toBe(1)
+  expect(edge('busy').zIndex).toBeGreaterThan(edge('waiting').zIndex!)
+  expect(edge('waiting').zIndex).toBeGreaterThan(edge('done').zIndex!)
+  expect(agentTreePath({ x: 300, y: 140 }, { x: 40, y: 500 }, edge('busy').data)).toBe(
+    `M ${edge('busy').data.spineX},140 V 500 H 40`,
+  )
+})
+
+test('lines sharing a trunk layer working over waiting over finished', () => {
+  const lead = card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null })
+  const at = (id: string, extra: Partial<AgentCard>) =>
+    card({ id, roleKey: 'builder', worktree: null, led: true, ...extra })
+  const { edges } = agentLayout([
+    lead,
+    at('done', { row: 'finished' }),
+    at('waiting', { row: 'other' }),
+    at('busy', { row: 'other', working: true }),
+  ])
+  const z = (id: string) => edges.find((e) => e.target === id)!.zIndex
+  expect(z('busy')).toBeGreaterThan(z('waiting'))
+  expect(z('waiting')).toBeGreaterThan(z('done'))
 })
 
 test('lanes wrap into rows that keep cards largest in the canvas and route wrapped edges around earlier rows', () => {
