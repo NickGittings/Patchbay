@@ -109,7 +109,7 @@ async function render() {
     )
     .join(' ')
   await panel.render(
-    `<style>body{font:14px system-ui;color:#ddd;background:#20232a;padding:12px}button{margin:4px;padding:6px} .error{color:#ffb878}</style><h3>${escape(component?.name ?? 'Docker Compose')}</h3><p class="${result?.error ? 'error' : ''}">${escape(status)}</p>${last ? `<p>${result?.stale ? 'Stale — last successful refresh' : 'Last successful refresh'}: ${escape(new Date(last.at).toLocaleString())}</p><ul>${rows}</ul>` : ''}${result?.logs ? `<pre>${escape(result.logs)}</pre>` : ''}${actions}<script>document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>patchbayView.postMessage({action:b.dataset.action,key:${JSON.stringify(key).replace(/</g, '\\u003c')}}))</script>`,
+    `<style>body{font:14px system-ui;color:var(--text,#ddd);background:var(--panel,#20232a);padding:12px}button{margin:4px;padding:6px} .error{color:var(--warn-strong,#ffb878)}</style><h3>${escape(component?.name ?? 'Docker Compose')}</h3><p class="${result?.error ? 'error' : ''}">${escape(status)}</p>${last ? `<p>${result?.stale ? 'Stale — last successful refresh' : 'Last successful refresh'}: ${escape(new Date(last.at).toLocaleString())}</p><ul>${rows}</ul>` : ''}${result?.logs ? `<pre>${escape(result.logs)}</pre>` : ''}${actions}<script>document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>patchbayView.postMessage({action:b.dataset.action,key:${JSON.stringify(key).replace(/</g, '\\u003c')}}))</script>`,
   )
 }
 async function run(action, expectedKey) {

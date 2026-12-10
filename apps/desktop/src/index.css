@@ -37,6 +37,7 @@
   /* Neutral, so a merge agent never reads as the amber 'needs attention' signal. */
   --role-merge: color-mix(in srgb, var(--text) 75%, var(--muted));
   --role-agent: var(--muted);
+  --terminal-black: var(--hover);
   --terminal-selection: #1e3a7a;
   --terminal-yellow: #f5c451;
   --terminal-blue: #5b8cff;
@@ -57,6 +58,14 @@
   --del-gutter: color-mix(in srgb, var(--bad) 15%, var(--bg));
   --del-text: #ffc2c2;
   --hunk-bg: color-mix(in srgb, var(--accent) 7%, var(--bg));
+  /* Commit graph lanes. */
+  --graph-1: #8b9eff;
+  --graph-2: #d598ed;
+  --graph-3: #65c9b0;
+  --graph-4: #eab66b;
+  --graph-5: #76bce7;
+  /* What a tone mixes toward to read as text on a tinted chip: lighter on dark, darker on light. */
+  --tint-base: #fff;
   /* Type scale: dense UI text sits at --text-sm; headings step up by size and weight together. */
   --text-2xs: 10px;
   --text-xs: 11px;
@@ -94,6 +103,10 @@
   --shadow-menu: 0 0 0 1px var(--border-strong), 0 8px 24px rgb(0 0 0 / 45%);
   --shadow-dialog: 0 0 0 1px var(--border-strong), 0 24px 64px rgb(0 0 0 / 60%);
   --overlay: rgb(0 0 0 / 50%);
+  /* A held canvas node, a sticky header's edge, and the minimap's off-screen mask. */
+  --shadow-drag: 0 12px 32px rgb(0 0 0 / 45%);
+  --shadow-sticky: 0 8px 14px -12px rgb(0 0 0 / 28%);
+  --minimap-mask: rgb(0 0 0 / 70%);
   /* Pressed fill: one step past --hover, so a press reads before release. */
   --active: #2e2e34;
   /* Motion: quick feedback for state changes, a slightly longer beat for surfaces. */
@@ -113,6 +126,64 @@
   -webkit-font-smoothing: antialiased;
   color: var(--text);
   background: var(--bg);
+}
+
+/* The built-in Light theme (`lib/themes.ts` sets `data-theme`). It overrides only colors; an
+   extension theme layers its own variables on top as inline styles. */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f7f7f8;
+  --panel: #ffffff;
+  --panel-2: #f1f1f3;
+  --hover: #e8e8ec;
+  --active: #dcdce2;
+  --border: #e0e0e5;
+  --border-strong: #cfcfd6;
+  --border-hover: #b6b6c0;
+  --text: #18181b;
+  --muted: #52525b;
+  --faint: #5f5f6a;
+  --accent: #2563eb;
+  --accent-text: #1d4ed8;
+  --ok: #0f8a55;
+  --bad: #dc2626;
+  --running: #0e7490;
+  --input: #b45309;
+  --review: #7c3aed;
+  --warn-strong: #c2410c;
+  --danger-text: #b91c1c;
+  --role-builder: #0d9488;
+  --role-planner: #db2777;
+  --terminal-black: #27272a;
+  --terminal-selection: #bfd3fb;
+  --terminal-yellow: #a16207;
+  --terminal-blue: #2563eb;
+  --terminal-magenta: #9333ea;
+  --terminal-white: #52525b;
+  --terminal-bright-black: #71717a;
+  --terminal-bright-red: #ef4444;
+  --terminal-bright-green: #059669;
+  --terminal-bright-yellow: #ca8a04;
+  --terminal-bright-blue: #3b82f6;
+  --terminal-bright-magenta: #a855f7;
+  --terminal-bright-cyan: #0891b2;
+  --terminal-bright-white: #a1a1aa;
+  --add-text: #116b3f;
+  --del-text: #a11d1d;
+  --graph-1: #4f63e0;
+  --graph-2: #a93fc9;
+  --graph-3: #12876c;
+  --graph-4: #b7791f;
+  --graph-5: #2b83bd;
+  --tint-base: #000;
+  --shadow-1: 0 1px 3px rgb(0 0 0 / 10%);
+  --shadow-2: 0 4px 12px rgb(0 0 0 / 10%);
+  --shadow-menu: 0 0 0 1px var(--border-strong), 0 8px 24px rgb(0 0 0 / 14%);
+  --shadow-dialog: 0 0 0 1px var(--border-strong), 0 24px 64px rgb(0 0 0 / 22%);
+  --overlay: rgb(0 0 0 / 30%);
+  --shadow-drag: 0 12px 32px rgb(0 0 0 / 18%);
+  --shadow-sticky: 0 8px 14px -12px rgb(0 0 0 / 14%);
+  --minimap-mask: rgb(0 0 0 / 12%);
 }
 
 * {
@@ -959,7 +1030,7 @@ input[type='radio'] {
   --xy-controls-button-color-hover: var(--text);
   --xy-controls-button-border-color: var(--border);
   --xy-minimap-background-color: var(--panel);
-  --xy-minimap-mask-background-color: rgb(0 0 0 / 70%);
+  --xy-minimap-mask-background-color: var(--minimap-mask);
   --xy-edge-label-color: var(--muted);
 }
 
@@ -1002,13 +1073,13 @@ input[type='radio'] {
 }
 /* A held node lifts off the map. Shadow only: scaling would skew React Flow's handle measurements. */
 .react-flow__node.dragging .component-node {
-  box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+  box-shadow: var(--shadow-drag);
   cursor: grabbing;
 }
 .react-flow__node.dragging .component-node.selected {
   box-shadow:
     0 0 0 1px var(--accent),
-    0 12px 32px rgb(0 0 0 / 45%);
+    var(--shadow-drag);
 }
 .component-header {
   display: flex;
@@ -1968,7 +2039,7 @@ button.tile-icon[aria-pressed='true'] {
   backdrop-filter: blur(14px) saturate(160%);
   box-shadow:
     0 1px 0 var(--border),
-    0 8px 14px -12px rgb(0 0 0 / 28%);
+    var(--shadow-sticky);
   padding: 14px 14px 12px;
   display: flex;
   flex-direction: column;
@@ -2229,7 +2300,7 @@ button.review-name:hover:not(:disabled) {
   border-radius: var(--radius-xs);
   font-size: var(--text-2xs);
   padding: 2px 5px;
-  color: color-mix(in srgb, var(--tone) 50%, #fff);
+  color: color-mix(in srgb, var(--tone) 50%, var(--tint-base));
   background: color-mix(in srgb, var(--tone) 20%, transparent);
   white-space: nowrap;
 }

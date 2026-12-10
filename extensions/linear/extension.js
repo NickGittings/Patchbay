@@ -291,10 +291,10 @@ async function render() {
   const { value } = await settings();
   const key = await pb.secrets.has(KEY).catch(() => false);
   await panel.render(`<style>
-body{font:13px system-ui;color:#ddd;background:#1d2026;padding:12px;margin:0}
-label{display:grid;gap:4px;margin:0 0 10px}input:not([type]){padding:6px;background:#111;color:#eee;border:1px solid #444;border-radius:4px}
+body{font:13px system-ui;color:var(--text,#ddd);background:var(--panel,#1d2026);padding:12px;margin:0}
+label{display:grid;gap:4px;margin:0 0 10px}input:not([type]){padding:6px;background:var(--bg,#111);color:var(--text,#eee);border:1px solid var(--border-strong,#444);border-radius:4px}
 label.check{display:flex;align-items:center;gap:6px}
-button{padding:6px 10px;margin:0 6px 6px 0}p{line-height:1.5;color:#aaa}.status{color:#ddd}
+button{padding:6px 10px;margin:0 6px 6px 0}p{line-height:1.5;color:var(--muted,#aaa)}.status{color:var(--text,#ddd)}
 </style>
 <form id="f">
 <label>Team key<input name="team" placeholder="ENG" value="${escape(value.team)}"></label>

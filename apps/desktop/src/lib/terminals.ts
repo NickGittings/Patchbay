@@ -53,7 +53,7 @@ export function terminalTheme(): ITheme {
     cursor: color('--text'),
     cursorAccent: color('--bg'),
     selectionBackground: color('--terminal-selection'),
-    black: color('--hover'),
+    black: color('--terminal-black'),
     red: color('--bad'),
     green: color('--ok'),
     yellow: color('--terminal-yellow'),
@@ -80,6 +80,17 @@ function refreshTheme() {
   if (signature === themeSignature) return
   themeSignature = signature
   for (const { term } of registry.values()) term.options.theme = theme
+  for (const term of themeFollowers) term.options.theme = theme
+}
+/** Terminals outside the registry, such as provider login, that still follow the theme. */
+const themeFollowers = new Set<Terminal>()
+/** Keep `term`'s colors in step with the app theme; call the result when disposing it. */
+export function followTerminalTheme(term: Terminal) {
+  observeTheme()
+  themeFollowers.add(term)
+  return () => {
+    themeFollowers.delete(term)
+  }
 }
 function observeTheme() {
   if (themeObserver) return

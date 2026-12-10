@@ -1254,7 +1254,18 @@ export interface ExtensionManifest {
     terminalCommands: TerminalCommandContribution[]
     /** Checks Auto runs before review (`extensions::ReviewCheckContribution`). */
     reviewChecks?: { id: string; title: string }[]
+    /** Color themes for the theme picker (`extensions::ThemeContribution`). */
+    themes?: ThemeContribution[]
   }
+}
+/** The built-in palette a theme builds on (`extensions::ThemeKind`). */
+export type ThemeKind = 'dark' | 'light'
+export interface ThemeContribution {
+  id: string
+  label: string
+  kind: ThemeKind
+  /** Palette variable names without `--` (`extensions::THEME_COLORS`) to hex colors. */
+  colors: Record<string, string>
 }
 export interface TerminalCommandContribution {
   id: string

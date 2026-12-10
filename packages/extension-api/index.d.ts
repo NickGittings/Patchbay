@@ -150,6 +150,10 @@ export interface HttpResponse {
   body: string;
 }
 export interface WebviewView {
+  /**
+   * Mounts `html` in a sandboxed frame. Its `:root` carries the app theme as CSS variables
+   * (`--bg`, `--panel`, `--text`, `--muted`, `--accent`, …) and `color-scheme`, kept current.
+   */
   render(html: string): Promise<void>
   postMessage(message: unknown): Promise<void>
 }

@@ -271,9 +271,9 @@ async function render() {
   const { value } = await settings();
   const token = await pb.secrets.has(TOKEN).catch(() => false);
   await panel.render(`<style>
-body{font:13px system-ui;color:#ddd;background:#1d2026;padding:12px;margin:0}
-label{display:grid;gap:4px;margin:0 0 10px}input{padding:6px;background:#111;color:#eee;border:1px solid #444;border-radius:4px}
-button{padding:6px 10px;margin:0 6px 6px 0}p{line-height:1.5;color:#aaa}.status{color:#ddd}
+body{font:13px system-ui;color:var(--text,#ddd);background:var(--panel,#1d2026);padding:12px;margin:0}
+label{display:grid;gap:4px;margin:0 0 10px}input{padding:6px;background:var(--bg,#111);color:var(--text,#eee);border:1px solid var(--border-strong,#444);border-radius:4px}
+button{padding:6px 10px;margin:0 6px 6px 0}p{line-height:1.5;color:var(--muted,#aaa)}.status{color:var(--text,#ddd)}
 </style>
 <form id="f">
 <label>Repository<input name="repo" placeholder="owner/name" value="${escape(value.repo)}"></label>

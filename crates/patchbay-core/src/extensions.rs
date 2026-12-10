@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -71,6 +71,56 @@ pub const RAIL_ICONS: &[&str] = &[
     "import",
     "activity",
 ];
+/// Palette variables (without `--`) a theme may set; each is defined in `index.css` `:root`.
+pub const THEME_COLORS: &[&str] = &[
+    "bg",
+    "panel",
+    "panel-2",
+    "hover",
+    "active",
+    "border",
+    "border-strong",
+    "border-hover",
+    "text",
+    "muted",
+    "faint",
+    "accent",
+    "accent-text",
+    "on-accent",
+    "ok",
+    "bad",
+    "running",
+    "input",
+    "review",
+    "warn-strong",
+    "danger-text",
+    "role-builder",
+    "role-planner",
+    "add-text",
+    "del-text",
+    "tint-base",
+    "graph-1",
+    "graph-2",
+    "graph-3",
+    "graph-4",
+    "graph-5",
+    "terminal-black",
+    "terminal-selection",
+    "terminal-yellow",
+    "terminal-blue",
+    "terminal-magenta",
+    "terminal-white",
+    "terminal-bright-black",
+    "terminal-bright-red",
+    "terminal-bright-green",
+    "terminal-bright-yellow",
+    "terminal-bright-blue",
+    "terminal-bright-magenta",
+    "terminal-bright-cyan",
+    "terminal-bright-white",
+];
+/// The most themes one extension may contribute.
+pub const THEME_LIMIT: usize = 8;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Engines {
     pub patchbay: String,
@@ -96,6 +146,25 @@ pub struct Contributes {
     /// Checks Auto runs before review; their findings go to the fix agent.
     #[serde(default)]
     pub review_checks: Vec<ReviewCheckContribution>,
+    /// Color themes for the theme picker. Declarative: no code or permission needed.
+    #[serde(default)]
+    pub themes: Vec<ThemeContribution>,
+}
+/// A palette over a built-in theme: `colors` maps [`THEME_COLORS`] names to hex colors.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeContribution {
+    pub id: String,
+    pub label: String,
+    pub kind: ThemeKind,
+    pub colors: BTreeMap<String, String>,
+}
+/// The built-in theme an extension theme starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemeKind {
+    Dark,
+    Light,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -379,6 +448,12 @@ fn valid_part(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`: nothing that could carry other CSS.
+fn hex_color(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|hex| {
+        [3, 4, 6, 8].contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_hexdigit())
+    })
+}
 fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
@@ -447,6 +522,7 @@ pub fn validate(dir: &Path) -> Result<ExtensionManifest> {
         c.commands.iter().map(|d| &d.id).collect(),
         c.views.iter().map(|d| &d.id).collect(),
         c.review_checks.iter().map(|d| &d.id).collect(),
+        c.themes.iter().map(|d| &d.id).collect(),
     ] {
         let mut seen = HashSet::new();
         for id in list {
@@ -504,6 +580,28 @@ pub fn validate(dir: &Path) -> Result<ExtensionManifest> {
         }
         if manifest.main.is_none() {
             bail!("reviewChecks require main");
+        }
+    }
+    if c.themes.len() > THEME_LIMIT {
+        bail!("an extension may contribute at most {THEME_LIMIT} themes");
+    }
+    for theme in &c.themes {
+        if theme.label.trim().is_empty() || theme.label.chars().count() > 60 {
+            bail!("theme {} needs a label of 1 to 60 characters", theme.id);
+        }
+        if theme.colors.is_empty() {
+            bail!("theme {} sets no colors", theme.id);
+        }
+        for (name, value) in &theme.colors {
+            if !THEME_COLORS.contains(&name.as_str()) {
+                bail!("theme {} sets unknown color {name}", theme.id);
+            }
+            if !hex_color(value) {
+                bail!(
+                    "theme {} color {name} must be a hex color such as #1e1e22",
+                    theme.id
+                );
+            }
         }
     }
     if c.context.iter().any(|section| !relative(&section.file)) {
@@ -2274,6 +2372,58 @@ mod tests {
         }
     }
     #[test]
+    fn themes_accept_only_known_palette_names_and_hex_colors() {
+        let f = Fixture::new();
+        let theme = |colors: serde_json::Value| {
+            serde_json::json!({"contributes": {"themes": [
+                {"id": "dusk", "label": "Dusk", "kind": "dark", "colors": colors}
+            ]}})
+        };
+        assert!(
+            validate(&f.manifest(
+                "ok",
+                theme(serde_json::json!({"bg": "#101018", "accent": "#ff8800cc"}))
+            ))
+            .is_ok()
+        );
+        for (name, bad) in [
+            ("unknown", theme(serde_json::json!({"z-index": "#fff"}))),
+            (
+                "injected",
+                theme(serde_json::json!({"bg": "red; background: url(x)"})),
+            ),
+            ("named", theme(serde_json::json!({"bg": "red"}))),
+            ("short", theme(serde_json::json!({"bg": "#12"}))),
+            ("empty", theme(serde_json::json!({}))),
+            (
+                "duplicate",
+                serde_json::json!({"contributes": {"themes": [
+                    {"id": "a", "label": "A", "kind": "light", "colors": {"bg": "#fff"}},
+                    {"id": "a", "label": "B", "kind": "light", "colors": {"bg": "#fff"}}
+                ]}}),
+            ),
+            (
+                "kind",
+                serde_json::json!({"contributes": {"themes": [
+                    {"id": "a", "label": "A", "kind": "sepia", "colors": {"bg": "#fff"}}
+                ]}}),
+            ),
+        ] {
+            assert!(validate(&f.manifest(name, bad.clone())).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn theme_colors_are_all_defined_in_the_root_palette() {
+        let css = include_str!("../../../apps/desktop/src/index.css");
+        let root = &css[..css.find("\n}\n").unwrap()];
+        for name in THEME_COLORS {
+            assert!(
+                root.contains(&format!("  --{name}: ")),
+                "--{name} is not in :root"
+            );
+        }
+    }
+    #[test]
     fn preview_validation_denies_non_browser_urls_and_credentials() {
         for value in [
             "file:///tmp/private",
@@ -2430,7 +2580,7 @@ mod tests {
         let registry = load_from(&root, &HashSet::new());
         assert_eq!(
             registry.active().count(),
-            5,
+            6,
             "{:?}",
             registry
                 .extensions
@@ -2443,6 +2593,12 @@ mod tests {
                 .allowed("patchbay.story-import", Some("stories:write"))
                 .is_ok()
         );
+        let themes = registry
+            .active()
+            .find(|e| e.id == "patchbay.themes")
+            .unwrap();
+        assert!(themes.manifest.permissions.is_empty() && themes.manifest.main.is_none());
+        assert_eq!(themes.manifest.contributes.themes.len(), 2);
         assert!(
             registry
                 .allowed("patchbay.story-import", Some("network"))

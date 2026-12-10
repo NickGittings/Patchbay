@@ -58,7 +58,7 @@ dedicated folder outside a repository for other local extensions and their stora
 
 Manifests require `name`, `publisher`, a semantic `version`, and `engines.patchbay` (for example,
 `"^0.1.0"`). `contributes` can declare devices, detectors, commands, menu placements, agent
-context files, and Inspector, dock or rail views. A `rail` view adds a button under
+context files, color themes, and Inspector, dock or rail views. A `rail` view adds a button under
 **Extensions** on the workspace rail that opens the view as a utility panel; its optional
 `icon` names a built-in rail icon (`extension`, `issues`, `plan`, `tests`, `changes`, `cloud`,
 `import`, `activity`). Each contribution id must be unique within its type
@@ -66,6 +66,27 @@ across installed extensions; use `<publisher>.<name>.<id>` for commands and view
 load in built-in → extension → user order. Detectors claim folders after built-in manifest
 recognition; rescanning preserves all existing edits. Context files are component-relative,
 limited to 32 KiB, and checked against the same allowed roots as the file tree.
+
+## Themes
+
+`contributes.themes` adds color themes to **Settings → Appearance and theme…**. A theme needs no
+code or permission:
+
+```json
+"themes": [
+  { "id": "dusk", "label": "Dusk", "kind": "dark", "colors": { "bg": "#16131c", "accent": "#c084fc" } }
+]
+```
+
+`kind` (`dark` or `light`) picks the built-in palette the theme starts from; `colors` overrides
+any of its variables, named without `--`. Allowed names are listed in `THEME_COLORS` in
+`crates/patchbay-core/src/extensions.rs` (surfaces such as `bg`, `panel`, `hover`, `border`;
+text such as `text`, `muted`, `accent-text`; status colors; diff text; commit graph lanes; and
+the terminal palette). Values must be hex colors (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`).
+Unknown names, other values, an empty `colors` or more than eight themes make the manifest
+invalid. Ids only need to be unique within the extension. When the extension providing the
+chosen theme is disabled or needs approval, Patchbay uses **System** until it returns.
+`extensions/themes` is an example with a dark and a light theme.
 
 ## Commands and menus
 
@@ -143,6 +164,11 @@ Context and badge providers have a two-second response deadline. Views use
 `views.registerWebviewView(id, { resolve(view), onMessage(message) })`; `view.render(html)`
 mounts sandboxed HTML, and `patchbayView.postMessage` / `patchbayView.onMessage` communicate
 with the extension's handler. HTML may use inline styles and scripts, with no network access.
+Views receive the current theme as `:root` CSS variables and `color-scheme`, updated live when
+the theme changes: `--bg`, `--panel`, `--panel-2`, `--hover`, `--border`, `--border-strong`,
+`--text`, `--muted`, `--faint`, `--accent`, `--accent-text`, `--on-accent`, `--ok`, `--bad`,
+`--running`, `--input`, `--review`, `--warn-strong` and `--danger-text`. Use them, for example
+`color: var(--text)`, so a view matches Light and Dark.
 
 ## Writing files and the map
 

@@ -14,7 +14,7 @@ import {
   type AuthRequest,
   type AuthStatus,
 } from '../lib/providerAuth'
-import { terminalTheme } from '../lib/terminals'
+import { followTerminalTheme, terminalTheme } from '../lib/terminals'
 import { providerInstallGuide, providerProduct } from '../lib/providers'
 
 const labels = {
@@ -148,6 +148,7 @@ function LoginTerminal({ request, onExit }: { request: AuthRequest; onExit: () =
     let finished = false
     let unlisten: (() => void) | undefined
     const term = new Terminal({ theme: terminalTheme(), cursorBlink: true, scrollback: 1000 })
+    const unfollow = followTerminalTheme(term)
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(host.current!)
@@ -188,6 +189,7 @@ function LoginTerminal({ request, onExit }: { request: AuthRequest; onExit: () =
     })
     return () => {
       disposed = true
+      unfollow()
       observer.disconnect()
       input.dispose()
       unlisten?.()

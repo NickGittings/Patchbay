@@ -159,6 +159,18 @@ export default function ExtensionApproval({
             </ul>
           </>
         )}
+        {(c.themes?.length ?? 0) > 0 && (
+          <>
+            <h4>Themes it adds to Appearance</h4>
+            <ul>
+              {c.themes?.map((theme) => (
+                <li key={theme.id}>
+                  {theme.label} ({theme.kind === 'light' ? 'light' : 'dark'})
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         {c.context.length > 0 && (
           <>
             <h4>Files it adds to agent briefings</h4>

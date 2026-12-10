@@ -13,7 +13,8 @@ import './history.css'
 import PanelStatus from '../PanelStatus'
 import ChangeRowLabel from './ChangeRowLabel'
 
-const colors = ['#8b9eff', '#d598ed', '#65c9b0', '#eab66b', '#76bce7']
+/** Lane colors from the theme (`--graph-1`…`--graph-5` in index.css). */
+const colors = [1, 2, 3, 4, 5].map((n) => `var(--graph-${n})`)
 const OPEN_KEY = 'patchbay.commitHistoryOpen'
 /** The key used before storage keys took the `patchbay.` prefix. */
 const LEGACY_OPEN_KEY = 'commit-history-open'
@@ -177,7 +178,7 @@ function HistoryBrowser({
                       {row.before.map((hash, lane) => (
                         <path
                           key={hash}
-                          stroke={colors[lane % colors.length]}
+                          style={{ stroke: colors[lane % colors.length] }}
                           fill="none"
                           d={
                             hash === commit.hash
@@ -190,7 +191,7 @@ function HistoryBrowser({
                         <path
                           key={hash}
                           fill="none"
-                          stroke={colors[row.lane % colors.length]}
+                          style={{ stroke: colors[row.lane % colors.length] }}
                           d={`M ${x(row.lane)} 18 L ${x(row.after.indexOf(hash))} 48`}
                         />
                       ))}
@@ -198,7 +199,7 @@ function HistoryBrowser({
                         cx={x(row.lane)}
                         cy="18"
                         r={commit.hash === page.head ? 5 : 3.5}
-                        fill={colors[row.lane % colors.length]}
+                        style={{ fill: colors[row.lane % colors.length] }}
                       />
                     </svg>
                     <span className="commit-text">

@@ -11,6 +11,28 @@
       content="frame-src patchbay-ext: http://patchbay-ext.localhost https://patchbay-ext.localhost"
     />
     <title>Patchbay</title>
+    <!-- Paint the saved theme before the stylesheet's dark default shows; lib/themes.ts owns these
+         keys and takes over once the app loads. -->
+    <script>
+      try {
+        var root = document.documentElement
+        var choice = localStorage.getItem('patchbay.theme') || 'system'
+        var entry = JSON.parse(localStorage.getItem('patchbay.themeColors') || 'null')
+        var kind = choice === 'dark' || choice === 'light' ? choice : undefined
+        if (!kind && entry && entry.choice === choice && /^(dark|light)$/.test(entry.kind)) {
+          kind = entry.kind
+          for (var name in entry.colors || {}) {
+            var value = entry.colors[name]
+            if (/^[a-z0-9-]+$/.test(name) && /^#[0-9a-f]{3,8}$/i.test(value))
+              root.style.setProperty('--' + name, value)
+          }
+        }
+        root.dataset.theme =
+          kind || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+      } catch (error) {
+        /* lib/themes.ts applies the theme when the app starts. */
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
