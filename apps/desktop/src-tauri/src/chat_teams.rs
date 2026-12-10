@@ -9,7 +9,7 @@ use patchbay_core::{
     session::{Record, Request},
 };
 use std::path::{Path, PathBuf};
-use tauri::{State, WebviewWindow};
+use tauri::{Manager, State, WebviewWindow};
 
 fn target(root: &Path, task: Option<&str>) -> CmdResult<PathBuf> {
     let path = match task {
@@ -34,14 +34,15 @@ pub async fn chat_teams(
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
+    let app = window.app_handle().clone();
     blocking(move || {
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let mut restored = RESTORED.lock().unwrap();
         let restoring = !restored.contains(&project_id);
-        orchestration::reconcile_at(&root, &project_id, &records, restoring, sampled_ms)
-            .map_err(err)?;
-        let teams = chat::reconcile(&root, &project_id, &records, restoring).map_err(err)?;
+        let mode = crate::restoring_mode(&app.state::<AppState>(), restoring);
+        orchestration::reconcile_at(&root, &project_id, &records, mode, sampled_ms).map_err(err)?;
+        let teams = chat::reconcile(&root, &project_id, &records, mode).map_err(err)?;
         restored.insert(project_id.clone());
         drop(restored);
         if !restoring {
@@ -108,12 +109,14 @@ pub async fn chat_team_initialize(
     crate::main_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
+    let app = window.app_handle().clone();
     blocking(move || {
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let mut restored = RESTORED.lock().unwrap();
         if !restored.contains(&project_id) {
-            orchestration::reconcile_at(&root, &project_id, &records, true, sampled_ms)
+            let mode = crate::restoring_mode(&app.state::<AppState>(), true);
+            orchestration::reconcile_at(&root, &project_id, &records, mode, sampled_ms)
                 .map_err(err)?;
             restored.insert(project_id.clone());
         }

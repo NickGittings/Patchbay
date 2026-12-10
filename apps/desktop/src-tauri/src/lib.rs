@@ -3309,6 +3309,44 @@ pub(crate) fn saved_stop_sessions_on_quit(state: &AppState) -> bool {
         .and_then(|path| Workspace::load(&path).ok())
         .is_none_or(|document| stop_sessions_enabled(&document.settings))
 }
+/// Workspace setting: every restart pauses running Chat coordination, not only the work it
+/// interrupted. Off unless explicitly `true`. Mirrors `PAUSE_COORDINATION_AFTER_RESTART` in
+/// `src/lib/coordinationSettings.ts`.
+const PAUSE_COORDINATION_AFTER_RESTART_SETTING: &str = "pauseCoordinationAfterRestart";
+fn pause_coordination_enabled(settings: &serde_json::Value) -> bool {
+    settings
+        .get(PAUSE_COORDINATION_AFTER_RESTART_SETTING)
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+/// How a reconcile restores a project: `No` once restored, otherwise per the saved setting,
+/// read like `saved_stop_sessions_on_quit` since the first reconcile can precede workspace
+/// restore. Reads disk until then; call on a blocking worker.
+pub(crate) fn restoring_mode(
+    state: &AppState,
+    restoring: bool,
+) -> patchbay_core::orchestration::Restoring {
+    use patchbay_core::orchestration::Restoring;
+    if !restoring {
+        return Restoring::No;
+    }
+    let pause_all = if state
+        .workspace_ready
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        pause_coordination_enabled(&state.workspace.lock().unwrap().settings)
+    } else {
+        workspace_path()
+            .ok()
+            .and_then(|path| Workspace::load(&path).ok())
+            .is_some_and(|document| pause_coordination_enabled(&document.settings))
+    };
+    if pause_all {
+        Restoring::All
+    } else {
+        Restoring::Interrupted
+    }
+}
 #[tauri::command]
 fn set_stop_sessions_on_quit(
     window: WebviewWindow,

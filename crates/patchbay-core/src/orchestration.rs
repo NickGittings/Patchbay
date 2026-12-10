@@ -38,6 +38,26 @@ pub fn existing_outputs_root(root: &Path) -> Option<PathBuf> {
 
 /// Set on runs and teams that a restart paused; Stop clears only this notice.
 pub const RESTART_NOTICE: &str = "Paused after restart";
+
+/// How a reconcile treats the first look at a project after Patchbay started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restoring {
+    /// Not a restart.
+    No,
+    /// A restart: pause the Chat teams whose work it interrupted; an idle team keeps running.
+    Interrupted,
+    /// A restart: pause every running Chat team (the `pauseCoordinationAfterRestart` setting).
+    All,
+}
+impl From<bool> for Restoring {
+    fn from(restoring: bool) -> Self {
+        if restoring {
+            Self::Interrupted
+        } else {
+            Self::No
+        }
+    }
+}
 use std::sync::Mutex;
 
 pub mod chat;
@@ -579,7 +599,7 @@ pub fn reconcile(
     root: &Path,
     project_id: &str,
     records: &[Record],
-    restoring: bool,
+    restoring: impl Into<Restoring>,
 ) -> Result<Vec<Run>> {
     reconcile_at(root, project_id, records, restoring, now_ms())
 }
@@ -590,15 +610,23 @@ pub fn reconcile_at(
     root: &Path,
     project_id: &str,
     records: &[Record],
-    restoring: bool,
+    restoring: impl Into<Restoring>,
     sampled_ms: u64,
 ) -> Result<Vec<Run>> {
+    let mode = restoring.into();
+    let restoring = mode != Restoring::No;
     modify(root, |store| {
-        if restoring {
-            chat::restore(store, project_id);
-        }
+        // Teams a restart left running keep their rounds running too.
+        let kept = if restoring {
+            chat::restore(store, project_id, mode == Restoring::All)
+        } else {
+            HashSet::new()
+        };
         for r in store.runs.iter_mut().filter(|r| r.project_id == project_id) {
-            if restoring && r.state == State::Running {
+            if restoring
+                && r.state == State::Running
+                && r.chat_team.as_ref().is_none_or(|t| !kept.contains(t))
+            {
                 r.state = State::Paused;
                 r.error = Some(RESTART_NOTICE.into());
             }

@@ -79,6 +79,7 @@ export default function ChatStatusTray({
   reporting,
   pendingWork,
   workOutcomes,
+  dismissWorkOutcomes,
   mergeGateError,
   readerError,
   extraRows = [],
@@ -98,6 +99,8 @@ export default function ChatStatusTray({
   reporting: ReadonlySet<HookProvider>
   pendingWork: string
   workOutcomes: WorkOutcome[]
+  /** Clears the last work command's results. */
+  dismissWorkOutcomes?: () => void
   mergeGateError?: string
   readerError?: string
   extraRows?: TrayRow[]
@@ -482,6 +485,11 @@ export default function ChatStatusTray({
         ) : (
           <WorkFeedback error={result} label={target} />
         ),
+      actions: dismissWorkOutcomes && (
+        <button type="button" aria-label="Dismiss" title="Dismiss" onClick={dismissWorkOutcomes}>
+          ×
+        </button>
+      ),
     })
   }
 

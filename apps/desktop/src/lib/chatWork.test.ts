@@ -6,8 +6,10 @@ import { autoRun, pauseAuto, resumeAuto, stopAuto } from './auto'
 import { controlTeam, readChatTeams, teamFor, type ChatTeam } from './chatTeams'
 import {
   applyWorkSelection,
-  availableWork,
+  autoSelection,
+  autoToggle,
   controlWork,
+  coordinationToggle,
   heldRequests,
   leadAutoControl,
   releasableHeld,
@@ -184,14 +186,23 @@ test('Continue moves on any run continuable names, never one waiting on an agent
   expect(canContinueAuto(auto('failed'), 'lead')).toBe(false)
 })
 
-test('the menu offers only the work commands that apply, naming a stopped team Start work', () => {
-  const labels = (t?: ChatTeam, a?: AutoRun) => availableWork(t, a).map((w) => w.label)
-  expect(labels(team('running'))).toEqual(['Pause work', 'Stop work'])
-  expect(labels(team('paused'))).toEqual(['Continue work', 'Stop work'])
-  expect(labels(team('stopped'))).toEqual(['Start work'])
-  expect(labels(team('stopped'), auto('paused'))).toEqual(['Continue work', 'Stop work'])
-  expect(labels(undefined, auto('done'))).toEqual([])
-  expect(labels(team('complete'))).toEqual([])
+test('the power toggle pauses a running team and continues a paused or stopped one', () => {
+  expect(coordinationToggle(team('running'), false)).toMatchObject({ on: true, command: 'pause' })
+  expect(coordinationToggle(team('paused'), false)).toMatchObject({
+    on: false,
+    command: 'continue',
+    label: 'Agent team paused. Click to continue.',
+  })
+  expect(coordinationToggle(team('paused'), true)?.label).toBe(
+    'Agent team paused after restart. Click to continue.',
+  )
+  expect(coordinationToggle(team('stopped'), false)).toMatchObject({
+    on: false,
+    command: 'continue',
+    label: 'Agent team stopped. Click to start.',
+  })
+  expect(coordinationToggle(team('complete'), false)).toBeUndefined()
+  expect(coordinationToggle(undefined, false)).toBeUndefined()
 })
 
 test('held requests resume only after work continues, and only those chosen', async () => {
@@ -282,4 +293,14 @@ test('Resume on running work says nothing continued when the release is refused'
   expect(vi.mocked(controlTeam).mock.calls).toEqual([
     [running, { kind: 'releaseHeld', ids: ['plan'] }],
   ])
+})
+
+test('the Auto toggle pauses a working run, continues a paused one and hands off with none', () => {
+  expect(autoToggle(undefined)).toMatchObject({ on: false, command: 'handoff' })
+  expect(autoToggle(auto('done'))).toMatchObject({ on: false, command: 'handoff' })
+  expect(autoToggle(auto('running'))).toMatchObject({ on: true, command: 'pause' })
+  expect(autoToggle(auto('waitingOnYou'))).toMatchObject({ on: true, text: 'Auto waiting' })
+  expect(autoToggle(auto('paused'))).toMatchObject({ on: false, command: 'continue' })
+  expect(autoToggle(auto('failed'))).toMatchObject({ text: 'Auto failed', command: 'continue' })
+  expect(autoSelection('stop', auto('running'))).toEqual({ team: undefined, auto: auto('running') })
 })

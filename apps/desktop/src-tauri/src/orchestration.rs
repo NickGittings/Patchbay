@@ -4,20 +4,24 @@ use patchbay_core::orchestration::{self, Control, Draft, Run};
 use patchbay_core::session::Request;
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
-use tauri::{State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 pub(crate) static RESTORED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 #[tauri::command]
-pub async fn provider_runs(project_id: String, state: State<'_, AppState>) -> CmdResult<Vec<Run>> {
+pub async fn provider_runs(
+    app: AppHandle,
+    project_id: String,
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<Run>> {
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let mut restored = RESTORED.lock().unwrap();
-        let restoring = !restored.contains(&project_id);
-        let runs = orchestration::reconcile_at(&root, &project_id, &records, restoring, sampled_ms)
+        let mode = crate::restoring_mode(&app.state::<AppState>(), !restored.contains(&project_id));
+        let runs = orchestration::reconcile_at(&root, &project_id, &records, mode, sampled_ms)
             .map_err(err)?;
         restored.insert(project_id);
         Ok(runs)
@@ -36,6 +40,7 @@ pub async fn provider_run_create(
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
+    let app = window.app_handle().clone();
     blocking(move || {
         access.trust(&mut project).map_err(err)?;
         let project = access.restrict(project, &draft.components).map_err(err)?;
@@ -43,7 +48,8 @@ pub async fn provider_run_create(
         let mut restored = RESTORED.lock().unwrap();
         if !restored.contains(&project_id) {
             let sampled_ms = orchestration::now_ms();
-            orchestration::reconcile_at(&root, &project_id, &bridge.list()?, true, sampled_ms)
+            let mode = crate::restoring_mode(&app.state::<AppState>(), true);
+            orchestration::reconcile_at(&root, &project_id, &bridge.list()?, mode, sampled_ms)
                 .map_err(err)?;
             restored.insert(project_id.clone());
         }

@@ -171,21 +171,83 @@ export async function controlWork(
   })
 }
 
-/** The menu label: a stopped team starts again, a paused one or a paused Auto run continues. */
-export function workLabel(command: WorkCommand, selection: Selection) {
-  if (command === 'pause') return 'Pause work'
-  if (command === 'stop') return 'Stop work'
-  return selection.team?.state === 'stopped' && !selection.auto ? 'Start work' : 'Continue work'
+/** The selection a team-only command controls: the power toggle never touches Auto. */
+export const teamSelection = (command: WorkCommand, team: ChatTeam) => ({
+  ...workSelection(command, team),
+  auto: undefined,
+})
+export type TeamSelection = ReturnType<typeof teamSelection>
+
+/**
+ * The agent team's power toggle: on while the team runs (a click pauses), off while it is paused
+ * or stopped (a click continues or starts it). Undefined when no click applies, such as a
+ * complete team. It controls the team only (`teamSelection`); Auto has its own toggle.
+ */
+export function coordinationToggle(team: ChatTeam | undefined, restartNotice: boolean) {
+  if (team?.state === 'running')
+    return { on: true, command: 'pause' as const, label: 'Agent team on. Click to pause it.' }
+  if (team?.state === 'paused')
+    return {
+      on: false,
+      command: 'continue' as const,
+      label: restartNotice
+        ? 'Agent team paused after restart. Click to continue.'
+        : 'Agent team paused. Click to continue.',
+    }
+  if (team?.state === 'stopped')
+    return { on: false, command: 'continue' as const, label: 'Agent team stopped. Click to start.' }
+  return undefined
 }
 
-/** The work commands that apply now, in menu order. */
-export const availableWork = (team?: ChatTeam, auto?: AutoRun | null) =>
-  (['pause', 'continue', 'stop'] as const).flatMap((command) => {
-    const selection = workSelection(command, team, auto)
-    return selection.team || selection.auto
-      ? [{ command, selection, label: workLabel(command, selection) }]
-      : []
-  })
+/** The selection an Auto-only command controls: Auto's toggle never touches the team. */
+export const autoSelection = (command: WorkCommand, auto: AutoRun | null | undefined) => ({
+  team: undefined,
+  auto: workSelection(command, undefined, auto).auto,
+})
+
+/**
+ * The focused worktree's Auto toggle: on while its run works or waits on the user (a click
+ * pauses), off while paused or failed (a click continues it, the one rule `canContinueAuto`), and
+ * off with no run to control (no run, or one done or stopped), when a click hands off to Auto.
+ */
+export function autoToggle(auto: AutoRun | null | undefined): {
+  on: boolean
+  text: string
+  label: string
+  command: 'pause' | 'continue' | 'handoff'
+} {
+  if (!auto || auto.status === 'done' || auto.status === 'stopped')
+    return {
+      on: false,
+      text: 'Auto off',
+      label: 'Auto is off. Click to hand off to Auto.',
+      command: 'handoff',
+    }
+  if (workSelection('pause', undefined, auto).auto)
+    return {
+      on: true,
+      text: auto.status === 'waitingOnYou' ? 'Auto waiting' : 'Auto on',
+      label:
+        auto.status === 'waitingOnYou'
+          ? 'Auto is waiting on you. Click to pause it.'
+          : 'Auto is running. Click to pause it.',
+      command: 'pause',
+    }
+  // Paused, or failed for the user to retry: `canContinueAuto` admits both.
+  return auto.status === 'failed'
+    ? {
+        on: false,
+        text: 'Auto failed',
+        label: 'Auto failed. Click to continue it.',
+        command: 'continue',
+      }
+    : {
+        on: false,
+        text: 'Auto paused',
+        label: 'Auto is paused. Click to continue.',
+        command: 'continue',
+      }
+}
 
 /**
  * Continue a paused or stopped team as Continue work does: its checks first, and a refusal names

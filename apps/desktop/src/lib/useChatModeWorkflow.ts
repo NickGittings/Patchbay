@@ -48,8 +48,31 @@ interface WorkflowContext {
   focusComposer: () => void
 }
 
+/** How long a successful work command's confirmation stays above the composer. */
+const WORK_OUTCOME_MS = 6000
+/** A target that did what was asked; `unavailableWork` text names nothing to act on, so it stays. */
+const workSucceeded = ({ target, result }: WorkOutcome) => !!target && typeof result === 'string'
+
 // Shared across mounts so a second chat cannot launch work for the same scope concurrently.
 const pendingActions = new Set<string>()
+
+/**
+ * Run a worktree's work control under its scope's lock, shared by Chat and the Agents view: a
+ * second control for the scope while one is pending is refused (resolves false), and the scope's
+ * `pendingWorkflow` disables both views' controls meanwhile.
+ */
+export async function withWorkLock(scope: string, fn: () => Promise<void>) {
+  if (pendingActions.has(scope)) return false
+  pendingActions.add(scope)
+  useSimpleUi.getState().patch(scope, { pendingWorkflow: true })
+  try {
+    await fn()
+    return true
+  } finally {
+    pendingActions.delete(scope)
+    useSimpleUi.getState().patch(scope, { pendingWorkflow: false })
+  }
+}
 export function useChatModeWorkflow({
   key,
   projectId,
@@ -88,21 +111,15 @@ export function useChatModeWorkflow({
   // Keep each scope's controls serialized even if Chat remounts: the focused worktree's work, or
   // the conversation (`chat.key`) for its lead's reset, which its composer and menu then wait on.
   const run = async (action: string, fn: () => Promise<void>, scope = key) => {
-    const lock = scope
-    if (pendingActions.has(lock)) return false
-    pendingActions.add(lock)
-    useSimpleUi.getState().patch(scope, { pendingWorkflow: true })
+    if (pendingActions.has(scope)) return false
     setPendingResult({ key: scope, action })
     setFailure(undefined, scope)
     try {
-      await fn()
-      return true
+      return await withWorkLock(scope, fn)
     } catch (e) {
       setFailure(e, scope)
       return false
     } finally {
-      pendingActions.delete(lock)
-      useSimpleUi.getState().patch(scope, { pendingWorkflow: false })
       setPendingResult((current) => (current.key === scope ? { key: scope, action: '' } : current))
     }
   }
@@ -118,6 +135,12 @@ export function useChatModeWorkflow({
       setWorkResult({ key, outcomes: [] })
       const outcomes = await controlWork(command, targetWorktree, confirmedTree, selection)
       setWorkResult({ key, outcomes })
+      // A command that succeeded everywhere confirms itself briefly; failures stay until dismissed.
+      if (outcomes.length && outcomes.every(workSucceeded))
+        setTimeout(
+          () => setWorkResult((current) => (current?.outcomes === outcomes ? undefined : current)),
+          WORK_OUTCOME_MS,
+        )
     })
   const canConfirm = (confirmationKey: string | undefined) => {
     const current = useStore.getState()
@@ -254,6 +277,7 @@ export function useChatModeWorkflow({
     selected,
     tree,
     workOutcomes: workResult?.key === key ? workResult.outcomes : [],
+    clearWorkOutcomes: () => setWorkResult(undefined),
     autoPrompt: autoPrompt === key,
     closeAutoPrompt,
     handoffBlock: handoffBlock(),

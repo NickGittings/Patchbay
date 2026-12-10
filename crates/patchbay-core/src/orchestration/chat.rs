@@ -1556,7 +1556,7 @@ pub fn command(
                 };
                 ensure!(
                     lead && t.state == State::Running && t.reset.is_none(),
-                    "Delegation is paused; ask the user to choose Continue work"
+                    "Delegation is paused; ask the user to turn the agent team back on in Chat"
                 );
                 let task_only = shared
                     && !assignments.is_empty()
@@ -2831,7 +2831,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
   - Fix: fix review findings with `startFix`, only when the user asks.
   - Merge: merge with `startMerge`, only when the user asks for it. A clean review is not permission to merge.
   - A complete plan → build → review → merge pipeline goes to `startAuto`.
-- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto and stopAuto; tell the user and wait for them to choose Continue work or Start work. Never re-request held work: the user resumes or discards it in Chat.
+- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto and stopAuto; tell the user and wait for them to turn the agent team back on (the power toggle in Chat's header). Never re-request held work: the user resumes or discards it in Chat.
 - For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
 - Chat shows no plan, review, merge or next-step cards: only your replies. After each stage result, tell the user what happened, summarized, and what the next step is.
 - Do not use provider-native subagents. Use only Patchbay-managed workers and configured presets.
@@ -3060,7 +3060,7 @@ fn team_active(s: &Store, t: &Team) -> bool {
 const RESUME_RULE: &str = "This handoff is context, not a request. Continue only rounds and stages still running. Held workflow requests wait for the user to resume or discard them in Chat: never request them again yourself. Start no new plan, stage or Auto run until the user asks in a new message.";
 /// Why the lead can't start new work: work is paused (by the user, or by Patchbay after a restart)
 /// or stopped.
-pub const WORK_HELD: &str = "Work is paused or stopped, by the user or by Patchbay after a restart. Tell the user, and start nothing until they choose Continue work or Start work in Chat's menu. pauseAuto and stopAuto still work.";
+pub const WORK_HELD: &str = "Work is paused or stopped, by the user or by Patchbay after a restart. Tell the user, and start nothing until they turn the agent team back on with the power toggle in Chat's header. pauseAuto and stopAuto still work.";
 /// Why the lead can't request held work again under its id.
 pub const REQUEST_HELD: &str = "This request is held from when work paused or stopped. The user resumes or discards it in Chat's Leftover work: tell them, and don't request it again.";
 /// A lead stage's result when the user's Stop work ended its agent.
@@ -3271,11 +3271,43 @@ fn finish_task(t: &mut Team, runs: &[Run], records: &[Record]) {
     t.current_plan.clear();
     t.original_briefing.clear();
 }
-pub(super) fn restore(s: &mut Store, project: &str) {
+/// Work a restart may have cut off: rounds, questions or requests under way, a message mid-delivery
+/// or of uncertain delivery, one that would start a turn (a passive note waits for the next one
+/// anyway), or a lead replacement. With none, the team was idle:
+/// it can keep running even if its lead exited, since the user's next message brings the lead
+/// back (`continue_lead`) and nothing else would reach it first.
+fn interrupted(s: &Store, t: &Team) -> bool {
+    team_active(s, t)
+        || t.messages.iter().any(|m| match m.state {
+            DeliveryState::Sending | DeliveryState::Uncertain => true,
+            DeliveryState::Pending => !m.passive,
+            DeliveryState::Delivered => false,
+        })
+        || t.reset
+            .as_ref()
+            .is_some_and(|r| matches!(r.phase, ResetPhase::Queued | ResetPhase::Launching))
+}
+/// Whether a restart pauses this running team: always with `pause_all`, otherwise only when it
+/// interrupted the team's work.
+fn restart_pauses(s: &Store, t: &Team, pause_all: bool) -> bool {
+    t.state == State::Running && (pause_all || interrupted(s, t))
+}
+/// Pauses the teams a restart interrupted (every running one with `pause_all`) and returns the
+/// ids of those left running.
+pub(super) fn restore(s: &mut Store, project: &str, pause_all: bool) -> HashSet<String> {
+    let pausing: HashSet<_> = s
+        .teams
+        .iter()
+        .filter(|t| t.project_id == project && restart_pauses(s, t, pause_all))
+        .map(|t| t.id.clone())
+        .collect();
+    let mut kept = HashSet::new();
     for t in s.teams.iter_mut().filter(|t| t.project_id == project) {
-        if t.state == State::Running {
+        if pausing.contains(&t.id) {
             t.state = State::Paused;
             t.error = Some(RESTART_NOTICE.into());
+        } else if t.state == State::Running {
+            kept.insert(t.id.clone());
         }
         hold_requests(t);
         for m in &mut t.messages {
@@ -3292,14 +3324,18 @@ pub(super) fn restore(s: &mut Store, project: &str) {
                 Some("Replacement interrupted. Resume reconciles the same launch identity.".into());
         }
     }
+    kept
 }
-/// Reconciliation runs outside Chat's lifecycle. Restarts pause before launching or delivering.
+/// Reconciliation runs outside Chat's lifecycle. Restarts pause interrupted work before
+/// launching or delivering; an idle team keeps running unless `Restoring::All`.
 pub fn reconcile(
     root: &Path,
     project: &str,
     records: &[Record],
-    restoring: bool,
+    restoring: impl Into<Restoring>,
 ) -> Result<Vec<Team>> {
+    let mode = restoring.into();
+    let restoring = mode != Restoring::No;
     modify(root, |s| {
         for index in 0..s.teams.len() {
             let mut t = s.teams[index].clone();
@@ -3307,13 +3343,14 @@ pub fn reconcile(
                 continue;
             }
             if restoring {
+                let pause = restart_pauses(s, &t, mode == Restoring::All);
                 for request in &mut t.requests {
                     if request.state == WorkflowState::Starting {
                         request.state = WorkflowState::Uncertain;
                         request.result = Some("Control interrupted after its durable claim. Inspect active agents and Auto before issuing another request.".into());
                     }
                 }
-                if t.state == State::Running {
+                if pause {
                     t.state = State::Paused;
                     t.error = Some(RESTART_NOTICE.into());
                 }
@@ -6303,9 +6340,86 @@ mod tests {
         .unwrap();
     }
     #[test]
+    fn a_restart_keeps_an_idle_team_running() {
+        let f = Fixture::new();
+        super::super::reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        let restored = reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        assert_eq!(restored[0].state, State::Running);
+        assert_eq!(restored[0].error, None);
+        // The lead still hears what happened before the restart with its next message.
+        assert!(restored[0].recovery);
+    }
+    #[test]
+    fn a_restart_keeps_an_idle_team_running_while_its_exited_lead_waits_for_the_next_message() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        lead.snapshot.as_mut().unwrap().running = false;
+        super::super::reconcile(&f.dir, "p", std::slice::from_ref(&lead), true).unwrap();
+        let restored = reconcile(&f.dir, "p", std::slice::from_ref(&lead), true).unwrap();
+        assert_eq!(restored[0].state, State::Running);
+        // Nothing is delivered to the exited lead before the user writes.
+        deliver(&f.dir, "p", &f.team.id, std::slice::from_ref(&lead), |_| {
+            panic!("idle team delivered")
+        })
+        .unwrap();
+    }
+    #[test]
+    fn a_restart_pauses_a_team_with_a_message_waiting_for_the_lead() {
+        let f = Fixture::new();
+        modify(&f.dir, |s| {
+            let mut m = s.teams[0]
+                .messages
+                .first()
+                .cloned()
+                .unwrap_or_else(|| Message {
+                    id: "m".into(),
+                    sequence: 1,
+                    sender: "worker".into(),
+                    recipient: LEAD_RECIPIENT.into(),
+                    assignment: None,
+                    text: "done".into(),
+                    state: DeliveryState::Pending,
+                    generation: None,
+                    passive: false,
+                });
+            m.state = DeliveryState::Pending;
+            s.teams[0].messages = vec![m];
+            Ok(())
+        })
+        .unwrap();
+        super::super::reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        assert_eq!(f.state().state, State::Paused);
+        assert_eq!(f.state().error.as_deref(), Some(RESTART_NOTICE));
+    }
+    #[test]
+    fn a_restart_pauses_every_running_team_when_the_setting_asks() {
+        let f = Fixture::new();
+        super::super::reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), Restoring::All)
+            .unwrap();
+        assert_eq!(f.state().state, State::Paused);
+        let restored =
+            reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), Restoring::All).unwrap();
+        assert_eq!(restored[0].state, State::Paused);
+        assert_eq!(restored[0].error.as_deref(), Some(RESTART_NOTICE));
+    }
+    #[test]
+    fn a_restart_pauses_a_team_with_a_round_under_way() {
+        let f = Fixture::new();
+        f.cmd(Command::DelegateShared {
+            id: "round1".into(),
+            assignments: vec![assignment("a", ResultKind::Code, &[])],
+            worktree: None,
+        })
+        .unwrap();
+        super::super::reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        assert_eq!(f.state().state, State::Paused);
+        assert_eq!(f.state().error.as_deref(), Some(RESTART_NOTICE));
+    }
+    #[test]
     fn stopping_a_restored_team_clears_the_restart_notice() {
         let f = Fixture::new();
-        let restored = reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        let restored =
+            reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), Restoring::All).unwrap();
         assert_eq!(restored[0].error.as_deref(), Some("Paused after restart"));
         control(
             &f.dir,

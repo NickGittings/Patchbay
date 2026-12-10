@@ -26,7 +26,7 @@ import { sessionReportedHooks, usePresetProviders } from '../lib/agentHooks'
 import { chatRecipient, chatAutoActive, chatInputRequests, withOfferedQuestions } from '../lib/chat'
 import { listenAgentQuestions, useAgentQuestions, watchQuestions } from '../lib/agentQuestions'
 import { teamJobs, workerSession, workerStatus } from '../lib/chatProgress'
-import { availableWork, workSelection } from '../lib/chatWork'
+import { workSelection } from '../lib/chatWork'
 import { worktreeLabel } from '../lib/workBlocker'
 import WorkFeedback from './WorkFeedback'
 import { useChatModeWorkflow } from '../lib/useChatModeWorkflow'
@@ -37,6 +37,7 @@ import { focusTerminal } from '../lib/terminals'
 import { TILES_TRANSITIONING, transitionPanels } from '../lib/panelTransition'
 import { useRail } from '../lib/rail'
 import ChatModeTimeline from './ChatModeTimeline'
+import CoordinationToggle, { AutoToggle } from './CoordinationToggle'
 import ChatStatusTray, { type ComposerRetryHandle, type TrayRow } from './ChatStatusTray'
 import SimpleComposer from './SimpleComposer'
 import ChatTerminalPanel from './ChatTerminalPanel'
@@ -144,8 +145,10 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const { pending, failure } = workflow
   const blockedHandoff = workflow.handoffBlock
   const workTarget = { projectId, task }
-  // Only the commands that apply now: no Stop once stopped, no Continue while running.
-  const workItems = availableWork(workTeam, s.auto)
+  const askStop = (selection: ReturnType<typeof workSelection>) =>
+    setConfirm({ kind: 'stop', key, selection, tree: workflow.tree, branch: source?.branch })
+  // What the stop confirmation stops, in its title, button and question.
+  const stopName = !confirm?.selection.team ? 'Stop Auto' : 'Stop work'
   const workBlocked = !!pending || !!ui.pendingWorkflow || !!ui.pendingAction
   const recipient = chatRecipient(chatModel.records, chatSimple?.selectedAgent)
   const identity = useChatIdentity(recipient)
@@ -519,6 +522,21 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           toggle={toggleHistory}
         />
         <div className="chat-header-actions">
+          {workTeam && (
+            <CoordinationToggle
+              team={workTeam}
+              disabled={workBlocked}
+              onCommand={(command, selection) => void workflow.work(command, selection)}
+              onStop={askStop}
+            />
+          )}
+          <AutoToggle
+            auto={s.auto}
+            disabled={workBlocked}
+            onCommand={(command, selection) => void workflow.work(command, selection)}
+            onStop={askStop}
+            onHandoff={workflow.openAuto}
+          />
           <button
             type="button"
             className="chat-header-icon"
@@ -549,30 +567,6 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           <Menu label="•••" triggerLabel="Chat menu" caret={false} align="right" portal>
             <MenuItem onClick={workflow.openAuto}>Hand off to Auto…</MenuItem>
             <MenuSeparator />
-            {workItems.length > 0 && (
-              <>
-                {workItems.map(({ command, selection, label }) => (
-                  <MenuItem
-                    key={command}
-                    disabled={workBlocked}
-                    onClick={() => {
-                      if (command !== 'stop') void workflow.work(command)
-                      else
-                        setConfirm({
-                          kind: 'stop',
-                          key,
-                          selection,
-                          tree: workflow.tree,
-                          branch: source?.branch,
-                        })
-                    }}
-                  >
-                    {label}
-                  </MenuItem>
-                ))}
-                <MenuSeparator />
-              </>
-            )}
             {chatTeam && (
               <MenuItem
                 disabled={
@@ -608,7 +602,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       </header>
       {confirm?.kind === 'stop' && (
         <Dialog
-          title="Stop work"
+          title={stopName}
           className="centered confirm-dialog"
           onClose={closeConfirm}
           footer={
@@ -624,12 +618,14 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
                   void workflow.work('stop', confirm.selection, confirm.tree)
                 }}
               >
-                Stop work
+                {stopName}
               </button>
             </>
           }
         >
-          <p>Stop work in {worktreeLabel(workTarget)}?</p>
+          <p>
+            {stopName} in {worktreeLabel(workTarget)}?
+          </p>
           <ul>
             {confirm.selection.team && <li>Chat coordination and its Sub-builder sessions</li>}
             {confirm.selection.auto && (
@@ -638,7 +634,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
           </ul>
           {source?.branch !== confirm.branch && (
             <p role="alert">
-              The branch changed. Close this confirmation and choose Stop work again.
+              The branch changed. Close this confirmation and choose {stopName} again.
             </p>
           )}
         </Dialog>
@@ -788,6 +784,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         reporting={reporting}
         pendingWork={pending}
         workOutcomes={workflow.workOutcomes}
+        dismissWorkOutcomes={workflow.clearWorkOutcomes}
         mergeGateError={mergeGateError}
         readerError={error}
         extraRows={undoRows}
