@@ -1,0 +1,43 @@
+name: Windows release
+
+# Builds the Windows installer and attaches it to an existing GitHub release.
+# Runs when a release is published, or by hand with a tag.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, e.g. v0.1.8
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: npm ci
+        working-directory: apps/desktop
+      - name: Build installer
+        working-directory: apps/desktop
+        run: npm run tauri build -- --bundles nsis --config "{\"version\":\"${TAG#v}\"}"
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" target/release/bundle/nsis/*-setup.exe --clobber
