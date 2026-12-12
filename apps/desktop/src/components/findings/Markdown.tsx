@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import CopyButton from '../CopyButton'
-import { webLink, parseBlocks, parseInline } from '../../lib/markdown'
+import { webLink, parseBlocks, parseInline, pathParts, wideColumns } from '../../lib/markdown'
 import './markdown.css'
 
 function WebLink({ href, text }: { href: string; text: string }) {
@@ -26,20 +26,31 @@ function WebLink({ href, text }: { href: string; text: string }) {
   )
 }
 
-function Inline({ text }: { text: string }) {
-  return parseInline(text).map((run, i) =>
-    run.kind === 'link' ? (
-      <WebLink key={i} href={run.href} text={run.text} />
-    ) : run.kind === 'code' ? (
-      <code key={i}>{run.text}</code>
-    ) : run.kind === 'strong' ? (
-      <strong key={i}>{run.text}</strong>
-    ) : run.kind === 'em' ? (
-      <em key={i}>{run.text}</em>
-    ) : (
-      run.text
-    ),
-  )
+function BreakablePath({ text }: { text: string }) {
+  return pathParts(text).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ))
+}
+
+/** `breakPaths` lets long paths wrap after a separator, for table cells that never split words. */
+function Inline({ text, breakPaths }: { text: string; breakPaths?: boolean }) {
+  return parseInline(text).map((run, i) => {
+    if (run.kind === 'link') return <WebLink key={i} href={run.href} text={run.text} />
+    const content = breakPaths ? <BreakablePath text={run.text} /> : run.text
+    switch (run.kind) {
+      case 'code':
+        return <code key={i}>{content}</code>
+      case 'strong':
+        return <strong key={i}>{content}</strong>
+      case 'em':
+        return <em key={i}>{content}</em>
+      case 'text':
+        return <Fragment key={i}>{content}</Fragment>
+    }
+  })
 }
 
 /** Agent-written Markdown, rendered as elements (never as HTML); `inline` renders one line. */
@@ -83,7 +94,8 @@ export default function Markdown({ text, inline }: { text: string; inline?: bool
                 </pre>
               </div>
             )
-          case 'table':
+          case 'table': {
+            const wide = wideColumns(b.header, b.rows).map((w) => (w ? 'markdown-wide' : undefined))
             return (
               <div
                 className="markdown-table"
@@ -96,8 +108,8 @@ export default function Markdown({ text, inline }: { text: string; inline?: bool
                   <thead>
                     <tr>
                       {b.header.map((cell, j) => (
-                        <th scope="col" key={j}>
-                          <Inline text={cell} />
+                        <th scope="col" key={j} className={wide[j]}>
+                          <Inline text={cell} breakPaths />
                         </th>
                       ))}
                     </tr>
@@ -106,8 +118,8 @@ export default function Markdown({ text, inline }: { text: string; inline?: bool
                     {b.rows.map((row, j) => (
                       <tr key={j}>
                         {row.map((cell, k) => (
-                          <td key={k}>
-                            <Inline text={cell} />
+                          <td key={k} className={wide[k]}>
+                            <Inline text={cell} breakPaths />
                           </td>
                         ))}
                       </tr>
@@ -116,6 +128,7 @@ export default function Markdown({ text, inline }: { text: string; inline?: bool
                 </table>
               </div>
             )
+          }
           case 'list': {
             const List = b.ordered ? 'ol' : 'ul'
             return (

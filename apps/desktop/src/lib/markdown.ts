@@ -158,3 +158,17 @@ export function parseInline(text: string): Inline[] {
   if (last < text.length) out.push({ kind: 'text', text: text.slice(last) })
   return out
 }
+
+/** Splits after each separator inside a path, where a table cell may wrap. */
+export function pathParts(text: string): string[] {
+  return text.split(/(?<=[^/\\][/\\])(?=[^/\\])/)
+}
+
+const WIDE_CELL_CHARS = 40
+
+/** Marks the table columns holding prose, judged by displayed text rather than Markdown source. */
+export function wideColumns(header: string[], rows: string[][]): boolean[] {
+  const isWide = (cell: string) =>
+    parseInline(cell).reduce((length, run) => length + run.text.length, 0) > WIDE_CELL_CHARS
+  return header.map((cell, i) => isWide(cell) || rows.some((row) => isWide(row[i])))
+}

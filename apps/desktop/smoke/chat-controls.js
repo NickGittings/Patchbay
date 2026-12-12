@@ -162,7 +162,7 @@
     // Follow the latest on mount, but preserve a reader's position when replies arrive.
     const now = Date.now()
     const source =
-      '# Saved Markdown\n\n[Docs](https://example.com) and [local](/tmp/a)\n\n| One | Two |\n| --- | --- |\n| a | b |\n\n```ts\n  exact\tcode \n```\n\n' +
+      '# Saved Markdown\n\n[Docs](https://example.com) and [local](/tmp/a)\n\n| Severity | File | Problem |\n| --- | --- | --- |\n| Medium | `AgentCanvas.tsx:170` | The canvas drops the selected agent when the window is resized while a reply is streaming. |\n\n```ts\n  exact\tcode \n```\n\n' +
       Array.from({ length: 80 }, (_, i) => `Paragraph ${i}\n\n`).join('')
     const prompt = {
       id: 'scroll-prompt',
@@ -199,6 +199,22 @@
       'message timestamp missing full date',
     )
     assert(document.querySelector('.markdown-table table th'), 'table not rendered semantically')
+    const table = document.querySelector('.markdown-table')
+    const severity = document.createRange()
+    severity.selectNodeContents(table.querySelector('th'))
+    const assertUnsplit = (width) => {
+      assert(severity.getClientRects().length === 1, `table header split at ${width} width`)
+      assert(
+        table.querySelector('td code').getClientRects().length === 1,
+        `table file name split at ${width} width`,
+      )
+    }
+    assertUnsplit('full')
+    table.style.width = '280px'
+    assertUnsplit('narrow')
+    assert(table.scrollWidth > table.clientWidth, 'narrow table does not scroll')
+    assert(thread.scrollWidth <= thread.clientWidth, 'narrow table scrolls the thread')
+    table.style.width = ''
     assert(
       document.querySelector('.simple-reply a')?.getAttribute('href') === 'https://example.com',
       'web link missing',

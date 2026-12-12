@@ -51,9 +51,10 @@ markers and rendered message anchors.
 
 Prompt and reply metadata show a local timestamp with the full date in its tooltip and copy the
 saved message source. Markdown renders semantic tables and validated HTTP(S) links through the
-desktop opener; local, unsafe and malformed links remain text. Code copying preserves the fenced
-source bytes, including whitespace and line endings. Unsupported blocks remain plain text, and
-copy/open failures show actionable feedback.
+desktop opener; local, unsafe and malformed links remain text. Table cells wrap only between words,
+at hyphens or after path separators, and a table wider than its container scrolls horizontally.
+Code copying preserves the fenced source bytes, including whitespace and line endings. Unsupported
+blocks remain plain text, and copy/open failures show actionable feedback.
 
 A finished reply folds its turn's work beneath its timestamp under "Worked for X · N actions" (`ChatActions`): its rows, its condensed middle and its final plan. Its steps come from `activity.ts` `replyTurn` (the reply's turn from the session's retained `replies` of the same generation, then that turn's retained steps) and its counts and plan from `turnProgress`; the length runs from the earlier of the prompt that started it and its first step (`turnLength`). Replies that window no longer holds, earlier runs and turnless providers show only "Worked for X", when a prompt dates it. "Thought for" is not shown: providers report no reasoning through hooks. A working agent's latest block adds the minutes since its turn began (`TurnTimer`, on the shared clock), counted from the earlier of the prompt and the turn's first retained step (`turnStartMs`), since answering a permission request resets the agent's state time.
 

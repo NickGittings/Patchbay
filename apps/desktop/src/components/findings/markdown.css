@@ -23,12 +23,17 @@
 .markdown-table table {
   border-collapse: collapse;
   min-width: 100%;
+  /* Undo the inherited `anywhere`, which lets columns shrink to one letter instead of scrolling. */
+  overflow-wrap: normal;
 }
 .markdown-table th,
 .markdown-table td {
   border: 1px solid var(--border);
   padding: 6px 10px;
   text-align: left;
+}
+.markdown-table .markdown-wide {
+  min-width: 14em;
 }
 .markdown a {
   color: var(--accent);
