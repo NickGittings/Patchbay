@@ -240,6 +240,12 @@ test('a turn that ended before this launch does not settle its reviewer', async 
   await driveCouncil(team, runningReview())
   expect(lastResult()).toMatchObject({ state: 'running' })
 })
+test('a review whose only reviewer exited early settles as failed', async () => {
+  withSessions({ review: { running: false } })
+  await driveCouncil(team, runningReview())
+  expect(lastResult()).toMatchObject({ state: 'failed' })
+  expect(lastResult()?.result).toContain('exited without complete findings')
+})
 test('a reviewer whose session no longer exists fails the review', async () => {
   vi.mocked(terminalSnapshot).mockResolvedValueOnce(null)
   await driveCouncil(team, runningReview())

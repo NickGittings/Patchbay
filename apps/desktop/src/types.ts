@@ -17,6 +17,7 @@ export type WorkflowAction =
   | 'pauseAuto'
   | 'resumeAuto'
   | 'stopAuto'
+  | 'closeAgent'
   /** Saved by another Patchbay build (core's `#[serde(other)]` fallback); never run. */
   | 'unknown'
 export type WorkflowState =

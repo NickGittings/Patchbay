@@ -23,7 +23,7 @@ import {
   WORKTREE_BUSY,
 } from '../types'
 import type { ProviderRun } from './orchestration'
-import { LEAD_STAGE_ACTIONS } from './leadStageRun'
+import { LEAD_STAGE_ACTIONS, savedStage } from './leadStageRun'
 import { clearedSimple, type SimpleEntry } from './simple'
 import {
   appendTaskResultToChat,
@@ -234,8 +234,8 @@ function workspaceTask(
 
 /** Lead request states that haven't started anything yet. */
 export const PENDING_REQUESTS: readonly WorkflowState[] = ['queued', 'waiting']
-/** Lead controls that only halt an Auto run, so they run while work is paused or stopped. Mirrors core `WorkflowAction::halts`. */
-export const HALTING_ACTIONS: readonly string[] = ['pauseAuto', 'stopAuto']
+/** Lead controls that only halt an Auto run or one agent, so they run while work is paused or stopped. Mirrors core `WorkflowAction::halts`. */
+export const HALTING_ACTIONS: readonly string[] = ['pauseAuto', 'stopAuto', 'closeAgent']
 /** Lead request states still under way: they keep the lead at work. */
 export const UNSETTLED_REQUESTS: readonly WorkflowState[] = [
   ...PENDING_REQUESTS,
@@ -1144,11 +1144,27 @@ function openChatTaskContext(team: ChatTeam) {
   return { chatId, chatTitle: title }
 }
 
+/**
+ * Whether a `closeAgent` under way is stopping this stage's agent. That close settles the stage with
+ * its reason, so a concurrent pass that sees the exit first must not report a plain finish. Reads
+ * the newest saved requests: a restart marks the close `uncertain`, and the stage settles normally.
+ */
+function stageClosing(team: ChatTeam, stage: NonNullable<ChatTeam['requests']>[number]) {
+  const session = savedStage(stage.result)?.sessionId
+  const saved = useChatTeams.getState().teams[team.projectId]?.find((t) => t.id === team.id) ?? team
+  return (
+    !!session &&
+    (saved.requests ?? []).some(
+      (r) => r.action === 'closeAgent' && r.state === 'starting' && r.settings.session === session,
+    )
+  )
+}
+
 /** Claim durably before invoking existing workflow controls. Lost replies are never replayed. */
 async function driveLeadRequests(team: ChatTeam) {
   if (team.reset) return
   // Paused or stopped work starts nothing, but work already under way still settles, and the
-  // lead's pauseAuto and stopAuto still run.
+  // lead's pauseAuto, stopAuto and closeAgent still run.
   const running = team.state === 'running'
   // One listing from the service per pass, read only when the store doesn't know a worktree.
   let listing: Promise<Task[] | null> | undefined
@@ -1192,6 +1208,7 @@ async function driveLeadRequests(team: ChatTeam) {
     const reviewRound = ['startCouncilReview', 'startReview'].includes(request.action)
     const leadStage = LEAD_STAGE_ACTIONS.includes(request.action)
     if (leadStage && request.state === 'running') {
+      if (stageClosing(team, request)) continue
       const { settleLeadStage } = await import('./leadStages')
       // A concurrent refresh may settle it first; the next one sees the saved outcome.
       await settleLeadStage(scoped, request).catch(() => {})
@@ -1344,6 +1361,9 @@ async function driveLeadRequests(team: ChatTeam) {
               ? 'continue'
               : 'stop'
         controlled = await leadAutoControl(team.projectId, task, command)
+      } else if (request.action === 'closeAgent') {
+        const { closeLeadAgent } = await import('./leadClose')
+        controlled = await closeLeadAgent(team, request)
       } else throw new Error('Unknown workflow action')
       await controlTeam(team, {
         kind: 'requestState',

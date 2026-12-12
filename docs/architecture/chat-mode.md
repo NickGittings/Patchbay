@@ -579,13 +579,31 @@ had already finished settles from its real outcome: one whose turn ended since i
 (`turn_ended_since`, mirroring `agentTurnEnded`: a `review` report, not `idle`, with no output
 since a self-reported one) is left running at its prompt. The stages are read from the team as Stop left
 it, and the sessions listed again, so a launch saved meanwhile is included. Any other request still
-launching (`starting`: a stage, Auto run or sub-builder; not `pauseAuto`/`stopAuto`) fails at once,
+launching (`starting`: a stage, Auto run or sub-builder; not `pauseAuto`/`stopAuto`/`closeAgent`) fails at once,
 and the launch that finishes afterwards stops what it started (`startLeadStage` unless it sees the
 request running or completed, the council's `save` likewise, `startLeadAuto`'s `stopAuto`). A
 lead Auto start in a new worktree, which stays `running` without a `runId`, reads the team again
 before creating the worktree and before starting Auto: stopped work fails the request instead, and
 a Stop seen once Auto started stops that run. Every stop is tried, and any that failed are
 reported once the rest are done. The lead terminal keeps running and has its own stop control.
+
+The lead closes one stalled or finished agent with `closeAgent` (`{ session, reason, userAsked? }`,
+`lib/leadClose.ts`). It stops only the process, as Stop in Sessions does: the session, worktree,
+commits and uncommitted changes stay, and a merge left half done is kept rather than aborted. The
+desktop checks whose agent it is (`leadStarted`): a chat round's job or a review or council member
+whose `requestId` is still the session's newest, the agent of a running stage, or a launch logged
+with origin `lead` for the session's current generation, in any worktree's log. An agent the user
+started, restarted or had the lead adopt (`team-coordinate`) is the user's, and closing it needs
+`userAsked: true`, the lead's statement that the user asked (like `mergeAnyway`). Core refuses the
+lead's own session, and an unfinished Auto run's agents are always refused in favour of `pauseAuto`
+or `stopAuto`. A running stage whose turn had ended settles from its real outcome before the stop.
+Otherwise `settleLeadStage` takes the reason once the process has exited: a build or fix fails,
+while a plan or merge still completes if it was saved or landed. That result is passive, since the
+close's own result wakes the lead. While the close is `starting`, `driveLeadRequests` leaves the
+stage to it. A failed stop fails the close and leaves the stage running, so a replacement never
+overlaps a live agent. A closed reviewer fails as an early exit while the others go on, and a closed
+sub-builder fails its assignment. An “Agent closed” notice names the agent, its worktree and the
+reason. The regular views have no lead; the user has Stop in Sessions there.
 
 Paused or stopped work starts nothing by itself. Whenever a team leaves Running (Pause, Stop, a
 setup block, a failed integration or lead replacement, or a restart's `restore`/`reconcile`),
@@ -594,7 +612,7 @@ earlier build fails them quietly instead, since only the project's lead shows Le
 then that comes back `waiting` is held too. `driveLeadRequests` never claims a held request, core
 refuses `starting` claims and new lead requests (`Command::Request`, `WORK_HELD`) unless the team
 is running, and the lead's briefing tells it to ask the user to choose Continue work or Start
-work. The lead's `pauseAuto` and `stopAuto` are exempt (`WorkflowAction::halts` ↔
+work. The lead's `pauseAuto`, `stopAuto` and `closeAgent` are exempt (`WorkflowAction::halts` ↔
 `HALTING_ACTIONS`): they are never held and run while work is paused or stopped. Requesting held
 work again under its id is refused (`REQUEST_HELD`). While work is paused or stopped
 `driveLeadRequests` still settles stages, reviews and Auto runs already under way, but launches

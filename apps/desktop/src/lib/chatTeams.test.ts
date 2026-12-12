@@ -29,6 +29,7 @@ vi.mock('./auto', () => ({
   stopAuto: vi.fn(),
 }))
 vi.mock('./chatWork', () => ({ leadAutoControl: vi.fn(async () => 'Auto paused.') }))
+vi.mock('./leadClose', () => ({ closeLeadAgent: vi.fn() }))
 vi.mock('./leadStages', () => ({ startLeadStage: vi.fn(), settleLeadStage: vi.fn() }))
 vi.mock('./stories', () => ({
   findStory: vi.fn(async (_project: string, id: string) => ({
@@ -54,6 +55,7 @@ vi.mock('./tasks', () => ({
 }))
 import { startAuto } from './auto'
 import { leadAutoControl } from './chatWork'
+import { closeLeadAgent } from './leadClose'
 import { settleLeadStage, startLeadStage } from './leadStages'
 import { invoke } from '@tauri-apps/api/core'
 import { taskList } from './ipc'
@@ -89,6 +91,7 @@ import {
   type Story,
   type Task,
   type WorkflowAction,
+  type WorkflowState,
 } from '../types'
 const preset = {
   id: 'codex',
@@ -732,6 +735,48 @@ test('a running lead stage is checked for its agent finishing', async () => {
   await refreshChatTeams('p')
   expect(settleLeadStage).toHaveBeenCalledOnce()
   expect(startLeadStage).not.toHaveBeenCalled()
+})
+test.each(['running', 'paused'] as const)(
+  'closeAgent runs once while work is %s and reports what it closed',
+  async (state) => {
+    const saved = mockRequestDriver('closeAgent', { session: 'fixer', reason: 'Stalled' })
+    saved.state = state
+    vi.mocked(closeLeadAgent).mockResolvedValue('Closed Builder.')
+    await Promise.all([refreshChatTeams('p'), refreshChatTeams('p')])
+    expect(closeLeadAgent).toHaveBeenCalledOnce()
+    expect(saved.requests![0]).toMatchObject({ state: 'completed', result: 'Closed Builder.' })
+  },
+)
+test('a refused closeAgent reports why', async () => {
+  const saved = mockRequestDriver('closeAgent', { session: 'mine', reason: 'Stalled' })
+  vi.mocked(closeLeadAgent).mockRejectedValueOnce(new Error('The user started this agent.'))
+  await refreshChatTeams('p')
+  expect(saved.requests![0]).toMatchObject({
+    state: 'failed',
+    result: expect.stringContaining('The user started this agent.'),
+  })
+})
+test('a stage is left to the closeAgent that is stopping its agent', async () => {
+  const saved = mockRequestDriver('startFix')
+  Object.assign(saved.requests![0], {
+    state: 'running',
+    result: JSON.stringify({ sessionId: 'fixer', startedMs: 1 }),
+  })
+  const closing = {
+    id: 'close',
+    action: 'closeAgent' as const,
+    settings: { session: 'fixer', reason: 'Stalled' },
+    state: 'starting' as WorkflowState,
+    result: null,
+  }
+  saved.requests!.push(closing)
+  await refreshChatTeams('p')
+  expect(settleLeadStage).not.toHaveBeenCalled()
+  // A restart leaves the close uncertain, so the stage settles from its agent again.
+  closing.state = 'uncertain'
+  vi.mocked(settleLeadStage).mockResolvedValueOnce(undefined)
+  await refreshChatTeams('p')
+  expect(settleLeadStage).toHaveBeenCalledOnce()
 })
 test('a queued request in a worktree the store has not loaded yet starts there', async () => {
   const saved = mockRequestDriver('startBuild', { worktree: 'w2' })

@@ -363,6 +363,42 @@ test('an agent that exited before any check still reports to the lead', async ()
   })
 })
 
+test.each(['startBuild', 'startFix'])(
+  'a %s whose agent the lead closed fails with the reason, before the store shows its exit',
+  async (action) => {
+    withSessions({ build: { running: true } })
+    await settleLeadStage(team, { ...running, action } as typeof running, 'usage limit')
+    expect(lastControl()).toMatchObject({
+      state: 'failed',
+      passive: true,
+      result: expect.stringContaining(
+        'agent closed by the lead: usage limit. Its changes are kept',
+      ),
+    })
+  },
+)
+
+test('a closed plan or merge agent still completes work it had finished', async () => {
+  await settleLeadStage(team, planRun, 'usage limit')
+  expect(lastControl()).toMatchObject({
+    state: 'failed',
+    passive: true,
+    result: expect.stringContaining('before saving a plan: usage limit'),
+  })
+  vi.mocked(planRead).mockResolvedValueOnce({ text: 'Plan', savedMs: 150, cut: false })
+  await settleLeadStage(team, planRun, 'usage limit')
+  expect(lastControl()).toMatchObject({ state: 'completed', passive: true })
+  await settleLeadStage(team, mergeRun, 'usage limit')
+  expect(lastControl()).toMatchObject({ state: 'completed', passive: true })
+  vi.mocked(mergeOutcome).mockResolvedValueOnce('conflicted' as never)
+  await settleLeadStage(team, mergeRun, 'usage limit')
+  expect(lastControl()).toMatchObject({
+    state: 'failed',
+    passive: true,
+    result: expect.stringContaining('The lead closed its agent: usage limit.'),
+  })
+})
+
 test('a stage whose session no longer exists fails', async () => {
   vi.mocked(terminalSnapshot).mockResolvedValueOnce(null)
   await settleLeadStage(team, running)

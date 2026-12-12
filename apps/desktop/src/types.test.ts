@@ -62,6 +62,7 @@ test('chat workflows use the persisted wire values', () => {
     | 'pauseAuto'
     | 'resumeAuto'
     | 'stopAuto'
+    | 'closeAgent'
     | 'unknown'
   >()
   expectTypeOf<Request['state']>().toEqualTypeOf<
