@@ -25,6 +25,8 @@ import {
   mergeRestoredUsage,
   followUsage,
   refreshUsage,
+  readMinimizedProviders,
+  saveMinimizedProviders,
   useUsage,
   USAGE_PROVIDERS,
   USAGE_SOURCES,
@@ -624,4 +626,41 @@ test('local models spend no subscription', () => {
   expect(presetProvider({ command, adapter: 'claude' })).toBeNull()
   expect(presetProvider({ command: 'claude', adapter: 'claude', source: 'local' })).toBeNull()
   expect(presetProvider({ command: 'claude', adapter: 'claude', source: 'user' })).toBe('claude')
+})
+
+test('minimized providers round-trip through localStorage and ignore malformed or unknown values', () => {
+  const storage = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  })
+  expect(readMinimizedProviders()).toEqual([])
+  saveMinimizedProviders(['codex', 'muse'])
+  expect(storage.get('patchbay.usageMinimized')).toBe('["codex","muse"]')
+  expect(readMinimizedProviders()).toEqual(['codex', 'muse'])
+  saveMinimizedProviders([])
+  expect(readMinimizedProviders()).toEqual([])
+
+  for (const raw of ['{bad json', 'null', '42', '"claude"', '{"claude":true}']) {
+    storage.set('patchbay.usageMinimized', raw)
+    expect(readMinimizedProviders()).toEqual([])
+  }
+  storage.set(
+    'patchbay.usageMinimized',
+    JSON.stringify(['claude', 'unknown', 123, null, 'antigravity', 'claude']),
+  )
+  expect(readMinimizedProviders()).toEqual(['claude', 'antigravity'])
+})
+
+test('minimized provider preference tolerates storage errors', () => {
+  vi.stubGlobal('localStorage', {
+    getItem: () => {
+      throw new Error('unavailable')
+    },
+    setItem: () => {
+      throw new Error('unavailable')
+    },
+  })
+  expect(readMinimizedProviders()).toEqual([])
+  expect(() => saveMinimizedProviders(['claude'])).not.toThrow()
 })

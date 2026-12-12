@@ -19,6 +19,28 @@ export { restoredUsage, mergeRestoredUsage, parseThreshold } from './usageSettin
 
 export type UsageLevel = 'ok' | 'warn' | 'limit'
 export const USAGE_PROVIDERS = AGENT_PROVIDERS
+export const USAGE_MINIMIZED_KEY = 'patchbay.usageMinimized'
+
+/** Providers minimized in the Usage rail, persisted per machine. */
+export function readMinimizedProviders(): UsageProvider[] {
+  try {
+    const raw = localStorage.getItem(USAGE_MINIMIZED_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return [...new Set(parsed.filter(isAgentProvider))]
+  } catch {
+    return []
+  }
+}
+
+export function saveMinimizedProviders(providers: readonly UsageProvider[]) {
+  try {
+    localStorage.setItem(USAGE_MINIMIZED_KEY, JSON.stringify(providers))
+  } catch {
+    // Keep the preference in memory when storage is unavailable.
+  }
+}
 /** How each provider's usage reaches Patchbay, as the usage panel explains it. A `Record`, so a
  * new provider must say whether core `usage::read_provider` reads it and what an empty reading
  * means. */
