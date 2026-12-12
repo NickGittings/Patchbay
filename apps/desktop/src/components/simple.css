@@ -1465,13 +1465,6 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.agent-card-place {
-  margin: 0;
-  overflow: hidden;
-  color: var(--muted);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
 /* Agents of the worktree in focus stand out; the others stay readable around them. */
 .agent-card[data-focus] {
   background: color-mix(in srgb, var(--accent) 6%, var(--panel));

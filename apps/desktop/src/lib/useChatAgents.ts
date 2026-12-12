@@ -1,6 +1,7 @@
 import { useContext } from 'react'
 import { useStore } from '../store'
 import { WorktreeReaderContext } from './useStageModel'
+import { recordWorktree } from './attention'
 import { chatAgentCards } from './chatAgents'
 import { LEAD_HOME_TASK, useChatTeams } from './chatTeams'
 import type { SimpleWorktree } from './simple'
@@ -27,8 +28,9 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
   const runs = useChatTeams((s) => (worktree ? s.runs[worktree.projectId] : undefined))
   const team = teams?.find((t) => t.task === LEAD_HOME_TASK)
   const work = useTeamWork(team)
+  const worktrees = useContext(WorktreeReaderContext)?.worktrees ?? []
   // The project folder is git's main worktree.
-  const projectBranch = useContext(WorktreeReaderContext)?.worktrees.find((w) => w.main)?.branch
+  const projectBranch = worktrees.find((w) => w.main)?.branch
   const focus = worktree?.task ?? null
   const cards = worktree
     ? chatAgentCards({
@@ -43,7 +45,8 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
         allJobs: work.allJobs,
         project: true,
         autoOf,
-        placeOf: (task) => worktreeChip(tasks, task, projectBranch).label,
+        worktreeOf: (record) => recordWorktree(record, tasks, worktrees),
+        placeOf: (task) => worktreeChip(tasks, task, projectBranch, worktrees).label,
       }).map((card) => ({ ...card, focused: card.worktree === focus }))
     : []
   return { cards, team, work }

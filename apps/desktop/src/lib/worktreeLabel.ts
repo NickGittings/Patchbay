@@ -1,5 +1,5 @@
 import { projectStateOf } from '../store'
-import type { Task } from '../types'
+import type { Task, Worktree } from '../types'
 
 /**
  * Where work ran, for a result the lead relays: it works in several worktrees, so each result
@@ -17,17 +17,25 @@ export function worktreeName(task: Pick<Task, 'title'> | undefined) {
   return task?.title ?? 'Project folder'
 }
 
-/** `title · branch`, the label that tells the user which worktree an agent or result is in. */
+/**
+ * `title · branch`, the label that tells the user which worktree an agent or result is in. `task`
+ * can be the path of one of `worktrees` that has no task: its folder names it.
+ */
 export function worktreeChip(
   tasks: readonly Pick<Task, 'id' | 'title' | 'branch'>[],
   task: string | null | undefined,
   projectBranch?: string | null,
+  worktrees?: readonly Pick<Worktree, 'path' | 'branch'>[],
 ) {
   const found = task ? tasks.find((t) => t.id === task) : undefined
-  const branch = task ? found?.branch : projectBranch
+  const untracked = task && !found ? worktrees?.find((w) => w.path === task) : undefined
+  const branch = task ? (found ?? untracked)?.branch : projectBranch
+  const name = task
+    ? (found?.title ?? untracked?.path.split(/[\\/]/).pop() ?? task)
+    : 'Project folder'
   return {
-    name: task ? (found?.title ?? task) : 'Project folder',
+    name,
     branch: branch ?? undefined,
-    label: `${task ? (found?.title ?? task) : 'Project folder'}${branch ? ` · ${branch}` : ''}`,
+    label: `${name}${branch ? ` · ${branch}` : ''}`,
   }
 }

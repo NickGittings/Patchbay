@@ -1,5 +1,14 @@
 import { expect, test } from 'vitest'
-import { PLAN_SCOPE, REVIEW_SCOPE, type SessionRecord, type SessionState } from '../types'
+import {
+  MERGE_SCOPE,
+  PLAN_SCOPE,
+  REVIEW_SCOPE,
+  type SessionRecord,
+  type SessionState,
+  type Task,
+  type Worktree,
+} from '../types'
+import { recordWorktree } from './attention'
 import {
   AGENT_CANVAS_INSET,
   AGENT_CARD_HEIGHT,
@@ -26,6 +35,20 @@ const record = (id: string, metadata = {}): SessionRecord =>
     spec: { cwd: '/w', command: 'agent' },
     metadata: { projectId: 'p', kind: 'agent', componentId: '@task', task: 't', ...metadata },
   }) as unknown as SessionRecord
+/** A reviewer or merge agent: only the folder it runs in says where it works. */
+const branchAgent = (id: string, componentId: string, cwd: string): SessionRecord => {
+  const base = record(id, { componentId, task: undefined })
+  return { ...base, spec: { ...base.spec, cwd } }
+}
+const tasks = [
+  { id: 't', worktree: '/w' },
+  ...['auto', 'login', 'search'].map((id) => ({ id, worktree: `/${id}` })),
+] as Task[]
+const trees = [
+  { path: '/p', branch: 'main', main: true },
+  ...tasks.map((t) => ({ path: t.worktree, main: false })),
+] as Worktree[]
+const worktreeOf = (record: SessionRecord) => recordWorktree(record, tasks, trees)
 const running = (extra: Partial<SessionState> = {}): SessionState => ({
   running: true,
   generation: 1,
@@ -56,6 +79,7 @@ const cards = (
   withTeam = true,
 ) =>
   chatAgentCards({
+    worktreeOf,
     records,
     sessions,
     simple: null,
@@ -119,6 +143,7 @@ test("the team's lead stays after its session ends, and cards say who is working
   for (const state of ['complete', 'stopped'] as const)
     expect(
       chatAgentCards({
+        worktreeOf,
         records: [record('lead')],
         sessions: { lead: { running: false } },
         simple: null,
@@ -173,18 +198,19 @@ test('only agents the lead started are linked to it, and only its own lead leads
   const records = [
     record('lead'),
     record('other-lead', { task: 'elsewhere' }),
-    record('reviewer', { componentId: REVIEW_SCOPE }),
+    branchAgent('reviewer', REVIEW_SCOPE, '/w'),
     record('planner', { componentId: PLAN_SCOPE }),
     record('adopted'),
-    record('auto-reviewer', { componentId: REVIEW_SCOPE, task: 'auto' }),
+    branchAgent('auto-reviewer', REVIEW_SCOPE, '/auto'),
     // A plain terminal in the Auto run's worktree.
     {
       ...record('auto-shell', { task: 'auto' }),
       spec: { cwd: '/w', command: 'agent', purpose: 'chat' },
     } as SessionRecord,
-    record('mine', { componentId: REVIEW_SCOPE }),
+    branchAgent('mine', REVIEW_SCOPE, '/w'),
   ]
   const result = chatAgentCards({
+    worktreeOf,
     records,
     sessions: Object.fromEntries(records.map(({ id }) => [id, running()])),
     simple: null,
@@ -224,6 +250,7 @@ test('Navigation includes shared planners from its project', () => {
   const sessions = Object.fromEntries(records.map(({ id }) => [id, running()]))
   expect(
     chatAgentCards({
+      worktreeOf,
       records,
       sessions,
       simple: null,
@@ -705,13 +732,21 @@ test('only finished or failed assignments can be dismissed', () => {
 test('the project’s Agents show every worktree’s agents, each saying where it works', () => {
   const lead = record('lead', { task: null })
   const result = chatAgentCards({
+    worktreeOf,
     records: [
       lead,
       record('builder', { task: 'login' }),
-      record('reviewer', { task: 'search' }),
+      branchAgent('reviewer', REVIEW_SCOPE, '/login'),
+      record('other-builder', { task: 'search' }),
+      branchAgent('merge', MERGE_SCOPE, '/p'),
       record('shell', { task: 'login', kind: 'shell' }),
     ],
-    sessions: { lead: running(), builder: running(), reviewer: running(), shell: running() },
+    sessions: Object.fromEntries(
+      ['lead', 'builder', 'reviewer', 'other-builder', 'merge', 'shell'].map((id) => [
+        id,
+        running(),
+      ]),
+    ),
     simple: null,
     worktree: { projectId: 'p', task: null, path: '/p' },
     team: { ...team, task: null } as ChatTeam,
@@ -725,10 +760,18 @@ test('the project’s Agents show every worktree’s agents, each saying where i
   expect(result.map((c) => [c.sessionId, c.place])).toEqual([
     ['lead', 'Project folder · main'],
     ['builder', 'login · feat/login'],
-    ['reviewer', 'search · feat/search'],
+    ['merge', 'Project folder · main'],
+    ['other-builder', 'search · feat/search'],
+    ['reviewer', 'login · feat/login'],
   ])
   // Each worktree's agents sit in their own lane, side by side below the lead.
-  const placed = agentLayout(result).positions.filter((p) => p.card.row !== 'lead')
-  expect(new Set(placed.map((p) => p.y)).size).toBe(1)
-  expect(new Set(placed.map((p) => p.x)).size).toBe(2)
+  const { positions, lanes } = agentLayout(result)
+  const x = (id: string) => positions.find((p) => p.card.sessionId === id)!.x
+  expect(lanes.map((l) => l.place)).toEqual([
+    'Project folder · main',
+    'login · feat/login',
+    'search · feat/search',
+  ])
+  expect(x('reviewer')).toBe(x('builder'))
+  expect(new Set(['merge', 'builder', 'other-builder'].map(x)).size).toBe(3)
 })

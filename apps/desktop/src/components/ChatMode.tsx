@@ -5,6 +5,7 @@ import type { SessionRecord } from '../types'
 import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { autoOf, simpleOf } from '../lib/chatHome'
 import { leadThread } from '../lib/leadThread'
+import { recordWorktree } from '../lib/attention'
 import { worktreeChip } from '../lib/worktreeLabel'
 import { chatIdentity } from '../lib/chatIdentity'
 import { thread } from '../lib/simple'
@@ -320,7 +321,12 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     leads.has(record.id)
       ? undefined
       : `${chatIdentity(record, allTeams, allRuns).role} · ${
-          worktreeChip(s.tasks, record.metadata.task, projectBranch).label
+          worktreeChip(
+            s.tasks,
+            recordWorktree(record, s.tasks, reader.worktrees),
+            projectBranch,
+            reader.worktrees,
+          ).label
         }`
   const cancelCloseTerminal = () => {
     clearTimeout(closeTerminalTimer.current)
