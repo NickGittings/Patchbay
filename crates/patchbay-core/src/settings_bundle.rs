@@ -20,6 +20,7 @@ pub const VERSION: u32 = 1;
 /// so it is neither exported nor applied on import.
 pub const PORTABLE_SETTINGS: &[&str] = &[
     "agentRoles",
+    "agentModels",
     "notifications",
     "usage",
     "chatAgent",

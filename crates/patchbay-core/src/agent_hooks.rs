@@ -78,6 +78,12 @@ pub struct HookEvent {
     /// A failed turn the provider attributes to account usage or rate limits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub usage_limit: bool,
+    /// Why a failed turn ended, in the provider's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The provider attributes the failed turn to its model not existing or being off limits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_not_found: bool,
     /// A tool failure the user caused by interrupting the tool (Claude `is_interrupt`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupt: bool,
@@ -830,6 +836,25 @@ fn hand_plan(ctx: &ReportContext, signal: PlanSignal<'_>, conversation: Option<S
     let _ = call_bridge(ctx, action, std::time::Duration::from_secs(1));
 }
 
+/// The code Claude and Codex give a turn that failed on its model.
+pub(crate) const MODEL_NOT_FOUND: &str = "model_not_found";
+
+/// A failed turn's error text. Claude puts it in `last_assistant_message` beside an error
+/// code; the other providers' errors arrive as `message`.
+fn failure_text(input: &Value) -> Option<String> {
+    [
+        "message",
+        "last_assistant_message",
+        "error_details",
+        "error",
+    ]
+    .iter()
+    .filter_map(|name| input.get(*name).and_then(Value::as_str))
+    .map(str::trim)
+    .find(|text| !text.is_empty())
+    .map(|text| text.chars().take(1000).collect())
+}
+
 /// Isolate and bound provider payloads. Ignore subagents and unrelated notifications.
 fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
     let event = input.get("hook_event_name")?.as_str()?;
@@ -932,6 +957,11 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
                 input.get("error").and_then(Value::as_str),
                 Some("rate_limit" | "billing_error")
             ),
+        error: (event == hook_event::STOP_FAILURE)
+            .then(|| failure_text(input))
+            .flatten(),
+        model_not_found: event == hook_event::STOP_FAILURE
+            && input.get("error").and_then(Value::as_str) == Some(MODEL_NOT_FOUND),
         interrupt: event == hook_event::POST_TOOL_USE_FAILURE
             && input.get("is_interrupt").and_then(Value::as_bool) == Some(true),
         questions: (event == hook_event::PRE_TOOL_USE)
@@ -2862,5 +2892,19 @@ mod tests {
             std::fs::metadata(fixture.0.join(ASK_LOG)).unwrap().len(),
             ASK_LOG_LIMIT + 1
         );
+    }
+
+    #[test]
+    fn a_claude_stop_failure_carries_its_error_text_and_model_code() {
+        // Captured from an interactive Claude Code 2.1.346 session.
+        let input = json!({
+            "session_id": "657e5cee-426f-42ce-a466-d419eb68789c",
+            "prompt_id": "e3fdd600-4613-4453-bbaa-aee50e31bf73",
+            "hook_event_name": "StopFailure", "error": "model_not_found",
+            "last_assistant_message": "There's an issue with the selected model (x). It may not exist or you may not have access to it. Run /model to pick a different model."
+        });
+        let event = normalize(Adapter::Claude, &input).unwrap();
+        assert!(event.model_not_found && !event.usage_limit);
+        assert!(event.error.unwrap().starts_with("There's an issue"));
     }
 }

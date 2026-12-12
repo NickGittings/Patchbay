@@ -18,6 +18,7 @@ pub const LEAD_RECIPIENT: &str = "lead";
 
 const MESSAGE_LIMIT: usize = 64 * 1024;
 const WORKER_ROLE: &str = "worker";
+const TASK_ROLE: &str = "task";
 // Mirrors the desktop's early startAgent failure in chatTeams.ts.
 const SUB_BUILDERS_OFF: &str = "Sub-builders are off (Settings → Agent roles → Sub-builders). Use a stage such as startPlan, startBuild or startAuto, or ask the user to turn sub-builders on.";
 
@@ -384,6 +385,25 @@ const LEAD_STEPS: [&str; 11] = [
 /// In characters, not bytes, so every script gets the same room.
 const STATUS_NOTE_LIMIT: usize = 200;
 
+/// Role → preset id → model id, as the desktop's `agentModels` setting.
+pub type AgentModels = BTreeMap<String, BTreeMap<String, String>>;
+
+/// Put the model chosen for `kind`'s role on `worker`, replacing any it carries.
+fn set_role_model(models: &AgentModels, worker: &mut TerminalSpec, kind: ResultKind) {
+    let role = if kind == ResultKind::Task {
+        TASK_ROLE
+    } else {
+        WORKER_ROLE
+    };
+    worker.model = models.get(role).and_then(|chosen| {
+        // A lead lent to a quick task keeps its terminal id; its link names the preset.
+        chosen
+            .get(&worker.id)
+            .or_else(|| chosen.get(worker.device.as_ref()?))
+            .cloned()
+    });
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
@@ -398,6 +418,9 @@ pub struct Team {
     pub presets: Vec<TerminalSpec>,
     #[serde(default)]
     pub agent_roles: BTreeMap<String, Vec<String>>,
+    /// The model chosen per role and preset id; a missing entry keeps the preset's own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_models: AgentModels,
     #[serde(default)]
     pub council: CouncilSettings,
     /// Patchbay workflow mode: stories and staged work instead of a direct chat lead.
@@ -549,6 +572,8 @@ pub enum Control {
         presets: Vec<TerminalSpec>,
         #[serde(default)]
         roles: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        models: AgentModels,
         #[serde(default)]
         council: CouncilSettings,
         #[serde(default)]
@@ -909,6 +934,7 @@ pub fn initialize(
             workers: vec![preset],
             presets: vec![],
             agent_roles: BTreeMap::new(),
+            agent_models: AgentModels::new(),
             council: CouncilSettings::default(),
             workflow,
             limit: 2,
@@ -1744,6 +1770,7 @@ pub fn command(
                 add_assignments(&mut r, assignments)?;
                 for job in &mut r.jobs {
                     job.shared_worktree = shared;
+                    set_role_model(&t.agent_models, &mut job.terminal, job.result_kind);
                     if shared {
                         job.task.clone_from(&r.task);
                     }
@@ -2299,6 +2326,7 @@ pub fn control(
             Control::Catalog {
                 presets,
                 roles,
+                models,
                 council,
                 workflow,
             } => {
@@ -2307,6 +2335,7 @@ pub fn control(
                 t.council = council;
                 t.presets = presets;
                 t.agent_roles = roles;
+                t.agent_models = models;
                 if let Some(workflow) = workflow
                     && t.workflow != workflow
                 {
@@ -2678,6 +2707,9 @@ pub fn control(
                 // `preset` stays the lead's request, so its delegation remains idempotent.
                 if let Some(terminal) = terminal {
                     j.terminal = terminal;
+                } else if j.state == JobState::Failed {
+                    // Another model may have been chosen since it failed.
+                    set_role_model(&t.agent_models, &mut j.terminal, j.result_kind);
                 }
                 j.state = JobState::Pending;
                 j.observed_working = false;
@@ -2974,7 +3006,7 @@ Run each command below as {cli}.
 - `agent team-delegate-shared --id <id> --file <assignments-json>`: start configured agents in this existing worktree, without new worktrees. This is the usual way to delegate code. Shared workers finish with `team-report`, without commits or integration.
 - `agent team-delegate --id <unique-round-id> --file <json-array>`: create a round of isolated workers. Each assignment has a globally unique `id`, `instructions`, `components`, `dependencies`, `preset` and `resultKind` (`report` or `code`). Report workers inspect the committed baseline; compare their findings with local edits. Isolated code delegation needs a clean Git checkpoint.
 - `agent team-request --id <id> --action <startAgent|startTask|startPlan|startBuild|startReview|startFix|startMerge|startCouncilReview|startAuto|pauseAuto|resumeAuto|stopAuto|closeAgent> --file <settings-json>`: control existing workflows.
-  - `startAgent` settings: `{preset: configured-preset-id, instructions: task, components: [component-ids], paths: [relative-file-or-directory-paths], resultKind: code or report}`. Role-to-preset mappings are in `team.agentRoles`; presets are in `team.presets` (or `team.workers` until the catalog loads).
+  - `startAgent` settings: `{preset: configured-preset-id, instructions: task, components: [component-ids], paths: [relative-file-or-directory-paths], resultKind: code or report}`. Role-to-preset mappings are in `team.agentRoles`; presets are in `team.presets` (or `team.workers` until the catalog loads). The user's model per role is in `team.agentModels`; Patchbay applies it, so never pick or pass a model yourself.
   - `startTask` settings: `{instructions: task, preset: optional-preset-id, worktree: optional-worktree-id}`. Runs a plain agent for a one-off job (a contained change in Chat mode, a code question in Workflow mode, a screenshot, clip, PDF or export) whether or not sub-builders are on, in the project folder or `worktree`. No stages, no checkpoint required. Wait for its durable report, then relay its summary concisely.
   - `startPlan` settings: `{goal: the-user's-request, story: optional-story-id, components: optional-component-ids}`. With `story`, `goal` may be omitted: the planner receives that item's story briefing and a story still in progress is saved as Planned. A `goal` beside a story reaches the planner as the user's extra direction. Starts a planner under the plan role, which saves its plan for Plan and Build. Wait for its durable result. A failed result may mean the planner is waiting on a question.
   - `startBuild` settings: `{}`. Starts one implementation agent for this worktree's saved plan. Wait for its durable result, then inspect the work.
@@ -4059,6 +4091,7 @@ pub fn reconcile(
                         t.lead.preset.adapter = r.metadata.adapter;
                         // The new lead's link, so a recovery launches it and not the old one.
                         t.lead.preset.device.clone_from(&r.metadata.device);
+                        t.lead.preset.model = crate::session::chosen_model(&r.metadata);
                         // Leftover work belongs to the conversation it came from. Switching
                         // chats keeps it: it is the project's work, not one chat's.
                         if (reset.clear_history && reset.chat.is_none()) || reset.complete_task {
@@ -4303,7 +4336,7 @@ fn prepare_lead(
         let metadata: crate::session::Metadata = serde_json::from_value(serde_json::json!({
             "projectId":project_id, "projectName":project.name, "projectRoot":project.root, "componentId":crate::model::TASK_ROOT_SCOPE,
             "terminalId":launched.id, "task":t.task, "name":launched.name, "kind":"agent", "adapter":launched.adapter, "command":launched.command,
-            "device":launched.device
+            "device":launched.device, "model":crate::session::launched_model(&launched)
         }))?;
         let next_session = crate::model::task_session_id(
             project_id,
@@ -5118,6 +5151,7 @@ mod tests {
                 "p",
                 &self.team.id,
                 Control::Catalog {
+                    models: BTreeMap::new(),
                     presets: vec![preset()],
                     roles,
                     council: CouncilSettings::default(),
@@ -5609,6 +5643,7 @@ mod tests {
             "p",
             &f.team.id,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![preset(), second],
                 roles: BTreeMap::new(),
                 council: settings,
@@ -9853,6 +9888,7 @@ mod tests {
         )
         .unwrap();
         let catalog = |workflow| Control::Catalog {
+            models: BTreeMap::new(),
             presets: vec![f.team.lead.preset.clone()],
             roles: BTreeMap::new(),
             council: CouncilSettings::default(),
@@ -9937,6 +9973,7 @@ mod tests {
             "wf-new",
             &t.id,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![preset()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -9959,6 +9996,7 @@ mod tests {
             "wf-new",
             &t.id,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![preset()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -9998,6 +10036,7 @@ mod tests {
         let on = ctl(
             &f,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![f.team.lead.preset.clone()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -10011,6 +10050,7 @@ mod tests {
         let kept = ctl(
             &f,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![f.team.lead.preset.clone()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -10110,6 +10150,7 @@ mod tests {
         ctl(
             &f,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![f.team.lead.preset.clone()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -10213,6 +10254,7 @@ mod tests {
         ctl(
             &f,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![f.team.lead.preset.clone()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -10684,6 +10726,7 @@ mod tests {
             "p",
             &f.team.id,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![preset()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -10820,6 +10863,7 @@ mod tests {
         ctl(
             &f,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![preset()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -11236,6 +11280,7 @@ mod tests {
         ctl(
             &f,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![preset()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -11263,6 +11308,7 @@ mod tests {
         ctl(
             &f,
             Control::Catalog {
+                models: BTreeMap::new(),
                 presets: vec![preset()],
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
@@ -11429,5 +11475,163 @@ mod tests {
                 .and_then(|h| h.conversation.as_deref()),
             Some("first-conv")
         );
+    }
+
+    #[test]
+    fn each_chat_agent_launches_its_roles_model() {
+        let f = Fixture::new();
+        let models = |worker: &str| {
+            AgentModels::from([
+                (
+                    WORKER_ROLE.into(),
+                    BTreeMap::from([("codex".into(), worker.into())]),
+                ),
+                (
+                    TASK_ROLE.into(),
+                    BTreeMap::from([("codex".into(), "task-model".into())]),
+                ),
+            ])
+        };
+        let catalog = |models: AgentModels| Control::Catalog {
+            presets: vec![preset()],
+            roles: BTreeMap::from([(WORKER_ROLE.into(), vec!["codex".into()])]),
+            models,
+            council: CouncilSettings::default(),
+            workflow: Some(false),
+        };
+        ctl(&f, catalog(models("worker-model"))).unwrap();
+        for (id, kind) in [("shared", ResultKind::Code), ("quick", ResultKind::Task)] {
+            f.cmd(Command::DelegateShared {
+                id: id.into(),
+                assignments: vec![assignment(&format!("{id}-1"), kind, &[])],
+                worktree: None,
+            })
+            .unwrap();
+        }
+        let model = |round: &str| {
+            super::super::read(&f.dir, "p", round).unwrap().jobs[0]
+                .terminal
+                .model
+                .clone()
+        };
+        assert_eq!(model("shared").as_deref(), Some("worker-model"));
+        assert_eq!(model("quick").as_deref(), Some("task-model"));
+        // The launched command carries it.
+        super::super::launch(&f.dir, "p", "quick", "quick-1", &f.project, |l| {
+            assert_eq!(
+                crate::adapters::command_model(&l.spec.command).as_deref(),
+                Some("task-model")
+            );
+            if let Some(path) = context::owned_briefing(&l.spec) {
+                context::remove_owned_briefing_file(&path);
+            }
+            Ok("quick-session".into())
+        })
+        .unwrap();
+
+        // A failed assignment retries on the model chosen since.
+        modify(&f.dir, |s| {
+            let run = s.runs.iter_mut().find(|r| r.id == "shared").unwrap();
+            run.jobs[0].state = JobState::Failed;
+            Ok(())
+        })
+        .unwrap();
+        ctl(&f, catalog(models("next-model"))).unwrap();
+        ctl(
+            &f,
+            Control::Retry {
+                assignment: "shared-1".into(),
+                terminal: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(model("shared").as_deref(), Some("next-model"));
+    }
+
+    #[test]
+    fn isolated_workers_launch_the_sub_builder_model() {
+        let f = Fixture::new();
+        ctl(
+            &f,
+            Control::Catalog {
+                presets: vec![preset()],
+                roles: BTreeMap::from([(WORKER_ROLE.into(), vec!["codex".into()])]),
+                models: AgentModels::from([(
+                    WORKER_ROLE.into(),
+                    BTreeMap::from([("codex".into(), "worker-model".into())]),
+                )]),
+                council: CouncilSettings::default(),
+                workflow: Some(false),
+            },
+        )
+        .unwrap();
+        f.cmd(Command::Delegate {
+            id: "isolated".into(),
+            assignments: vec![assignment("isolated-1", ResultKind::Code, &[])],
+        })
+        .unwrap();
+        let run = super::super::read(&f.dir, "p", "isolated").unwrap();
+        assert_eq!(run.jobs[0].terminal.model.as_deref(), Some("worker-model"));
+    }
+
+    #[test]
+    fn a_worker_whose_model_is_rejected_fails_naming_role_and_model() {
+        let f = Fixture::new();
+        f.cmd(Command::DelegateShared {
+            id: "round1".into(),
+            assignments: vec![assignment("a", ResultKind::Code, &[])],
+            worktree: None,
+        })
+        .unwrap();
+        let (launched, mut worker) = f.launch("a");
+        worker.metadata.model = Some("x".into());
+        worker.snapshot.as_mut().unwrap().status.model_rejected =
+            Some("The 'x' model is not supported.".into());
+        let records = [f.lead.clone(), worker];
+        super::super::reconcile_at(
+            &f.dir,
+            "p",
+            &records,
+            false,
+            launched.jobs[0].launched_ms + 1,
+        )
+        .unwrap();
+        let failed = super::super::read(&f.dir, "p", "round1").unwrap();
+        assert_eq!(failed.jobs[0].state, JobState::Failed);
+        // Mirrored by `rejectionMessage` in `lib/agentModels.test.ts`.
+        assert_eq!(
+            failed.jobs[0].error.as_deref(),
+            Some(
+                "Sub-builder can't use model ‘x’ (Codex): The 'x' model is not supported. Choose another in Settings → Agent roles."
+            )
+        );
+    }
+
+    #[test]
+    fn a_replacement_leads_model_survives_for_recovery() {
+        let f = Fixture::new();
+        let mut terminal = preset();
+        terminal.id = "new-lead".into();
+        terminal.model = Some("lead-model".into());
+        let queued = new_lead(
+            &f.dir,
+            &f.project,
+            "p",
+            &f.team.id,
+            terminal,
+            "replacement".into(),
+        )
+        .unwrap();
+        let reset = queued.reset.unwrap();
+        let launch = reset.launch.unwrap();
+        assert_eq!(launch.metadata.model.as_deref(), Some("lead-model"));
+        if let Some(path) = context::owned_briefing(&launch.spec) {
+            context::remove_owned_briefing_file(&path);
+        }
+        let mut next = session(&f.dir, &reset.next_session);
+        next.request_ids = vec!["replacement".into()];
+        next.metadata = launch.metadata;
+        reconcile(&f.dir, "p", &[f.lead.clone(), next], false).unwrap();
+        assert_eq!(f.state().lead.preset.model.as_deref(), Some("lead-model"));
     }
 }

@@ -636,11 +636,13 @@ pub fn reconcile_at(
             if matches!(r.state, State::Complete | State::Stopped) {
                 continue;
             }
-            for j in r
-                .jobs
-                .iter_mut()
-                .chain(r.coordinator.iter_mut().filter(|_| r.chat_team.is_none()))
-            {
+            let kind = r.kind;
+            for (j, coordinates) in r.jobs.iter_mut().map(|j| (j, false)).chain(
+                r.coordinator
+                    .iter_mut()
+                    .filter(|_| r.chat_team.is_none())
+                    .map(|j| (j, true)),
+            ) {
                 if !matches!(j.state, JobState::Launching | JobState::Running)
                     && !(j.state == JobState::Pending && j.session_id.is_some())
                 {
@@ -677,7 +679,27 @@ pub fn reconcile_at(
                             ) || (a.state == crate::status::AgentState::Idle
                                 && j.observed_working))
                     });
-                    if agent.is_some_and(|a| a.limit_stopped_ms.is_some()) {
+                    if let Some(rejected) = record
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.status.model_rejected.as_ref())
+                    {
+                        let role = match (coordinates, kind, j.result_kind) {
+                            (true, _, _) => "Builder",
+                            (_, Kind::Scan, _) => "Scanner",
+                            (_, _, ResultKind::Task) => "Task",
+                            _ => "Sub-builder",
+                        };
+                        j.state = JobState::Failed;
+                        j.error = Some(crate::adapters::rejection_message(
+                            role,
+                            record.metadata.model.as_deref().unwrap_or("default"),
+                            record.metadata.adapter,
+                            rejected,
+                        ));
+                        r.state = State::Paused;
+                        r.error.clone_from(&j.error);
+                    } else if agent.is_some_and(|a| a.limit_stopped_ms.is_some()) {
                         j.state = JobState::Failed;
                         j.error = Some(LIMIT_STOPPED.into());
                         r.state = State::Paused;

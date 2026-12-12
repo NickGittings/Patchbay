@@ -844,6 +844,16 @@ pub fn prepare(
         None => format!("Review · {}", request.branch),
     };
     let style = context::review_style(&terminal.command);
+    if style == context::ReviewStyle::Codex
+        && let Some(model) = &terminal.model
+    {
+        // On the preset's own command, so the review, its follow-ups and its record all keep it.
+        terminal.command = format!(
+            "{} {}",
+            terminal.command,
+            context::codex_review_model(model)
+        );
+    }
     let scope = if style == context::ReviewStyle::Claude {
         format!(
             "Whole-branch scope: git diff {merge_base}..HEAD, uncommitted changes with git diff HEAD including staged changes, and untracked files. Component filters do not limit this job."
@@ -4116,5 +4126,38 @@ mod tests {
                 .unwrap()
                 .clean
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_native_codex_review_and_its_follow_up_run_on_the_chosen_model() {
+        let f = Fixture::new();
+        let mut terminal: TerminalSpec = serde_json::from_value(serde_json::json!({
+            "id": "codex", "name": "Codex", "kind": "agent", "command": "codex -m old",
+            "model": "gpt-6-luna"
+        }))
+        .unwrap();
+        let prepared = prepare(&f.project, &f.request, &terminal, &AllowAll, None).unwrap();
+        let resume = prepared.job.spec.resume_command.clone().unwrap();
+        for command in [&prepared.job.spec.command, &resume] {
+            assert!(command.contains("-m 'gpt-6-luna'"), "{command}");
+            assert!(
+                command.contains("-c 'review_model=\"gpt-6-luna\"'"),
+                "{command}"
+            );
+            assert!(!command.contains("-m old"), "{command}");
+        }
+        // A later resume is built from the recorded preset command.
+        assert!(
+            context::codex_review_followup(&prepared.job.terminal.command)
+                .unwrap()
+                .contains("review_model")
+        );
+        prepared.rollback();
+        terminal.model = None;
+        let prepared = prepare(&f.project, &f.request, &terminal, &AllowAll, None).unwrap();
+        assert!(!prepared.job.spec.command.contains("review_model"));
+        assert!(prepared.job.spec.command.contains("codex -m old"));
+        prepared.rollback();
     }
 }

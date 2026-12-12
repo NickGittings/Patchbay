@@ -391,6 +391,16 @@ async fn agent_hooks_configure(
     .await
 }
 
+/// The models `provider` offers, from its own CLI.
+#[tauri::command]
+async fn agent_models(
+    window: WebviewWindow,
+    provider: patchbay_core::adapters::Adapter,
+) -> CmdResult<Vec<patchbay_core::agent_models::AgentModel>> {
+    main_only(&window)?;
+    blocking(move || patchbay_core::agent_models::list(provider).map_err(err)).await
+}
+
 #[tauri::command]
 async fn usage_read(
     window: WebviewWindow,
@@ -4104,6 +4114,7 @@ pub fn run() {
                 power::set_auto_keep_awake_demand,
                 native_menu::update_native_menu,
                 agent_provider,
+                agent_models,
                 provider_auth::provider_auth_check,
                 provider_auth::provider_login_start,
                 provider_auth::provider_login_cancel,

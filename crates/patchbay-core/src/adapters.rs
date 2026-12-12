@@ -37,6 +37,16 @@ impl Adapter {
             Self::Muse => "muse",
         }
     }
+    /// The provider's name as the desktop shows it.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
+            Self::Muse => "Muse",
+        }
+    }
     /// Every provider, in wire order.
     pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Antigravity, Self::Muse];
     /// The provider named `name`, as [`Adapter::name`] spells it.
@@ -425,6 +435,176 @@ pub fn require_executable(
         "Provider executable {program} is missing; install it or correct the recorded command before resuming"
     );
     Ok(())
+}
+
+/// Longest model id passed to a provider.
+const MODEL_LIMIT: usize = 200;
+/// Longest rejection message kept.
+const REJECTION_LIMIT: usize = 300;
+
+/// Whether `model` is safe to pass as one command-line argument. Whether it exists is the
+/// provider's answer. Mirrored by `validModel` in `lib/agentModels.ts`.
+#[must_use]
+pub fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.chars().count() <= MODEL_LIMIT
+        && !model.starts_with('-')
+        // `cmd.exe` expands `%` and ends arguments at `"`, even when quoted.
+        && !model
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '%'))
+}
+
+/// The length in words of the model option at the start of `words`, or 0 for another option.
+fn model_option_words(words: &[String], short: bool) -> usize {
+    let word = words[0].as_str();
+    if word == "--model" || (short && word == "-m") {
+        words.len().min(2)
+    } else {
+        usize::from(
+            word.starts_with("--model=")
+                || (short && word.starts_with("-m") && !word.starts_with("--")),
+        )
+    }
+}
+
+/// `command` launching `model`: the provider's flag goes right after the program and replaces
+/// any model the command already chose, since Codex refuses a repeated flag. The rest keeps
+/// its original shell spelling, and applying the same model twice gives the same command.
+///
+/// # Errors
+/// Fails for an id that can't be one argument, or a command Patchbay can't parse: it is never
+/// launched without the chosen model.
+pub fn with_model(command: &str, adapter: Adapter, model: &str) -> Result<String> {
+    anyhow::ensure!(
+        valid_model(model),
+        "Invalid model ID {model:?}. Use an ID without spaces or quotes"
+    );
+    let unreadable = || {
+        format!(
+            "Can't use model {model:?}: this agent's command is too complex to add a model to. \
+             Choose Default in Settings → Agent roles, or simplify the command"
+        )
+    };
+    let words = crate::context::launch_words(command).with_context(unreadable)?;
+    let raw = crate::context::launch_raw_words(command).with_context(unreadable)?;
+    let (program, range) = crate::context::launch_program(command).with_context(unreadable)?;
+    let short = matches!(adapter, Adapter::Codex | Adapter::Muse);
+    let mut result = format!(
+        "{} {} {}",
+        &command[..range.end],
+        if adapter == Adapter::Codex {
+            "-m"
+        } else {
+            "--model"
+        },
+        crate::context::quote_argument(model)
+    );
+    let mut index = program + 1;
+    while index < words.len() {
+        let dropped = model_option_words(&words[index..], short);
+        if dropped > 0 {
+            index += dropped;
+            continue;
+        }
+        // An option's value is never read as a flag.
+        let takes_value = match adapter {
+            Adapter::Codex => crate::context::codex_option_takes_value(&words[index]),
+            Adapter::Muse => crate::context::muse_option_takes_value(&words[index]),
+            Adapter::Claude | Adapter::Antigravity => false,
+        };
+        for word in raw.iter().skip(index).take(1 + usize::from(takes_value)) {
+            result.push(' ');
+            result.push_str(word);
+        }
+        index += 1 + usize::from(takes_value);
+    }
+    Ok(result)
+}
+
+/// The model an agent command names, whether Patchbay or the user's preset put it there.
+/// `None` when it names none, or names it through a shell variable.
+#[must_use]
+pub fn command_model(command: &str) -> Option<String> {
+    let words = crate::context::launch_words(command)?;
+    let (program, _) = crate::context::launch_program(command)?;
+    let adapter = Adapter::default_for(command);
+    let short = !matches!(adapter, Some(Adapter::Claude | Adapter::Antigravity));
+    let mut index = program + 1;
+    while index < words.len() {
+        let model = match model_option_words(&words[index..], short) {
+            0 => {
+                let takes_value = match adapter {
+                    Some(Adapter::Codex) => crate::context::codex_option_takes_value(&words[index]),
+                    Some(Adapter::Muse) => crate::context::muse_option_takes_value(&words[index]),
+                    _ => false,
+                };
+                index += 1 + usize::from(takes_value);
+                continue;
+            }
+            2 => words[index + 1].as_str(),
+            _ => {
+                let word = words[index].as_str();
+                word.strip_prefix("--model=")
+                    .or_else(|| word.strip_prefix("-m"))
+                    .unwrap_or_default()
+                    .trim_start_matches('=')
+            }
+        };
+        return (valid_model(model) && !model.contains('$')).then(|| model.to_owned());
+    }
+    None
+}
+
+/// The provider's message when `text` says it refused the launched `model`. The text must
+/// name that model, so an unrelated error never matches; `confirmed` means the provider also
+/// sent its own "model not found" code, which needs no known wording.
+#[must_use]
+pub(crate) fn model_rejection(text: &str, model: &str, confirmed: bool) -> Option<String> {
+    const PHRASES: [&str; 6] = [
+        "not supported",
+        "not recognized",
+        "may not exist",
+        "does not exist",
+        "invalid model",
+        "unknown model",
+    ];
+    // Claude reports `opus[1m]` by the model the alias stands for.
+    let id = model.split('[').next().filter(|id| !id.is_empty())?;
+    let lower = text.to_lowercase();
+    if !text.contains(id) || !(confirmed || PHRASES.iter().any(|p| lower.contains(p))) {
+        return None;
+    }
+    let line = text.lines().find(|line| line.contains(id))?.trim();
+    // `codex exec` prints the API's JSON error after a label.
+    let message = line
+        .find('{')
+        .and_then(|start| serde_json::from_str::<serde_json::Value>(&line[start..]).ok())
+        .and_then(|json| {
+            json.pointer("/error/message")
+                .or_else(|| json.get("message"))?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| line.to_owned());
+    let first = message.lines().next().unwrap_or_default();
+    Some(first.chars().take(REJECTION_LIMIT).collect())
+}
+
+/// What a role's agent reports when its provider refused its model. Mirrored by
+/// `rejectionMessage` in `lib/agentModels.ts`.
+#[must_use]
+pub(crate) fn rejection_message(
+    role: &str,
+    model: &str,
+    adapter: Option<Adapter>,
+    message: &str,
+) -> String {
+    let provider = adapter.map_or_else(String::new, |a| format!(" ({})", a.label()));
+    let message = message.trim_end_matches('.');
+    format!(
+        "{role} can't use model ‘{model}’{provider}: {message}. Choose another in Settings → Agent roles."
+    )
 }
 
 fn is_uuid(id: &str) -> bool {
@@ -866,5 +1046,126 @@ mod tests {
             .unwrap();
         assert!(resumed.ends_with(" --model \"$MODEL\" -p fixture"));
         std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chosen_model_replaces_the_commands_own_and_keeps_its_spelling() {
+        for (adapter, command, model, expected) in [
+            (
+                Adapter::Claude,
+                "claude",
+                "opus[1m]",
+                "claude --model 'opus[1m]'",
+            ),
+            (
+                Adapter::Claude,
+                "claude --model sonnet --add-dir \"$HOME/a b\"",
+                "opus",
+                "claude --model 'opus' --add-dir \"$HOME/a b\"",
+            ),
+            (
+                Adapter::Codex,
+                "env FOO=1 codex -c model_reasoning_effort=high -m old -p work",
+                "gpt-6-luna",
+                "env FOO=1 codex -m 'gpt-6-luna' -c model_reasoning_effort=high -p work",
+            ),
+            (
+                Adapter::Codex,
+                "codex -mold --model=older",
+                "new",
+                "codex -m 'new'",
+            ),
+            // An option's value is never read as a model flag.
+            (
+                Adapter::Codex,
+                "codex -i -m.png",
+                "new",
+                "codex -m 'new' -i -m.png",
+            ),
+            (
+                Adapter::Antigravity,
+                "agy --mode plan --model gemini-old",
+                "gemini-4-neon-high",
+                "agy --model 'gemini-4-neon-high' --mode plan",
+            ),
+            (
+                Adapter::Muse,
+                "muse -m old",
+                "spark",
+                "muse --model 'spark'",
+            ),
+        ] {
+            let applied = with_model(command, adapter, model).unwrap();
+            assert_eq!(applied, expected);
+            assert_eq!(with_model(&applied, adapter, model).unwrap(), applied);
+        }
+    }
+
+    #[test]
+    fn a_profile_launches_the_chosen_model_in_its_own_environment() {
+        let profile: crate::profiles::Profile = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "name": "Work", "executable": "claude", "configDir": "/tmp/a b",
+            "model": "sonnet", "openRouter": false
+        }))
+        .unwrap();
+        let command = crate::profiles::command(&profile).unwrap();
+        assert_eq!(command_model(&command).as_deref(), Some("sonnet"));
+        let applied = with_model(&command, Adapter::Claude, "opus").unwrap();
+        assert_eq!(command_model(&applied).as_deref(), Some("opus"));
+        assert_eq!(applied.matches("--model").count(), 1);
+        assert_eq!(
+            crate::profiles::from_command(&applied).unwrap().unwrap().id,
+            profile.id
+        );
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_applied_is_an_error_never_a_default_launch() {
+        let long = "x".repeat(201);
+        for model in ["", "a b", "a\nb", "-c", "a\"b", "%PATH%", long.as_str()] {
+            assert!(!valid_model(model), "{model:?}");
+            assert!(with_model("claude", Adapter::Claude, model).is_err());
+        }
+        assert!(valid_model("provider/model:free"));
+        for command in ["claude | tee log", "claude -- prompt", ""] {
+            let error = with_model(command, Adapter::Claude, "opus").unwrap_err();
+            assert!(error.to_string().contains("opus"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_commands_own_model_is_read_back() {
+        for (command, expected) in [
+            ("claude", None),
+            ("claude --model opus", Some("opus")),
+            ("codex -c a=b -m gpt", Some("gpt")),
+            ("codex -mgpt", Some("gpt")),
+            ("codex resume 12345678 --model=gpt", Some("gpt")),
+            ("my-agent --model custom", Some("custom")),
+            ("claude --model $MODEL", None),
+            ("claude --model opus && true", None),
+        ] {
+            assert_eq!(command_model(command).as_deref(), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn only_a_providers_refusal_naming_the_model_is_a_rejection() {
+        // Captured from Claude Code 2.1.346, codex-cli 0.174.0 and Antigravity 1.5.22.
+        let claude = "There's an issue with the selected model (x-1). It may not exist or you may not have access to it. Run /model to pick a different model.";
+        let codex = "The 'x-1' model is not supported when using Codex with a ChatGPT account.";
+        let antigravity = "error: invalid model selection (--model \"x-1\" --effort \"\"): model x-1 is not recognized as a known model or custom model in settings";
+        for text in [claude, codex, antigravity] {
+            assert_eq!(model_rejection(text, "x-1", false).as_deref(), Some(text));
+            assert!(model_rejection(text, "x-2", false).is_none());
+        }
+        let exec = format!("ERROR: {{\"type\":\"error\",\"error\":{{\"message\":\"{codex}\"}}}}");
+        assert_eq!(model_rejection(&exec, "x-1", false).as_deref(), Some(codex));
+        let warning = "Model metadata for `x-1` not found. Defaulting to fallback metadata";
+        assert!(model_rejection(warning, "x-1", false).is_none());
+        // The provider's own code needs no known wording, but still the launched model.
+        assert!(model_rejection("No access to claude-opus-5[1m]", "opus[1m]", true).is_some());
+        assert!(model_rejection("No access to other", "x-1", true).is_none());
     }
 }

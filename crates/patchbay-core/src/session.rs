@@ -411,7 +411,38 @@ pub struct Metadata {
     /// The preset the terminal was linked to at launch (`TerminalSpec::device`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// The model it was launched with, see [`launched_model`]; absent is the provider's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
+
+/// The model a resolved terminal launches: the one chosen for its role, else the one its own
+/// command names.
+#[must_use]
+pub fn launched_model(terminal: &crate::TerminalSpec) -> Option<String> {
+    if terminal.kind != TerminalKind::Agent {
+        return None;
+    }
+    terminal
+        .model
+        .clone()
+        .or_else(|| crate::adapters::command_model(&terminal.command))
+}
+/// The model chosen for this session's role, for launching its preset again; `None` when its
+/// command names the model by itself, so editing a linked profile still reaches the next launch.
+pub(crate) fn chosen_model(metadata: &Metadata) -> Option<String> {
+    let model = metadata.model.as_ref()?;
+    let command = &metadata.command;
+    let adapter = metadata.adapter.or_else(|| Adapter::default_for(command))?;
+    let own = crate::profiles::from_command(command)
+        .ok()
+        .flatten()
+        .is_some_and(|profile| &profile.model == model);
+    (!own
+        && crate::adapters::with_model(command, adapter, model).is_ok_and(|with| &with == command))
+    .then(|| model.clone())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
@@ -2944,6 +2975,7 @@ impl Terminals for ServiceTerminals<'_> {
         let project = self.project.context("Nothing may be launched here")?;
         let metadata = Metadata {
             device: terminal.device.clone(),
+            model: launched_model(&terminal),
             project_id: self.project_id.into(),
             project_name: project.name.clone(),
             project_root: project.root.clone(),
@@ -5116,6 +5148,7 @@ mod tests {
         private_dir(&dir).unwrap();
         let service = Service::load(&dir).unwrap();
         let metadata = Metadata {
+            model: None,
             device: None,
             project_id: "p".into(),
             project_name: "P".into(),
@@ -5783,6 +5816,7 @@ mod tests {
         let start =
             |request: &str, terminal: &str, task: Option<&str>, project: &str, command: &str| {
                 let metadata = Metadata {
+                    model: None,
                     device: None,
                     project_id: project.into(),
                     project_name: "P".into(),
@@ -5877,6 +5911,7 @@ mod tests {
         private_dir(&dir).unwrap();
         let service = Service::load(&dir).unwrap();
         let metadata = Metadata {
+            model: None,
             device: None,
             project_id: "p".into(),
             project_name: "P".into(),
@@ -7976,6 +8011,7 @@ for line in sys.stdin:
             briefing_backup: None,
             id: "s".into(),
             metadata: Metadata {
+                model: None,
                 device: None,
                 project_id: "p".into(),
                 project_name: "P".into(),
@@ -8092,5 +8128,32 @@ for line in sys.stdin:
         assert_eq!(outcome["kind"], "failed");
         assert_eq!(outcome["failure"], "configuration");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_relaunch_keeps_only_a_model_chosen_for_the_role() {
+        let metadata = |command: &str, model: Option<&str>| -> Metadata {
+            serde_json::from_value(serde_json::json!({
+                "projectId": "p", "projectName": "P", "projectRoot": "/p", "componentId": "@task",
+                "terminalId": "t", "name": "T", "kind": "agent", "adapter": "claude",
+                "command": command, "model": model
+            }))
+            .unwrap()
+        };
+        let chosen = crate::adapters::with_model("claude", Adapter::Claude, "opus").unwrap();
+        assert_eq!(
+            chosen_model(&metadata(&chosen, Some("opus"))).as_deref(),
+            Some("opus")
+        );
+        assert!(chosen_model(&metadata("claude", None)).is_none());
+        // The preset's command names it, and may name another after an edit.
+        assert!(chosen_model(&metadata("claude --model opus", Some("opus"))).is_none());
+        let profile: crate::profiles::Profile = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "name": "Work", "executable": "claude", "configDir": "/tmp",
+            "model": "sonnet", "openRouter": false
+        }))
+        .unwrap();
+        let command = crate::profiles::command(&profile).unwrap();
+        assert!(chosen_model(&metadata(&command, Some("sonnet"))).is_none());
     }
 }

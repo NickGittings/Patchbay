@@ -939,6 +939,7 @@ pub fn apply_map_changes(
                     )
                 });
                 component.terminals.push(TerminalSpec {
+                    model: None,
                     device: None,
                     stop_command: String::new(),
                     adapter: None,
@@ -1583,6 +1584,7 @@ pub fn command_terminal(registry: &Registry, command_id: &str) -> Result<Termina
         .run
         .context("code command must be executed in the extension host")?;
     Ok(TerminalSpec {
+        model: None,
         device: None,
         stop_command: String::new(),
         adapter: None,
@@ -1608,6 +1610,7 @@ pub fn run_terminal(extension_id: &str, command: String, key: &str) -> Result<Te
         bail!("invalid terminal request");
     }
     Ok(TerminalSpec {
+        model: None,
         device: None,
         stop_command: String::new(),
         adapter: None,
@@ -2475,6 +2478,7 @@ mod tests {
             briefing_backup: None,
             id: "session".into(),
             metadata: Metadata {
+                model: None,
                 device: None,
                 project_id: "p".into(),
                 project_name: "P".into(),

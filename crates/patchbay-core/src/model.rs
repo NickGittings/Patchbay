@@ -197,6 +197,11 @@ pub struct TerminalSpec {
     /// this terminal; `command` is the copy used when the preset is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// The model chosen for the role this terminal is launched in; absent keeps the command's
+    /// own. `config::resolve_terminal` writes it into the command. Launch payloads only: it is
+    /// never stored on a map component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// `source` depends on `target`.
