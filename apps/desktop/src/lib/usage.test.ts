@@ -8,6 +8,7 @@ import {
   type UsageWindow,
 } from '../types'
 import {
+  usageErrorText,
   exhaustedWindows,
   presetExhausted,
   presetProvider,
@@ -663,4 +664,8 @@ test('minimized provider preference tolerates storage errors', () => {
   })
   expect(readMinimizedProviders()).toEqual([])
   expect(() => saveMinimizedProviders(['claude'])).not.toThrow()
+})
+
+test('a minimized error badge names its provider and the error', () => {
+  expect(usageErrorText('Claude', 'Sign in again')).toBe('Claude usage error: Sign in again')
 })

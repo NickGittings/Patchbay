@@ -13,6 +13,7 @@ import {
   resetsIn,
   saveMinimizedProviders,
   usageAge,
+  usageErrorText,
   usageLevel,
   usageWarnings,
   useUsage,
@@ -183,7 +184,10 @@ export default function UsagePanel() {
                       role="alert"
                       title={providerError}
                     >
-                      Error
+                      <span aria-hidden="true">Error</span>
+                      <span className="usage-badge-text">
+                        {usageErrorText(name, providerError)}
+                      </span>
                     </span>
                   )}
                 </div>

@@ -1,13 +1,17 @@
 import { expect, test } from 'vitest'
 import { PLAN_SCOPE, REVIEW_SCOPE, type SessionRecord, type SessionState } from '../types'
 import {
+  AGENT_CANVAS_INSET,
   AGENT_CARD_HEIGHT,
-  agentColumns,
-  agentDismissible,
+  AGENT_CARD_WIDTH,
+  AGENT_FIT_MIN_ZOOM,
   AGENT_LANE_INDENT,
+  AGENT_LANE_LABEL_HEIGHT,
+  agentDismissible,
   agentLayout,
+  agentReveal,
   agentSnippet,
-  agentTreePath,
+  agentViewport,
   chatAgentCards,
   type AgentCard,
 } from './chatAgents'
@@ -300,7 +304,184 @@ test('the snippet leads with what most needs saying', () => {
   expect(agentSnippet(card({}), running())).toEqual(['No activity yet'])
 })
 
-test('layout puts each worktree in its own lane under the lead', () => {
+type Segment = { x1: number; y1: number; x2: number; y2: number }
+
+function parseSegments(path: string): Segment[] {
+  const segments: Segment[] = []
+  const tokens = path.trim().split(/\s+/)
+  let x = 0
+  let y = 0
+  for (let i = 0; i < tokens.length;) {
+    const cmd = tokens[i++]
+    if (cmd === 'M') {
+      const [nx, ny] = tokens[i++].split(',').map(Number)
+      x = nx
+      y = ny
+    } else if (cmd === 'H') {
+      const nx = Number(tokens[i++])
+      segments.push({ x1: x, y1: y, x2: nx, y2: y })
+      x = nx
+    } else if (cmd === 'V') {
+      const ny = Number(tokens[i++])
+      segments.push({ x1: x, y1: y, x2: x, y2: ny })
+      y = ny
+    } else {
+      throw new Error(`Unexpected SVG path command: ${cmd}`)
+    }
+  }
+  return segments
+}
+
+function segmentPassesThroughRect(
+  seg: Segment,
+  rect: { x: number; y: number; width: number; height: number },
+) {
+  const rx1 = rect.x
+  const rx2 = rect.x + rect.width
+  const ry1 = rect.y
+  const ry2 = rect.y + rect.height
+  if (seg.x1 === seg.x2) {
+    const minY = Math.min(seg.y1, seg.y2)
+    const maxY = Math.max(seg.y1, seg.y2)
+    return rx1 < seg.x1 && seg.x1 < rx2 && minY < ry2 && maxY > ry1
+  }
+  if (seg.y1 === seg.y2) {
+    const minX = Math.min(seg.x1, seg.x2)
+    const maxX = Math.max(seg.x1, seg.x2)
+    return ry1 < seg.y1 && seg.y1 < ry2 && minX < rx2 && maxX > rx1
+  }
+  throw new Error('Expected axis-aligned segment')
+}
+
+function segmentsOverlap(a: Segment, b: Segment) {
+  if (a.x1 === a.x2 && b.x1 === b.x2 && a.x1 === b.x1) {
+    return (
+      Math.max(Math.min(a.y1, a.y2), Math.min(b.y1, b.y2)) <
+      Math.min(Math.max(a.y1, a.y2), Math.max(b.y1, b.y2))
+    )
+  }
+  if (a.y1 === a.y2 && b.y1 === b.y2 && a.y1 === b.y1) {
+    return (
+      Math.max(Math.min(a.x1, a.x2), Math.min(b.x1, b.x2)) <
+      Math.min(Math.max(a.x1, a.x2), Math.max(b.x1, b.x2))
+    )
+  }
+  return false
+}
+
+test('single-row per-worktree lanes keep lines straight, non-overlapping, and clear of cards and labels', () => {
+  const lead = card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null })
+  const shapes: number[][] = [
+    [1],
+    [2],
+    [3],
+    [1, 1],
+    [1, 1, 1],
+    [1, 3, 1],
+    [2, 1, 3, 1],
+    [1, 1, 1, 1, 1, 1],
+    [3, 2, 1, 4, 1, 2],
+  ]
+
+  for (const laneCounts of shapes) {
+    const agents = laneCounts.flatMap((count, laneIndex) =>
+      Array.from({ length: count }, (_, cardIndex) =>
+        card({
+          id: `w${laneIndex}-${cardIndex}`,
+          row: 'worker',
+          roleKey: cardIndex % 2 === 0 ? 'builder' : 'reviewer',
+          worktree: `wt-${laneIndex}`,
+          place: `wt-${laneIndex} · feat/wt-${laneIndex}`,
+          led: true,
+        }),
+      ),
+    )
+    const { positions, lanes, edges, bounds } = agentLayout([lead, ...agents])
+    const posById = new Map(positions.map((p) => [p.card.id, p]))
+    const laneByWorktree = new Map(lanes.map((l) => [l.worktree, l]))
+
+    // All worktree lanes sit side by side in ONE row, never wrapping or collapsing into an outline.
+    expect(lanes).toHaveLength(laneCounts.length)
+    expect(new Set(lanes.map((l) => l.y)).size).toBe(1)
+    for (let i = 1; i < lanes.length; i++) {
+      expect(lanes[i].x).toBeGreaterThan(lanes[i - 1].x + AGENT_CARD_WIDTH)
+    }
+
+    // One shared wiring edge, one spine edge per stacked lane with 2+ linked agents, one branch per agent.
+    const wiring = edges.find((e) => e.id === 'lead:wiring')!
+    const spines = edges.filter((e) => e.id.startsWith('lead:spine:'))
+    const branches = edges.filter((e) => e.id.startsWith('lead>'))
+    expect(wiring).toBeDefined()
+    expect(spines).toHaveLength(laneCounts.filter((c) => c >= 2).length)
+    expect(branches).toHaveLength(agents.length)
+
+    // No segment passes through any card (including the lead) or any lane label box.
+    const cardRects = positions.map((p) => ({
+      x: p.x,
+      y: p.y,
+      width: AGENT_CARD_WIDTH,
+      height: AGENT_CARD_HEIGHT,
+    }))
+    const labelRects = lanes.map((l) => ({
+      x: l.x,
+      y: l.y,
+      width: l.width,
+      height: AGENT_LANE_LABEL_HEIGHT,
+    }))
+    const allSegments: Segment[] = []
+    for (const edge of edges) {
+      const segs = parseSegments(edge.data.path)
+      expect(segs.length).toBeGreaterThan(0)
+      for (const seg of segs) {
+        expect(seg.x1 !== seg.x2 || seg.y1 !== seg.y2).toBe(true)
+        for (const rect of [...cardRects, ...labelRects]) {
+          expect(segmentPassesThroughRect(seg, rect)).toBe(false)
+        }
+        allSegments.push(seg)
+      }
+    }
+
+    // No two segments anywhere (wiring, spines, branches) overlap.
+    for (let i = 0; i < allSegments.length; i++) {
+      for (let j = i + 1; j < allSegments.length; j++) {
+        expect(segmentsOverlap(allSegments[i], allSegments[j])).toBe(false)
+      }
+    }
+
+    // Single-agent lanes drop straight into the card's top (with truncated label); stacked lanes enter the left.
+    for (const branch of branches) {
+      const pos = posById.get(branch.target)!
+      const laneIndex = Number(pos.card.worktree!.slice(3))
+      const lane = laneByWorktree.get(pos.card.worktree)!
+      const segs = parseSegments(branch.data.path)
+      const last = segs.at(-1)!
+      if (laneCounts[laneIndex] === 1) {
+        expect(segs).toHaveLength(1)
+        expect(last.x1).toBe(last.x2)
+        expect(last.x2).toBe(pos.x + AGENT_CARD_WIDTH / 2)
+        expect(last.y2).toBe(pos.y)
+        expect(last.y1).toBeLessThan(last.y2)
+        expect(lane.x + lane.width).toBeLessThan(last.x2)
+      } else {
+        expect(last.y1).toBe(last.y2)
+        expect(last.x2).toBe(pos.x)
+        expect(last.x2 - last.x1).toBe(AGENT_LANE_INDENT / 2)
+        expect(last.y2).toBe(pos.y + AGENT_CARD_HEIGHT / 2)
+        expect(lane.width).toBe(AGENT_CARD_WIDTH)
+      }
+    }
+
+    // The bounds take in every card and line, including a leftmost stacked lane's spine.
+    const xs = [
+      ...positions.flatMap((p) => [p.x, p.x + AGENT_CARD_WIDTH]),
+      ...allSegments.flatMap((s) => [s.x1, s.x2]),
+    ]
+    expect(bounds.x).toBe(Math.min(...xs))
+    expect(bounds.x + bounds.width).toBe(Math.max(...xs))
+  }
+})
+
+test('layout puts each worktree in its own lane in workflow order and omits branches for unlinked agents', () => {
   const at = (id: string, worktree: string | null, extra: Partial<AgentCard> = {}) =>
     card({
       id,
@@ -318,163 +499,200 @@ test('layout puts each worktree in its own lane under the lead', () => {
     at('review', 'login', { roleKey: 'reviewer' }),
     at('plan-a', 'login', { roleKey: 'planner' }),
     at('sub', 'login', { row: 'worker', roleKey: 'subBuilder', working: true }),
+    at('root-build', null, { row: 'worker', roleKey: 'builder' }),
     at('plan-b', 'search', { roleKey: 'planner' }),
     at('mine', 'search', { led: false }),
+    at('solo-unlinked', 'notes', { led: false }),
   ])
   const p = (id: string) => positions.find((c) => c.card.id === id)!
-  // Separate worktrees' planners sit side by side, below the lead.
+  // Project folder lane first, then other worktrees in order of appearance, all in one row.
+  expect(lanes.map((l) => l.worktree)).toEqual([null, 'login', 'search', 'notes'])
+  expect(new Set(lanes.map((l) => l.y)).size).toBe(1)
+  expect(p('root-build').y).toBe(p('plan-a').y)
   expect(p('plan-a').y).toBe(p('plan-b').y)
-  expect(p('plan-a').x).toBeLessThan(p('plan-b').x)
   expect(p('lead').y).toBeLessThan(p('plan-a').y)
-  // A lane runs in workflow order, with another team's lead among other agents and finished last.
+  // A lane stacks in workflow order, with another team's lead among other agents and finished last.
   expect(['plan-a', 'sub', 'review', 'old-lead', 'done'].map((id) => p(id).y)).toEqual(
     ['plan-a', 'sub', 'review', 'old-lead', 'done'].map((id) => p(id).y).toSorted((a, b) => a - b),
   )
   expect(new Set(['plan-a', 'sub', 'review', 'old-lead', 'done'].map((id) => p(id).x)).size).toBe(1)
-  expect(lanes.map((l) => l.worktree)).toEqual(['login', 'search'])
-  // Only the lead's lines, one per agent it started; each lane's lines share its spine.
-  expect(edges.map((e) => [e.source, e.target])).toEqual([
-    ['lead', 'plan-a'],
-    ['lead', 'sub'],
-    ['lead', 'review'],
-    ['lead', 'old-lead'],
-    ['lead', 'done'],
-    ['lead', 'plan-b'],
+  // Unlinked single-agent lane keeps its full label width because no line drops into it.
+  expect(lanes.find((l) => l.worktree === 'notes')!.width).toBe(AGENT_CARD_WIDTH)
+  // Linked single-agent lane truncates its label before the top-entry line.
+  expect(lanes.find((l) => l.worktree === null)!.width).toBeLessThan(AGENT_CARD_WIDTH / 2)
+  // Only linked agents get branches; search has 2 cards (1 linked) so it uses a single unshared side branch.
+  expect(edges.filter((e) => e.id.startsWith('lead>')).map((e) => e.target)).toEqual([
+    'root-build',
+    'plan-a',
+    'sub',
+    'review',
+    'old-lead',
+    'done',
+    'plan-b',
   ])
-  const spine = (id: string) => edges.find((e) => e.target === id)!.data.spineX
-  expect(spine('plan-a')).toBe(spine('done'))
-  expect(spine('plan-a')).not.toBe(spine('plan-b'))
-  expect(spine('plan-a')).toBeLessThan(p('plan-a').x)
-  const { busY } = edges[0].data
-  expect(busY).toBeGreaterThan(p('lead').y + AGENT_CARD_HEIGHT)
-  expect(busY).toBeLessThan(p('plan-a').y)
-  // Only a working agent's line flows; finished work's fades.
-  expect(edges.filter((e) => e.data.active).map((e) => e.target)).toEqual(['sub'])
-  expect(edges.find((e) => e.target === 'done')!.className).toContain('agent-edge-finished')
-  expect(edges.find((e) => e.target === 'review')!.className).toContain('agent-edge-reviewer')
-  expect(edges.find((e) => e.target === 'review')!.className).not.toContain('agent-edge-finished')
-  // An ended lead's lines fade with it.
-  expect(
-    agentLayout([card({ id: 'lead', row: 'lead', worktree: null, ended: true }), at('a', null)])
-      .edges[0].className,
-  ).toContain('agent-edge-finished')
+  expect(edges.filter((e) => e.id.startsWith('lead:spine:')).map((e) => e.id)).toEqual([
+    'lead:spine:login',
+  ])
+  // No edges without a lead or when no agent is linked.
   expect(agentLayout([at('solo', 'x'), at('two', 'y')]).edges).toEqual([])
-})
-
-test('the tree path turns down, across, down the spine and in, all straight', () => {
-  expect(agentTreePath({ x: 0, y: 140 }, { x: 100, y: 300 }, { spineX: 50, busY: 172 })).toBe(
-    'M 0,140 V 172 H 50 V 300 H 100',
-  )
   expect(
-    agentTreePath(
-      { x: 0, y: 140 },
-      { x: 100, y: 500 },
-      { spineX: 50, busY: 420, trunkX: -400, topBusY: 172 },
-    ),
-  ).toBe('M 0,140 V 172 H -400 V 420 H 50 V 500 H 100')
+    agentLayout([
+      card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null }),
+      at('unlinked', 'x', { led: false }),
+    ]).edges,
+  ).toEqual([])
 })
 
-test('one lane per row draws an outline: agents indented under the lead, one straight spine', () => {
-  const at = (id: string, worktree: string | null) =>
-    card({ id, row: 'other', roleKey: 'builder', worktree, place: worktree ?? '', led: true })
+test('shared wiring and stacked-lane spines follow role colour, active flow, and faded states', () => {
   const lead = card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null })
-  const one = agentLayout([lead, at('task', null)])
-  const p = (id: string) => one.positions.find((c) => c.card.id === id)!
-  expect(p('task').x).toBe(p('lead').x + AGENT_LANE_INDENT)
-  const [edge] = one.edges
-  expect(edge.data.drop).toBe(true)
-  expect(edge.data.trunkX).toBeUndefined()
-  expect(edge.data.spineX).toBeGreaterThan(p('lead').x)
-  expect(one.leftGutter).toBe(0)
+  const at = (id: string, worktree: string | null, extra: Partial<AgentCard> = {}) =>
+    card({
+      id,
+      row: 'worker',
+      roleKey: 'builder',
+      worktree,
+      place: worktree ?? '',
+      led: true,
+      ...extra,
+    })
 
-  const stacked = agentLayout([lead, at('a', 'x'), at('b', 'y')], 1)
-  expect(new Set(stacked.edges.map((e) => e.data.spineX)).size).toBe(1)
-  expect(stacked.edges.every((e) => e.data.drop && e.data.trunkX === undefined)).toBe(true)
-  // Side-by-side lanes keep the bus routing.
-  expect(agentLayout([lead, at('a', 'x'), at('b', 'y')]).edges[0].data.drop).toBeUndefined()
-
-  expect(
-    agentTreePath({ x: 300, y: 140 }, { x: 40, y: 400 }, { spineX: 16, busY: 172, drop: true }),
-  ).toBe('M 16,140 V 400 H 40')
-})
-
-test('stacked outline lanes keep every line anchored to the lead and layer working over waiting over finished', () => {
-  const lead = card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null })
-  const at = (id: string, worktree: string, extra: Partial<AgentCard> = {}) =>
-    card({ id, row: 'other', roleKey: 'builder', worktree, place: worktree, led: true, ...extra })
-  const layout = agentLayout(
-    [
-      lead,
-      at('done', 'x', { row: 'finished' }),
-      at('busy', 'y', { working: true }),
-      at('waiting', 'z'),
-    ],
-    1,
-  )
-  const edge = (id: string) => layout.edges.find((e) => e.target === id)!
-  expect(layout.edges.every((e) => e.data.drop && e.data.trunkX === undefined)).toBe(true)
-  expect(new Set(layout.edges.map((e) => e.data.spineX)).size).toBe(1)
-  expect(edge('busy').zIndex).toBeGreaterThan(edge('waiting').zIndex!)
-  expect(edge('waiting').zIndex).toBeGreaterThan(edge('done').zIndex!)
-  expect(agentTreePath({ x: 300, y: 140 }, { x: 40, y: 500 }, edge('busy').data)).toBe(
-    `M ${edge('busy').data.spineX},140 V 500 H 40`,
-  )
-})
-
-test('lines sharing a trunk layer working over waiting over finished', () => {
-  const lead = card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null })
-  const at = (id: string, extra: Partial<AgentCard>) =>
-    card({ id, roleKey: 'builder', worktree: null, led: true, ...extra })
-  const { edges } = agentLayout([
+  // Shared role across all linked agents colours wiring and spine; working agent drives flow.
+  const sameRole = agentLayout([
     lead,
-    at('done', { row: 'finished' }),
-    at('waiting', { row: 'other' }),
-    at('busy', { row: 'other', working: true }),
+    at('busy', 'a', { working: true }),
+    at('done', 'a', { row: 'finished' }),
   ])
-  const z = (id: string) => edges.find((e) => e.target === id)!.zIndex
-  expect(z('busy')).toBeGreaterThan(z('waiting'))
-  expect(z('waiting')).toBeGreaterThan(z('done'))
+  const sameWiring = sameRole.edges.find((e) => e.id === 'lead:wiring')!
+  const sameSpine = sameRole.edges.find((e) => e.id === 'lead:spine:a')!
+  const busyBranch = sameRole.edges.find((e) => e.id === 'lead>busy')!
+  const doneBranch = sameRole.edges.find((e) => e.id === 'lead>done')!
+  expect(sameWiring.className).toContain('agent-edge-builder')
+  expect(sameWiring.className).not.toContain('agent-edge-neutral')
+  expect(sameWiring.className).not.toContain('agent-edge-finished')
+  expect(sameWiring.data.flow).not.toBe('')
+  expect(sameSpine.className).toContain('agent-edge-builder')
+  expect(sameSpine.data.flow).not.toBe('')
+  expect(busyBranch.data.flow).toBe(busyBranch.data.path)
+  expect(doneBranch.data.flow).toBe('')
+  expect(doneBranch.className).toContain('agent-edge-finished')
+
+  // Mixed roles across lanes make global wiring neutral, while a same-role stacked lane keeps its role colour and flow.
+  const mixed = agentLayout([
+    lead,
+    at('b1', 'build', { roleKey: 'builder', working: true }),
+    at('b2', 'build', { roleKey: 'builder' }),
+    at('r1', 'review', { roleKey: 'reviewer' }),
+    at('r2', 'review', { roleKey: 'reviewer', row: 'finished' }),
+  ])
+  const mixedWiring = mixed.edges.find((e) => e.id === 'lead:wiring')!
+  const buildSpine = mixed.edges.find((e) => e.id === 'lead:spine:build')!
+  const reviewSpine = mixed.edges.find((e) => e.id === 'lead:spine:review')!
+  expect(mixedWiring.className).toContain('agent-edge-neutral')
+  expect(mixedWiring.data.flow).not.toBe('')
+  expect(buildSpine.className).toContain('agent-edge-builder')
+  expect(buildSpine.data.flow).not.toBe('')
+  expect(reviewSpine.className).toContain('agent-edge-reviewer')
+  expect(reviewSpine.data.flow).toBe('')
+
+  // Wiring and spine fade when all their linked work is finished.
+  const allDone = agentLayout([
+    lead,
+    at('a', 'x', { row: 'finished' }),
+    at('b', 'x', { row: 'finished', roleKey: 'reviewer' }),
+  ])
+  expect(allDone.edges.every((e) => e.className.includes('agent-edge-finished'))).toBe(true)
+  expect(allDone.edges.find((e) => e.id === 'lead:spine:x')!.className).toContain(
+    'agent-edge-neutral',
+  )
+
+  // An ended lead fades wiring, spines, and every branch.
+  const ended = agentLayout([
+    card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null, ended: true }),
+    at('a', 'x', { working: true }),
+    at('b', 'x'),
+  ])
+  expect(ended.edges.every((e) => e.className.includes('agent-edge-finished'))).toBe(true)
+  expect(ended.edges.find((e) => e.id === 'lead:wiring')!.data.flow).not.toBe('')
+  expect(ended.edges.find((e) => e.id === 'lead:spine:x')!.data.flow).not.toBe('')
+  expect(ended.edges.find((e) => e.id === 'lead>a')!.data.flow).not.toBe('')
+  expect(ended.edges.find((e) => e.id === 'lead>b')!.data.flow).toBe('')
 })
 
-test('lanes wrap into rows that keep cards largest in the canvas and route wrapped edges around earlier rows', () => {
-  const worktrees = (count: number) => [
-    card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null }),
-    ...Array.from({ length: count }, (_, i) =>
-      card({
-        id: `w${i}`,
-        row: 'other',
-        roleKey: 'builder',
-        worktree: `wt-${i}`,
-        place: `wt-${i}`,
-        led: true,
-      }),
-    ),
-  ]
-  const six = worktrees(6)
-  expect(agentColumns(six, { width: 1200, height: 700 })).toBe(3)
-  expect(agentColumns(six, { width: 360, height: 800 })).toBe(1)
-  expect(agentColumns(worktrees(2), { width: 0, height: 0 })).toBe(Infinity)
+test('dashes flow only along the segments that lead to working agents', () => {
+  const at = (id: string, worktree: string, working = false) =>
+    card({ id, row: 'worker', roleKey: 'builder', worktree, place: worktree, led: true, working })
+  const layout = (...agents: AgentCard[]) =>
+    agentLayout([card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null }), ...agents])
 
-  const { positions, lanes, edges, leftGutter } = agentLayout(six, 3)
-  expect(new Set(lanes.map((l) => l.y)).size).toBe(2)
-  const firstRowEdge = edges.find((e) => e.target === 'w0')!.data
-  const secondRowEdge = edges.find((e) => e.target === 'w3')!.data
-  expect(firstRowEdge.trunkX).toBeUndefined()
-  expect(secondRowEdge.trunkX).toBeDefined()
-  expect(secondRowEdge.topBusY).toBe(firstRowEdge.busY)
-  // The outer trunk sits left of every card and spine, and leftGutter reserves room for it in fitView.
-  const leftmostSpine = Math.min(...edges.map((e) => e.data.spineX))
-  const leftmostNode = Math.min(...positions.map((p) => p.x))
-  expect(secondRowEdge.trunkX!).toBeLessThan(leftmostSpine)
-  expect(leftGutter).toBe(leftmostNode - secondRowEdge.trunkX!)
-  const row0Bottom = Math.max(
-    ...positions
-      .filter((p) => ['w0', 'w1', 'w2'].includes(p.card.id))
-      .map((p) => p.y + AGENT_CARD_HEIGHT),
+  // Only the left lane's top agent works: the bus flows left, not right, and the spine stops there.
+  const left = layout(at('a', 'x', true), at('b', 'x'), at('c', 'y'))
+  const edge = (id: string) => left.edges.find((e) => e.id === id)!
+  const pos = (id: string) => left.positions.find((p) => p.card.id === id)!
+  const wiring = parseSegments(edge('lead:wiring').data.flow)
+  expect(wiring).toHaveLength(2)
+  expect(wiring.every((s) => s.x1 <= 0 && s.x2 <= 0)).toBe(true)
+  expect(parseSegments(edge('lead:wiring').data.path)).toHaveLength(3)
+  const spine = edge('lead:spine:x')
+  expect(parseSegments(spine.data.flow)[0].y2).toBe(pos('a').y + AGENT_CARD_HEIGHT / 2)
+  expect(parseSegments(spine.data.path)[0].y2).toBe(pos('b').y + AGENT_CARD_HEIGHT / 2)
+  expect(edge('lead>b').data.flow).toBe('')
+  expect(edge('lead>c').data.flow).toBe('')
+
+  // The bus stops at the furthest working lane on each side.
+  const near = layout(at('a', 'x'), at('b', 'y', true), at('c', 'z'), at('d', 'w'))
+  const flow = parseSegments(near.edges.find((e) => e.id === 'lead:wiring')!.data.flow)
+  const target = near.positions.find((p) => p.card.id === 'b')!
+  expect(Math.min(...flow.flatMap((s) => [s.x1, s.x2]))).toBe(target.x + AGENT_CARD_WIDTH / 2)
+  expect(Math.max(...flow.flatMap((s) => [s.x1, s.x2]))).toBe(0)
+
+  // Nothing flows while nobody works.
+  expect(layout(at('a', 'x'), at('b', 'y')).edges.every((e) => e.data.flow === '')).toBe(true)
+})
+
+test('framing keeps the lead below the header however tall a lane grows', () => {
+  const lead = card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null })
+  const lane = (count: number) =>
+    agentLayout([
+      lead,
+      ...Array.from({ length: count }, (_, i) =>
+        card({ id: `${i}`, row: 'worker', roleKey: 'builder', worktree: 'x', led: true }),
+      ),
+    ]).bounds
+  for (const [count, height] of [
+    [4, 600],
+    [5, 600],
+    [6, 750],
+  ]) {
+    const view = agentViewport(lane(count), { width: 1200, height })
+    expect(view.zoom).toBe(AGENT_FIT_MIN_ZOOM)
+    expect(view.y).toBe(AGENT_CANVAS_INSET.top)
+  }
+  // A graph that fits is centred between the insets, at no more than full size.
+  const bounds = lane(1)
+  const view = agentViewport(bounds, { width: 1200, height: 1000 })
+  expect(view.zoom).toBe(1)
+  expect(view.y).toBeGreaterThan(AGENT_CANVAS_INSET.top)
+  expect(view.y + bounds.height).toBeLessThan(1000 - AGENT_CANVAS_INSET.bottom)
+})
+
+test('revealing a focused card pans only as far as needed', () => {
+  const canvas = { width: 800, height: 600 }
+  const view = { x: 100, y: 96, zoom: 1 }
+  expect(agentReveal(view, { x: 0, y: 0 }, canvas)).toBeNull()
+  expect(agentReveal(view, { x: 1000, y: 700 }, canvas)).toEqual({
+    x: 800 - AGENT_CANVAS_INSET.side - AGENT_CARD_WIDTH - 1000,
+    y: 600 - AGENT_CANVAS_INSET.bottom - AGENT_CARD_HEIGHT - 700,
+    zoom: 1,
+  })
+  expect(agentReveal(view, { x: -600, y: -300 }, canvas)).toEqual({
+    x: AGENT_CANVAS_INSET.side + 600,
+    y: AGENT_CANVAS_INSET.top + 300,
+    zoom: 1,
+  })
+  // Room covered on the right, as by the details panel, counts as off-screen.
+  expect(agentReveal(view, { x: 200, y: 0 }, canvas, 384)!.x).toBe(
+    800 - 384 - AGENT_CARD_WIDTH - 200,
   )
-  const row1Top = Math.min(...lanes.slice(3).map((l) => l.y))
-  expect(secondRowEdge.busY).toBeGreaterThan(row0Bottom)
-  expect(secondRowEdge.busY).toBeLessThan(row1Top)
 })
 
 test('only finished or failed assignments can be dismissed', () => {

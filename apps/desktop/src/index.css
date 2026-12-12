@@ -4374,6 +4374,14 @@ kbd {
 .usage-badge[data-level='limit'] {
   --tone: var(--bad);
 }
+/* Read by screen readers in place of the badge's short visible label. */
+.usage-badge-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 .usage-window {
   margin: 12px 0;
 }

@@ -235,6 +235,11 @@ export function resetsIn(resetsAtMs: number, now: number): string {
 }
 
 /** Snapshot age is explicit because Claude refreshes only while an interactive session runs. */
+/** What a screen reader hears for a minimized provider's error badge. */
+export function usageErrorText(provider: string, error: string) {
+  return `${provider} usage error: ${error}`
+}
+
 export function usageAge(observedMs: number, now: number): string {
   const minutes = Math.max(0, Math.floor((now - observedMs) / 60_000))
   if (minutes < 1) return 'as of just now'
