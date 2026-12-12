@@ -4,7 +4,7 @@ import { projectOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId } from '../types'
 import { roleDevice, roleDevices } from '../lib/agentRoles'
 import { unfinished } from '../lib/autoSettings'
-import { jobTerminal, presetLabel, useAgentModels } from '../lib/agentModels'
+import { presetLabel, retryTerminal, useAgentModels } from '../lib/agentModels'
 import {
   controlProviderRun,
   createProviderRun,
@@ -228,11 +228,8 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
                               controlProviderRun(projectId!, run.id, {
                                 kind: 'retry',
                                 job: job.id,
-                                // The model chosen now, which may be why it failed. An
-                                // unconfirmed launch keeps its own terminal.
-                                ...(job.state === 'failed'
-                                  ? { terminal: jobTerminal(run, job) }
-                                  : {}),
+                                // The model chosen now, as the old one may be why it failed.
+                                terminal: retryTerminal(run, job),
                               }),
                             )
                           }

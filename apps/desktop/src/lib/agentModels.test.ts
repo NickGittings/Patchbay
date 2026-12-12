@@ -14,6 +14,7 @@ import {
   rejectionMessage,
   rejectionText,
   restoredAgentModels,
+  retryTerminal,
   sameAgentModels,
   setModel,
   useModelLists,
@@ -21,6 +22,7 @@ import {
   withModel,
 } from './agentModels'
 import { agentModels } from './ipc'
+import type { ProviderJob } from './orchestration'
 
 const preset = (id: string, patch: Partial<DeviceManifest> = {}): DeviceManifest => ({
   id,
@@ -111,6 +113,21 @@ test('labels name the chosen model, else the one in the preset’s command', () 
   expect(presetLabel(own, 'plan')).toBe('mine · opus[1m]')
   setModel('plan', 'mine', 'haiku')
   expect(presetLabel(own, 'plan')).toBe('mine · haiku')
+})
+
+test('a retry sends the role’s current model, and no terminal when none can apply', () => {
+  const run = { kind: 'scan', coordinator: null } as const
+  const job = (state: ProviderJob['state'], terminal: object) =>
+    ({ id: 'j', state, terminal: { kind: 'agent', ...terminal } }) as ProviderJob
+  const known = { id: 'claude', name: 'Claude', command: 'claude', model: 'old' }
+  setModel('scan', 'claude', 'opus')
+  expect(retryTerminal(run, job('failed', known))).toMatchObject({ id: 'claude', model: 'opus' })
+  setModel('scan', 'claude', '')
+  expect(retryTerminal(run, job('failed', known))).not.toHaveProperty('model')
+  expect(retryTerminal(run, job('launching', known))).toBeUndefined()
+  // Core starts a wrapper script but refuses it as a retry's agent, so it relaunches as it was.
+  const wrapper = { id: 'odd', name: 'Odd', command: './my-agent.sh' }
+  expect(retryTerminal(run, job('failed', wrapper))).toBeUndefined()
 })
 
 test('choices compare by content, in any order', () => {

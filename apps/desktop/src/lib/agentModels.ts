@@ -156,6 +156,12 @@ export const jobTerminal = (
           : 'worker',
   )
 
+/** The terminal a manual retry of `job` sends, if any: a failed job's, on its role's model now. An
+ * unconfirmed launch keeps its own agent, and one with no known provider has no model to change
+ * (core refuses it as a new agent). */
+export const retryTerminal = (run: Pick<ProviderRun, 'kind' | 'coordinator'>, job: ProviderJob) =>
+  job.state === 'failed' && modelProvider(job.terminal) ? jobTerminal(run, job) : undefined
+
 interface ModelList {
   models?: AgentModel[]
   error?: string

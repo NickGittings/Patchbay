@@ -9,7 +9,8 @@ runs.
 Builder for the coordinator ([Models per role](views-and-auto.md#models-per-role)). A job whose
 provider refuses the model fails with an error naming both, and Retry uses the current choice. A
 retried scanner's or sub-builder's model also reaches the run's unlaunched jobs and later
-assignments on that preset.
+assignments on that preset. A job on a preset with no known provider has no model choice, so Retry
+relaunches it unchanged.
 
 In Plan, enter a scan goal and choose **Scan and plan**. Every selected installed scanner receives
 the same goal and scope and investigates without changing source. Reports require an authenticated
