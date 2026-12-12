@@ -508,6 +508,31 @@ test('root agent restart prepares the current scope through taskRootStart', asyn
   )
 })
 
+test('a Builder or Fix tile launches on the model its role has now, an added agent on none', async () => {
+  const device = { ...agent, id: 'codex', command: 'codex' }
+  const launched = () => vi.mocked(ipc.taskRootStart).mock.lastCall?.[2]
+  const choose = (model?: string) =>
+    useStore.setState({
+      workspaceSettings: { agentModels: model ? { fix: { codex: model } } : {} },
+    })
+  choose('refused')
+  const fixId = useStore.getState().addRootTerminal(device, undefined, 'fix')
+  const addedId = useStore.getState().addRootTerminal(device)
+  await startTerminal(TASK_ROOT_SCOPE, fixId)
+  expect(launched()).toMatchObject({ id: fixId, model: 'refused' })
+  expect(launched()).not.toHaveProperty('role')
+  choose('gpt-5')
+  await restartTerminal(TASK_ROOT_SCOPE, fixId)
+  expect(launched()).toMatchObject({ id: fixId, model: 'gpt-5' })
+  choose()
+  await restartTerminal(TASK_ROOT_SCOPE, fixId)
+  expect(launched()).not.toHaveProperty('model')
+  choose('gpt-5')
+  await startTerminal(TASK_ROOT_SCOPE, addedId)
+  expect(launched()).toMatchObject({ id: addedId })
+  expect(launched()).not.toHaveProperty('model')
+})
+
 test('an uncertain restart reply never triggers a second launch', async () => {
   useStore.getState().updateTerminal('web', 'dev', { kind: 'agent', command: 'claude' })
   vi.mocked(ipc.terminalStart).mockRejectedValueOnce(new Error('Reply lost'))

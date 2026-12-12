@@ -6774,6 +6774,121 @@ test.each([false, true])(
   },
 )
 
+test.each(['plan', 'merge'] as const)(
+  'a refused %s agent left at its prompt is stopped, so Resume starts another',
+  async (stage) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1000)
+    load()
+    const { plannerSessionId } = await import('../types')
+    const sid = stage === 'plan' ? plannerSessionId('codex', 'p', 't') : 'merge-old'
+    const session = (running: boolean): SessionState =>
+      ({
+        running,
+        startedMs: 1000,
+        status: {
+          stopped: !running,
+          modelRejected: 'Not supported.',
+          agent: { state: 'idle', sinceMs: 1200, authoritative: true, message: null, prompt: null },
+        },
+      }) as SessionState
+    vi.mocked(ipc.terminalStop).mockImplementation(async (id) => {
+      useStore.setState((s) => ({ sessions: { ...s.sessions, [id]: session(false) } }))
+    })
+    if (stage === 'plan') {
+      mockScopePlannerLaunch()
+      vi.mocked(ipc.gitReview).mockResolvedValue({ ahead: false, changes: {}, affected: [] })
+    } else vi.mocked(ipc.reviewRead).mockResolvedValue(findings())
+    setRun({
+      stage,
+      effort: 'light',
+      merge: { mode: 'auto', destinationBranch: 'main' },
+      sessionId: sid,
+      sessionOwned: true,
+      sessionStartedMs: 1000,
+      turnSince: 1000,
+      observedWorking: true,
+    })
+    useStore.setState({
+      sessions: { [sid]: session(true) },
+      sessionRecords: [
+        {
+          id: sid,
+          metadata: {
+            projectId: 'p',
+            projectRoot: '/p',
+            componentId: stage === 'plan' ? '@plan' : '@merge',
+            terminalId: 'codex',
+            task: 't',
+            branch: 'feature',
+            name: 'Codex',
+            kind: 'agent',
+            adapter: 'codex',
+            model: 'made-up',
+          },
+          spec: { command: 'codex', cwd: tree.path },
+          history: [],
+        } as unknown as SessionRecord,
+      ],
+    })
+    const launched = () =>
+      stage === 'plan'
+        ? vi.mocked(awaitSessions.startTerminal).mock.calls.length
+        : vi.mocked(jobs.startMerge).mock.calls.length
+    await withFollower(async () => {
+      await flush()
+      expect(autoRun('p', 't')).toMatchObject({ status: 'paused', pauseKind: 'needsUser' })
+      expect(autoRun('p', 't')?.reason).toContain("can't use model ‘made-up’")
+      expect(ipc.terminalStop).toHaveBeenCalledExactlyOnceWith(sid)
+      expect(launched()).toBe(0)
+      await resumeAuto('p', 't')
+      await flush()
+      expect(launched()).toBe(1)
+      expect(autoRun('p', 't')).toMatchObject({ stage, status: 'running' })
+    })
+  },
+)
+
+test('Resume after a usage limit retries a provider job on the model chosen since', async () => {
+  load()
+  const providers = await import('./orchestration')
+  const limited = {
+    id: 'build',
+    state: 'paused',
+    kind: 'implementation',
+    coordinator: null,
+    jobs: [
+      {
+        id: 'job',
+        state: 'failed',
+        sessionId: 'worker',
+        terminal: { id: 'codex', name: 'Codex', command: 'codex', kind: 'agent', model: 'old' },
+      },
+    ],
+  } as unknown as import('./orchestration').ProviderRun
+  vi.mocked(providers.providerRuns).mockResolvedValue([limited])
+  vi.mocked(providers.controlProviderRun).mockResolvedValue(limited)
+  useStore.setState({
+    sessions: {
+      worker: { running: true, status: { agent: { limitStoppedMs: 1200 } } } as SessionState,
+    },
+    workspaceSettings: { agentModels: { worker: { codex: 'gpt-5' } } },
+  })
+  setRun({
+    stage: 'implement',
+    implementationRun: 'build',
+    workers: ['codex'],
+    status: 'paused',
+    pauseKind: 'usage',
+  })
+  await resumeAuto('p', 't')
+  expect(providers.controlProviderRun).toHaveBeenCalledWith('p', 'build', {
+    kind: 'retry',
+    job: 'job',
+    terminal: expect.objectContaining({ id: 'codex', model: 'gpt-5' }),
+  })
+})
+
 test('a provider job’s refused model pauses the run, and Resume retries it on the current choice', async () => {
   vi.useFakeTimers()
   load()

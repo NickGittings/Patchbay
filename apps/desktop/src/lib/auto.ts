@@ -1292,14 +1292,14 @@ async function resume(
       // A scan ID is saved before creation; a failed write must be retried with that same ID.
       if (!existing && run.stage !== 'scan') throw new Error('The provider run is missing')
       if (autoRun(projectId, task) !== run) return
-      // A retry replaces each limited job's stopped turn; Resume refuses failed jobs. One whose
-      // model was refused launches with the model its role has now.
+      // A retry replaces each limited or refused job's stopped turn; Resume refuses failed jobs.
+      // Each launches with the model its role has now.
       if (existing) {
         for (const job of limitedJobs(existing))
           await controlProviderRun(projectId, id, {
             kind: 'retry',
             job: job.id,
-            terminal: terminal && jobTerminal(existing, job, terminal),
+            terminal: jobTerminal(existing, job, terminal),
           })
         for (const job of rejectedJobs(existing))
           await controlProviderRun(projectId, id, {
@@ -2714,6 +2714,11 @@ async function drive(projectId: string, task: string | null) {
       if (rejected) {
         if (await mergedByHand()) return
         pause(rejected.rejected!)
+        // Left at its prompt it would keep its slot, and Resume would wait on it again.
+        await stopOwned(
+          run,
+          reviewers.filter((r) => r.rejected).map((r) => r.sessionId),
+        )
         return
       }
       // Outside review, a failed agent pauses at once; a failed reviewer may have written first.

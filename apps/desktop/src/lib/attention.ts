@@ -90,8 +90,8 @@ export function recordWorktree(
   if (isReviewAgentScope(record.metadata.componentId)) {
     const task = recordTask(record, tasks)
     if (task) return task.id
-    // Git says which worktree is the project folder; the project root can be a subfolder of it.
-    return worktrees.find((w) => !w.main && w.path === record.spec.cwd)?.path ?? null
+    // Git says which worktree the project is open in; its root can be a subfolder of it.
+    return worktrees.find((w) => !w.current && w.path === record.spec.cwd)?.path ?? null
   }
   const task = plannerChatTask(record.metadata.task)
   return task === PROJECT_DRAFT ? null : task

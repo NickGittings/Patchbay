@@ -387,6 +387,8 @@ export interface TerminalSpec {
   device?: string
   /** The model chosen for its role (`model::TerminalSpec::model`); absent keeps the command's. */
   model?: string
+  /** The role a root agent was added for; frontend only. Each launch takes that role's model. */
+  role?: AgentRole
 }
 
 export interface DetectionProvenance {

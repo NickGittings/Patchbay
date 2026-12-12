@@ -1,5 +1,6 @@
 import type { AutoRun, MergeRequest, WorkflowAction } from '../types'
 import type { ChatTeam } from './chatTeams'
+import type { ProviderRun } from './orchestration'
 
 /** Lead requests that run one agent, tracked until that agent finishes. */
 export const LEAD_STAGE_ACTIONS: readonly WorkflowAction[] = [
@@ -53,6 +54,20 @@ export const autoSessions = (run: AutoRun | null | undefined) =>
     ? [run.inputSessionId, run.sessionId, ...(run.laneSessions ?? []).map((l) => l.sessionId)]
         .filter((id): id is string => !!id)
         .filter((id, i, all) => all.indexOf(id) === i)
+    : []
+
+/** The scanners, Builder and sub-builders of an unfinished Auto run's provider runs. */
+export const autoJobSessions = (
+  run: AutoRun | null | undefined,
+  providerRuns: readonly ProviderRun[],
+) =>
+  run && ['running', 'waitingOnYou', 'paused'].includes(run.status)
+    ? providerRuns
+        .filter((r) =>
+          [run.scanRound, run.implementationRun ?? run.implementationLaunch].includes(r.id),
+        )
+        .flatMap((r) => [r.coordinator, ...r.jobs])
+        .flatMap((job) => job?.sessionId ?? [])
     : []
 
 /** A running lead Auto request's saved result: the run whose outcome settles it. */

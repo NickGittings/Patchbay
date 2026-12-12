@@ -29,8 +29,8 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
   const team = teams?.find((t) => t.task === LEAD_HOME_TASK)
   const work = useTeamWork(team)
   const worktrees = useContext(WorktreeReaderContext)?.worktrees ?? []
-  // The project folder is git's main worktree.
-  const projectBranch = worktrees.find((w) => w.main)?.branch
+  // The project folder is the worktree the project is open in, which may be a linked one.
+  const projectBranch = worktrees.find((w) => w.current)?.branch
   const focus = worktree?.task ?? null
   const cards = worktree
     ? chatAgentCards({

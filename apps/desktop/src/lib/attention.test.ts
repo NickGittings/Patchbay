@@ -379,7 +379,7 @@ test('revealTerminal closes Chat history for both drawer and logged conversation
 test("an agent's worktree is its task, or the folder a review or merge agent runs in", () => {
   const tasks = [{ id: 'abc', worktree: '/trees/abc' }] as Task[]
   const worktrees = [
-    { path: '/repo', branch: 'main', main: true },
+    { path: '/repo', branch: 'main', main: true, current: true },
     { path: '/trees/abc', branch: 'feat/abc', main: false },
     { path: '/trees/plain', branch: 'release', main: false },
   ] as Worktree[]
@@ -400,4 +400,19 @@ test("an agent's worktree is its task, or the folder a review or merge agent run
     expect(where(PLAN_SCOPE, '/repo', { task })).toBeNull()
   expect(where(PLAN_SCOPE, '/trees/abc', { task: 'abc' })).toBe('abc')
   expect(where('@task', '/trees/abc', { task: 'abc', branch: 'feat/abc' })).toBe('abc')
+})
+
+test('the project folder is the worktree the project is open in, even a linked one', () => {
+  const worktrees = [
+    { path: '/repo', branch: 'main', main: true, current: false },
+    { path: '/trees/open', branch: 'feat/open', main: false, current: true },
+  ] as Worktree[]
+  const where = (cwd: string) =>
+    recordWorktree(
+      { spec: { cwd }, metadata: { componentId: '@review' } } as unknown as SessionRecord,
+      [],
+      worktrees,
+    )
+  expect(where('/trees/open')).toBeNull()
+  expect(where('/repo')).toBe('/repo')
 })

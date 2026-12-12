@@ -286,8 +286,8 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   if (!s.project) return null
   const openDiff = (diff: SimpleDiff) =>
     useSimpleUi.getState().patch(key, { changes: true, agents: false, diff })
-  // The project folder is git's main worktree.
-  const projectBranch = reader.worktrees.find((w) => w.main)?.branch
+  // The project folder is the worktree the project is open in, which may be a linked one.
+  const projectBranch = reader.worktrees.find((w) => w.current)?.branch
   // Every agent that has been this conversation's lead, so a Switch agent or a cleared context
   // keeps the history before it.
   const leads = new Set(

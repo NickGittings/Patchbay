@@ -328,6 +328,13 @@ interface Launch {
   started?: boolean
 }
 
+/** A root agent added for a role launches on the model that role has now. */
+const roleModel = (terminal: TerminalSpec | undefined) => {
+  if (!terminal?.role) return terminal
+  const { role, ...spec } = terminal
+  return withModel(spec, role)
+}
+
 /**
  * `task` defaults to the project's active task; `null` is its main worktree. Planners
  * use that checkout too; project drafts use their reserved planning identity.
@@ -373,7 +380,7 @@ function captureLaunch(
     ),
     rootTerminal:
       componentId === TASK_ROOT_SCOPE
-        ? workspace?.rootTerminals.find((t) => t.id === terminalId)
+        ? roleModel(workspace?.rootTerminals.find((t) => t.id === terminalId))
         : undefined,
     story:
       componentId === PLAN_SCOPE && workspace?.planStoryTerminal === terminalId

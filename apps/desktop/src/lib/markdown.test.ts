@@ -99,12 +99,16 @@ test('code copy source preserves whitespace, CRLF and fence-like code', () => {
 
 test.each([
   ['src/components/AgentCanvas.tsx:170', ['src/', 'components/', 'AgentCanvas.tsx:170']],
-  ['C:\\src\\main.rs', ['C:\\', 'src\\', 'main.rs']],
+  ['C:\\projects\\src\\main.rs', ['C:\\', 'projects\\', 'src\\', 'main.rs']],
   ['AgentCanvas.tsx:170', ['AgentCanvas.tsx:170']],
   ['/tmp', ['/tmp']],
   ['https://example.com/docs', ['https://example.com/', 'docs']],
   ['', ['']],
-])('splits %s only after path separators', (text, parts) => {
+  // Short values stay whole, even beside a long path.
+  ['12/11/2026', ['12/11/2026']],
+  ['CI/CD', ['CI/CD']],
+  ['and/or src/components/AgentCanvas.tsx', ['and/or src/', 'components/', 'AgentCanvas.tsx']],
+])('splits %s only after separators in long paths', (text, parts) => {
   expect(pathParts(text)).toEqual(parts)
   expect(pathParts(text).join('')).toBe(text)
 })

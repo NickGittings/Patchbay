@@ -134,7 +134,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockImplementation(async () => useChatTeams.getState().teams.p[0] as never)
   vi.mocked(terminalSnapshot).mockResolvedValue(null)
   vi.mocked(gitWorktrees).mockResolvedValue([
-    { path: '/p', branch: 'main', main: true } as Worktree,
+    { path: '/p', branch: 'main', main: true, current: true } as Worktree,
     { path: '/p-login', branch: 'feat/login', main: false } as Worktree,
   ])
 })
@@ -262,6 +262,36 @@ test('the lead and an unfinished Auto run’s agents are refused even when the u
   )
   expect(terminalStop).not.toHaveBeenCalled()
 })
+
+test.each([
+  ['scanner', { stage: 'scan', scanRound: 'round' }, false],
+  ['sub-builder', { stage: 'implement', implementationRun: 'round' }, false],
+  ['Builder', { stage: 'implement', implementationLaunch: 'round' }, true],
+])(
+  'an unfinished Auto run’s %s is refused, and closes once the run ended',
+  async (_, run, builds) => {
+    const team = setup([])
+    const job = { sessionId: SID, requestId: 'launch' }
+    useChatTeams.setState({
+      runs: {
+        p: [
+          { id: 'round', jobs: builds ? [] : [job], coordinator: builds ? job : null },
+        ] as unknown as ProviderRun[],
+      },
+    })
+    const auto = (status: AutoRun['status']) =>
+      useStore.getState().patchTask('p', 'login', {
+        auto: { runId: 'run', status, log: [], ...run } as never as AutoRun,
+      })
+    auto('running')
+    for (const userAsked of [true, undefined])
+      await expect(closeLeadAgent(team, close({ userAsked }))).rejects.toThrow('stopAuto')
+    expect(terminalStop).not.toHaveBeenCalled()
+    auto('stopped')
+    await closeLeadAgent(team, close({ userAsked: true }))
+    expect(terminalStop).toHaveBeenCalledExactlyOnceWith(SID)
+  },
+)
 
 test('only a known agent of this project can be closed', async () => {
   const other = agent()

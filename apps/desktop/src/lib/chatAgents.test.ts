@@ -45,7 +45,7 @@ const tasks = [
   ...['auto', 'login', 'search'].map((id) => ({ id, worktree: `/${id}` })),
 ] as Task[]
 const trees = [
-  { path: '/p', branch: 'main', main: true },
+  { path: '/p', branch: 'main', main: true, current: true },
   ...tasks.map((t) => ({ path: t.worktree, main: false })),
 ] as Worktree[]
 const worktreeOf = (record: SessionRecord) => recordWorktree(record, tasks, trees)

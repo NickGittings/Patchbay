@@ -4,7 +4,7 @@ import { recordWorktree } from './attention'
 import { chatIdentity } from './chatIdentity'
 import { requestTeam, useChatTeams, type ChatTeam } from './chatTeams'
 import { gitWorktrees } from './ipc'
-import { autoSessions, LEAD_STAGE_ACTIONS, savedStage } from './leadStageRun'
+import { autoJobSessions, autoSessions, LEAD_STAGE_ACTIONS, savedStage } from './leadStageRun'
 import { settleLeadStage } from './leadStages'
 import type { ProviderRun } from './orchestration'
 import { agentTurnEnded } from './review'
@@ -91,12 +91,18 @@ export async function closeLeadAgent(team: ChatTeam, request: Workflow) {
   const workspaces = [
     ...new Set([state.activeTask ?? '', ...Object.keys(state.taskWorkspaces)]),
   ].map((task) => workspaceOf(state, task || null))
-  if (workspaces.some((w) => autoSessions(w.auto).includes(record.id)))
+  const { teams, runs } = useChatTeams.getState()
+  const projectRuns = runs[projectId] ?? []
+  if (
+    workspaces.some(
+      (w) =>
+        autoSessions(w.auto).includes(record.id) ||
+        autoJobSessions(w.auto, projectRuns).includes(record.id),
+    )
+  )
     throw new Error(
       'This agent belongs to an unfinished Auto run. Use pauseAuto or stopAuto for that run instead.',
     )
-  const { teams, runs } = useChatTeams.getState()
-  const projectRuns = runs[projectId] ?? []
   if (
     userAsked !== true &&
     !leadStarted(
@@ -110,7 +116,7 @@ export async function closeLeadAgent(team: ChatTeam, request: Workflow) {
 
   const worktrees = await gitWorktrees(projectId).catch(() => [])
   const task = recordWorktree(record, state.tasks, worktrees)
-  const projectBranch = worktrees.find((w) => w.main)?.branch
+  const projectBranch = worktrees.find((w) => w.current)?.branch
   const agent = chatIdentity(record, teams[projectId], projectRuns).title
   const where =
     stageWhere({ projectId, task }) ||

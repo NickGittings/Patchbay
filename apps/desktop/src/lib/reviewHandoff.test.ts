@@ -93,7 +93,7 @@ test('switches to the task the backend resolves before creating a fresh root age
   await fixReviewFindings(record)
   expect(reviewFixTask).toHaveBeenCalledWith('review', 'p', false)
   expect(state.setActiveTask).toHaveBeenCalledWith('feature', true)
-  expect(state.addRootTerminal).toHaveBeenCalledWith(codex, undefined)
+  expect(state.addRootTerminal).toHaveBeenCalledWith(codex, undefined, 'fix')
   expect(state.setActiveTask.mock.invocationCallOrder[0]).toBeLessThan(
     state.addRootTerminal.mock.invocationCallOrder[0],
   )
@@ -131,16 +131,16 @@ test('an already active task is not switched again', async () => {
 test('falls back to the first agent preset when the reviewer provider is unavailable', async () => {
   state.devices = [{ ...codex, kind: 'shell' }, claude]
   await fixReviewFindings(record)
-  expect(state.addRootTerminal).toHaveBeenCalledWith(claude, undefined)
+  expect(state.addRootTerminal).toHaveBeenCalledWith(claude, undefined, 'fix')
 })
 
 test("the project's fix role wins over the reviewer's provider, and Auto's preset over both", async () => {
   state.agentRoles = { fix: ['claude'] }
   await fixReviewFindings(record)
-  expect(state.addRootTerminal).toHaveBeenLastCalledWith(claude, undefined)
+  expect(state.addRootTerminal).toHaveBeenLastCalledWith(claude, undefined, 'fix')
   state.agentRoles = { fix: ['codex'] }
   await fixReviewFindings(record, undefined, 'claude')
-  expect(state.addRootTerminal).toHaveBeenLastCalledWith(claude, undefined)
+  expect(state.addRootTerminal).toHaveBeenLastCalledWith(claude, undefined, 'fix')
 })
 
 test('without agent presets the fallback agent launches', async () => {
@@ -149,6 +149,7 @@ test('without agent presets the fallback agent launches', async () => {
   expect(state.addRootTerminal).toHaveBeenCalledWith(
     expect.objectContaining({ command: 'claude' }),
     undefined,
+    'fix',
   )
 })
 
@@ -228,7 +229,7 @@ test('an explicit background fix launches without selecting its worktree or proj
   await fixReviewFindings(record, undefined, undefined, 'stay', target)
   expect(state.setActiveTask).not.toHaveBeenCalled()
   expect(state.setView).not.toHaveBeenCalled()
-  expect(state.addRootTerminal).toHaveBeenCalledWith(claude, target)
+  expect(state.addRootTerminal).toHaveBeenCalledWith(claude, target, 'fix')
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, 'fix-agent', 'feature', 'p', fix)
   expect(state.project.id).toBe('other')
 })
@@ -295,12 +296,7 @@ test('a worktree switch during authentication keeps the newly selected worktree'
   expect(startTerminal).not.toHaveBeenCalled()
 })
 
-test('the fix agent launches with the fix role’s model', async () => {
-  state.workspaceSettings = { agentModels: { fix: { codex: 'gpt-5' }, review: { codex: 'other' } } }
-  try {
-    await fixReviewFindings(record)
-    expect(state.addRootTerminal).toHaveBeenCalledWith({ ...codex, model: 'gpt-5' }, undefined)
-  } finally {
-    state.workspaceSettings = {}
-  }
+test('the fix agent is added for the fix role, whose model each launch takes', async () => {
+  await fixReviewFindings(record)
+  expect(state.addRootTerminal).toHaveBeenCalledWith(codex, undefined, 'fix')
 })

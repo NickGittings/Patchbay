@@ -52,7 +52,7 @@ markers and rendered message anchors.
 Prompt and reply metadata show a local timestamp with the full date in its tooltip and copy the
 saved message source. Markdown renders semantic tables and validated HTTP(S) links through the
 desktop opener; local, unsafe and malformed links remain text. Table cells wrap only between words,
-at hyphens or after path separators, and a table wider than its container scrolls horizontally.
+at hyphens or after separators in long paths, and a table wider than its container scrolls horizontally.
 Code copying preserves the fenced source bytes, including whitespace and line endings. Unsupported
 blocks remain plain text, and copy/open failures show actionable feedback.
 
@@ -168,7 +168,7 @@ One-off jobs that aren't feature work — code questions, screenshots, clips, PD
 
 ### Models
 
-The lead launches with Chat's own model for its preset and Sub-builders and quick tasks with their role's ([Models per role](views-and-auto.md#models-per-role)). `syncTeamCatalog` sends the choices with the roles, and core stores them as `Team.agent_models` and applies them as it creates each round, so the lead never picks models. A running lead keeps its model, New chat and recovery included, until it is picked again in the lead picker: choosing the current preset restarts it when the saved model differs, after the usual confirmation.
+The lead launches with Chat's own model for its preset and Sub-builders and quick tasks with their role's ([Models per role](views-and-auto.md#models-per-role)). `syncTeamCatalog` sends the choices with the roles, and core stores them as `Team.agent_models` and applies them as it creates each round and, when a choice changes, to assignments not launched yet, so the lead never picks models. A running lead keeps its model, New chat and recovery included, until it is picked again in the lead picker: choosing the current preset restarts it when the saved model differs, after the usual confirmation.
 
 ### Usage limits
 
@@ -600,8 +600,8 @@ whose `requestId` is still the session's newest, the agent of a running stage, o
 with origin `lead` for the session's current generation, in any worktree's log. An agent the user
 started, restarted or had the lead adopt (`team-coordinate`) is the user's, and closing it needs
 `userAsked: true`, the lead's statement that the user asked (like `mergeAnyway`). Core refuses the
-lead's own session, and an unfinished Auto run's agents are always refused in favour of `pauseAuto`
-or `stopAuto`. A running stage whose turn had ended settles from its real outcome before the stop.
+lead's own session, and an unfinished Auto run's agents, including its provider runs' scanners,
+Builder and sub-builders, are always refused in favour of `pauseAuto` or `stopAuto`. A running stage whose turn had ended settles from its real outcome before the stop.
 Otherwise `settleLeadStage` takes the reason once the process has exited: a build or fix fails,
 while a plan or merge still completes if it was saved or landed. That result is passive, since the
 close's own result wakes the lead. While the close is `starting`, `driveLeadRequests` leaves the

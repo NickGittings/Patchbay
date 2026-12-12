@@ -2336,6 +2336,16 @@ pub fn control(
                 t.presets = presets;
                 t.agent_roles = roles;
                 t.agent_models = models;
+                // Waiting jobs launch on the current choice, not a model refused since.
+                for j in s
+                    .runs
+                    .iter_mut()
+                    .filter(|r| r.chat_team.as_deref() == Some(&t.id))
+                    .flat_map(|r| &mut r.jobs)
+                    .filter(|j| j.state == JobState::Pending)
+                {
+                    set_role_model(&t.agent_models, &mut j.terminal, j.result_kind);
+                }
                 if let Some(workflow) = workflow
                     && t.workflow != workflow
                 {
@@ -11546,6 +11556,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(model("shared").as_deref(), Some("next-model"));
+
+        // One still waiting follows a choice made before it launches; a launched one keeps its own.
+        modify(&f.dir, |s| {
+            let run = s.runs.iter_mut().find(|r| r.id == "shared").unwrap();
+            let mut waiting = run.jobs[0].clone();
+            waiting.id = "shared-2".into();
+            run.jobs.push(waiting);
+            run.jobs[0].state = JobState::Running;
+            Ok(())
+        })
+        .unwrap();
+        ctl(&f, catalog(models("last-model"))).unwrap();
+        let jobs = super::super::read(&f.dir, "p", "shared").unwrap().jobs;
+        assert_eq!(jobs[0].terminal.model.as_deref(), Some("next-model"));
+        assert_eq!(jobs[1].terminal.model.as_deref(), Some("last-model"));
     }
 
     #[test]

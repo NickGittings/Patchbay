@@ -48,7 +48,9 @@ pub use briefing::with_pending_briefing;
 // counts by kind, failures and the agent's plan.
 // Protocol 35 adds `Owner`: the desktop app whose exit, when it dies without quitting
 // cleanly, stops every session and the service.
-pub const PROTOCOL: u32 = 35;
+// Protocol 36 adds `SessionStatus.model_rejected` and `Metadata.model`: an older service would
+// never report a refused model and would drop the launched one.
+pub const PROTOCOL: u32 = 36;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;

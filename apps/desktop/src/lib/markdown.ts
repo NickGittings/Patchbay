@@ -159,9 +159,19 @@ export function parseInline(text: string): Inline[] {
   return out
 }
 
-/** Splits after each separator inside a path, where a table cell may wrap. */
+/** Shorter words, such as dates and `CI/CD`, fit a table column whole. */
+const LONG_PATH_CHARS = 20
+
+/** Splits after each separator inside a long path, where a table cell may wrap. */
 export function pathParts(text: string): string[] {
-  return text.split(/(?<=[^/\\][/\\])(?=[^/\\])/)
+  const parts = ['']
+  for (const word of text.split(/(\s+)/)) {
+    const [first, ...rest] =
+      word.length > LONG_PATH_CHARS ? word.split(/(?<=[^/\\][/\\])(?=[^/\\])/) : [word]
+    parts[parts.length - 1] += first
+    parts.push(...rest)
+  }
+  return parts
 }
 
 const WIDE_CELL_CHARS = 40
