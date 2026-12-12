@@ -5,6 +5,10 @@ single preset. With Sub-builders selected, the Builder coordinates their work. W
 off, the Builder implements the plan directly. Parallel implementation uses Patchbay provider
 runs.
 
+`createProviderRun` gives each job the model its role has for its preset: Scan, Sub-builders, or
+Builder for the coordinator ([Models per role](views-and-auto.md#models-per-role)). A job whose
+provider refuses the model fails with an error naming both, and Retry uses the current choice.
+
 In Plan, enter a scan goal and choose **Scan and plan**. Every selected installed scanner receives
 the same goal and scope and investigates without changing source. Reports require an authenticated
 `agent scan-report --file <json>` submission containing `references`, `findings`, `uncertainties`,

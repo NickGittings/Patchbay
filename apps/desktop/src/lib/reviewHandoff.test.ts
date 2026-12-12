@@ -57,6 +57,7 @@ const record: SessionRecord = {
 const fix = { kickoff: { kind: 'fixFindings', reviewSession: 'review' } }
 const state = {
   project: { id: 'p', root: '/p' },
+  workspaceSettings: {} as Record<string, unknown>,
   activeTask: null as string | null,
   tasks: [{ id: 'feature' }] as { id: string; missing?: boolean }[],
   devices: [claude, codex],
@@ -292,4 +293,14 @@ test('a worktree switch during authentication keeps the newly selected worktree'
   expect(state.setActiveTask).not.toHaveBeenCalled()
   expect(state.addRootTerminal).not.toHaveBeenCalled()
   expect(startTerminal).not.toHaveBeenCalled()
+})
+
+test('the fix agent launches with the fix role’s model', async () => {
+  state.workspaceSettings = { agentModels: { fix: { codex: 'gpt-5' }, review: { codex: 'other' } } }
+  try {
+    await fixReviewFindings(record)
+    expect(state.addRootTerminal).toHaveBeenCalledWith({ ...codex, model: 'gpt-5' }, undefined)
+  } finally {
+    state.workspaceSettings = {}
+  }
 })

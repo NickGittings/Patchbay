@@ -34,7 +34,9 @@ vi.mock('./chatTeams', () => ({
 vi.mock('../store', () => ({
   projectOf: vi.fn(() => ({ root: '/p', projectId: 'p' })),
   projectStateOf: vi.fn(() => ({ tasks: [] })),
-  useStore: { getState: vi.fn(() => ({ sessionRecords: [], sessions: {} })) },
+  useStore: {
+    getState: vi.fn(() => ({ sessionRecords: [], sessions: {}, workspaceSettings: {} })),
+  },
 }))
 import {
   cancelCouncil,
@@ -52,7 +54,7 @@ import { useStore } from '../store'
 import { roleDevices } from './agentRoles'
 import { retireReviewSlots } from './simpleReview'
 import { recordStageLaunch } from './stageRecord'
-import type { ReviewFindings } from '../types'
+import { REVIEW_SCOPE, type ReviewFindings } from '../types'
 const presets = ['codex', 'claude'].map((id) => ({
   id,
   name: id,
@@ -77,6 +79,7 @@ beforeEach(() => {
   vi.mocked(useStore.getState).mockReturnValue({
     sessionRecords: [],
     sessions: {},
+    workspaceSettings: {},
   } as unknown as ReturnType<typeof useStore.getState>)
 })
 test('settings restore disabled with independent reviewer defaults and bounded concurrency', () => {
@@ -325,4 +328,43 @@ test('a newer review of the branch leaves queued members unlaunched', async () =
   expect(reviewAgentStart).toHaveBeenCalledOnce()
   expect(lastResult()).toMatchObject({ state: 'failed' })
   expect(lastResult()?.result).toContain('claude: failed — A newer review of this branch started')
+})
+
+test('reviewers launch with the Review models, and a refused one fails its member', async () => {
+  const workspaceSettings = { agentModels: { review: { codex: 'made-up' } } }
+  const state = (over: object) =>
+    vi.mocked(useStore.getState).mockReturnValue({
+      sessionRecords: [],
+      sessions: {},
+      workspaceSettings,
+      ...over,
+    } as unknown as ReturnType<typeof useStore.getState>)
+  state({})
+  const r = request()
+  await driveCouncil(team, r)
+  expect(vi.mocked(reviewAgentStart).mock.calls[0][2]).toEqual({ ...presets[0], model: 'made-up' })
+  r.councilRun = JSON.parse(lastResult()!.result!) as CouncilRun
+  expect(r.councilRun.members[1].preset).not.toHaveProperty('model')
+  r.state = 'running'
+  state({
+    sessionRecords: [
+      {
+        id: 'review-session',
+        metadata: {
+          componentId: REVIEW_SCOPE,
+          kind: 'agent',
+          adapter: 'codex',
+          model: 'made-up',
+        },
+        spec: {},
+      },
+    ],
+    sessions: { 'review-session': { running: true, status: { modelRejected: 'Not supported.' } } },
+  })
+  await driveCouncil(team, r)
+  const [refused] = (JSON.parse(lastResult()!.result!) as CouncilRun).members
+  expect(refused.state).toBe('failed')
+  expect(refused.error).toMatch(
+    /^Reviewer can't use model ‘made-up’ \(Codex\): Not supported\. Choose another/,
+  )
 })

@@ -50,15 +50,17 @@ vi.mock('./reviewAgents', () => ({
       : { kind: 'started', request: mergeRequest, sessionId: 'merge', requestId: 'merge-launch' }
   }),
 }))
-vi.mock('./sessionList', () => ({ sessionTimeMs: vi.fn(() => 0) }))
+vi.mock('./sessionList', async (original) => ({
+  ...(await original<typeof import('./sessionList')>()),
+  sessionTimeMs: vi.fn(() => 0),
+}))
 vi.mock('./launchStage', () => ({
   taskOfWorktree: vi.fn(() => null),
   requireMergeReadiness: vi.fn(async () => {}),
   planningAgent: vi.fn(() => 'planner'),
 }))
-vi.mock('../types', () => ({
-  PLAN_SCOPE: '__plan__',
-  REVIEW_SCOPE: '__review__',
+vi.mock('../types', async (original) => ({
+  ...(await original<typeof import('../types')>()),
   plannerChatTask: vi.fn(),
   plannerSessionId: vi.fn(() => 'plan'),
 }))
@@ -73,6 +75,7 @@ vi.mock('./stories', () => ({
   launchStoryPlanner: vi.fn(async () => 'story-launch'),
 }))
 import { useStore } from '../store'
+import { PLAN_SCOPE, TASK_ROOT_SCOPE } from '../types'
 import { controlTeam, readChatTeams, type ChatTeam } from './chatTeams'
 import { roleDevice } from './agentRoles'
 import {
@@ -143,7 +146,7 @@ const mergeRun = request(
 test('a plan starts the plan role with the request in its briefing', async () => {
   await startLeadStage(team, planning)
   expect(startTerminal).toHaveBeenCalledWith(
-    '__plan__',
+    PLAN_SCOPE,
     'planner',
     't1',
     'p',
@@ -421,4 +424,40 @@ test('the lead may still plan while Auto runs, as Chat and the Plan view may', a
   await startLeadStage(team, request('startPlan', 'starting', null, { goal: 'Next' }))
   expect(lastControl()).toMatchObject({ kind: 'requestState', state: 'running' })
   vi.mocked(refuseWhileAutoRuns).mockReset()
+})
+
+test('a stage whose model was refused fails with the reason instead of reporting a finished turn', async () => {
+  vi.mocked(useStore.getState).mockReturnValue({
+    sessionRecords: [
+      {
+        id: 'build',
+        metadata: {
+          componentId: TASK_ROOT_SCOPE,
+          name: 'Builder',
+          kind: 'agent',
+          adapter: 'codex',
+          model: 'made-up',
+        },
+        spec: {},
+      },
+    ],
+    sessions: {
+      build: {
+        running: true,
+        startedMs: 100,
+        status: {
+          modelRejected: 'Not supported.',
+          agent: { state: 'idle', authoritative: true, sinceMs: 200 },
+        },
+      },
+    },
+    devices: [],
+    agentRoles: {},
+  } as unknown as ReturnType<typeof useStore.getState>)
+  await settleLeadStage(team, running)
+  expect(lastControl()).toMatchObject({
+    kind: 'requestState',
+    state: 'failed',
+    result: expect.stringMatching(/Builder can't use model ‘made-up’ \(Codex\): Not supported\./),
+  })
 })

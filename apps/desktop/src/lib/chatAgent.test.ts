@@ -15,6 +15,7 @@ vi.mock('./ipc', async (importOriginal) => ({
   terminalPrompt: vi.fn(),
 }))
 import { useStore, workspaceOf } from '../store'
+import { setModel } from './agentModels'
 import { useSimpleUi, simpleKey } from './simpleUi'
 import { startTerminal, reconcileFreshSessions } from './sessions'
 import { initializeTeam, newLead, teamFor } from './chatTeams'
@@ -190,4 +191,20 @@ test('coordination failure still delivers the first message to the running agent
     kind: 'prompt',
     text: 'Build this on the first send',
   })
+})
+
+test('starting and switching the lead use Chat’s own model for each preset', async () => {
+  setModel('chat', 'codex', 'gpt-5')
+  setModel('implement', 'claude', 'haiku')
+  mockAgentStartup()
+  await startChatAgent('p', null)
+  expect(useStore.getState().rootTerminals.at(-1)).toMatchObject({ model: 'gpt-5' })
+  const team = { id: 'team', projectId: 'p', task: null } as NonNullable<ReturnType<typeof teamFor>>
+  vi.mocked(teamFor).mockReturnValue(team)
+  vi.mocked(newLead).mockResolvedValue(team)
+  await switchChatAgent('p', null, 'claude')
+  expect(vi.mocked(newLead).mock.lastCall![1]).not.toHaveProperty('model')
+  setModel('chat', 'claude', 'opus')
+  await switchChatAgent('p', null, 'claude')
+  expect(vi.mocked(newLead).mock.lastCall![1]).toMatchObject({ device: 'claude', model: 'opus' })
 })

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useStore } from '../store'
 import { planTerminals } from '../lib/plan'
+import { presetLabel, useAgentModels } from '../lib/agentModels'
 import { roleTerminal } from '../lib/agentRoles'
 import { mapEditsBlocked } from '../lib/mapSave'
 import { revealTerminal } from '../lib/attention'
@@ -117,6 +118,7 @@ export default function ValidationAgentSetup({ projectId }: { projectId: string 
   const [picking, setPicking] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const [choice, setChoice] = useState<string>()
+  useAgentModels()
   const presets = planTerminals(devices)
   const preset =
     presets.find((t) => t.id === choice) ?? roleTerminal(devices, roles, 'plan') ?? presets[0]
@@ -174,7 +176,7 @@ export default function ValidationAgentSetup({ projectId }: { projectId: string 
           >
             {presets.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.name}
+                {presetLabel(t, 'plan')}
               </option>
             ))}
           </select>

@@ -41,3 +41,20 @@ export function baseProvider(provider: string | null | undefined): AgentProvider
   if (provider?.startsWith('claude:')) return 'claude'
   return isAgentProvider(provider) ? provider : null
 }
+
+/** The provider a plain command runs, as core's `context::command_provider` recognises it. */
+export function commandProvider(command: string) {
+  if (/[;&|]/.test(command)) return null
+  const tokens = (command.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((token) =>
+    token.replace(/^["']|["']$/g, ''),
+  )
+  let program = tokens[0] === 'env' ? 1 : 0
+  while (/^[A-Za-z_]\w*=/.test(tokens[program] ?? '')) program++
+  const name = tokens[program]
+    ?.split(/[/\\]/)
+    .pop()
+    ?.toLowerCase()
+    .replace(/\.(exe|cmd|bat)$/, '')
+  if (name === 'agy') return 'antigravity'
+  return name && isAgentProvider(name) ? name : null
+}

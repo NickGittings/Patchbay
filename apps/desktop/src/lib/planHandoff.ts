@@ -8,6 +8,7 @@ import { TASK_ROOT_SCOPE, plannerSessionId, sessionId } from '../types'
 import { planRead, proposalApply, proposalRead, terminalStop } from './ipc'
 import { roleDevice } from './agentRoles'
 import { agentDevices, plannerDevice } from './plan'
+import { withModel } from './agentModels'
 import { savePlanDraft } from './planDrafts'
 import { startTerminal } from './sessions'
 import { refuseWhileAutoRuns } from './workBlocker'
@@ -41,7 +42,7 @@ async function handoffPlannerPlan(
   const task = target ? target.task : initial.activeTask
   const workspace = workspaceOf(state, task)
   const story = workspace.planStoryTerminal === plannerId ? workspace.planStory : null
-  const device =
+  const preset =
     (deviceId && agentDevices(initial.devices).find((d) => d.id === deviceId)) ||
     roleDevice(
       initial.devices,
@@ -49,6 +50,7 @@ async function handoffPlannerPlan(
       'implement',
       plannerDevice(initial.devices, plannerId),
     )
+  const device = withModel(preset, 'implement')
   const current = () => {
     const s = useStore.getState()
     if (!target && (s.project?.id !== projectId || s.activeTask !== task))

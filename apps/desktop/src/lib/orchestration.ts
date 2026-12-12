@@ -12,6 +12,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { projectOf, projectStateOf, useStore } from '../store'
 import type { DeviceManifest, Project, TerminalSpec } from '../types'
 import { autoRuns } from './autoState'
+import { withModel } from './agentModels'
+import { agentTerminal } from './plan'
 import { listenForTerminals, reconcileFreshSessions } from './sessions'
 
 export type JobState =
@@ -69,14 +71,6 @@ export type ProviderControl =
   | { kind: 'pause' | 'resume' | 'stop' | 'continueScan' }
   | { kind: 'retry'; job: string; terminal?: TerminalSpec }
   | { kind: 'continueJob'; job: string; requestId: string }
-const terminal = (d: DeviceManifest): TerminalSpec => ({
-  id: d.id,
-  name: d.name,
-  kind: 'agent',
-  command: d.command,
-  adapter: d.adapter,
-  device: d.id,
-})
 export const providerRuns = (projectId: string) =>
   invoke<ProviderRun[]>('provider_runs', { projectId })
 export const controlProviderRun = (projectId: string, id: string, control: ProviderControl) =>
@@ -143,8 +137,8 @@ export async function createProviderRun(
       goal,
       components,
       task,
-      presets: devices.map(terminal),
-      coordinator: coordinator ? terminal(coordinator) : null,
+      presets: devices.map((d) => agentTerminal(withModel(d, kind === 'scan' ? 'scan' : 'worker'))),
+      coordinator: coordinator ? agentTerminal(withModel(coordinator, 'implement')) : null,
     },
   })
 }

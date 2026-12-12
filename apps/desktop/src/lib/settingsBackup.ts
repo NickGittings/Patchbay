@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { useStore } from '../store'
 import type { AgentRoles, DeviceManifest } from '../types'
 import { restoredAgentRoles } from './agentRoles'
+import { AGENT_MODELS } from './agentModels'
 import { restoredNotifications } from './notificationSettings'
 import { restoredUsage } from './usageSettings'
 import { listDevices } from './ipc'
@@ -11,6 +12,7 @@ import { flushWorkspace, workspaceDocument, workspaceSaveBlocked } from './works
  * such as hook sources and pending merge cleanups, describe this machine. */
 export const PORTABLE_SETTINGS = [
   'agentRoles',
+  AGENT_MODELS,
   'notifications',
   'usage',
   'chatAgent',

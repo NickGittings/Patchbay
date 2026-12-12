@@ -166,6 +166,10 @@ One-off jobs that aren't feature work — code questions, screenshots, clips, PD
 - **Inline file previews:** `leadThread.ts` adds a `files` timeline item at `reportedMs` (just before the lead's relay), respecting `clearBoundary` and archived into `SavedChat` (paths and summary only). `components/ChatFiles.tsx` calls `chat_output_files(projectId, paths)` (which verifies each canonical path lies under the project's trusted roots, task worktrees, `outputs/` folder, or persisted `orchestration.json` `Job.outputs`, then stats it, verifies image magic bytes, reads up to 64 KiB / 20 lines for text previews, and allows only those canonical files on Tauri's `assetProtocol` scope, configured with an empty static scope) and renders thumbnails with lightbox (images), `<video controls preload="metadata">` (video), first-page `<iframe>` with larger modal (PDF), monospace snippet (text ≤64 KiB), or extension badge cards (other). Every card offers Open, Reveal in Finder, Copy path, and on macOS Quick Look (`quick_look` via `qlmanage -p`, restricted to paths previously returned by `chat_output_files`). Lead Markdown stays unchanged (no image nodes).
 - **Cross-chat routing:** Completed task results go to the `chatId` that asked. If that chat is open, they show in the timeline; otherwise `routeCompletedTaskResults` appends their paths and summary to that `SavedChat` (`appendTaskResultToChat`) and increments `SavedChat.unread`, while the lead's instructions tell it to mention the completion in one line.
 
+### Models
+
+The lead launches with Chat's own model for its preset and Sub-builders and quick tasks with their role's ([Models per role](views-and-auto.md#models-per-role)). `syncTeamCatalog` sends the choices with the roles, and core stores them as `Team.agent_models` and applies them as it creates each round, so the lead never picks models. A running lead keeps its model, New chat and recovery included, until it is picked again in the lead picker: choosing the current preset restarts it when the saved model differs, after the usual confirmation.
+
 ### Usage limits
 
 `AgentReport.limitStoppedMs` records a turn ended by a usage limit: Codex's `task_complete` with
@@ -510,7 +514,8 @@ and Settings can cancel the review. Only one plan, build, fix, review, council o
 
 Agent roles settings persist `settings.reviewCouncil` independently of Review assignments:
 `{ enabled, members: presetIds[], concurrency }` (off by default, concurrency 2, range 1–8).
-Members are picked from a dropdown checklist labelled with each preset's provider and model.
+Members are picked from a dropdown checklist labelled with each preset's provider and model. They
+use the models chosen for Review.
 An enabled council needs at least two available distinct presets. Each preset retains its own
 provider, model and authentication. The settings explain the additional model usage.
 

@@ -6721,3 +6721,101 @@ test('auto.onDidChange reports storyId on startAuto and across resumeAuto before
     stop()
   }
 })
+
+test.each([false, true])(
+  'a refused model pauses without recovery, naming it (autonomous: %s)',
+  async (autonomous) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1000)
+    load()
+    setRun({
+      stage: 'implement',
+      sessionId: 's',
+      sessionOwned: true,
+      sessionStartedMs: 1000,
+      turnSince: 1000,
+      autonomous,
+    })
+    useStore.setState({
+      sessionRecords: [
+        {
+          id: 's',
+          metadata: {
+            projectId: 'p',
+            componentId: '@task',
+            name: 'Builder',
+            kind: 'agent',
+            adapter: 'codex',
+            model: 'made-up',
+          },
+          spec: { command: 'codex', cwd: '/t' },
+          history: [],
+        } as unknown as SessionRecord,
+      ],
+    })
+    await withFollower(async () => {
+      agent('working', 1100)
+      await flush()
+      agent('idle', 1200)
+      const session = useStore.getState().sessions.s
+      useStore.setState({
+        sessions: {
+          s: { ...session, status: { ...session.status!, modelRejected: 'Not supported.' } },
+        },
+      })
+      await flush()
+      await flush()
+    })
+    expect(autoRun('p', 't')).toMatchObject({ status: 'paused', pauseKind: 'needsUser' })
+    expect(autoRun('p', 't')?.reason).toMatch(
+      /^Builder can't use model ‘made-up’ \(Codex\): Not supported\./,
+    )
+    expect(autoRun('p', 't')?.recovery).toBeUndefined()
+  },
+)
+
+test('a provider job’s refused model pauses the run, and Resume retries it on the current choice', async () => {
+  vi.useFakeTimers()
+  load()
+  const providers = await import('./orchestration')
+  const reason = "Sub-builder can't use model ‘made-up’ (Codex): Not supported."
+  const building = {
+    id: 'build',
+    state: 'paused',
+    kind: 'implementation',
+    jobs: [
+      {
+        id: 'job',
+        state: 'failed',
+        sessionId: 'worker',
+        error: reason,
+        terminal: { id: 'codex', name: 'Codex', command: 'codex', kind: 'agent', model: 'made-up' },
+      },
+    ],
+  } as unknown as import('./orchestration').ProviderRun
+  vi.mocked(providers.driveProviderRuns).mockResolvedValue([building])
+  vi.mocked(providers.providerRuns).mockResolvedValue([building])
+  vi.mocked(providers.controlProviderRun).mockResolvedValue(building)
+  useStore.setState({
+    sessions: {
+      worker: { running: true, status: { modelRejected: 'Not supported.' } } as SessionState,
+    },
+    workspaceSettings: { agentModels: { worker: { codex: 'gpt-5' } } },
+  })
+  setRun({ stage: 'implement', implementationRun: 'build', workers: ['codex'], autonomous: true })
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ status: 'paused', reason })
+    expect(providers.controlProviderRun).not.toHaveBeenCalledWith(
+      'p',
+      'build',
+      expect.objectContaining({ kind: 'retry' }),
+    )
+  })
+  await resumeAuto('p', 't')
+  expect(providers.controlProviderRun).toHaveBeenCalledWith('p', 'build', {
+    kind: 'retry',
+    job: 'job',
+    terminal: expect.objectContaining({ id: 'codex', model: 'gpt-5' }),
+  })
+})

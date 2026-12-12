@@ -1,5 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
+import { setModel } from './agentModels'
 import { DEFAULT_USAGE } from '../types'
 import { SIMPLE_VERSION } from './simple'
 vi.mock('./ipc', () => ({ quitPatchbay: vi.fn(), workspaceLoad: vi.fn(), workspaceSave: vi.fn() }))
@@ -367,4 +368,11 @@ test('repeated View requests each supply a fresh reveal token', () => {
 test('Auto keep-awake preference is saved globally with other workspace settings', () => {
   useStore.setState({ workspaceSettings: { autoKeepAwake: true, custom: 'kept' } })
   expect(workspaceDocument().settings).toMatchObject({ autoKeepAwake: true, custom: 'kept' })
+})
+
+test('agent models are saved with the workspace settings', () => {
+  setModel('review', 'codex', 'gpt-5')
+  expect(workspaceDocument().settings).toMatchObject({
+    agentModels: { review: { codex: 'gpt-5' } },
+  })
 })

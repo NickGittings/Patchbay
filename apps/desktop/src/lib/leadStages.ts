@@ -1,6 +1,7 @@
 import { projectOf, projectStateOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId, type MergeRequest } from '../types'
 import { roleDevice } from './agentRoles'
+import { rejectionText } from './agentModels'
 import { controlTeam, readChatTeams, type ChatTeam } from './chatTeams'
 import {
   gitBranches,
@@ -325,6 +326,12 @@ export async function settleLeadStage(team: ChatTeam, request: Workflow, closed?
   const { sessions, sessionRecords } = useStore.getState()
   const live =
     sessions[run.sessionId] ?? sessionRecords.find((r) => r.id === run.sessionId)?.snapshot
+  // A refused turn ends idle rather than for review, and nothing it was asked for happened.
+  const rejected = rejectionText(
+    sessionRecords.find((r) => r.id === run.sessionId),
+    live,
+  )
+  if (rejected && !closed) return finish('failed', `${rejected} Tell the user.`)
   const ended = agentTurnEnded(live, run.startedMs)
   if (!closed && !ended && live?.running !== false) {
     if (!live && !(await terminalSnapshot(run.sessionId, 0).catch(() => true)))

@@ -1,4 +1,5 @@
 import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
+import { presetLabel, useAgentModels } from '../lib/agentModels'
 import { useStore } from '../store'
 import { plannerSessionId, type TerminalSpec } from '../types'
 import Menu, { MenuItem } from './Menu'
@@ -17,6 +18,7 @@ export default function PlannerPicker({
 }) {
   const projectId = useStore((s) => s.project?.id)
   const sessions = useStore((s) => s.sessions)
+  useAgentModels()
   const statusOf = (t: TerminalSpec) =>
     terminalStatus(t.kind, sessions[plannerSessionId(t.id, projectId, task)])
   const active = terminals.find((t) => t.id === activeId) ?? terminals[0]
@@ -41,7 +43,7 @@ export default function PlannerPicker({
       label={
         <span className="planner-picker-label" title={title}>
           <span className="status-dot" />
-          <span className="planner-picker-name">{active.name}</span>
+          <span className="planner-picker-name">{presetLabel(active, 'plan')}</span>
           {attention && <span className="planner-picker-attention" aria-hidden />}
         </span>
       }
@@ -58,7 +60,7 @@ export default function PlannerPicker({
             onClick={() => onPick(t.id)}
           >
             <span className="status-dot" />
-            <span className="planner-picker-name">{t.name}</span>
+            <span className="planner-picker-name">{presetLabel(t, 'plan')}</span>
           </MenuItem>
         )
       })}

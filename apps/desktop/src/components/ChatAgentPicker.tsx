@@ -7,6 +7,7 @@ import { EMPTY_SIMPLE_UI, simpleKey, useSimpleUi } from '../lib/simpleUi'
 import { useChatTeams } from '../lib/chatTeams'
 import { changeChatAgent, defaultChatPreset } from '../lib/chatAgent'
 import { autoOf, simpleOf } from '../lib/chatHome'
+import { modelFor, ownModel, presetLabel } from '../lib/agentModels'
 
 export default function ChatAgentPicker({
   records,
@@ -46,6 +47,15 @@ export default function ChatAgentPicker({
     (!team && (!!ui.queued || leadBusy))
   const currentName = recipient?.metadata.name ?? preset?.name ?? 'Unavailable'
   const currentPresetId = recipient?.metadata.device ?? preset?.id
+  // Records from before models were recorded only show one in their command.
+  const currentModel =
+    recipient?.metadata.model ??
+    (recipient ? ownModel({ command: recipient.metadata.command ?? '' }) : undefined)
+  const currentLabel = recipient
+    ? [currentName, currentModel].filter(Boolean).join(' · ')
+    : preset
+      ? presetLabel(preset, 'chat')
+      : currentName
 
   useEffect(() => {
     if (!open) return
@@ -95,8 +105,11 @@ export default function ChatAgentPicker({
 
   const pick = (id: string) => {
     if (disabled) return
-    // Clicking the already-active lead preset is a no-op; close instead of restarting the lead.
-    if (lead && id === currentPresetId) {
+    // Clicking the already-active lead preset is a no-op, unless another model was chosen for it
+    // since; close instead of restarting the lead.
+    const picked = presets.find((a) => a.id === id)
+    const model = picked && (modelFor('chat', picked) ?? ownModel(picked))
+    if (lead && id === currentPresetId && (!recipient || model === currentModel)) {
       setOpen(false)
       setConfirming('')
       return
@@ -115,15 +128,15 @@ export default function ChatAgentPicker({
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`${lead ? 'Lead' : 'Agent'}: ${currentName}`}
-        title={`Switch ${lead ? 'lead' : 'agent'} (${currentName})`}
+        aria-label={`${lead ? 'Lead' : 'Agent'}: ${currentLabel}`}
+        title={`Switch ${lead ? 'lead' : 'agent'} (${currentLabel})`}
         onClick={() => {
           setOpen((was) => !was)
           setConfirming('')
           setError('')
         }}
       >
-        <span className="chat-lead-pill-name">{currentName}</span>
+        <span className="chat-lead-pill-name">{currentLabel}</span>
         <span className="chat-lead-caret" aria-hidden>
           ▾
         </span>
@@ -158,7 +171,7 @@ export default function ChatAgentPicker({
                 disabled={disabled}
                 onClick={() => pick(a.id)}
               >
-                <span className="chat-agent-option-name">{a.name}</span>
+                <span className="chat-agent-option-name">{presetLabel(a, 'chat')}</span>
                 {current && (
                   <span className="chat-agent-option-check" aria-hidden>
                     ✓
@@ -176,7 +189,7 @@ export default function ChatAgentPicker({
             </p>
             <div className="chat-agent-confirm-actions">
               <button type="button" disabled={disabled} onClick={() => void change(pending.id)}>
-                Stop and switch to {pending.name}
+                Stop and switch to {presetLabel(pending, 'chat')}
               </button>
               <button type="button" onClick={() => setConfirming('')}>
                 Cancel

@@ -2,6 +2,14 @@ import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { chatWorkflowEnabled } from './chatWorkflowSettings'
 import { limitStopped } from './chat'
 import { planTerminals } from './plan'
+import {
+  modelProvider,
+  ownModel,
+  sameAgentModels,
+  savedAgentModels,
+  withModel,
+  type AgentModels,
+} from './agentModels'
 import { checkHooks, hooksUsable } from './agentHooks'
 import { ProviderSetupRequired, requireProviderAuth } from './providerAuth'
 import { agentProvider, taskList } from './ipc'
@@ -79,6 +87,7 @@ export interface ChatTeam {
   workers: TerminalSpec[]
   presets?: TerminalSpec[]
   agentRoles?: Record<string, string[]>
+  agentModels?: AgentModels
   council?: CouncilSettings
   /** Patchbay workflow mode (`chatWorkflow` setting); Chat mode when false or missing. */
   workflow?: boolean
@@ -160,6 +169,7 @@ export type TeamControl =
       kind: 'catalog'
       presets: TerminalSpec[]
       roles: Record<string, string[]>
+      models: AgentModels
       council?: CouncilSettings
       workflow?: boolean
     }
@@ -343,6 +353,7 @@ export function leadPreset(record: SessionRecord): TerminalSpec {
   const command = record.metadata.command || record.spec.resume_command || record.spec.command
   // The linked preset first, so an edited one is still found by its id.
   const linked = record.metadata.device
+  const model = record.metadata.model
   const preset =
     (linked ? state.devices.find((d) => d.id === linked) : undefined) ??
     state.devices.find((d) => d.id === record.metadata.terminalId || d.command === command)
@@ -353,6 +364,8 @@ export function leadPreset(record: SessionRecord): TerminalSpec {
     kind: 'agent',
     adapter: preset?.adapter ?? record.metadata.adapter ?? undefined,
     ...(preset || linked ? { device: preset?.id ?? linked ?? undefined } : {}),
+    // Unless the preset's own command names it, the model was chosen for this lead.
+    ...(preset && model && model !== ownModel(preset) && modelProvider(preset) ? { model } : {}),
   }
 }
 export async function initializeTeam(
@@ -407,7 +420,15 @@ export async function retryOnAgent(team: ChatTeam, assignment: string, terminal:
   const project = projectOf(team.projectId)
   if (!project) throw new Error('Open the project before changing agent')
   await requireTeamPreset(terminal, project, team.task)
-  return controlTeam(team, { kind: 'retry', assignment, terminal })
+  const job = useChatTeams
+    .getState()
+    .runs[team.projectId]?.flatMap((run) => run.jobs)
+    .find((j) => j.id === assignment)
+  return controlTeam(team, {
+    kind: 'retry',
+    assignment,
+    terminal: withModel(terminal, job?.resultKind === 'task' ? 'task' : 'worker'),
+  })
 }
 export async function newLead(team: ChatTeam, terminal: TerminalSpec) {
   const project = projectOf(team.projectId)
@@ -857,6 +878,7 @@ async function syncTeamCatalog(team: ChatTeam) {
   council.enabled &&=
     council.members.length >= 2 && council.members.every((id) => available.some((p) => p.id === id))
   const roles = useStore.getState().agentRoles
+  const models = savedAgentModels()
   const workflow = chatWorkflowEnabled()
   const rolesChanged = [
     ...new Set([...Object.keys(roles), ...Object.keys(team.agentRoles ?? {})]),
@@ -869,6 +891,7 @@ async function syncTeamCatalog(team: ChatTeam) {
     JSON.stringify(team.council) !== JSON.stringify(council) ||
     !!team.workflow !== workflow ||
     rolesChanged ||
+    !sameAgentModels(models, team.agentModels ?? {}) ||
     (team.presets ?? []).length !== available.length ||
     available.some(
       (preset) =>
@@ -885,6 +908,7 @@ async function syncTeamCatalog(team: ChatTeam) {
       kind: 'catalog',
       presets: available,
       roles,
+      models,
       council,
       workflow,
     })

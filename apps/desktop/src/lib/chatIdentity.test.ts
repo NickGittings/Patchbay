@@ -115,3 +115,9 @@ test('quick-task worker jobs are labelled Task', () => {
     roleKey: 'task',
   })
 })
+
+test('an agent’s model follows its preset', () => {
+  const session = record('lead')
+  const named = { ...session, metadata: { ...session.metadata, model: 'gpt-5' } }
+  expect(chatIdentity(named, [team], [run]).detail).toBe('Codex · Thorough coding · gpt-5')
+})

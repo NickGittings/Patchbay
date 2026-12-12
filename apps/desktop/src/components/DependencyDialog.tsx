@@ -4,6 +4,7 @@ import Dialog from './Dialog'
 import { useStore } from '../store'
 import { roleTerminal } from '../lib/agentRoles'
 import { planTerminals } from '../lib/plan'
+import { presetLabel, useAgentModels } from '../lib/agentModels'
 import {
   acceptDependencies,
   addDependencies,
@@ -81,6 +82,7 @@ function AgentLauncher({
   const connected = useStore((s) => s.serviceConnected)
   const busy = useBusy(projectId)
   const blocked = useBlocked(projectId)
+  useAgentModels()
   const presets = planTerminals(devices)
   const [picked, setPicked] = useState<string>()
   const preset = presets.find((t) => t.id === picked) ?? roleTerminal(devices, roles, 'plan')
@@ -95,7 +97,7 @@ function AgentLauncher({
       >
         {presets.map((t) => (
           <option key={t.id} value={t.id}>
-            {t.name}
+            {presetLabel(t, 'plan')}
           </option>
         ))}
       </select>

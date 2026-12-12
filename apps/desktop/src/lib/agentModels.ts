@@ -1,0 +1,219 @@
+import { create } from 'zustand'
+import { useStore } from '../store'
+import {
+  AGENT_ROLES,
+  isReservedScope,
+  type AgentModel,
+  type AgentProvider,
+  type AgentRole,
+  type SessionRecord,
+  type SessionState,
+  type TerminalSpec,
+} from '../types'
+import type { ProviderJob, ProviderRun } from './orchestration'
+import { commandProfile } from './agentProfiles'
+import { agentModels as readModels } from './ipc'
+import { LOCAL_SOURCE, localModelId } from './localModels'
+import { commandProvider, providerLabel } from './providers'
+import { sessionRole } from './sessionList'
+
+/** The workspace setting holding the choices; core's `PORTABLE_SETTINGS` names it too. */
+export const AGENT_MODELS = 'agentModels'
+/** An agent role, or `chat` for Chat's lead. */
+export type ModelRole = AgentRole | 'chat'
+/** Role → preset id → model id. A missing entry is Default: the preset's own model. */
+export type AgentModels = Partial<Record<ModelRole, Record<string, string>>>
+
+const MODEL_ROLES: readonly ModelRole[] = ['chat', ...AGENT_ROLES]
+
+/** Mirrors `adapters::valid_model`: one safe argument. The provider decides whether it exists. */
+export const validModel = (model: string) =>
+  !!model &&
+  [...model].length <= 200 &&
+  !model.startsWith('-') &&
+  // oxlint-disable-next-line no-control-regex
+  !/[\s"%\u0000-\u001f\u007f-\u009f]/.test(model)
+
+/** Saved choices, dropping anything malformed. */
+export function restoredAgentModels(value: unknown): AgentModels {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const out: AgentModels = {}
+  for (const role of MODEL_ROLES) {
+    const models = (value as Record<string, unknown>)[role]
+    if (!models || typeof models !== 'object' || Array.isArray(models)) continue
+    const valid = Object.entries(models).filter(
+      (entry): entry is [string, string] =>
+        !!entry[0] && typeof entry[1] === 'string' && validModel(entry[1]),
+    )
+    if (valid.length) out[role] = Object.fromEntries(valid)
+  }
+  return out
+}
+
+export const savedAgentModels = () =>
+  restoredAgentModels(useStore.getState().workspaceSettings[AGENT_MODELS])
+/** The setting's raw value, for components to re-render on; `modelFor` and the rest read it. */
+export const useAgentModels = () => useStore((s) => s.workspaceSettings[AGENT_MODELS])
+
+/** Whether two sets of choices are the same, whatever the order of their keys. */
+export function sameAgentModels(a: AgentModels, b: AgentModels) {
+  const entries = (models: AgentModels) =>
+    JSON.stringify(
+      Object.entries(models)
+        .flatMap(([role, chosen]) =>
+          Object.entries(chosen).map(([preset, model]) => [role, preset, model]),
+        )
+        .sort((x, y) => (x.join('\n') < y.join('\n') ? -1 : 1)),
+    )
+  return entries(a) === entries(b)
+}
+
+/** A preset, or the terminal made from one (whose `device` then names it). */
+export interface ModelPreset {
+  id: string
+  command: string
+  adapter?: AgentProvider | null
+  source?: string
+  device?: string
+}
+
+/** The provider whose models `preset` can run; none for a local model or an unknown program. */
+export function modelProvider(preset: ModelPreset): AgentProvider | null {
+  if (preset.source === LOCAL_SOURCE || localModelId(preset.command)) return null
+  if (commandProfile(preset.command)) return 'claude'
+  return preset.adapter ?? commandProvider(preset.command)
+}
+
+/** Whether the provider's own list applies: OpenRouter serves other models than Claude's. */
+export const listsModels = (preset: ModelPreset) =>
+  !!modelProvider(preset) && !commandProfile(preset.command)?.openRouter
+
+/** The model the preset's own command names (`adapters::command_model`). */
+export function ownModel(preset: Pick<ModelPreset, 'command'>): string | undefined {
+  const profile = commandProfile(preset.command)
+  if (profile) return profile.model || undefined
+  const named = preset.command.match(
+    /(?:^|\s)(?:--model(?:=|\s+)|-m(?:=|\s*))("[^"]*"|'[^']*'|\S+)/,
+  )?.[1]
+  const model = named?.replace(/^["']|["']$/g, '')
+  return model && validModel(model) && !model.includes('$') ? model : undefined
+}
+
+/** The model chosen for `role` on `preset`; undefined keeps the preset's own. */
+export function modelFor(
+  role: ModelRole,
+  preset: ModelPreset,
+  models = savedAgentModels(),
+): string | undefined {
+  const model = models[role]?.[preset.device ?? preset.id]
+  return model && modelProvider(preset) ? model : undefined
+}
+
+/** Choose `model` for `role` on preset `presetId`, or Default with an empty one. */
+export function setModel(role: ModelRole, presetId: string, model: string) {
+  useStore.setState((s) => {
+    const models = restoredAgentModels(s.workspaceSettings[AGENT_MODELS])
+    const { [presetId]: _, ...rest } = models[role] ?? {}
+    return {
+      workspaceSettings: {
+        ...s.workspaceSettings,
+        [AGENT_MODELS]: restoredAgentModels({
+          ...models,
+          [role]: model ? { ...rest, [presetId]: model } : rest,
+        }),
+      },
+    }
+  })
+}
+
+/** `preset` as `role` launches it: carrying the chosen model, or none. */
+export function withModel<T extends ModelPreset>(preset: T, role: ModelRole): T {
+  const { model: _, ...rest } = preset as T & { model?: string }
+  const model = modelFor(role, preset)
+  return { ...rest, ...(model ? { model } : {}) } as unknown as T
+}
+
+/** `preset`'s name and the model `role` launches it with, when one is named. */
+export function presetLabel(preset: ModelPreset & { name: string }, role: ModelRole) {
+  const model = modelFor(role, preset) ?? ownModel(preset)
+  return model ? `${preset.name} · ${model}` : preset.name
+}
+
+/** `job`'s terminal (or `terminal`, its new agent) on the model its role has now, for a retry. */
+export const jobTerminal = (
+  run: Pick<ProviderRun, 'kind' | 'coordinator'>,
+  job: ProviderJob,
+  terminal: TerminalSpec = job.terminal,
+) =>
+  withModel(
+    terminal,
+    run.kind === 'scan'
+      ? 'scan'
+      : run.coordinator?.id === job.id
+        ? 'implement'
+        : job.resultKind === 'task'
+          ? 'task'
+          : 'worker',
+  )
+
+interface ModelList {
+  models?: AgentModel[]
+  error?: string
+  loading?: boolean
+}
+/** Each provider's models, read once until Patchbay restarts or the user refreshes. */
+export const useModelLists = create<Partial<Record<AgentProvider, ModelList>>>(() => ({}))
+
+export async function loadModels(provider: AgentProvider, refresh = false) {
+  const known = useModelLists.getState()[provider]
+  if (known?.loading || (known && !refresh)) return
+  useModelLists.setState({ [provider]: { ...known, loading: true } })
+  try {
+    useModelLists.setState({ [provider]: { models: await readModels(provider) } })
+  } catch (e) {
+    useModelLists.setState({ [provider]: { models: known?.models, error: String(e) } })
+  }
+}
+
+/** Mirrors `adapters::rejection_message`. */
+export const rejectionMessage = (
+  role: string,
+  model: string,
+  provider: AgentProvider | null | undefined,
+  message: string,
+) =>
+  `${role} can't use model ‘${model}’${provider ? ` (${providerLabel(provider)})` : ''}: ${message.replace(/\.+$/, '')}. Choose another in Settings → Agent roles.`
+
+const REJECTED_ROLES: Record<string, string> = {
+  Build: 'Builder',
+  Fix: 'Fix agent',
+  Merge: 'Merge agent',
+  Review: 'Reviewer',
+  Scan: 'Scanner',
+  Dependencies: 'Dependency detection',
+  Stack: 'Run & test detection',
+}
+
+/**
+ * What to tell the user once the provider refused the session's model; undefined otherwise. The
+ * scope names the role, except for a Chat quick task, which its caller knows from its run.
+ */
+export function rejectionText(
+  record: SessionRecord | undefined,
+  session: Pick<SessionState, 'status'> | null | undefined,
+  task = false,
+): string | undefined {
+  const message = session?.status?.modelRejected
+  if (!message || !record) return undefined
+  const { metadata } = record
+  const role = sessionRole(metadata).role
+  const name =
+    record.spec.purpose === 'chat'
+      ? 'Lead'
+      : task
+        ? 'Task'
+        : isReservedScope(metadata.componentId)
+          ? (REJECTED_ROLES[role] ?? role)
+          : metadata.name
+  return rejectionMessage(name, metadata.model ?? 'default', metadata.adapter, message)
+}

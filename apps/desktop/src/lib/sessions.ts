@@ -1,4 +1,4 @@
-import { teamFor, resetLead } from './chatTeams'
+import { teamFor, resetLead, useChatTeams } from './chatTeams'
 import { beginAgentChat, claimAgentChat, endAgentChat } from './agentChats'
 import { launchedRun, logLaunch } from './simpleActions'
 import { requireProviderAuth } from './providerAuth'
@@ -49,6 +49,7 @@ import {
 } from './ipc'
 import { peersFor, planTerminals } from './plan'
 import { roleTerminal } from './agentRoles'
+import { rejectionText, withModel } from './agentModels'
 import { savePlanDraft } from './planDrafts'
 import { autoRuns } from './autoState'
 import { unfinished } from './autoSettings'
@@ -209,6 +210,7 @@ export function resetSessions(generationFloor: number) {
   unlisted.clear()
   mapPresets.clear()
   fixSessions.clear()
+  rejectionNotices.clear()
   starting.clear()
   restarting.clear()
   for (const sid of pendingChatLaunches.keys()) endAgentChat(sid)
@@ -474,7 +476,7 @@ function mapPreset(sid: string): TerminalSpec {
     planTerminals(s.devices).find((t) => t.id === id) ??
     roleTerminal(s.devices, s.agentRoles, 'plan')
   if (!preset) throw new Error('Add an agent preset to run detection')
-  return preset
+  return withModel(preset, 'plan')
 }
 
 /** The preset id map detection session `sid` was last launched with, when known. */
@@ -709,7 +711,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         await planStart(
           project,
           ids,
-          terminal,
+          withModel(terminal, 'plan'),
           requestId,
           !!launch.restart,
           kickoff,
@@ -1184,9 +1186,41 @@ export function handleTerminalEvent(e: TerminalEvent, { output = true } = {}) {
         progress: hydrateProgress(prev, e.generation),
         replies: hydrateReplies(prev, e.generation),
       })
+      noticeRejection(e.sessionId, prev)
       break
     }
   }
+}
+
+/** The run of each session whose rejected model was reported, so every run reports once. */
+const rejectionNotices = new Map<string, number | undefined>()
+const openedMs = Date.now()
+/**
+ * Tell the user the provider refused the model session `sid` launched with, whatever launched it.
+ * Call after storing its state over `prev`: the refusal may come live or with a first snapshot.
+ * One from before this window opened was reported then.
+ */
+function noticeRejection(sid: string, prev: SessionState | undefined) {
+  const session = useStore.getState().sessions[sid]
+  if (!session?.status?.modelRejected || rejectionNotices.get(sid) === session.generation) return
+  const seen = !!prev && prev.generation === session.generation
+  if (seen ? prev.status?.modelRejected : (session.startedMs ?? 0) < openedMs) return
+  rejectionNotices.set(sid, session.generation)
+  void reportRejection(sid)
+}
+async function reportRejection(sid: string) {
+  // A startup refusal can arrive before the list holds this launch and its model.
+  await reconcileFreshSessions().catch(() => {})
+  const record = useStore.getState().sessionRecords.find((r) => r.id === sid)
+  const task =
+    !!record &&
+    !!useChatTeams
+      .getState()
+      .runs[record.metadata.projectId]?.some((run) =>
+        run.jobs.some((j) => j.sessionId === sid && j.resultKind === 'task'),
+      )
+  const text = rejectionText(record, useStore.getState().sessions[sid], task)
+  if (text) useStore.getState().setMessage(text, undefined, undefined, 'error')
 }
 
 /** Listen first, buffer live events during the snapshot, then replay only uncovered bytes. */
@@ -1214,6 +1248,7 @@ export function hydrateSession(
         if (!current()) return null
         // A run that ended mid-TUI must not leave this window's xterm in its modes.
         if (replay && !snapshot.running) restoreModes(sid)
+        const prev = useStore.getState().sessions[sid]
         useStore.getState().setSession(
           sid,
           sessionFromSnapshot(
@@ -1222,6 +1257,7 @@ export function hydrateSession(
             useStore.getState().sessionRecords.find((r) => r.id === sid),
           ),
         )
+        noticeRejection(sid, prev)
       }
       if (!current()) return null
       rememberReplySnapshot(sid, snapshot)
@@ -1467,8 +1503,10 @@ export function reconcileSessions(force = true): Promise<void> {
             (prev?.generation ?? 0) <= snapshot.generation &&
             !staleRun &&
             !sameSession(prev, next)
-          )
+          ) {
             current.setSession(r.id, next)
+            noticeRejection(r.id, prev)
+          }
         }
         // A live reply may have preceded its metadata or the chat's planner claim. Persist again
         // only once the replies or the chats receiving them changed since the last pass.

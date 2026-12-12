@@ -5,6 +5,7 @@ import Dialog from './Dialog'
 import ReviewerPicker from './ReviewerPicker'
 import { roleDevices } from '../lib/agentRoles'
 import { agentDevices } from '../lib/plan'
+import { presetLabel, useAgentModels } from '../lib/agentModels'
 import { useRail } from '../lib/rail'
 import { useStore } from '../store'
 import type { DeviceManifest, Worktree } from '../types'
@@ -51,6 +52,7 @@ export default function AgentJobDialog({
   const devices = useStore((s) => s.devices)
   const connected = useStore((s) => s.serviceConnected)
   const roles = useStore((s) => s.agentRoles)
+  useAgentModels()
   const agents = agentDevices(devices)
   const multiple = role === 'review'
   // Devices may still be loading, so the role's presets are resolved until the user picks.
@@ -103,6 +105,7 @@ export default function AgentJobDialog({
             <ReviewerPicker
               agents={agents}
               selected={chosen.map((d) => d.id)}
+              describe={(d) => presetLabel(d, role)}
               onChange={setPicked}
               disabled={busy}
             />
@@ -124,7 +127,7 @@ export default function AgentJobDialog({
               {!device && <option value="">No agent presets</option>}
               {agents.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.name}
+                  {presetLabel(d, role)}
                 </option>
               ))}
             </select>

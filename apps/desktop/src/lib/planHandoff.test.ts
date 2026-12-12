@@ -5,6 +5,7 @@ vi.mock('./providerAuth', () => ({
 }))
 import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
+import { setModel } from './agentModels'
 import { PLAN_SCOPE, TASK_ROOT_SCOPE, sessionId, type DeviceManifest } from '../types'
 
 vi.mock('./ipc', () => ({
@@ -540,3 +541,13 @@ test.each([false, true])(
       )
   },
 )
+
+test('the Builder launches with the implement role’s model', async () => {
+  setModel('implement', 'claude', 'opus')
+  setModel('plan', 'claude', 'haiku')
+  await implementPlannerPlan('claude')
+  expect(useStore.getState().rootTerminals.at(-1)).toMatchObject({ model: 'opus' })
+  setModel('implement', 'claude', '')
+  await implementPlannerPlan('claude')
+  expect(useStore.getState().rootTerminals.at(-1)).not.toHaveProperty('model')
+})

@@ -17,6 +17,7 @@ import {
 } from './chatTeams'
 import { roleDevices } from './agentRoles'
 import { agentTerminal } from './plan'
+import { rejectionText, withModel } from './agentModels'
 import { requireProviderAuth } from './providerAuth'
 import { recordStageLaunch, refuseWhileAutoRuns } from './stageRecord'
 import type { TerminalSpec, Worktree } from '../types'
@@ -90,6 +91,12 @@ async function leadReviewBase(
 function leadReviewers(): TerminalSpec[] {
   const { devices, agentRoles } = useStore.getState()
   return roleDevices(devices, agentRoles, 'review').filter(Boolean).map(agentTerminal)
+}
+/** Why the provider refused the member's model, once it did. */
+function memberRejection(member: Member) {
+  const state = useStore.getState()
+  const record = state.sessionRecords.find((r) => r.id === member.sessionId)
+  return rejectionText(record, state.sessions[member.sessionId!] ?? record?.snapshot)
 }
 /** Show a lead's reviewer like a launched stage; only its workflow result wakes the lead. */
 async function recordLeadReviewer(team: ChatTeam, request: Workflow, member: Member) {
@@ -211,7 +218,7 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
       branch: source.branch,
       base,
       members: reviewers.map((preset) => ({
-        preset,
+        preset: withModel(preset, 'review'),
         requestId: crypto.randomUUID(),
         state: 'queued',
       })),
@@ -254,6 +261,9 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
     ) {
       member.state = lane.verdict ? 'done' : 'failed'
       if (!lane.verdict) member.error = 'Review returned no complete verdict'
+    } else if (memberRejection(member)) {
+      member.state = 'failed'
+      member.error = memberRejection(member)
     } else if (session?.running === false || lane?.error) {
       member.state = 'failed'
       member.error = lane?.error ?? 'Reviewer exited without complete findings'

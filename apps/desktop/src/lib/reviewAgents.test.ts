@@ -1,6 +1,7 @@
 vi.mock('./workspace', () => ({ flushWorkspace: vi.fn(async () => {}) }))
 import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
+import { setModel } from './agentModels'
 import {
   MERGE_SCOPE,
   REVIEW_SCOPE,
@@ -778,4 +779,34 @@ test('an approved list is dropped once the source was committed or cleaned meanw
     commitSource: [' M a.ts'],
   })
   expect(mergeDestinationResolve).toHaveBeenCalledWith(project, open.path, 'feature', 'main')
+})
+
+test('reviewers and the merge agent launch with their own role’s model', async () => {
+  const { startReviewAgents } = await import('./reviewAgents')
+  setModel('review', 'codex', 'review-model')
+  setModel('merge', 'codex', 'merge-model')
+  const device = (id: string) =>
+    ({ id, name: id, command: id, kind: 'agent', adapter: id }) as DeviceManifest
+  vi.mocked(reviewAgentStart).mockResolvedValue('review')
+  await startReviewAgents(
+    { projectId: 'p' } as Project,
+    { worktree: '/feature', branch: 'feature', base: 'main' },
+    ['codex', 'claude'].map(device),
+  )
+  expect(vi.mocked(reviewAgentStart).mock.calls.map(([, , t]) => t.model)).toEqual([
+    'review-model',
+    undefined,
+  ])
+  vi.mocked(mergeAgentStart).mockResolvedValue('merge')
+  await startMerge({
+    project: { projectId: 'p' } as Project,
+    request: {
+      source: '/feature',
+      sourceBranch: 'feature',
+      destination: '/main',
+      destinationBranch: 'main',
+    },
+    device: device('codex'),
+  } as Parameters<typeof startMerge>[0])
+  expect(vi.mocked(mergeAgentStart).mock.calls[0][2].model).toBe('merge-model')
 })

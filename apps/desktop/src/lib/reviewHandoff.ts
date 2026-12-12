@@ -4,6 +4,7 @@ import { TASK_ROOT_SCOPE, sessionId, type AutoBrief, type SessionRecord } from '
 import { reviewFixTask } from './ipc'
 import { roleDevice } from './agentRoles'
 import { agentDevices } from './plan'
+import { withModel } from './agentModels'
 import { startTerminal } from './sessions'
 import { reviewWorktreeBusy } from './review'
 import { refuseWhileAutoRuns } from './workBlocker'
@@ -66,7 +67,7 @@ export async function fixReviewFindings(
   const switched = useStore.getState()
   if (!target && switched.activeTask !== task)
     throw new Error("Couldn't switch to the reviewed worktree")
-  const id = switched.addRootTerminal(device, target)
+  const id = switched.addRootTerminal(withModel(device, 'fix'), target)
   let requestId: string | undefined
   try {
     requestId = await startTerminal(TASK_ROOT_SCOPE, id, task, projectId, {

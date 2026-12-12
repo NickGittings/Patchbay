@@ -4512,6 +4512,13 @@ kbd {
   gap: 8px 16px;
   line-height: 1.5;
 }
+.settings-dialog .model-picker > span {
+  padding-left: 12px;
+  color: var(--muted);
+}
+.settings-dialog .model-picker input {
+  margin-top: 6px;
+}
 .settings-dialog select,
 .settings-dialog input:not([type='checkbox']),
 .settings-dialog textarea {
