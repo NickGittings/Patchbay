@@ -148,6 +148,7 @@ A project keeps many saved chats, one open at a time, so it still has one lead. 
 `lib/chatHistory.ts` owns the saved document (`SavedChat`: id, optional title, times, the lead that last held it with its provider conversation, its prompts and lead replies bounded by `boundedSimpleLog` and prompt text caps, and `archivedFor` marks). Core stores it whole per project (`chat_history.rs`, `chat_history_read`/`chat_history_write`), beside `orchestration.json`. At most `CHAT_LIMIT` (30) chats are kept (trimmed further if needed to stay under core's 8 MiB cap); the least recently used goes first, never the one opening, empty chats are never saved, and an unreadable or newer-version file refuses writes instead of wiping stored history. `SimpleState.chatId` names the open chat (restored by `restoredSimple`). Its saved messages show read-only above the live conversation (`savedItems`, prefixed with `SAVED_ITEM_PREFIX` so `ChatModeTimeline` never attaches live status to them); they never return to `SimpleState.log`, whose clear boundary and workflow facts the regular views read.
 
 Every clear of the project folder's conversation saves it first (`archiveChat`, the visible prompts and lead replies from `liveEntries`, idempotent per mark across all chats):
+
 - `applyTeamHandoff` (serialized per team, re-reading store state after awaiting the save), for Clear lead context, `/clear`, **New chat**, opening a chat, Switch lead and task completion, saves with `Handoff.previous` (the lead before the replacement, captured before reconcile overwrites `team.lead`). Because the backend already replaced the lead, a failed save reports a warning toast and history-menu alert without wedging the handoff. Afterwards `chatId` is the opened chat (`Handoff.chat`) or a new id.
 - A return to main (`mainBranchReset.ts`) and a merge into `main` from the project folder (`mergeCleanup.ts` `completeMergeChat`) save through `saveProjectChat`, best effort: finishing a branch never waits on Chat history.
 
@@ -220,6 +221,7 @@ instead of sending a pointless note, and handoffs carry a `Mode:` line. Leads la
 mode existed (whose briefing lacks `#### Chat mode`) receive the full `lead_instructions()` once via
 a passive `role-update-*` note (or on their next handoff). The briefing holds both modes (`chat.rs`
 `INSTRUCTIONS`), so new leads are never re-briefed:
+
 - **Chat mode** (default): an ordinary assistant chat. The lead answers questions and reads, searches
   and runs read-only commands in the project itself, and starts an agent (`startTask`, or `code`
   sub-builders when on) for every change, then checks the result. Stages, Auto and story proposals
@@ -341,19 +343,30 @@ confirmed, raises a fixed notice with Open Sessions.
 `chatAgents.ts` `chatAgentCards` lists the team's undismissed
 assignments and every other running agent of this chat, `agentSnippet` picks each card's line (input
 wait, failure, recent steps, summary, instructions, last reply) and `agentLayout` places the lead on
-top and each worktree's agents in a lane of their own beneath it, lanes side by side under their
-worktree's label and wrapped into rows at the column count `agentColumns` finds shows cards largest
-in the canvas, each lane in workflow order (planner, builder, sub-builders, reviewer, merge, other
-agents, finished work last). The lead is joined to each agent whose work it started (`leadStageRun.ts` `leadLaunches`: its
-assignments, adopted sessions, stage and review agents, and the workflow agents of worktrees its Auto
-runs work in) by a line in that agent's role color that runs down the lead's trunk, across to the
-lane (via an outer gutter left of the widest row for wrapped rows) and down its spine into the card's
-side (`agentTreePath`), so lines never cross a card or join two lanes (`agentLayout`'s `leftGutter`
-pads `fitView` so spines and the outer trunk stay in view); with one lane per row, the layout becomes
-an outline where the lead aligns left over its lanes and every line drops straight from the lead down
-one shared spine. Shared trunks layer working lines over waiting lines over finished lines. A line is still and solid
-unless its agent works, when it flows (unless motion is reduced); it fades and dashes for finished
-work or an ended lead. Agents started outside the team
+top and each worktree's agents in a lane of their own beneath it, all lanes side by side in one row
+under their worktree's label (project folder first, then in order of appearance; no wrapping into
+more rows and no collapsing into a single outline), each lane stacked in workflow order (planner,
+builder, sub-builders, reviewer, merge, other agents, finished work last). `fitView` clamps at a
+readable minimum zoom (`AGENT_FIT_MIN_ZOOM`) so extra worktree columns extend off-screen to pan to
+rather than shrinking cards unreadable. `agentViewport` frames the layout (`agentLayout`'s `bounds`
+include a leftmost spine) for auto-fit and the Fit view button, which replaces React Flow's own: a
+graph too tall for the canvas keeps its top at the header inset, so the lead stays in view. Keyboard
+focus on a card outside the canvas insets, or behind the open details, pans just far enough to show
+it (`agentReveal`) and, like a manual pan, stops later refits. The lead is joined to each agent whose work
+it started (`leadStageRun.ts` `leadLaunches`: its assignments, adopted sessions, stage and review
+agents, and the workflow agents of worktrees its Auto runs work in) by computed layout-coordinate
+paths that end exactly on card edges without crossing cards, crossing labels, or overlapping: one
+shared stem/bus wiring edge drawn once (taking a role color only when every linked agent shares that
+role, otherwise neutral), plus for a single-agent lane a
+straight vertical branch from the bus into the card's top (with that lane's label truncated before
+the drop line), and for a stacked lane one straight spine edge on its left side (in the lane's
+shared role color or neutral) with per-agent horizontal
+stubs into each card's left edge in its role color. Every line renders a solid base with square caps
+and layers flowing dashes on top only along the segments that lead to working agents (the bus as far
+as the furthest working lane on each side, a spine as far as its lowest working card; unless motion
+is reduced); finished work fades its
+branch (and its spine or wiring once all linked work they serve is finished, or everything when the
+lead has ended) as a solid faded line without dashes. Agents started outside the team
 have no line. Only the team's own lead takes the lead row. Its card stays, receded, after its session
 ends while the team is running or paused, so the team keeps its shape; the tab's count leaves it out. Cards subscribe to their own sessions; the graph rebuilds only
 when membership or job state changes and refits, gliding after the first fit, when the layout or

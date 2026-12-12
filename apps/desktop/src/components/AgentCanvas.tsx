@@ -2,6 +2,7 @@ import {
   Background,
   BackgroundVariant,
   BaseEdge,
+  ControlButton,
   Controls,
   Handle,
   Panel,
@@ -11,7 +12,6 @@ import {
   useReactFlow,
   type Edge,
   type EdgeProps,
-  type FitViewOptions,
   type Node,
   type NodeProps,
 } from '@xyflow/react'
@@ -30,15 +30,14 @@ import type { SessionRecord, SessionState } from '../types'
 import { turnProgress, turnSteps } from '../lib/activity'
 import ChatActions from './ChatActions'
 import {
-  AGENT_CANVAS_INSET,
   AGENT_CARD_HEIGHT,
   AGENT_CARD_WIDTH,
   AGENT_LANE_LABEL_HEIGHT,
-  agentColumns,
   agentDismissible,
   agentLayout,
+  agentReveal,
   agentSnippet,
-  agentTreePath,
+  agentViewport,
   type AgentCard,
   type AgentEdgeData,
 } from '../lib/chatAgents'
@@ -78,16 +77,6 @@ const AgentActions = createContext<{
 
 const nameOf = ({ role, detail }: AgentCard) => (detail ? `${role} ${detail}` : role)
 
-/** Keeps cards and left edge spines/trunks clear of the floating header and canvas edges. */
-const fitViewFor = (leftGutter: number): FitViewOptions => ({
-  padding: {
-    top: `${AGENT_CANVAS_INSET.top}px`,
-    right: `${AGENT_CANVAS_INSET.side}px`,
-    bottom: `${AGENT_CANVAS_INSET.bottom}px`,
-    left: `${AGENT_CANVAS_INSET.side + leftGutter}px`,
-  },
-  maxZoom: 1,
-})
 /** Matches `.agent-details`: its width and its inset from the canvas edge. */
 const DETAILS_WIDTH = 360
 const DETAILS_INSET = 12
@@ -211,24 +200,14 @@ function LaneNode({ data: { place } }: NodeProps<LaneFlowNode>) {
 
 const nodeTypes = { agent: AgentNode, lane: LaneNode }
 
-/** The lead's line to an agent, flowing while the agent works. */
-function AgentTreeEdgeView({
-  id,
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  style,
-  data,
-}: EdgeProps<AgentTreeEdge>) {
+/** Shared wiring or a branch into a card; active lines layer flowing dashes over the solid base. */
+function AgentTreeEdgeView({ id, style, data }: EdgeProps<AgentTreeEdge>) {
   if (!data) return null
   return (
-    <BaseEdge
-      id={id}
-      path={agentTreePath({ x: sourceX, y: sourceY }, { x: targetX, y: targetY }, data)}
-      style={style}
-      className={data.active ? 'agent-edge-active' : undefined}
-    />
+    <>
+      <BaseEdge id={id} path={data.path} style={style} />
+      {data.flow && <path d={data.flow} style={style} className="agent-edge-flow" fill="none" />}
+    </>
   )
 }
 
@@ -466,26 +445,24 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
-  const columns = agentColumns(shown.cards, size)
   const reducedMotion = useReducedMotion()
-  const { positions, lanes, edges, leftGutter } = useMemo(() => {
-    const layout = agentLayout(shown.cards, columns)
+  const { positions, lanes, edges, bounds } = useMemo(() => {
+    const layout = agentLayout(shown.cards)
     // Working agents' lines flow, unless motion is reduced.
     return reducedMotion
       ? {
           ...layout,
-          edges: layout.edges.map((edge) => ({ ...edge, data: { ...edge.data, active: false } })),
+          edges: layout.edges.map((edge) => ({ ...edge, data: { ...edge.data, flow: '' } })),
         }
       : layout
-  }, [shown.cards, columns, reducedMotion])
-  const fitViewOptions = useMemo(() => fitViewFor(leftGutter), [leftGutter])
+  }, [shown.cards, reducedMotion])
   const nodes = useMemo(
     () => [
-      ...lanes.map(({ worktree, place, x, y }): LaneFlowNode => ({
+      ...lanes.map(({ worktree, place, x, y, width }): LaneFlowNode => ({
         id: `lane:${worktree ?? ''}`,
         type: 'lane',
         position: { x, y },
-        width: AGENT_CARD_WIDTH,
+        width,
         height: AGENT_LANE_LABEL_HEIGHT,
         selectable: false,
         focusable: false,
@@ -503,22 +480,34 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
     ],
     [lanes, positions, selected],
   )
-  const { fitView, getViewport, setViewport } = useReactFlow()
+  const { getViewport, setViewport } = useReactFlow()
   const topology = positions.map(({ card, x, y }) => `${card.id}:${x}:${y}`).join('|')
   // Once the person pans or zooms, agents starting and finishing no longer move their view; the
   // fit control hands framing back to the canvas.
   const userMoved = useRef(false)
   const fitted = useRef(false)
+  const frameGraph = useCallback(
+    (duration: number) => {
+      if (size.width && bounds.width) void setViewport(agentViewport(bounds, size), { duration })
+    },
+    [bounds, size, setViewport],
+  )
+  // Read through a ref, so only a new arrangement or canvas size refits.
+  const frameRef = useRef(frameGraph)
+  useEffect(() => {
+    frameRef.current = frameGraph
+  }, [frameGraph])
   useEffect(() => {
     if (userMoved.current) return
     const frame = requestAnimationFrame(() => {
+      if (!size.width || !topology) return
       // The first fit lands in place; later ones glide to the new arrangement.
       const duration = fitted.current && !reducedMotion ? 300 : 0
       fitted.current = true
-      void fitView({ ...fitViewOptions, duration })
+      frameRef.current(duration)
     })
     return () => cancelAnimationFrame(frame)
-  }, [fitView, fitViewOptions, topology, size, reducedMotion])
+  }, [topology, size, reducedMotion])
   const { setDismissed } = work
   const dismiss = useCallback(
     (job: ProviderJob) => {
@@ -579,6 +568,22 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
       <div
         className="agent-canvas"
         ref={canvas}
+        // Keyboard focus on an off-screen card pans it into view; a click needs no pan.
+        onFocus={(e) => {
+          const id = (e.target as Element).closest<HTMLElement>('[data-card]')?.dataset.card
+          const position = positions.find(({ card }) => card.id === id)
+          if (!position || !canvas.current || !e.target.matches(':focus-visible')) return
+          const { clientWidth: width, clientHeight: height } = canvas.current
+          const panel =
+            selectedRef.current === undefined
+              ? undefined
+              : Math.min(DETAILS_WIDTH, width - 2 * DETAILS_INSET) + 2 * DETAILS_INSET
+          const view = agentReveal(getViewport(), position, { width, height }, panel)
+          if (!view) return
+          // Later arrivals leave the view on the focused card.
+          userMoved.current = true
+          void setViewport(view, { duration: reducedMotion ? 0 : 200 })
+        }}
         // Minimap pans and zooms reach d3 without a source event, so they are caught here.
         // A drag on the minimap pans; a plain press there leaves auto-fit alone.
         onPointerMoveCapture={(e) => {
@@ -596,8 +601,6 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           colorMode="dark"
-          fitView
-          fitViewOptions={fitViewOptions}
           {...CANVAS_GESTURES}
           onMoveStart={(event) => {
             // Programmatic moves (fits, sliding a card clear of the details) come without an event.
@@ -630,9 +633,8 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           <Controls
             showInteractive={false}
             className="canvas-controls"
-            onFitView={() => {
-              userMoved.current = false
-            }}
+            // React Flow's fit centres a tall graph, hiding the lead; ours replaces it.
+            showFitView={false}
             onZoomIn={() => {
               userMoved.current = true
             }}
@@ -640,6 +642,19 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
               userMoved.current = true
             }}
           >
+            <ControlButton
+              className="react-flow__controls-fitview"
+              title="Fit View"
+              aria-label="Fit View"
+              onClick={() => {
+                userMoved.current = false
+                frameGraph(0)
+              }}
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 30" aria-hidden="true">
+                <path d="M3.692 4.63c0-.53.4-.938.939-.938h5.215V0H4.708C2.13 0 0 2.054 0 4.63v5.216h3.692V4.631zM27.354 0h-5.2v3.692h5.17c.53 0 .984.4.984.939v5.215H32V4.631A4.624 4.624 0 0027.354 0zm.954 24.83c0 .532-.4.94-.939.94h-5.215v3.768h5.215c2.577 0 4.631-2.13 4.631-4.707v-5.139h-3.692v5.139zm-23.677.94c-.531 0-.939-.4-.939-.94v-5.138H0v5.139c0 2.577 2.13 4.707 4.708 4.707h5.138V25.77H4.631z" />
+              </svg>
+            </ControlButton>
             <MinimapToggle />
           </Controls>
           <CanvasMinimap nodeColor={minimapColor} />

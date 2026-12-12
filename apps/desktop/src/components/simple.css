@@ -1523,10 +1523,17 @@
 .react-flow__node-lane {
   cursor: default;
 }
-/* The lead's line to each agent, in that agent's role color: still unless the agent works, faded
-   for finished work. */
+/* Shared wiring, stacked-lane spines and per-agent branches: solid base with square caps so
+   corners close, flowing dashes layered on top while working, and faded solid lines for finished
+   work or an ended lead. */
 .react-flow__edge.agent-edge {
   --role: var(--role-agent);
+}
+.react-flow__edge.agent-edge-neutral {
+  --role: var(--muted);
+}
+.react-flow__edge.agent-edge-lead {
+  --role: var(--role-lead);
 }
 .react-flow__edge.agent-edge:is(.agent-edge-builder, .agent-edge-subBuilder, .agent-edge-task) {
   --role: var(--role-builder);
@@ -1541,20 +1548,21 @@
   --role: var(--role-merge);
 }
 .react-flow__edge.agent-edge .react-flow__edge-path {
-  stroke: color-mix(in srgb, var(--role) 60%, var(--bg));
+  stroke: color-mix(in srgb, var(--role) 50%, var(--bg));
+  stroke-linecap: square;
 }
-.react-flow__edge.agent-edge .react-flow__edge-path.agent-edge-active {
+.react-flow__edge.agent-edge .agent-edge-flow {
+  fill: none;
   stroke: var(--role);
   stroke-dasharray: 6 6;
+  pointer-events: none;
   animation: agent-edge-flow 0.6s linear infinite;
 }
 .react-flow__edge.agent-edge-finished .react-flow__edge-path {
   stroke: color-mix(in srgb, var(--role) 25%, var(--bg));
-  stroke-dasharray: 4 4;
 }
-.react-flow__edge.agent-edge-finished .react-flow__edge-path.agent-edge-active {
-  stroke: color-mix(in srgb, var(--role) 25%, var(--bg));
-  stroke-dasharray: 6 6;
+.react-flow__edge.agent-edge-finished .agent-edge-flow {
+  stroke: color-mix(in srgb, var(--role) 45%, var(--bg));
 }
 @keyframes agent-edge-flow {
   to {
@@ -1562,7 +1570,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .react-flow__edge.agent-edge .react-flow__edge-path.agent-edge-active {
+  .react-flow__edge.agent-edge .agent-edge-flow {
     animation: none;
   }
 }

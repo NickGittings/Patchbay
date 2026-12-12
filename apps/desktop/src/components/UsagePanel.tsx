@@ -2,16 +2,20 @@ import PanelSection, { PanelDetails } from './PanelSection'
 import { useState } from 'react'
 import { useStore } from '../store'
 import { useClockTick } from '../lib/clock'
-import type { UsageSettings, UsageWindow } from '../types'
+import type { UsageProvider, UsageSettings, UsageWindow } from '../types'
 import { usageStatusLineConfigure } from '../lib/ipc'
 import {
   parseThreshold,
   providerName,
+  readMinimizedProviders,
   refreshUsage,
   resetLabel,
   resetsIn,
+  saveMinimizedProviders,
   usageAge,
+  usageErrorText,
   usageLevel,
+  usageWarnings,
   useUsage,
   USAGE_PROVIDERS,
   USAGE_SOURCES,
@@ -44,6 +48,11 @@ function ThresholdInput({ value, onCommit }: { value: number; onCommit: (value: 
   )
 }
 
+function windowLabel(windowKey: 'fiveHour' | 'weekly') {
+  const name = windowName(windowKey)
+  return name[0].toUpperCase() + name.slice(1)
+}
+
 /** One window's bar; `scope` names the provider and any quota group for the label. */
 function WindowRow({
   scope,
@@ -59,8 +68,7 @@ function WindowRow({
   now: number
 }) {
   const valid = w && w.resetsAtMs > now
-  const name = windowName(windowKey)
-  const label = name[0].toUpperCase() + name.slice(1)
+  const label = windowLabel(windowKey)
   return (
     <div className="usage-window" data-level={valid ? usageLevel(w, settings) : 'ok'}>
       <div className="usage-window-label">
@@ -89,10 +97,21 @@ export default function UsagePanel() {
   const settings = useStore((s) => s.usageSettings)
   const setSettings = useStore((s) => s.setUsageSettings)
   const [busy, setBusy] = useState(false)
+  const [minimized, setMinimized] = useState(readMinimizedProviders)
   const capture = usage?.claudeCapture
   // Relative reset times intentionally advance with the shared clock tick.
   // oxlint-disable-next-line react/purity
   const now = Date.now()
+  const warnings = usageWarnings(usage, settings, now)
+  const toggleMinimized = (provider: UsageProvider) => {
+    setMinimized((prev) => {
+      const next = prev.includes(provider)
+        ? prev.filter((item) => item !== provider)
+        : [...prev, provider]
+      saveMinimizedProviders(next)
+      return next
+    })
+  }
   return (
     <div className="usage-panel">
       <PanelSection
@@ -128,94 +147,141 @@ export default function UsagePanel() {
         )
         const providerError = usage?.errors[provider]
         const name = providerName(provider)
+        const isMinimized = minimized.includes(provider)
+        const providerWarnings = warnings.filter((w) => w.provider === provider)
         return (
-          <section className="panel-section" key={provider} aria-label={`${name} usage`}>
-            <h3>{name}</h3>
-            {providerError && <p role="alert">{providerError}</p>}
-            {!source.read ? (
-              <p className="usage-note">{source.note}</p>
-            ) : groups.length > 1 ? (
-              groups.map((group) => (
-                <div className="usage-group" key={group.name}>
-                  <h4>{group.name}</h4>
-                  {USAGE_WINDOWS.map((key) => (
+          <section
+            className="panel-section"
+            key={provider}
+            aria-label={`${name} usage`}
+            data-minimized={isMinimized || undefined}
+          >
+            <div className="usage-provider-header">
+              <h3>
+                <button
+                  type="button"
+                  className="usage-provider-toggle"
+                  aria-expanded={!isMinimized}
+                  onClick={() => toggleMinimized(provider)}
+                >
+                  <span className="usage-provider-caret" aria-hidden="true">
+                    {isMinimized ? '▸' : '▾'}
+                  </span>
+                  {name}
+                </button>
+              </h3>
+              {isMinimized && (providerWarnings.length > 0 || providerError) && (
+                <div className="usage-badges">
+                  {providerWarnings.map((warning) => (
+                    <span key={warning.key} className="usage-badge" data-level={warning.level}>
+                      {windowLabel(warning.key)} {Math.round(warning.window.usedPercent)}%
+                    </span>
+                  ))}
+                  {providerError && (
+                    <span
+                      className="usage-badge"
+                      data-level="limit"
+                      role="alert"
+                      title={providerError}
+                    >
+                      <span aria-hidden="true">Error</span>
+                      <span className="usage-badge-text">
+                        {usageErrorText(name, providerError)}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+            {!isMinimized && (
+              <>
+                {providerError && <p role="alert">{providerError}</p>}
+                {!source.read ? (
+                  <p className="usage-note">{source.note}</p>
+                ) : groups.length > 1 ? (
+                  groups.map((group) => (
+                    <div className="usage-group" key={group.name}>
+                      <h4>{group.name}</h4>
+                      {USAGE_WINDOWS.map((key) => (
+                        <WindowRow
+                          key={key}
+                          scope={`${name} ${group.name}`}
+                          windowKey={key}
+                          window={group[key]}
+                          settings={settings}
+                          now={now}
+                        />
+                      ))}
+                    </div>
+                  ))
+                ) : (
+                  USAGE_WINDOWS.map((key) => (
                     <WindowRow
                       key={key}
-                      scope={`${name} ${group.name}`}
+                      scope={name}
                       windowKey={key}
-                      window={group[key]}
+                      window={data?.[key]}
                       settings={settings}
                       now={now}
                     />
-                  ))}
-                </div>
-              ))
-            ) : (
-              USAGE_WINDOWS.map((key) => (
-                <WindowRow
-                  key={key}
-                  scope={name}
-                  windowKey={key}
-                  window={data?.[key]}
-                  settings={settings}
-                  now={now}
-                />
-              ))
-            )}
-            {data && (
-              <p className="usage-note" title={new Date(data.observedMs).toLocaleString()}>
-                {usageAge(data.observedMs, now)}
-              </p>
-            )}
-            {usage && source.read && !hasWindows && !providerError && (
-              <p className="usage-note">
-                {provider === 'claude' && !capture?.installed
-                  ? 'Install capture to read Claude usage.'
-                  : source.empty}
-              </p>
-            )}
-            {provider === 'claude' && capture && (
-              <PanelDetails
-                title={capture.installed ? 'Capture settings' : 'Set up Claude capture'}
-              >
-                <button
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true)
-                    try {
-                      const result = await usageStatusLineConfigure(!capture.installed)
-                      useUsage.setState((s) => ({
-                        usage: s.usage ? { ...s.usage, claudeCapture: result } : null,
-                      }))
-                      await refreshUsage({ fresh: true })
-                    } catch (e) {
-                      useStore.getState().setMessage(String(e), undefined, undefined, 'error')
-                    } finally {
-                      setBusy(false)
-                    }
-                  }}
-                >
-                  {busy
-                    ? 'Updating capture…'
-                    : capture.installed
-                      ? 'Remove Claude capture'
-                      : 'Capture Claude usage'}
-                </button>
-                <p className="usage-note">
-                  Capture reports Claude context usage and account limits while an interactive
-                  session runs. It wraps any existing status line and restores it on removal.
-                </p>
-                {capture.chained && (
-                  <p className="usage-note">
-                    {capture.installed
-                      ? 'Wrapping your existing status line.'
-                      : 'Your existing status line will keep running.'}
+                  ))
+                )}
+                {data && (
+                  <p className="usage-note" title={new Date(data.observedMs).toLocaleString()}>
+                    {usageAge(data.observedMs, now)}
                   </p>
                 )}
-                <small className="usage-source" title={capture.source}>
-                  {capture.source}
-                </small>
-              </PanelDetails>
+                {usage && source.read && !hasWindows && !providerError && (
+                  <p className="usage-note">
+                    {provider === 'claude' && !capture?.installed
+                      ? 'Install capture to read Claude usage.'
+                      : source.empty}
+                  </p>
+                )}
+                {provider === 'claude' && capture && (
+                  <PanelDetails
+                    title={capture.installed ? 'Capture settings' : 'Set up Claude capture'}
+                  >
+                    <button
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true)
+                        try {
+                          const result = await usageStatusLineConfigure(!capture.installed)
+                          useUsage.setState((s) => ({
+                            usage: s.usage ? { ...s.usage, claudeCapture: result } : null,
+                          }))
+                          await refreshUsage({ fresh: true })
+                        } catch (e) {
+                          useStore.getState().setMessage(String(e), undefined, undefined, 'error')
+                        } finally {
+                          setBusy(false)
+                        }
+                      }}
+                    >
+                      {busy
+                        ? 'Updating capture…'
+                        : capture.installed
+                          ? 'Remove Claude capture'
+                          : 'Capture Claude usage'}
+                    </button>
+                    <p className="usage-note">
+                      Capture reports Claude context usage and account limits while an interactive
+                      session runs. It wraps any existing status line and restores it on removal.
+                    </p>
+                    {capture.chained && (
+                      <p className="usage-note">
+                        {capture.installed
+                          ? 'Wrapping your existing status line.'
+                          : 'Your existing status line will keep running.'}
+                      </p>
+                    )}
+                    <small className="usage-source" title={capture.source}>
+                      {capture.source}
+                    </small>
+                  </PanelDetails>
+                )}
+              </>
             )}
           </section>
         )
