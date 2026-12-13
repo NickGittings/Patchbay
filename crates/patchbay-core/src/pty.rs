@@ -1,6 +1,6 @@
 use crate::events::{EventSink, TerminalEvent};
 use crate::status::{STATUS_ENV, SessionStatus, Stamp, Tracker, probe};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -18,6 +18,8 @@ const DEFAULT_SIZE: (u16, u16) = (120, 30);
 /// How often running sessions' status files, activity and health are checked.
 const MONITOR_TICK: Duration = Duration::from_millis(250);
 const COMMAND_ENV: &str = "PATCHBAY_LAUNCH_COMMAND";
+/// Between the two Escs that interrupt an `OpenCode` turn.
+const OPENCODE_ESC_DELAY: Duration = Duration::from_millis(100);
 /// The Vite port a debug desktop app was launched with (`apps/desktop/scripts/tauri.mjs`).
 pub const DEV_PORT_ENV: &str = "PATCHBAY_DEV_PORT";
 
@@ -82,9 +84,10 @@ pub struct SessionSpec {
 }
 
 impl SessionSpec {
-    /// The provider of a Chat launch that opens with the readiness exchange: Codex and
-    /// Antigravity report nothing until their first prompt, and a resumed Antigravity
-    /// conversation sends no `SessionStart` at all. Muse is omitted (like Claude) because
+    /// The provider of a Chat launch that opens with the readiness exchange: Codex, Antigravity
+    /// and `OpenCode` report nothing until their first prompt, and a resumed Antigravity
+    /// conversation sends no `SessionStart` at all. A resumed `OpenCode` conversation ignores
+    /// a launch prompt, and Patchbay's plugin reports its start instead. Muse is omitted (like Claude) because
     /// its echo-mode captures emit `SessionStart` on startup; revisit if signed-in
     /// interactive validation shows lazy `SessionStart`.
     pub(crate) fn chat_bootstrap_provider(&self) -> Option<crate::adapters::Adapter> {
@@ -100,7 +103,11 @@ impl SessionSpec {
         ]
         .into_iter()
         .flatten()
-        .find(|a| matches!(a, Adapter::Codex | Adapter::Antigravity))
+        .find(|a| match a {
+            Adapter::Codex | Adapter::Antigravity => true,
+            Adapter::OpenCode => !crate::opencode::resumes(&self.command),
+            Adapter::Claude | Adapter::Muse => false,
+        })
     }
     pub(crate) fn chat_bootstrap(&self) -> bool {
         self.chat_bootstrap_provider().is_some()
@@ -460,6 +467,8 @@ pub struct PtyManager {
     status_dir: StatusDir,
     /// Optional override for Muse's launch-registry folder (used by isolated tests).
     muse_launches_dir: Option<PathBuf>,
+    /// Optional override for `OpenCode`'s plugin and reporter (used by isolated tests).
+    opencode_reporting: Option<crate::opencode::Reporting>,
     /// Last generation handed out. Global rather than per id so generations
     /// stay unique across [`PtyManager::reset`].
     generation: Mutex<u64>,
@@ -747,6 +756,19 @@ impl PtyManager {
         self
     }
 
+    /// Write `OpenCode`'s status plugin into `dir` and report through `reporter`, instead of
+    /// deploying both to the user's state folder.
+    ///
+    /// # Errors
+    /// Fails if the plugin can't be written.
+    pub fn with_opencode_reporter(mut self, dir: &Path, reporter: PathBuf) -> Result<Self> {
+        self.opencode_reporting = Some(crate::opencode::Reporting {
+            plugin: crate::opencode::deploy_plugin(dir)?,
+            reporter,
+        });
+        Ok(self)
+    }
+
     /// Start a session. Returns once the process is spawned.
     ///
     /// # Errors
@@ -823,7 +845,8 @@ impl PtyManager {
             tracker: Tracker::new(&spec.ready_when, spec.service)
                 .with_identity(&spec.id, generation)
                 .with_model(launched_agent_model(&spec))
-                .with_chat_startup(spec.chat_bootstrap()),
+                .with_chat_startup(spec.chat_bootstrap())
+                .with_input_wait(crate::opencode::resumes(&spec.command)),
             notice: spec.notice.clone(),
             launch: Some(spec.clone()),
             ..Backlog::default()
@@ -1253,6 +1276,18 @@ impl PtyManager {
         for (k, v) in user_env(spec) {
             cmd.env(k, v);
         }
+        if crate::opencode::is_launch(&spec.command) {
+            let reporting = self
+                .opencode_reporting
+                .clone()
+                .map_or_else(crate::opencode::Reporting::deploy, Ok)
+                .context("Cannot prepare OpenCode's status reporting")?;
+            for (key, value) in crate::opencode::launch_env(spec, &reporting)
+                .map_err(crate::profiles::CredentialError)?
+            {
+                cmd.env(key, value);
+            }
+        }
         // A helper launched from another Patchbay terminal can inherit its transport.
         // Clear it even when allocating this session's private status directory failed.
         for key in REPORTER_ENV {
@@ -1487,7 +1522,26 @@ impl PtyManager {
     /// # Panics
     /// Panics if an internal lock is poisoned.
     pub fn interrupt_generation(&self, id: &str, generation: u64) -> Result<bool> {
-        self.write_tracked(id, Some(generation), b"\x1b", true)
+        let opencode = self
+            .backlogs
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|backlog| {
+                backlog
+                    .lock()
+                    .unwrap()
+                    .launch
+                    .as_ref()
+                    .is_some_and(|spec| crate::opencode::is_launch(&spec.command))
+            });
+        let restored = self.write_tracked(id, Some(generation), b"\x1b", true)?;
+        if opencode {
+            // OpenCode asks for a second Esc, and reads two in one write as another key.
+            std::thread::sleep(OPENCODE_ESC_DELAY);
+            self.write_tracked(id, Some(generation), b"\x1b", true)?;
+        }
+        Ok(restored)
     }
 
     fn write_checked(&self, id: &str, generation: Option<u64>, data: &[u8]) -> Result<()> {

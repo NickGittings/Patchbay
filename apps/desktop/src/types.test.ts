@@ -21,10 +21,10 @@ import { AGENT_PROVIDERS } from './lib/providers'
 // adapterWireNames: mirrors antigravity_resumes_by_conversation_with_its_database in adapters.rs.
 test('adapters use core wire names', () => {
   expectTypeOf<NonNullable<TerminalSpec['adapter']>>().toEqualTypeOf<
-    'claude' | 'codex' | 'antigravity' | 'muse'
+    'claude' | 'codex' | 'antigravity' | 'muse' | 'opencode'
   >()
   expectTypeOf<(typeof AGENT_PROVIDERS)[number]>().toEqualTypeOf<AgentProvider>()
-  expect(AGENT_PROVIDERS).toEqual(['claude', 'codex', 'antigravity', 'muse'])
+  expect(AGENT_PROVIDERS).toEqual(['claude', 'codex', 'antigravity', 'muse', 'opencode'])
 })
 
 // Mirrors final_journal_drain_emits_activity_and_serializes_it_in_the_snapshot in pty.rs and

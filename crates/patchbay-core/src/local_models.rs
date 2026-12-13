@@ -1,5 +1,5 @@
 //! Agents that run a model from a local server (LM Studio, Ollama and the like) through Claude
-//! Code or Codex. They live in `config.json` and their launch command is generated at spawn,
+//! Code, Codex or `OpenCode`. They live in `config.json` and their launch command is generated at spawn,
 //! so editing one (its context window, say) reaches every terminal linked to it.
 use crate::adapters::Adapter;
 use anyhow::{Result, ensure};
@@ -18,12 +18,12 @@ pub struct LocalModel {
     pub id: String,
     pub name: String,
     pub adapter: Adapter,
-    /// The server root for Claude (`http://host:1234`), `/v1` for Codex.
+    /// The server root for Claude (`http://host:1234`), `/v1` for Codex and `OpenCode`.
     pub base_url: String,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
-    /// The program to run; empty means the adapter's own (`claude` or `codex`).
+    /// The program to run; empty means the adapter's own (`claude`, `codex` or `opencode`).
     #[serde(default)]
     pub executable: String,
     /// A token the server expects. Local servers rarely check it, so it is stored as is.
@@ -70,6 +70,7 @@ impl LocalModel {
                 Adapter::Codex => "codex",
                 Adapter::Antigravity => "agy",
                 Adapter::Muse => "muse",
+                Adapter::OpenCode => "opencode",
             },
             executable => executable,
         }
@@ -90,8 +91,11 @@ impl LocalModel {
             "Local model ids can't start with profile-"
         );
         ensure!(
-            matches!(self.adapter, Adapter::Claude | Adapter::Codex),
-            "Local models run through Claude Code or Codex"
+            matches!(
+                self.adapter,
+                Adapter::Claude | Adapter::Codex | Adapter::OpenCode
+            ),
+            "Local models run through Claude Code, Codex or OpenCode"
         );
         ensure!(!self.name.trim().is_empty(), "Enter a name");
         ensure!(!self.model.trim().is_empty(), "Enter a model");
@@ -179,6 +183,22 @@ impl LocalModel {
                 }
                 parts.push(format!("-m {model}"));
             }
+            // The rest of its configuration is set at spawn (`opencode::launch_env`).
+            Adapter::OpenCode => {
+                parts.push(format!(
+                    "{}={}",
+                    crate::opencode::URL_ENV,
+                    word(self.base_url.trim())
+                ));
+                if let Some(n) = self.context_window {
+                    parts.push(format!("{}={n}", crate::opencode::CONTEXT_ENV));
+                }
+                parts.push(word(self.program()));
+                parts.push(format!(
+                    "--model {}",
+                    word(&crate::opencode::model_argument(&self.id, &self.model))
+                ));
+            }
             // Rejected by `validate`; never generated for a launch.
             Adapter::Antigravity | Adapter::Muse => {
                 parts.push(word(self.program()));
@@ -202,6 +222,7 @@ impl LocalModel {
                     Adapter::Codex => "Codex",
                     Adapter::Antigravity => "Antigravity",
                     Adapter::Muse => "Muse Code",
+                    Adapter::OpenCode => "OpenCode",
                 },
                 self.model,
                 self.base_url
@@ -254,6 +275,18 @@ pub fn marker(command: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// `command` as its local model generates it now, or unchanged when it isn't one's. For checks
+/// made before a launch, which resolves its terminal the same way.
+#[must_use]
+pub fn current_command(command: &str) -> String {
+    marker(command)
+        .and_then(|id| {
+            let models = crate::config::peek().ok()?.local_models;
+            Some(models.iter().find(|m| m.id == id)?.command())
+        })
+        .unwrap_or_else(|| command.to_owned())
+}
+
 /// Environment a local model command needs at spawn that its command can't carry: a token
 /// read from the named variable, for Claude. Codex reads `env_key` itself.
 ///
@@ -272,13 +305,35 @@ pub fn launch_env(command: &str) -> Result<BTreeMap<String, String>> {
     let (Adapter::Claude, Some(name)) = (model.adapter, &model.credential_env) else {
         return Ok(BTreeMap::new());
     };
-    let value = std::env::var(name).map_err(|_| {
+    let value = variable_token(name, model)?;
+    Ok(BTreeMap::from([("ANTHROPIC_AUTH_TOKEN".into(), value)]))
+}
+
+fn variable_token(name: &str, model: &LocalModel) -> Result<String> {
+    std::env::var(name).map_err(|_| {
         anyhow::anyhow!(
             "Set {name} in the session service environment and restart the helper, for {}",
             model.name
         )
-    })?;
-    Ok(BTreeMap::from([("ANTHROPIC_AUTH_TOKEN".into(), value)]))
+    })
+}
+
+/// The token local model `id` sends its server, if it has one. For `OpenCode`, whose command
+/// never carries it.
+///
+/// # Errors
+/// Fails if the model's token variable isn't set.
+pub(crate) fn token(id: &str) -> Result<Option<String>> {
+    let Ok(config) = crate::config::peek() else {
+        return Ok(None);
+    };
+    let Some(model) = config.local_models.iter().find(|m| m.id == id) else {
+        return Ok(None);
+    };
+    match &model.credential_env {
+        Some(name) => variable_token(name, model).map(Some),
+        None => Ok(model.auth_token.clone().filter(|t| !t.is_empty())),
+    }
 }
 
 const CLAUDE_VARIABLES: &[&str] = &[
@@ -540,6 +595,36 @@ mod tests {
             crate::context::command_provider(&model.command()),
             Some(Adapter::Codex)
         );
+    }
+
+    #[test]
+    fn opencode_command_names_its_server_and_never_its_token() {
+        let mut model = claude();
+        model.id = "lan".into();
+        model.adapter = Adapter::OpenCode;
+        model.base_url = "http://192.168.0.131:1234/v1".into();
+        model.auth_token = Some("secret".into());
+        model.validate().unwrap();
+        assert_eq!(
+            model.command(),
+            "PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://192.168.0.131:1234/v1 \
+             PATCHBAY_OPENCODE_CONTEXT=64000 opencode --model pb-lan/openai/gpt-oss-20b"
+        );
+        assert_eq!(marker(&model.command()).as_deref(), Some("lan"));
+        assert_eq!(
+            crate::adapters::command_model(&model.command()).as_deref(),
+            Some("openai/gpt-oss-20b")
+        );
+        assert!(crate::adapters::with_model(&model.command(), Adapter::OpenCode, "m").is_err());
+        assert!(
+            model
+                .device()
+                .description
+                .unwrap()
+                .starts_with("OpenCode running")
+        );
+        model.wire_api = Some("chat".into());
+        assert!(model.validate().is_err());
     }
 
     #[test]

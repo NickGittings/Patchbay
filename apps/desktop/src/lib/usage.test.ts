@@ -74,6 +74,7 @@ function usage(percent: number, reset = now + 300_000): Usage {
     claudeCapture: { installed: false, chained: null, source: '/settings.json' },
     antigravity: null,
     muse: null,
+    opencode: null,
     errors: {},
   }
 }
@@ -187,9 +188,10 @@ test('synchronous read failures return the last snapshot and allow a retry', asy
 })
 
 test('every provider has a usage slot and source', () => {
-  expect([...USAGE_PROVIDERS]).toEqual(['claude', 'codex', 'antigravity', 'muse'])
+  expect([...USAGE_PROVIDERS]).toEqual(['claude', 'codex', 'antigravity', 'muse', 'opencode'])
   expect(Object.keys(USAGE_SOURCES).sort()).toEqual([...USAGE_PROVIDERS].sort())
   expect(USAGE_SOURCES.muse.read).toBe(false)
+  expect(USAGE_SOURCES.opencode.read).toBe(false)
 })
 
 test('a spent Antigravity group warns Chat and holds Auto like any provider', () => {

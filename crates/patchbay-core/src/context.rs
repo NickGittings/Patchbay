@@ -270,6 +270,8 @@ enum Agent {
     Codex,
     Antigravity,
     Muse,
+    /// Recognized by its generated command, never by its program's name.
+    OpenCode,
 }
 
 /// The shell that runs a terminal's command: the login shell, or `cmd.exe`.
@@ -601,7 +603,7 @@ pub fn agent_provider(terminal: &TerminalSpec) -> Option<crate::adapters::Adapte
 /// The provider `command` runs, recognised as briefings recognise it (quoted paths, Windows
 /// extensions, leading `env`/assignments; never a compound command). Session records take
 /// their adapter, and with it `PATCHBAY_REPORT_PROVIDER`, from this, so a preset Chat or Auto
-/// counts as Claude, Codex, Antigravity or Muse also reports as one.
+/// counts as Claude, Codex, Antigravity, Muse or `OpenCode` also reports as one.
 #[must_use]
 pub fn command_provider(command: &str) -> Option<crate::adapters::Adapter> {
     if crate::profiles::from_command(command)
@@ -610,6 +612,9 @@ pub fn command_provider(command: &str) -> Option<crate::adapters::Adapter> {
         .is_some()
     {
         return Some(crate::adapters::Adapter::Claude);
+    }
+    if crate::opencode::is_launch(command) {
+        return Some(crate::adapters::Adapter::OpenCode);
     }
     let tokens = command_tokens(command, Shell::current())?;
     let program = &tokens[program_index(&tokens)?];
@@ -622,6 +627,7 @@ pub fn command_provider(command: &str) -> Option<crate::adapters::Adapter> {
         Agent::Codex => Some(crate::adapters::Adapter::Codex),
         Agent::Antigravity => Some(crate::adapters::Adapter::Antigravity),
         Agent::Muse => Some(crate::adapters::Adapter::Muse),
+        Agent::OpenCode => Some(crate::adapters::Adapter::OpenCode),
     }
 }
 
@@ -1346,18 +1352,18 @@ fn decorate_agent(
     env: &mut BTreeMap<String, String>,
 ) -> bool {
     // Muse has no confirmed `--add-dir` flag; its sandbox allows reading outside cwd and
-    // neighbor paths are named in the briefing text.
-    if agent != Agent::Muse {
+    // neighbor paths are named in the briefing text. OpenCode gets its folders at spawn.
+    if !matches!(agent, Agent::Muse | Agent::OpenCode) {
         for dir in briefing.dirs {
             let _ = write!(command, " --add-dir {}", quote_path(shell, dir, env));
         }
     }
     // The prompt goes last, but counts against the budget alongside the instructions.
     // Antigravity takes no positional prompt; `-i` runs it and stays interactive.
-    let flag = if agent == Agent::Antigravity {
-        " -i"
-    } else {
-        ""
+    let flag = match agent {
+        Agent::Antigravity => " -i",
+        Agent::OpenCode => " --prompt",
+        Agent::Claude | Agent::Codex | Agent::Muse => "",
     };
     let prompt = briefing
         .prompt
@@ -1465,6 +1471,8 @@ fn decorate_agent(
                 false
             }
         }
+        // Its spawn configuration names the briefing file as instructions.
+        Agent::OpenCode => true,
         // Antigravity has no instructions flag: the status reporter injects the briefing
         // as its `SessionStart` system message, so it arrives only with hooks installed.
         Agent::Antigravity => {
@@ -1485,12 +1493,15 @@ pub(crate) const REVIEW_PROMPT: &str = "Review the whole branch described in you
 
 /// Drop only the exact trailing kickoff Patchbay appended, preserving all provider options.
 fn job_resume_command(command: &str, prompt: &str, env: &BTreeMap<String, String>) -> String {
-    // Antigravity's kickoff follows `-i`, which goes with it. Codex's `-i` is an image.
-    let antigravity = command_provider(command) == Some(crate::adapters::Adapter::Antigravity);
+    // Antigravity's kickoff follows `-i` and OpenCode's `--prompt`, which go with it. Codex's
+    // `-i` is an image.
+    let flag = match command_provider(command) {
+        Some(crate::adapters::Adapter::Antigravity) => Some(" -i"),
+        Some(crate::adapters::Adapter::OpenCode) => Some(" --prompt"),
+        _ => None,
+    };
     let without_flag = |command: &str| {
-        antigravity
-            .then(|| command.strip_suffix(" -i"))
-            .flatten()
+        flag.and_then(|flag| command.strip_suffix(flag))
             .unwrap_or(command)
             .to_owned()
     };
@@ -1993,6 +2004,8 @@ fn brief_agent(
                 .is_some()
             {
                 Agent::Claude
+            } else if crate::opencode::is_launch(command) {
+                Agent::OpenCode
             } else {
                 agent_named(program)?
             },
@@ -2012,7 +2025,7 @@ fn brief_agent(
             ));
         }
         Agent::Codex => codex_instructions(args, codex_config().as_ref()),
-        Agent::Antigravity => None,
+        Agent::Antigravity | Agent::OpenCode => None,
         Agent::Muse if unsupported_muse_subcommand(args) => {
             return Some(format!(
                 "Briefing not injected automatically for this Muse subcommand — it's at {var}."
@@ -2401,12 +2414,13 @@ pub fn chat_session_spec(
 pub(crate) const CHAT_BOOTSTRAP: &str = "Reply ‘Ready’ and await the next message. Do not use tools, change files, commit, delegate, or begin previously described work.";
 
 /// The bootstrap prompt as appended to `provider`'s launch, with its leading space.
-/// Antigravity takes no positional prompt; `-i` runs it and stays interactive.
+/// Antigravity and `OpenCode` take no positional prompt; `-i` and `--prompt` run it and stay
+/// interactive.
 pub(crate) fn chat_bootstrap_argument(provider: crate::adapters::Adapter) -> String {
-    let flag = if provider == crate::adapters::Adapter::Antigravity {
-        " -i"
-    } else {
-        ""
+    let flag = match provider {
+        crate::adapters::Adapter::Antigravity => " -i",
+        crate::adapters::Adapter::OpenCode => " --prompt",
+        _ => "",
     };
     format!("{flag} {}", Shell::current().quote(CHAT_BOOTSTRAP))
 }
@@ -2590,7 +2604,7 @@ fn root_session_spec(
         });
         // Implement's Restart has no kickoff, so a root start budgets for the longest one.
         let reserve = if purpose == crate::pty::LaunchPurpose::Chat {
-            // The longest form, Antigravity's.
+            // The longest form that counts against a budget, Antigravity's.
             command_len(
                 Shell::current(),
                 &chat_bootstrap_argument(crate::adapters::Adapter::Antigravity),
@@ -2665,8 +2679,8 @@ fn task_stop_command(terminal: &TerminalSpec) -> String {
 
 /// Build the session for one of a component's terminals.
 ///
-/// Agent terminals get `PATCHBAY_CONTEXT_FILE`; Claude, Codex, Antigravity and Muse additionally
-/// get native briefing delivery (and neighbour folders via `--add-dir` where supported).
+/// Agent terminals get `PATCHBAY_CONTEXT_FILE`; Claude, Codex, Antigravity, Muse and `OpenCode`
+/// additionally get native briefing delivery (and neighbour folders via `--add-dir` where supported).
 ///
 /// # Errors
 /// Fails if the component or terminal does not exist, or the policy rejects it.
@@ -4846,6 +4860,40 @@ mod tests {
             );
             assert!(spec.notice.is_none());
         }
+    }
+
+    #[test]
+    fn opencode_takes_its_kickoff_after_prompt_and_resumes_without_it() {
+        let launch =
+            "PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://h/v1 opencode --model pb-lan/m";
+        let mut env = BTreeMap::new();
+        let mut command = launch.to_owned();
+        let notice = brief_agent(
+            &mut command,
+            &Briefing {
+                file: Path::new("/tmp/brief.md"),
+                text: "Briefing",
+                dirs: &[PathBuf::from("/repo/lib")],
+                prompt: Some("Start the work"),
+                reserve: 0,
+            },
+            Shell::current(),
+            &mut env,
+        );
+        // The briefing and folders reach it through its spawn configuration.
+        assert_eq!(notice, None);
+        assert_eq!(
+            command,
+            format!(
+                "{launch} --prompt {}",
+                Shell::current().quote("Start the work")
+            )
+        );
+        assert_eq!(job_resume_command(&command, "Start the work", &env), launch);
+        assert_eq!(
+            chat_bootstrap_argument(crate::adapters::Adapter::OpenCode),
+            format!(" --prompt {}", Shell::current().quote(CHAT_BOOTSTRAP))
+        );
     }
 
     #[test]

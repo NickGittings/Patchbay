@@ -300,6 +300,8 @@ fn answer_output(provider: Adapter, input: &Value, answers: &[String]) -> Option
         .map(|(q, a)| (question_text(q).unwrap_or_default(), a.as_str()))
         .collect();
     Some(match provider {
+        // Patchbay's plugin answers OpenCode's question itself, so it needs only the list.
+        Adapter::OpenCode => json!(answers),
         Adapter::Claude => {
             let answers: serde_json::Map<_, _> = pairs
                 .iter()
@@ -871,6 +873,14 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
     }
     let supported = EVENTS.contains(&event)
         || (provider == Adapter::Codex && event == hook_event::INTERRUPT)
+        || (provider == Adapter::OpenCode
+            && matches!(
+                event,
+                hook_event::INTERRUPT
+                    | hook_event::STOP_FAILURE
+                    // Answered in the terminal, which OpenCode reports.
+                    | hook_event::PERMISSION_DECIDED
+            ))
         || (provider == Adapter::Antigravity && event == hook_event::STOP_FAILURE)
         || (provider == Adapter::Muse
             && matches!(
@@ -1103,7 +1113,8 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
                     None => return Ok(()),
                 }
             }
-            Adapter::Claude | Adapter::Codex => input,
+            // OpenCode's events come from Patchbay's own plugin (`opencode.js`).
+            Adapter::Claude | Adapter::Codex | Adapter::OpenCode => input,
         };
         // Before anything that needs the journal: the guard holds even without status reporting.
         if guarded
@@ -1346,6 +1357,7 @@ pub fn user_source(provider: Adapter) -> Result<PathBuf> {
         Adapter::Codex => codex_source(&dir),
         Adapter::Antigravity => Ok(dir.join("hooks.json")),
         Adapter::Claude | Adapter::Muse => Ok(dir.join("settings.json")),
+        Adapter::OpenCode => Ok(dir),
     }
 }
 
@@ -1368,6 +1380,7 @@ pub(crate) fn user_dir(provider: Adapter) -> Result<PathBuf> {
             anyhow::ensure!(base.is_absolute(), "XDG_CONFIG_HOME must be absolute");
             return Ok(base.join("muse"));
         }
+        Adapter::OpenCode => anyhow::bail!(OPENCODE_READY),
     };
     let dir = std::env::var_os(variable).map_or_else(|| home.join(default), PathBuf::from);
     anyhow::ensure!(dir.is_absolute(), "{variable} must be absolute");
@@ -1512,6 +1525,7 @@ fn handler(provider: Adapter, reporter: &Path) -> Result<Value> {
             let launches = muse::launches_dir()?;
             muse::handler_for(reporter, &launches, hook_event::STOP)?
         }
+        Adapter::OpenCode => anyhow::bail!(OPENCODE_READY),
     })
 }
 
@@ -1527,6 +1541,7 @@ fn events(provider: Adapter) -> Vec<&'static str> {
     match provider {
         Adapter::Antigravity => return antigravity::EVENTS.to_vec(),
         Adapter::Muse => return muse::EVENTS.to_vec(),
+        Adapter::OpenCode => return Vec::new(),
         Adapter::Claude => events.extend([
             hook_event::NOTIFICATION,
             hook_event::STOP_FAILURE,
@@ -1619,11 +1634,27 @@ fn toml_update(text: &str, provider: Adapter, reporter: &Path, install: bool) ->
     Ok(doc.to_string())
 }
 
+/// `OpenCode` loads Patchbay's status plugin from its launch configuration.
+const OPENCODE_READY: &str = "Patchbay adds status reporting each time it starts an OpenCode local model. There is nothing to install.";
+
 /// Check configuration only. Installed does not imply trusted or reporting.
 ///
 /// # Errors
 /// Fails for malformed or inaccessible effective user configuration.
 pub fn inspect(provider: Adapter, source_override: Option<&Path>) -> Result<Integration> {
+    if provider == Adapter::OpenCode {
+        return Ok(Integration {
+            provider,
+            source: String::new(),
+            default_source: None,
+            reporter: String::new(),
+            installed: true,
+            disabled: false,
+            reporter_available: true,
+            reporting_sessions: 0,
+            guidance: vec![OPENCODE_READY.into()],
+        });
+    }
     let path = source_override.map_or_else(|| user_source(provider), |p| Ok(p.to_owned()))?;
     anyhow::ensure!(path.is_absolute(), "Hook source must be absolute");
     let value = if path.extension().is_some_and(|e| e == "toml") {
@@ -1710,13 +1741,15 @@ pub fn inspect(provider: Adapter, source_override: Option<&Path>) -> Result<Inte
 ///
 /// # Errors
 /// Fails for malformed config, changed config,
-/// symlinks, missing packaged helper, or filesystem errors. No trust changes.
+/// symlinks, missing packaged helper, or filesystem errors. No trust changes. `OpenCode` has
+/// nothing to configure.
 pub fn configure(
     provider: Adapter,
     source_override: Option<&Path>,
     helper: &Path,
     install: bool,
 ) -> Result<Integration> {
+    anyhow::ensure!(provider != Adapter::OpenCode, OPENCODE_READY);
     let source = source_override.map_or_else(|| user_source(provider), |p| Ok(p.to_owned()))?;
     anyhow::ensure!(source.is_absolute(), "Hook source must be absolute");
     let _lock = setup_lock()?;
@@ -1930,6 +1963,61 @@ mod tests {
                 assert_capture_fields(tool, name, fields);
             }
         }
+    }
+
+    #[test]
+    fn opencode_plugin_events_are_accepted_with_their_ids() {
+        let event = |name: &str, extra: Value| {
+            let mut input = json!({
+                "hook_event_name": name, "session_id": "ses_d8f924059ffeCT2FBUD37Rk92z",
+                "turn_id": "msg_2706dbfad001qHdbouTBa6Z6wR"
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                input[key] = value.clone();
+            }
+            normalize(Adapter::OpenCode, &input)
+        };
+        for name in [
+            hook_event::SESSION_START,
+            hook_event::USER_PROMPT_SUBMIT,
+            hook_event::INTERRUPT,
+            hook_event::PERMISSION_DECIDED,
+        ] {
+            let event = event(name, json!({})).unwrap();
+            assert_eq!(event.conversation, "ses_d8f924059ffeCT2FBUD37Rk92z");
+            assert_eq!(
+                event.turn.as_deref(),
+                Some("msg_2706dbfad001qHdbouTBa6Z6wR")
+            );
+        }
+        let failed = event(
+            hook_event::STOP_FAILURE,
+            json!({ "message": "model not found: x", "error": MODEL_NOT_FOUND }),
+        )
+        .unwrap();
+        assert_eq!(failed.error.as_deref(), Some("model not found: x"));
+        assert!(failed.model_not_found);
+        assert!(event("PreToolUse", json!({ "agent_id": "ses_child000" })).is_none());
+        // Only the plugin may say a request was answered.
+        let decided = json!({
+            "hook_event_name": hook_event::PERMISSION_DECIDED,
+            "session_id": "12345678-a", "turn_id": "12345678-b"
+        });
+        assert!(normalize(Adapter::Claude, &decided).is_none());
+        let question = json!({
+            "tool_input": { "questions": [{ "question": "Color?" }] }
+        });
+        assert_eq!(
+            answer_output(Adapter::OpenCode, &question, &["Red, Blue".into()]),
+            Some(json!(["Red, Blue"]))
+        );
+    }
+
+    #[test]
+    fn opencode_has_no_hooks_to_install() {
+        let ready = inspect(Adapter::OpenCode, None).unwrap();
+        assert!(ready.installed && !ready.disabled && ready.reporter_available);
+        assert!(configure(Adapter::OpenCode, None, Path::new("/helper"), true).is_err());
     }
 
     #[test]

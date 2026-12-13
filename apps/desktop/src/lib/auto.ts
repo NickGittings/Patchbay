@@ -915,7 +915,7 @@ export async function checkAutoHooks(deviceId: string): Promise<HookProvider> {
     : null
   if (!provider)
     throw new AutoConfigurationError(
-      'Choose an agent preset with Claude, Codex, Antigravity or Muse status integration',
+      'Choose an agent preset with Claude, Codex, Antigravity or Muse status integration, or an OpenCode local model',
     )
   let usable = false
   try {

@@ -1343,7 +1343,7 @@ export interface UsageWindow {
   windowMinutes: number
 }
 /** An agent CLI Patchbay integrates with. Mirrors core `adapters::Adapter`'s wire names. */
-export type AgentProvider = 'claude' | 'codex' | 'antigravity' | 'muse'
+export type AgentProvider = 'claude' | 'codex' | 'antigravity' | 'muse' | 'opencode'
 /** The providers whose usage windows Patchbay reads. */
 /** Every provider has a usage slot; one Patchbay can't read yet stays empty. */
 export type UsageProvider = AgentProvider

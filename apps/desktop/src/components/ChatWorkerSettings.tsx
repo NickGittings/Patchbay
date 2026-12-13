@@ -54,8 +54,8 @@ export default function ChatWorkerSettings() {
           {unusable.length === (roles.worker ?? []).length
             ? 'Chat’s lead can’t start any of these agents, so its sub-builders stay off.'
             : 'Chat’s lead can’t start some of these agents.'}{' '}
-          Chat sub-builders need an installed Claude, Codex, Antigravity or Muse preset (
-          {unusable.join(', ')} can’t be used).
+          Chat sub-builders need an installed Claude, Codex, Antigravity or Muse preset, or an
+          OpenCode local model ({unusable.join(', ')} can’t be used).
         </p>
       )}
       {team && <ConcurrencyField key={team.id} team={team} />}

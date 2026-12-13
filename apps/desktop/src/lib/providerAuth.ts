@@ -20,6 +20,8 @@ export interface AuthStatus {
   message: string
   loginSupported?: boolean
   canContinue?: boolean
+  /** Why the launch can't work, sign-in aside; nothing may be stopped for it. */
+  launchError?: string
 }
 export interface AuthRequest {
   provider: Provider
@@ -88,7 +90,8 @@ export function checkProviderAuth(request: AuthRequest, force = false): Promise<
     }))
     .then((result) => {
       if (token === generation && checks.get(key)?.promise === promise) {
-        cached.set(key, { at: Date.now(), result })
+        // The user may fix a launch error at any moment, such as by starting the server.
+        if (!result.launchError) cached.set(key, { at: Date.now(), result })
         checks.delete(key)
       }
       return result
@@ -119,6 +122,7 @@ export async function requireProviderAuth(target: AuthTarget, interactive = true
   const token = generation
   const result = await checkProviderAuth(request)
   if (token !== generation) throw new ProviderSetupRequired()
+  if (result.launchError) throw new Error(result.launchError)
   if (result.state === 'signedIn' || result.state === 'notRequired') return
   // Concurrent launches retain the first blocked provider, rather than switching the dialog.
   if (interactive && !useProviderSetup.getState().pending)

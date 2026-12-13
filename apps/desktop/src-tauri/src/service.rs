@@ -742,6 +742,12 @@ mod retirement_tests {
             ("my-agent", Some("antigravity"), Some(Adapter::Antigravity)),
             ("muse --model muse-spark-1.3", None, Some(Adapter::Muse)),
             ("my-agent", Some("muse"), Some(Adapter::Muse)),
+            ("opencode --model pb-lan/m", None, None),
+            (
+                "PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://h/v1 opencode --model pb-lan/m",
+                None,
+                Some(Adapter::OpenCode),
+            ),
         ] {
             let spec = terminal(command, adapter);
             let recorded = metadata("p", &project, "c", &spec).adapter;

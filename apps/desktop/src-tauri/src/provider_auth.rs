@@ -69,8 +69,9 @@ fn resolve(state: &AppState, request: AuthRequest) -> CmdResult<LaunchContext> {
                         Adapter::Codex => "codex".into(),
                         Adapter::Antigravity => "agy".into(),
                         Adapter::Muse => "muse".into(),
+                        Adapter::OpenCode => "opencode".into(),
                     },
-                    |t| t.command,
+                    |t| patchbay_core::local_models::current_command(&t.command),
                 ),
                 cwd: canonical,
                 env: Default::default(),
@@ -105,8 +106,9 @@ fn resolve(state: &AppState, request: AuthRequest) -> CmdResult<LaunchContext> {
             Adapter::Codex => "codex".into(),
             Adapter::Antigravity => "agy".into(),
             Adapter::Muse => "muse".into(),
+            Adapter::OpenCode => "opencode".into(),
         },
-        |t| t.command,
+        |t| patchbay_core::local_models::current_command(&t.command),
     );
     let command = if command.starts_with("PATCHBAY_AGENT_PROFILE=") && command.ends_with(" claude")
     {

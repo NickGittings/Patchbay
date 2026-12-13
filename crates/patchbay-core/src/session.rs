@@ -50,7 +50,8 @@ pub use briefing::with_pending_briefing;
 // cleanly, stops every session and the service.
 // Protocol 36 adds `SessionStatus.model_rejected` and `Metadata.model`: an older service would
 // never report a refused model and would drop the launched one.
-pub const PROTOCOL: u32 = 36;
+// Protocol 37 adds the `opencode` adapter, which an older service can't read.
+pub const PROTOCOL: u32 = 37;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -1808,6 +1809,17 @@ impl Service {
                 adapter.name().into(),
             );
         }
+        // A launch that can't work is refused before it stops anything. The checks wait on a shell
+        // and the network, so they hold no lock, and a retried or refused launch skips them.
+        let retried = self
+            .records
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|r| r.request_ids.contains(&request));
+        if !retried && (mode.new_conversation() || !self.pty.is_running(&id)) {
+            crate::opencode::check_launch(&spec.command, &spec.cwd, &spec.env)?;
+        }
         let _operation = self.operation.lock().unwrap();
         anyhow::ensure!(
             !self.stopping.load(Ordering::Acquire),
@@ -3106,7 +3118,9 @@ fn validate_fresh_command(command: &str) -> Result<()> {
                             .iter()
                             .any(|short| flag.starts_with(short) && !flag.starts_with("--"))))
                 && !(adapter == Some(Adapter::Antigravity)
-                    && matches!(flag, "--conversation" | "--prompt")),
+                    && matches!(flag, "--conversation" | "--prompt"))
+                && !(adapter == Some(Adapter::OpenCode)
+                    && matches!(flag, "--session" | "-s" | "-c" | "--fork" | "run")),
             "Remove resume/continue or non-interactive options from this terminal's command before starting a New conversation"
         );
         // A profile, model, directory or briefing can itself be named "resume". Only
@@ -3157,7 +3171,8 @@ fn validate_fresh_command(command: &str) -> Result<()> {
                         | "--log-file"
                         | "--json-schema"
                         | "--print-timeout"
-                ));
+                ))
+            || (adapter == Some(Adapter::OpenCode) && flag == "--prompt");
         if takes_value
             && !word.contains('=')
             && arguments
@@ -3268,7 +3283,8 @@ fn prepare_resume(
     Ok(original)
 }
 
-/// Whether only the model differs from the recorded launch, which a resume can carry: the new
+/// Whether only the model differs from the recorded launch, or any setting of an `OpenCode` local
+/// model, which a resume can carry: the new
 /// settings with the recorded commands match its fingerprint, and those differ in no other way.
 fn only_model_changed(
     metadata: &Metadata,
@@ -3282,7 +3298,13 @@ fn only_model_changed(
     };
     // Naming the same model in both leaves every other difference.
     let same = |a: &str, b: &str| {
-        let named = |command| crate::adapters::with_model(command, adapter, "any").ok();
+        let named = |command| {
+            if adapter == Adapter::OpenCode {
+                crate::opencode::without_settings(command)
+            } else {
+                crate::adapters::with_model(command, adapter, "any").ok()
+            }
+        };
         a == b || named(a).is_some_and(|a| named(b) == Some(a))
     };
     let resume_same = match (spec.resume_command.as_deref(), resume_command) {
@@ -6486,6 +6508,7 @@ mod tests {
             "bash -l provider.sh",
             "agy --mode plan -i 'resume' --add-dir resume",
             "muse --model resume -c 'run.system_prompt_append=\"hi\"' --provider exec",
+            "PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://h/v1 opencode --model pb-lan/m --prompt 'resume'",
         ] {
             validate_fresh_command(command).unwrap();
         }
@@ -6516,6 +6539,7 @@ mod tests {
             "muse -r old",
             "muse -p hi",
             "muse --print hi",
+            "PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://h/v1 opencode --session ses_12345678 --model pb-lan/m",
         ] {
             assert!(validate_fresh_command(command).is_err(), "{command}");
         }
@@ -6973,6 +6997,84 @@ mod tests {
             assert!(Instant::now() < deadline, "terminal did not exit");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[cfg(unix)]
+    const OPENCODE_SESSION: &str = "ses_d8f924059ffeCT2FBUD37Rk92z";
+
+    #[cfg(unix)]
+    fn opencode_fixture(dir: &Path, command: &str) -> (Metadata, SessionSpec) {
+        let (mut metadata, spec) = restart_fixture(dir, command);
+        metadata.adapter = Some(Adapter::OpenCode);
+        metadata.conversation_id = None;
+        (metadata, spec)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restarting_an_opencode_model_resumes_with_its_current_settings() {
+        let fixture = crate::opencode::tests::Fixture::new();
+        let program = fixture.program(&format!(
+            "[ \"$1\" = db ] && {{ echo '[{{\"id\":\"{OPENCODE_SESSION}\"}}]'; exit; }}\n\
+             echo \"args:$*\"; echo \"$OPENCODE_CONFIG_CONTENT\"; echo 'opencode -s {OPENCODE_SESSION}'"
+        ));
+        let servers = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let [old, new] = servers
+            .each_ref()
+            .map(|s| format!("http://{}/v1", s.local_addr().unwrap()));
+        let service = Service::load(&fixture.0).unwrap();
+        let mut model = crate::opencode::tests::model(&old, &program);
+        let (metadata, spec) = opencode_fixture(&fixture.0, &model.command());
+        let id = service.start("first".into(), metadata, spec).unwrap();
+        let first = wait_for_exit(&service, &id);
+        let output = String::from_utf8_lossy(&first.data).replace("\r\n", "");
+        assert!(output.contains(&old), "{output}");
+        assert!(!output.contains("--session"), "{output}");
+        model.base_url.clone_from(&new);
+        model.context_window = Some(40_000);
+        let (metadata, spec) = opencode_fixture(&fixture.0, &model.command());
+        service.restart("again".into(), metadata, spec).unwrap();
+        let output = String::from_utf8_lossy(&wait_for_exit(&service, &id).data).into_owned();
+        assert!(
+            output.contains(&format!("args:--session {OPENCODE_SESSION} --model")),
+            "{output}"
+        );
+        assert!(
+            output.contains(&new) && output.contains("40000"),
+            "{output}"
+        );
+        // Another local model is another agent, with its own conversation.
+        model.id = "other".into();
+        let (metadata, spec) = opencode_fixture(&fixture.0, &model.command());
+        service.restart("other".into(), metadata, spec).unwrap();
+        let output = String::from_utf8_lossy(&wait_for_exit(&service, &id).data).into_owned();
+        assert!(!output.contains("--session"), "{output}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_launch_that_cannot_work_keeps_the_running_session() {
+        let fixture = crate::opencode::tests::Fixture::new();
+        let program = fixture.program("sleep 30");
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let service = Service::load(&fixture.0).unwrap();
+        let command = crate::opencode::tests::model(&url, &program).command();
+        let (metadata, spec) = opencode_fixture(&fixture.0, &command);
+        let id = service
+            .start("first".into(), metadata.clone(), spec.clone())
+            .unwrap();
+        let generation = service.snapshot(&id).unwrap().generation;
+        drop(server);
+        let error = service
+            .new_conversation("second".into(), metadata.clone(), spec.clone())
+            .unwrap_err();
+        assert!(error.to_string().contains("Can't reach"), "{error}");
+        let snapshot = service.snapshot(&id).unwrap();
+        assert!(snapshot.running && snapshot.generation == generation);
+        // A retried request is answered without checking again.
+        service.start("first".into(), metadata, spec).unwrap();
+        service.pty.stop(&id);
     }
 
     #[test]

@@ -40,6 +40,10 @@ pub struct AuthStatus {
     pub message: String,
     pub login_supported: bool,
     pub can_continue: bool,
+    /// Why the launch can't work, whatever its sign-in: an `OpenCode` local model whose program
+    /// is missing or whose server doesn't answer. Windows show it before stopping anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_error: Option<String>,
 }
 impl AuthStatus {
     fn new(provider: Adapter, state: AuthState, message: &str) -> Self {
@@ -49,6 +53,7 @@ impl AuthStatus {
             message: message.into(),
             login_supported: true,
             can_continue: false,
+            launch_error: None,
         }
     }
 }
@@ -94,7 +99,9 @@ impl LaunchContext {
     /// Only a parsed provider invocation can opt out of the provider's account login.
     fn auth_not_required(&self) -> bool {
         // A local model talks to its own server, never the provider's account.
-        if crate::local_models::marker(&self.command).is_some() {
+        if self.provider == Adapter::OpenCode
+            || crate::local_models::marker(&self.command).is_some()
+        {
             return true;
         }
         if self.provider != Adapter::Codex
@@ -205,6 +212,8 @@ impl LaunchContext {
                     arg.contains('=')
                         || (arg.starts_with("-c") && !arg.starts_with("--") && arg.len() > 2),
                 ),
+                // Only local models run through OpenCode, and they have no account.
+                Adapter::OpenCode => return None,
             };
             if config {
                 options.push(' ');
@@ -226,6 +235,7 @@ impl LaunchContext {
             (Adapter::Antigravity, false) => " usage --json",
             (Adapter::Muse, true) => " login",
             (Adapter::Muse, false) => " usage --json",
+            (Adapter::OpenCode, _) => return None,
         };
         let invocation = format!("{program}{options}{suffix}");
         #[cfg(unix)]
@@ -301,6 +311,10 @@ impl AuthManager {
                 "This local-model configuration does not require provider sign-in.",
             );
             result.login_supported = false;
+            result.launch_error =
+                crate::opencode::check_launch(&context.command, &context.cwd, &context.env)
+                    .err()
+                    .map(|e| format!("{e:#}"));
             return result;
         }
         let revision = self.revision.load(Ordering::Acquire);
@@ -810,6 +824,7 @@ mod tests {
                 Adapter::Codex => "codex",
                 Adapter::Antigravity => "agy",
                 Adapter::Muse => "muse",
+                Adapter::OpenCode => "opencode",
             });
             std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1159,6 +1174,24 @@ printf 'Logged in using Agent Identity\n'
         assert!(context.auth_not_required());
         context.command = "claude".into();
         assert!(!context.auth_not_required());
+    }
+    #[test]
+    fn an_opencode_launch_needs_no_sign_in_but_says_why_it_cannot_start() {
+        let fixture = Fixture::new();
+        let mut context = fixture.context(Adapter::OpenCode, "exit 99");
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        context.command =
+            crate::opencode::tests::model(&url, &fixture.0.join("opencode").display().to_string())
+                .command();
+        let manager = Arc::new(AuthManager::default());
+        let status = manager.check(&context, false);
+        assert_eq!(status.state, AuthState::NotRequired);
+        assert_eq!(status.launch_error, None);
+        drop(server);
+        let status = manager.check(&context, false);
+        assert_eq!(status.state, AuthState::NotRequired);
+        assert!(status.launch_error.unwrap().contains("Can't reach"));
     }
     #[test]
     fn signed_out_codex_can_explicitly_continue_with_file_configured_local_models() {

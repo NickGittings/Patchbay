@@ -260,8 +260,12 @@ only “Ready”, without tools, edits, commits or delegation. The stored launch
 exclude that prompt; the PTY appends it once per process, including resumed and reset conversations.
 Antigravity chat processes take the same prompt after `-i`, since Antigravity reports nothing until
 its first prompt and a resumed conversation sends no `SessionStart`.
-Claude and Muse chat leads need no bootstrap (Muse emits `SessionStart` on startup in echo captures; verify interactively once signed in). Codex and Antigravity start with generation-bound
-`chatStartup: pending`; only an accepted successful `Stop` from either with a current turn identity
+A new OpenCode chat process takes it through `--prompt`. OpenCode ignores `--prompt` with `--session`,
+so a resumed one has no bootstrap and becomes ready from its plugin's `resume` report. `status::InputWait`
+holds that report until the terminal shows its prompt's cursor (10 seconds at most), because OpenCode
+drops text typed while it loads.
+Claude and Muse chat leads need no bootstrap (Muse emits `SessionStart` on startup in echo captures; verify interactively once signed in). Codex, Antigravity and new OpenCode processes start with generation-bound
+`chatStartup: pending`; only an accepted successful `Stop` from one of them with a current turn identity
 changes it to `ready`.
 Stale hooks, status files, interrupts and process exit cannot establish readiness. The bootstrap
 reply stays in the terminal and is suppressed from Chat reply history. Snapshots and started/status

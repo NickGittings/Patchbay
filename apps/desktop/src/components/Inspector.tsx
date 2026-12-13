@@ -280,6 +280,8 @@ function InspectorTerminal({
               <option value="codex">Codex</option>
               <option value="antigravity">Antigravity</option>
               <option value="muse">Muse</option>
+              {/* Set only by a local model; a custom command can't report as OpenCode. */}
+              {t.adapter === 'opencode' && <option value="opencode">OpenCode</option>}
             </select>
           </label>
         )}

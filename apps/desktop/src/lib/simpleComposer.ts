@@ -586,7 +586,7 @@ export async function waitForPrompt(
         session.chatStartup === 'pending'
           ? 'Couldn’t confirm Lead readiness. Your message hasn’t been sent.'
           : port.provider === null
-            ? 'No ready prompt after 30 seconds. Chat can message only Claude, Codex, Antigravity and Muse agents; open the terminal to continue.'
+            ? 'No ready prompt after 30 seconds. Chat can message only Claude, Codex, Antigravity and Muse agents, and OpenCode local models; open the terminal to continue.'
             : 'No ready prompt after 30 seconds. Retry, or restart the agent.',
       )
     await (port.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(
