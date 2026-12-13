@@ -227,6 +227,10 @@ pub struct AgentReport {
     /// When a usage or rate limit ended the current turn; cleared by the next turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_stopped_ms: Option<u64>,
+    /// The turn ended with background work still running, which wakes the agent when it
+    /// finishes: a missing result isn't a failure yet. The prompt is ready meanwhile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_work: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -738,6 +742,7 @@ impl Tracker {
         report.questions = None;
         report.authoritative = true;
         report.approval_pending = false;
+        report.background_work = false;
         report.limit_stopped_ms = stop.limit.then_some(stop.at_ms);
         self.approval_pending = None;
         self.terminal_wait = None;
@@ -1165,6 +1170,9 @@ impl Tracker {
             approval_pending: false,
             questions,
             limit_stopped_ms,
+            background_work: event.event == hook_event::STOP
+                && state == AgentState::Review
+                && event.background_work,
         });
         self.heard_ms = now;
     }
@@ -1274,6 +1282,7 @@ impl Tracker {
         report.questions = None;
         report.since_ms = now;
         report.authoritative = true;
+        report.background_work = false;
         self.approval_pending = None;
         self.terminal_wait = None;
         self.last_input_ms = Some(now);
@@ -1318,6 +1327,10 @@ impl Tracker {
     pub fn on_exit(&mut self, now: u64) {
         self.approval_pending = None;
         self.terminal_wait = None;
+        // Background work ends with the process.
+        if let Some(report) = self.report.as_mut() {
+            report.background_work = false;
+        }
         if let Some(report) = self.report.as_mut().filter(|r| r.authoritative)
             && matches!(report.state, AgentState::Working | AgentState::NeedsInput)
         {
@@ -1440,6 +1453,7 @@ impl Tracker {
             approval_pending: false,
             questions: None,
             limit_stopped_ms: None,
+            background_work: false,
         });
     }
 
@@ -2001,7 +2015,42 @@ mod tests {
             message: (event == "PermissionRequest").then(|| "Allow Bash?".into()),
             reply: None,
             source: None,
+            background_work: false,
         }
+    }
+
+    #[test]
+    fn a_stop_with_background_work_is_flagged_until_the_next_report() {
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn-1"), 1), 100);
+        let mut stop = hook("Stop", Some("turn-1"), 2);
+        stop.background_work = true;
+        stop.reply = Some("waiting".into());
+        tracker.on_hook(stop, 200);
+        let agent = tracker.status(200).agent.unwrap();
+        assert_eq!(agent.state, AgentState::Review);
+        assert!(agent.background_work);
+        assert_eq!(tracker.replies().len(), 1);
+        // The finished work wakes Claude in a turn of its own.
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn-2"), 3), 300);
+        let agent = tracker.status(300).agent.unwrap();
+        assert_eq!(agent.state, AgentState::Working);
+        assert!(!agent.background_work);
+        tracker.on_hook(hook("Stop", Some("turn-2"), 4), 400);
+        let agent = tracker.status(400).agent.unwrap();
+        assert_eq!(agent.state, AgentState::Review);
+        assert!(!agent.background_work);
+    }
+
+    #[test]
+    fn exiting_ends_background_work() {
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn-1"), 1), 100);
+        let mut stop = hook("Stop", Some("turn-1"), 2);
+        stop.background_work = true;
+        tracker.on_hook(stop, 200);
+        tracker.on_exit(300);
+        assert!(!tracker.status(300).agent.unwrap().background_work);
     }
 
     #[test]

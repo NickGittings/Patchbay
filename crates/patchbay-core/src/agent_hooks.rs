@@ -90,6 +90,10 @@ pub struct HookEvent {
     /// The agent's plan, from Claude `TodoWrite` or Codex `update_plan`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Vec<crate::status::PlanStep>>,
+    /// Claude ended its turn with a background command or agent still running
+    /// (`Stop`'s `background_tasks`). Scheduled wake-ups don't count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_work: bool,
 }
 
 /// Plan steps kept from one plan tool call, and characters per step text.
@@ -970,6 +974,12 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
         plan: (event == hook_event::PRE_TOOL_USE)
             .then(|| plan_steps(input.get("tool_name")?.as_str()?, input))
             .flatten(),
+        background_work: provider == Adapter::Claude
+            && event == hook_event::STOP
+            && input
+                .get("background_tasks")
+                .and_then(Value::as_array)
+                .is_some_and(|tasks| !tasks.is_empty()),
         target: file_path
             .map(|s| s.chars().take(4096).collect())
             .or_else(|| {
@@ -1795,6 +1805,30 @@ pub(crate) fn atomic_replace(path: &Path, bytes: &[u8], executable: bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claude_stop_reports_background_work_still_running() {
+        let stop = |tasks: Option<Value>| {
+            let mut input = json!({"hook_event_name":"Stop", "session_id":"12345678-session", "prompt_id":"12345678-turn",
+                "session_crons":[{"id":"wake"}]});
+            if let Some(tasks) = tasks {
+                input["background_tasks"] = tasks;
+            }
+            input
+        };
+        let running = stop(Some(
+            json!([{"id":"a1", "type":"subagent", "status":"running"}]),
+        ));
+        assert!(
+            normalize(Adapter::Claude, &running)
+                .unwrap()
+                .background_work
+        );
+        for input in [stop(Some(json!([]))), stop(None)] {
+            assert!(!normalize(Adapter::Claude, &input).unwrap().background_work);
+        }
+        assert!(!normalize(Adapter::Codex, &running).unwrap().background_work);
+    }
 
     fn provider_capture(provider: &str, name: &str) -> Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

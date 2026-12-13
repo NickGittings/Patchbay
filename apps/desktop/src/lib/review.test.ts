@@ -3,6 +3,9 @@ import type { ChangedFile, SessionState, TerminalSpec } from '../types'
 import { sessionId, setProjectIdentity } from '../types'
 import {
   ago,
+  agentTurnEnded,
+  reviewerBusy,
+  waitingOnBackground,
   changedFileRef,
   latestChange,
   latestChangeOf,
@@ -117,4 +120,18 @@ describe('changedFileRef', () => {
     expect(changedFileRef(files.slice(1), 'a.ts', '/repo/task')).toBeUndefined()
     expect(changedFileRef([files[1]], 'a.ts', '/repo/task')).toBe(files[1])
   })
+})
+
+test('a turn with background work has not ended, so its reviewer may still write', () => {
+  const turn = (backgroundWork: boolean) =>
+    ({
+      status: { agent: { state: 'review', sinceMs: 200, authoritative: true, backgroundWork } },
+    }) as unknown as SessionState
+  expect(waitingOnBackground(turn(true))).toBe(true)
+  expect(reviewerBusy(turn(true), true)).toBe(true)
+  expect(agentTurnEnded(turn(true), 100)).toBe(false)
+  // An exited process has nothing left running.
+  expect(reviewerBusy(turn(true), false)).toBe(false)
+  expect(reviewerBusy(turn(false), true)).toBe(false)
+  expect(agentTurnEnded(turn(false), 100)).toBe(true)
 })

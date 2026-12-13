@@ -15,7 +15,7 @@ import {
 import { savedStage, type StageRun } from './leadStageRun'
 import { stageWhere } from './worktreeLabel'
 import { implementPlannerPlan, type HandoffTarget } from './planHandoff'
-import { agentTurnEnded } from './review'
+import { agentTurnEnded, waitingOnBackground } from './review'
 import { fixReviewFindings } from './reviewHandoff'
 import {
   defaultMergeDestination,
@@ -271,32 +271,50 @@ export function leadPlanFile(task: string | null) {
   return task ? `"$(dirname "$PATCHBAY_PLAN_FILE")/${task}.md"` : '$PATCHBAY_PLAN_FILE'
 }
 
-async function settlePlan(team: ChatTeam, run: StageRun, finish: Finish, closed?: string) {
+/** `pending`: the agent still has background work, so only a saved plan settles the stage. */
+async function settlePlan(
+  team: ChatTeam,
+  run: StageRun,
+  finish: Finish,
+  closed?: string,
+  pending = false,
+) {
   const plan = await planRead(team.projectId, team.task ?? undefined).catch(() => null)
-  return plan?.text.trim() && (plan.savedMs ?? 0) >= run.startedMs
-    ? finish(
-        'completed',
-        `Plan saved. Read it from ${leadPlanFile(team.task)} and summarize it for the user. Do not build it unless asked.`,
-      )
-    : finish(
-        'failed',
-        closed
-          ? `Plan agent closed by the lead before saving a plan: ${closed}.`
-          : 'Plan agent stopped without saving a plan. It may be waiting on a question in its terminal.',
-      )
+  if (plan?.text.trim() && (plan.savedMs ?? 0) >= run.startedMs)
+    return finish(
+      'completed',
+      `Plan saved. Read it from ${leadPlanFile(team.task)} and summarize it for the user. Do not build it unless asked.`,
+    )
+  if (pending) return
+  return finish(
+    'failed',
+    closed
+      ? `Plan agent closed by the lead before saving a plan: ${closed}.`
+      : 'Plan agent stopped without saving a plan. It may be waiting on a question in its terminal.',
+  )
 }
 
-async function settleMerge(team: ChatTeam, run: StageRun, finish: Finish, closed?: string) {
+/** `pending`: the agent still has background work, so only a finished merge settles the stage. */
+async function settleMerge(
+  team: ChatTeam,
+  run: StageRun,
+  finish: Finish,
+  closed?: string,
+  pending = false,
+) {
   const why = closed ? ` The lead closed its agent: ${closed}.` : ''
   const project = projectOf(team.projectId)
   if (!project || !run.merge)
-    return finish('failed', `Merge agent stopped, but its merge can no longer be checked.${why}`)
+    return pending
+      ? undefined
+      : finish('failed', `Merge agent stopped, but its merge can no longer be checked.${why}`)
   const outcome = await mergeOutcome(project, run.merge).catch(() => null)
   const into = run.merge.destinationBranch
   // A lead turn would count as new work after the merge, so the lead hears of it with its next
   // message; the stage strip shows it meanwhile.
   if (outcome === 'merged' || outcome === 'alreadyIntegrated')
     return finish('completed', `${run.merge.sourceBranch} is merged into ${into}.`, true)
+  if (pending) return
   return finish(
     'failed',
     outcome
@@ -306,7 +324,8 @@ async function settleMerge(team: ChatTeam, run: StageRun, finish: Finish, closed
 }
 
 /**
- * Report a running stage once its agent ended a turn, exited or no longer exists. `closed` is why
+ * Report a running stage once its agent ended a turn, exited or no longer exists. A turn that left
+ * background work running settles only a plan or merge whose result exists. `closed` is why
  * the lead closed its agent, which has stopped even if the store doesn't show it yet. That outcome
  * is passive, because the close's own result wakes the lead.
  */
@@ -334,6 +353,11 @@ export async function settleLeadStage(team: ChatTeam, request: Workflow, closed?
   if (rejected && !closed) return finish('failed', `${rejected} Tell the user.`)
   const ended = agentTurnEnded(live, run.startedMs)
   if (!closed && !ended && live?.running !== false) {
+    if (waitingOnBackground(live)) {
+      if (request.action === 'startPlan') return settlePlan(team, run, finish, undefined, true)
+      if (request.action === 'startMerge') return settleMerge(team, run, finish, undefined, true)
+      return
+    }
     if (!live && !(await terminalSnapshot(run.sessionId, 0).catch(() => true)))
       return finish('failed', `${name} agent's session no longer exists. Inspect the worktree.`)
     return

@@ -8,6 +8,7 @@ import {
   type SessionState,
 } from '../types'
 import { terminalSnapshot } from './ipc'
+import { waitingOnBackground } from './review'
 import { stopAndWait } from './stopAndWait'
 import { reviewWorktreeBusy, startReviewAgents } from './reviewAgents'
 import { sessionFromSnapshot } from './sessionState'
@@ -108,6 +109,7 @@ export async function retireReviewSlots(
     if (!snapshot?.running) continue
     const agent = snapshot.status.agent
     if (
+      waitingOnBackground(snapshot) ||
       snapshot.generation !== previous?.generation ||
       !(
         agent?.state === 'review' ||

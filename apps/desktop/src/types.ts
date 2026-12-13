@@ -796,6 +796,8 @@ export interface AgentReport {
   questions?: UserQuestion[] | null
   /** When a usage or rate limit ended the current turn; cleared by the next turn. */
   limitStoppedMs?: number | null
+  /** The turn ended with background work still running, which wakes the agent when it finishes. */
+  backgroundWork?: boolean
 }
 
 /** Mirrors `agent_hooks::UserQuestion`. */

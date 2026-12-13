@@ -3121,6 +3121,7 @@ printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence
                 reply: None,
                 message: None,
                 source: None,
+                background_work: false,
             })
             .collect();
         let sink = Collect::default();

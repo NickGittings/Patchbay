@@ -39,6 +39,7 @@ test('agents that may still be needed keep running', () => {
   for (const state of ['working', 'needsInput', 'idle', 'ended'])
     expect(only({ builder: session(state) })).toEqual([])
   expect(only({ builder: session('review', { approvalPending: true }) })).toEqual([])
+  expect(only({ builder: session('review', { backgroundWork: true }) })).toEqual([])
   expect(only({ builder: session('review', { authoritative: false }) })).toEqual([])
   expect(only({ builder: { ...session(), running: false } })).toEqual([])
   expect(only({ builder: { ...session(), disconnected: true } as SessionState })).toEqual([])

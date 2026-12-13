@@ -75,6 +75,7 @@ import { jobTerminal, namesRejection, rejectionText } from './agentModels'
 import { implementPlannerPlan } from './planHandoff'
 import { refreshTasks } from './tasks'
 import { fixReviewFindings } from './reviewHandoff'
+import { waitingOnBackground } from './review'
 import {
   DEFAULT_BRANCHES,
   defaultMergeDestination,
@@ -147,7 +148,13 @@ export interface AutoSnapshot {
   findings: ReviewFindings | null
   freshness: import('./reviewGate').ReviewFreshness
   outcome: MergeOutcome
-  agents: { sessionId: string; stage: AutoStage; state: string; sinceMs: number }[]
+  agents: {
+    sessionId: string
+    stage: AutoStage
+    state: string
+    sinceMs: number
+    backgroundWork?: boolean
+  }[]
   reviewRecord?: SessionRecord
   /** The run works in place: `base` is a commit, not a branch, and nothing is merged. */
   inPlace: boolean
@@ -177,7 +184,7 @@ export function reviewDecision(run: AutoRun, findings: ReviewFindings | null): D
     return {
       stage: 'review',
       status: 'paused',
-      reason: "Couldn't read the review verdict — open findings",
+      reason: noVerdictPause(findings),
     }
   const count = blockingCount(findings, effortSettings(run).severityFloor)
   if (count > 0 || run.validationFindings) {
@@ -198,6 +205,18 @@ export function reviewDecision(run: AutoRun, findings: ReviewFindings | null): D
     ? { stage: 'done', status: 'done', reason: 'Review is clean' }
     : { stage: 'mergeGate', status: 'running', reason: 'No blocking findings remain' }
 }
+/** The run's reason while its agent's turn ended with background work still running. */
+export const BACKGROUND_WAIT = "Waiting for the agent's background work"
+/** Why a finished review has no verdict to act on. */
+const noVerdictPause = (findings: ReviewFindings | null) =>
+  findings?.reviewers.length && findings.reviewers.every((r) => !r.finished)
+    ? 'The review wrote no findings'
+    : "Couldn't read the review verdict — open findings"
+/** Whether the plan was saved since this run's planner launched. */
+const savedNewPlan = (run: AutoRun, snapshot: AutoSnapshot) =>
+  run.planMark !== undefined &&
+  snapshot.planMark !== run.planMark &&
+  !!(snapshot.plan.trim() || snapshot.proposal)
 /**
  * Existing manual work takes precedence over a remembered stage. A `fresh` run (just started, with
  * its own goal) treats a branch whose earlier work is already merged as a new start, not as done.
@@ -213,6 +232,24 @@ export function inferStage(snapshot: AutoSnapshot, run: AutoRun, fresh = false):
       turnSince: busy.sinceMs,
       observedWorking: busy.state === 'working',
       waitingFor: busy.state === 'needsInput' ? 'agentInput' : undefined,
+    }
+  // The run's own agent hasn't finished while its background work goes on, unless what it was
+  // asked for already exists. Review rounds judge their reviewers themselves.
+  const waiting = snapshot.agents.find(
+    (a) => a.backgroundWork && a.sessionId === run.sessionId && a.stage !== 'review',
+  )
+  if (
+    waiting &&
+    !(waiting.stage === 'plan' && savedNewPlan(run, snapshot)) &&
+    !(waiting.stage === 'merge' && integrated(snapshot.outcome))
+  )
+    return {
+      stage: waiting.stage,
+      status: 'running',
+      reason: BACKGROUND_WAIT,
+      sessionId: waiting.sessionId,
+      // Before this report, so the turn still counts as the one being waited on.
+      turnSince: waiting.sinceMs - 1,
     }
   if (run.stage === 'plan' && !fresh) {
     // A planner that answered after Auto paused may have saved its plan since.
@@ -750,6 +787,7 @@ export async function autoSnapshot(
         stage,
         state: status?.stopped ? 'idle' : (a?.state ?? (status?.active ? 'working' : 'idle')),
         sinceMs: a?.sinceMs ?? session?.startedMs ?? r.snapshot?.startedMs ?? Date.now(),
+        backgroundWork: !status?.stopped && !!a?.backgroundWork,
       },
     ]
   })
@@ -1525,7 +1563,8 @@ function owns(launch: Tracked, observedStart: number | undefined) {
 /**
  * Each session the run tracks as it is now: `failed` when it was forgotten, stopped, relaunched,
  * or exited or went idle before finishing its turn (idle counts once it was seen in a turn, or
- * while `waitingOn` it); `done` once it reported the end of its turn. `lane` comes from the run,
+ * while `waitingOn` it); `done` once it reported the end of its turn, unless it left background
+ * work running, which makes it `waiting`. `lane` comes from the run,
  * else (for runs from before lanes were recorded) from its session record.
  */
 function observe(run: AutoRun, waitingOn?: string) {
@@ -1546,7 +1585,14 @@ function observe(run: AutoRun, waitingOn?: string) {
       state.serviceConnected &&
       !record &&
       (run.launchAtMs === undefined || Date.now() - run.launchAtMs > 5000)
-    const done = !!agent?.authoritative && agent.state === 'review' && agent.sinceMs > since
+    const turnEnded = !!agent?.authoritative && agent.state === 'review' && agent.sinceMs > since
+    const waiting =
+      turnEnded &&
+      waitingOnBackground(snapshot) &&
+      !!snapshot?.running &&
+      !snapshot.status?.stopped &&
+      !relaunched
+    const done = turnEnded && !waiting
     const limited = agent?.limitStoppedMs != null && agent.limitStoppedMs >= since
     const idled =
       !!agent &&
@@ -1568,6 +1614,7 @@ function observe(run: AutoRun, waitingOn?: string) {
       forgotten,
       relaunched,
       done,
+      waiting,
       limited,
       /** Why the provider refused its model; the next attempt would fail the same way. */
       rejected: relaunched ? undefined : rejectionText(record, snapshot),
@@ -1588,11 +1635,30 @@ export function autoHasWorkingSessions(run: AutoRun) {
       !session.failed &&
       !session.done &&
       session.snapshot?.running &&
-      (session.agent?.state === 'working' || (!session.agent && session.snapshot.status?.active)),
+      (session.waiting ||
+        session.agent?.state === 'working' ||
+        (!session.agent && session.snapshot.status?.active)),
   )
 }
 
 type Observed = ReturnType<typeof observe>[number]
+/**
+ * Whether what a `waiting` agent was asked for exists, which settles it without waiting for its
+ * background work: a reviewer's verdict, a new plan or a finished merge. Other stages leave no
+ * such result.
+ */
+function hasResult(run: AutoRun, r: Observed, snapshot: AutoSnapshot) {
+  if (run.stage === 'plan') return savedNewPlan(run, snapshot)
+  if (run.stage === 'merge') return integrated(snapshot.outcome)
+  const findings = run.stage === 'review' ? snapshot.findings : null
+  return (
+    !!findings &&
+    (run.reviewRound === undefined || findings.round === run.reviewRound) &&
+    (run.launchAtMs === undefined || findings.startedMs >= run.launchAtMs) &&
+    r.lane !== undefined &&
+    findings.reviewers.some((f) => f.finished && !!f.verdict && (f.lane ?? null) === r.lane)
+  )
+}
 /** Reviewers are matched to the findings by lane. */
 const wroteFindings = (r: Observed, findings: ReviewFindings | null) =>
   r.lane !== undefined &&
@@ -2116,6 +2182,13 @@ async function recoverAuto(
       return true
     }
   }
+  // Background work wakes the agent by itself: neither prompt nor relaunch meanwhile. A `target`
+  // redoes an earlier stage, whose work no longer counts.
+  if (!target && tracked.some((r) => r.waiting && !hasResult(run, r, snapshot))) {
+    if (run.reason !== BACKGROUND_WAIT)
+      patch(projectId, task, { reason: BACKGROUND_WAIT }, BACKGROUND_WAIT)
+    return true
+  }
   const competing = snapshot.agents.some((a) => !tracked.some((r) => r.sessionId === a.sessionId))
   if (competing) {
     pauseAuto(
@@ -2331,7 +2404,8 @@ async function recoverProviderRun(projectId: string, task: string | null, provid
         !session.status?.stopped &&
         session.generation !== undefined &&
         session.status?.agent?.authoritative &&
-        ['idle', 'review'].includes(session.status.agent.state)
+        ['idle', 'review'].includes(session.status.agent.state) &&
+        !waitingOnBackground(session)
         ? [
             [
               job.id,
@@ -2812,7 +2886,7 @@ async function drive(projectId: string, task: string | null) {
         run = live()!
       }
       const completedAt = Math.max(...reviewers.map((r) => r.agent?.sinceMs ?? 0))
-      if (failed.length || reviewers.every((r) => r.done)) {
+      if (failed.length || reviewers.every((r) => r.done || r.waiting)) {
         const turn = JSON.stringify([
           run.runId,
           run.sessionId,
@@ -2827,6 +2901,7 @@ async function drive(projectId: string, task: string | null) {
             r.agent?.sinceMs,
             r.agent?.authoritative,
             r.done,
+            r.waiting,
             r.failed,
             r.relaunched,
           ]),
@@ -2836,6 +2911,14 @@ async function drive(projectId: string, task: string | null) {
         controller.completionPoll = { turn, atMs: Date.now() }
         const snapshot = await autoSnapshot(projectId, task, run)
         if (!current()) return
+        for (const r of reviewers)
+          if (r.waiting && hasResult(run, r, snapshot))
+            Object.assign(r, { done: true, waiting: false })
+        if (run.stage !== 'review' && reviewers.some((r) => r.waiting)) {
+          if (run.reason !== BACKGROUND_WAIT)
+            patch(projectId, task, { reason: BACKGROUND_WAIT }, BACKGROUND_WAIT)
+          return
+        }
         // The same judgement as Resume's: a newer or broken round pauses.
         const round =
           run.stage === 'review'
@@ -2864,7 +2947,10 @@ async function drive(projectId: string, task: string | null) {
             ...track(reviewers.filter((r) => !r.failed)),
             ...(waiting
               ? { waitingFor: latest.waitingFor, inputSessionId: latest.inputSessionId }
-              : { status: 'running' as const, reason: undefined }),
+              : {
+                  status: 'running' as const,
+                  reason: reviewers.some((r) => r.waiting) ? BACKGROUND_WAIT : undefined,
+                }),
           })
           return
         }
@@ -2892,17 +2978,9 @@ async function drive(projectId: string, task: string | null) {
             (run.launchAtMs !== undefined && snapshot.findings.startedMs < run.launchAtMs))
         ) {
           if (Date.now() - completedAt > 30000) {
-            if (
-              await recoverAuto(
-                projectId,
-                task,
-                "Couldn't read the review verdict — open findings",
-                undefined,
-                { run, snapshot },
-              )
-            )
-              return
-            pause("Couldn't read the review verdict — open findings")
+            const reason = noVerdictPause(snapshot.findings)
+            if (await recoverAuto(projectId, task, reason, undefined, { run, snapshot })) return
+            pause(reason)
           }
           return
         }
@@ -3021,6 +3099,9 @@ async function drive(projectId: string, task: string | null) {
             }),
           ),
         )
+      // The agent woke up.
+      if (run.reason === BACKGROUND_WAIT && !reviewers.some((r) => r.waiting))
+        patch(projectId, task, { reason: undefined })
       if (run.stage === 'review') {
         const reason = 'Waiting for reviewers to finish'
         if (run.reason !== reason) patch(projectId, task, { reason }, reason)

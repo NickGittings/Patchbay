@@ -133,6 +133,10 @@ export default function FindingsPanel({
     !!findings.reviewers.length &&
     findings.reviewers.every((r) => !r.finished)
   const noVerdict = noVerdictReason(findings, (lane) => laneRunning(running, lane))
+  // A queued or running reviewer of this round may still replace the earlier text.
+  const mayStillWrite = !!findings?.reviewers.some(
+    (r) => !r.error && (r.pending || laneRunning(running, r.lane)),
+  )
 
   if (!branch)
     return (
@@ -229,7 +233,9 @@ export default function FindingsPanel({
         )}
         {earlier && (
           <p className="findings-note">
-            Showing an earlier attempt’s findings until the current review writes its own.
+            {mayStillWrite
+              ? 'Showing an earlier attempt’s findings until the current review writes its own.'
+              : 'The latest review wrote no findings. These are from an earlier review.'}
           </p>
         )}
         {noVerdict && <p className="findings-note">{noVerdict}</p>}

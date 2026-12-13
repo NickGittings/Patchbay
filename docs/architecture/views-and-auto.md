@@ -179,3 +179,5 @@ feedback. **Open Auto** selects that exact worktree, including a merge destinati
 during resolution. After a direct **Stop** from that recovery route, Patchbay returns to the
 original worktree and stage controls for an explicit retry. Dialogs keep failed launches visible
 after closing. Existing ownership and launch checks still apply.
+
+An agent whose turn left background work running isn't finished or failed: Auto waits, without prompting or relaunching it, until its verdict, new plan or merge exists or it wakes ([core modules](core-modules.md)).

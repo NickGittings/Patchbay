@@ -7511,6 +7511,7 @@ mod tests {
             approval_pending: false,
             questions: None,
             limit_stopped_ms: None,
+            background_work: false,
         });
         assert_eq!(
             restart_conversation(Adapter::Claude, &snapshot).as_deref(),
@@ -7540,6 +7541,7 @@ mod tests {
                 approval_pending: false,
                 questions: None,
                 limit_stopped_ms: None,
+                background_work: false,
             }),
             ..SessionStatus::default()
         };
@@ -7571,6 +7573,7 @@ mod tests {
                 approval_pending,
                 questions: None,
                 limit_stopped_ms: None,
+                background_work: false,
             }),
             ..SessionStatus::default()
         };

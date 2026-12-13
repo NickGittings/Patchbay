@@ -641,3 +641,5 @@ stopped or paused ends the lead's backlog loop rather than freeing a slot. Regul
 lead, so held requests exist only in Chat. At confirmation the worktree and captured run or
 team identity are checked again. Each target gets its own result, and a refused continuation
 can point to a failed assignment, the relevant Auto run, or a lead-state refresh.
+
+Lead reviews, councils, lead stages and Chat's next-step prompt wait while an agent's background work runs, unless the stage's result already exists; messages still reach its prompt ([core modules](core-modules.md)).

@@ -718,6 +718,13 @@ fn ready(r: &Record) -> bool {
                 })
         })
 }
+/// Running with a turn that ended while its background work goes on: ready for a prompt, but
+/// its work isn't finished.
+fn awaits_background(r: &Record) -> bool {
+    r.snapshot
+        .as_ref()
+        .is_some_and(|s| s.running && s.status.agent.as_ref().is_some_and(|a| a.background_work))
+}
 /// Its last turn ended on a usage limit, so a prompt would only fail again.
 fn limit_stopped(r: &Record) -> bool {
     r.snapshot
@@ -3527,12 +3534,14 @@ const HELD_DROPPED: &str = "Dropped: it was held when the user cleared the conve
 /// The agent ended a turn since `started_ms` and waits at its prompt, so its stage is done and
 /// stopping it would only lose its result. Mirrors the desktop's `agentTurnEnded`: only `review`
 /// counts, since a fresh agent can report `idle` before its first turn, and a self-reported end
-/// of turn no longer counts once output resumed.
+/// of turn no longer counts once output resumed. A turn that left background work running
+/// hasn't finished the stage.
 #[must_use]
 pub fn turn_ended_since(r: &Record, started_ms: u64) -> bool {
     r.snapshot.as_ref().is_some_and(|s| {
         s.status.agent.as_ref().is_some_and(|a| {
             !a.approval_pending
+                && !a.background_work
                 && a.since_ms >= started_ms
                 && a.state == crate::status::AgentState::Review
                 && (a.authoritative
@@ -3873,7 +3882,9 @@ fn finish_task(t: &mut Team, runs: &[Run], records: &[Record]) {
     // Only agents still working have a finish the new lead needs to hear about.
     let working: HashSet<_> = records
         .iter()
-        .filter(|r| r.snapshot.as_ref().is_some_and(|s| s.running) && !ready(r))
+        .filter(|r| {
+            r.snapshot.as_ref().is_some_and(|s| s.running) && (!ready(r) || awaits_background(r))
+        })
         .map(|r| r.id.as_str())
         .collect();
     t.observed_agents
@@ -4057,7 +4068,8 @@ pub fn reconcile(
                                 a.state == crate::status::AgentState::Review
                                     && noted_ms.is_some_and(|at| a.since_ms >= at)
                             })));
-                if unseen || (observed && (ready(record) || !snapshot.running)) {
+                let waiting = awaits_background(record);
+                if !waiting && (unseen || (observed && (ready(record) || !snapshot.running))) {
                     let notice_id =
                         format!("external-finished-{}-{}", record.id, snapshot.generation);
                     let notice = format!(
@@ -4074,7 +4086,7 @@ pub fn reconcile(
                         append(&mut t, notice_id, "patchbay", LEAD_RECIPIENT, None, notice)?;
                     }
                     t.observed_agents.remove(&record.id);
-                } else if snapshot.running && !ready(record) {
+                } else if snapshot.running && (!ready(record) || waiting) {
                     t.observed_agents
                         .insert(record.id.clone(), snapshot.generation);
                 }
@@ -5163,7 +5175,7 @@ mod tests {
             metadata: serde_json::from_value(serde_json::json!({"projectId":"p", "projectName":"P", "projectRoot":root, "componentId":"@task", "terminalId":sid, "name":"Codex", "kind":"agent", "adapter":"codex"})).unwrap(),
             spec: SessionSpec { stop_command: String::new(), purpose: crate::pty::LaunchPurpose::Ordinary, briefing_inlined: false, id: sid.into(), command: "codex".into(), resume_command: None, rerun_on_resume: false, owns_briefing: false, exclusive_cwd: false, manual: false, merge_source: None, cwd: root.into(), env: BTreeMap::new(), ready_when: String::new(), service: false, notice: None, dirs: vec![] },
             snapshot: Some(Snapshot { chat_startup: None, launch_directory: None, truncated: false, data: vec![], end: 0, generation: 1, running: true, exit_code: None, started_ms: 1, exited_ms: None,
-                status: SessionStatus { agent: Some(AgentReport { state: AgentState::Idle, since_ms: 10, message: None, prompt: None, provider: Some(crate::adapters::Adapter::Codex), conversation_id: Some("c1".into()), turn_id: Some("turn1".into()), authoritative: true, approval_pending: false, questions: None, limit_stopped_ms: None }), ..Default::default() }, activity: vec![], progress: vec![], replies: vec![], last_reply: None, notice: None }),
+                status: SessionStatus { agent: Some(AgentReport { state: AgentState::Idle, since_ms: 10, message: None, prompt: None, provider: Some(crate::adapters::Adapter::Codex), conversation_id: Some("c1".into()), turn_id: Some("turn1".into()), authoritative: true, approval_pending: false, questions: None, limit_stopped_ms: None, background_work: false }), ..Default::default() }, activity: vec![], progress: vec![], replies: vec![], last_reply: None, notice: None }),
             history: vec![], launch_command: String::new(), restart_context: None, briefing_backup: None, interrupted: false, request_ids: vec!["lead-request".into()],
         }
     }
@@ -9880,6 +9892,52 @@ mod tests {
         assert!(!turn_ended_since(&lead, 5));
         lead.snapshot.as_mut().unwrap().status.last_output_ms = Some(1000);
         assert!(turn_ended_since(&lead, 5));
+    }
+
+    #[test]
+    fn background_work_keeps_the_stage_turn_open_while_the_prompt_is_ready() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        let agent = lead.snapshot.as_mut().unwrap().status.agent.as_mut();
+        let agent = agent.unwrap();
+        agent.state = crate::status::AgentState::Review;
+        agent.since_ms = 10;
+        agent.background_work = true;
+        assert!(!turn_ended_since(&lead, 5));
+        assert!(ready(&lead));
+    }
+
+    #[test]
+    fn an_external_agent_with_background_work_has_not_finished() {
+        let f = Fixture::new();
+        let mut agent = session(&f.dir, "stranger");
+        let report = |agent: &mut Record, state, background_work| {
+            let report = agent.snapshot.as_mut().unwrap().status.agent.as_mut();
+            let report = report.unwrap();
+            report.state = state;
+            report.background_work = background_work;
+        };
+        let finished = || {
+            let state = f.state();
+            let mut messages = state.messages.iter();
+            messages.any(|m| m.id.starts_with("external-finished-stranger"))
+        };
+        let mut records = vec![f.lead.clone()];
+        for (state, background_work) in [
+            (AgentState::Working, false),
+            (AgentState::Review, true),
+            (AgentState::Review, true),
+        ] {
+            report(&mut agent, state, background_work);
+            records.truncate(1);
+            records.push(agent.clone());
+            reconcile(&f.dir, "p", &records, false).unwrap();
+            assert!(!finished());
+        }
+        report(&mut agent, AgentState::Review, false);
+        records[1] = agent;
+        reconcile(&f.dir, "p", &records, false).unwrap();
+        assert!(finished());
     }
 
     #[test]

@@ -368,3 +368,49 @@ test('reviewers launch with the Review models, and a refused one fails its membe
     /^Reviewer can't use model ‘made-up’ \(Codex\): Not supported\. Choose another/,
   )
 })
+
+const background = (running = true) => ({
+  review: {
+    running,
+    status: {
+      agent: { state: 'review', sinceMs: 200, authoritative: true, backgroundWork: true },
+    },
+  },
+})
+const written = (verdict: ReviewFindings['verdict'], finished = true) =>
+  ({
+    round: 'round',
+    text: 'One bug in app.ts',
+    verdict,
+    reviewedHead: 'abc1234def',
+    reviewers: [{ lane: null, finished, verdict }],
+  }) as unknown as ReviewFindings
+const issues = { clean: false, counts: { critical: 0, high: 1, medium: 0, low: 0 } }
+test.each([
+  ['nothing', null],
+  ['a report without a verdict', written(null)],
+])('a reviewer with background work and %s keeps running', async (_name, findings) => {
+  withSessions(background())
+  vi.mocked(reviewRead).mockResolvedValue(findings)
+  await driveCouncil(team, runningReview())
+  expect(lastResult()).toMatchObject({ state: 'running' })
+})
+test('a written verdict settles a reviewer whose background work goes on', async () => {
+  withSessions(background())
+  vi.mocked(reviewRead).mockResolvedValue(written(issues))
+  vi.mocked(gitWorktrees).mockResolvedValue([
+    { path: '/p', branch: 'feature', head: 'fff9999000' },
+  ] as Awaited<ReturnType<typeof gitWorktrees>>)
+  await driveCouncil(team, runningReview())
+  expect(lastResult()?.result).toContain('codex: done')
+  expect(lastResult()?.result).toContain('Reviewed commit abc1234; the branch head is now fff9999.')
+  expect(lastResult()?.result).toContain('One bug in app.ts')
+})
+test('a failed review does not quote an earlier round', async () => {
+  withSessions(background(false))
+  vi.mocked(reviewRead).mockResolvedValue(written(null, false))
+  await driveCouncil(team, runningReview())
+  expect(lastResult()).toMatchObject({ state: 'failed' })
+  expect(lastResult()?.result).toContain('This review wrote no findings.')
+  expect(lastResult()?.result).not.toContain('One bug in app.ts')
+})
