@@ -18,6 +18,7 @@ export type WorkflowAction =
   | 'resumeAuto'
   | 'stopAuto'
   | 'closeAgent'
+  | 'setWorktreeCleanup'
   /** Saved by another Patchbay build (core's `#[serde(other)]` fallback); never run. */
   | 'unknown'
 export type WorkflowState =
@@ -248,7 +249,13 @@ export interface AutoRun {
   revalidate?: boolean
   effort: 'light' | 'standard' | 'thorough'
   overrides?: Partial<EffortSettings>
-  merge: { mode: 'ask' | 'auto'; destinationBranch: string; cleanup?: MergeCleanup }
+  merge: {
+    mode: 'ask' | 'auto'
+    destinationBranch: string
+    cleanup?: MergeCleanup
+    /** `cleanup: keep` was picked while Auto decided cleanup, not saved as the old default. */
+    keepChosen?: boolean
+  }
   /** The preset for any stage `agents` leaves unset (and every stage of older runs). */
   device: string
   /** The preset each agent stage launches. */
@@ -796,6 +803,8 @@ export interface AgentReport {
   questions?: UserQuestion[] | null
   /** When a usage or rate limit ended the current turn; cleared by the next turn. */
   limitStoppedMs?: number | null
+  /** The turn ended with background work still running, which wakes the agent when it finishes. */
+  backgroundWork?: boolean
 }
 
 /** Mirrors `agent_hooks::UserQuestion`. */

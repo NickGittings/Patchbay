@@ -27,6 +27,7 @@ import { refreshTasks } from './tasks'
 import { useStore } from '../store'
 import { listenForTerminals, reconcileFreshSessions } from './sessions'
 import { sessionLive, sessionTimeMs } from './sessionList'
+import { reviewerBusy } from './review'
 export { reviewWorktreeBusy } from './review'
 import { defaultMergeDestination, mergeDestinations } from './reviewGate'
 export {
@@ -112,6 +113,20 @@ export const runningReviewLanes = (
     )
     .map((r) => `+${r.metadata.lane ?? ''}`)
     .join('\n')
+
+/** `runningReviewLanes`, for only the reviewers that may still write findings. */
+export function useBusyReviewLanes(branch: string | null | undefined) {
+  return useStore((s) =>
+    runningReviewLanes(
+      s.sessionRecords.filter((r) =>
+        reviewerBusy(s.sessions[r.id], s.sessions[r.id]?.running ?? sessionLive(r)),
+      ),
+      s.sessions,
+      s.project?.id,
+      branch,
+    ),
+  )
+}
 
 /** Whether a reviewer of `lane` (any, for a single reviewer's `null`) runs, from that key. */
 export function laneRunning(key: string, lane: string | null) {
@@ -223,7 +238,7 @@ export async function startMerge(options: MergeOptions): Promise<MergeStart> {
   const requestId = options.requestId ?? crypto.randomUUID()
   if ('request' in options) {
     const { request, auto } = options
-    const cleanup = auto?.cleanup ?? (auto ? 'keep' : 'ask')
+    const cleanup = auto ? auto.cleanup : 'ask'
     const sessionId = await launchMerge(
       project,
       request,
@@ -280,7 +295,7 @@ async function launchMerge(
   device: DeviceManifest,
   requestId: string,
   auto: AutoBrief | undefined,
-  cleanup: MergeCleanup,
+  cleanup: MergeCleanup | undefined,
   autoOwnershipId?: string,
 ) {
   await listenForTerminals()

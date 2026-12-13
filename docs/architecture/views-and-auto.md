@@ -11,7 +11,11 @@ preserving command permissions. The regular views use Standard effort with Advan
 uses Light effort and applies only the fix budget override, including when a Chat lead inherits
 settings from the previous run. Clearing Fix rounds disables Start until the field has a value.
 Both modes can select either merge setting. A Chat lead's `startAuto` uses the same mode default
-unless the request explicitly sets an effort. Its `overrides` (`maxRounds`, `severityFloor`,
+unless the request explicitly sets an effort. After merge is a remembered ask/keep/delete choice;
+with **Auto decides whether to delete merged worktrees** on, it defaults to deciding (no `cleanup`)
+and Keep or Delete override one run (see [Worktrees](worktrees.md)). A lead's replacement run
+carries over a Keep picked while the setting was on (`merge.keepChosen`), as does Replace in the
+dialog; an older run's default Keep goes back to deciding. Its `overrides` (`maxRounds`, `severityFloor`,
 `validate`, checked by `leadAuto.ts` `parseOverrides`) apply in full, like the regular views'
 Advanced settings, over the previous run's inherited fix budget; its `merge` layers named
 `destinationBranch` and `cleanup` fields over the previous run (when not creating a worktree),
@@ -179,3 +183,5 @@ feedback. **Open Auto** selects that exact worktree, including a merge destinati
 during resolution. After a direct **Stop** from that recovery route, Patchbay returns to the
 original worktree and stage controls for an explicit retry. Dialogs keep failed launches visible
 after closing. Existing ownership and launch checks still apply.
+
+An agent whose turn left background work running isn't finished or failed: Auto waits, without prompting or relaunching it, until its verdict, new plan or merge exists or it wakes ([core modules](core-modules.md)).

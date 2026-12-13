@@ -9,7 +9,7 @@ import { canContinueAuto } from './autoSettings'
 import { verdictKind, verdictTotal } from './reviewGate'
 import type { ChatTeam } from './chatTeams'
 import { savedStage } from './leadStageRun'
-import { reviewerBusy } from './review'
+import { reviewerBusy, waitingOnBackground } from './review'
 import {
   autoBeforeReset,
   findingsBeforeReset,
@@ -91,12 +91,14 @@ export function flow(
   const own = agent && !model.foreign.has(agent.id) ? agent : undefined
   const session = own ? (snapshot.sessions[own.id] ?? own.snapshot) : undefined
   const state = session?.status?.agent
+  // Background work keeps the stage going, except a planner whose plan is already saved.
+  const waiting = waitingOnBackground(session) && !(model.stage === 'plan' && model.planReady)
   const ended =
     !own ||
     (!!session &&
       (!session.running ||
         (!awaitingTurn(snapshot.simple, own.id, session) &&
-          (state?.state === 'review' ||
+          ((state?.state === 'review' && !waiting) ||
             state?.state === 'ended' ||
             (state?.state === 'idle' && !!state.authoritative)))))
   const working = !!own && !ended

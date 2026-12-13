@@ -209,6 +209,8 @@ pub enum WorkflowAction {
     StopAuto,
     /// Stops one agent's process, keeping its worktree and session.
     CloseAgent,
+    /// Sets the user's "Auto decides whether to delete merged worktrees" setting.
+    SetWorktreeCleanup,
     /// Saved by another Patchbay build; kept so the shared store still loads.
     #[serde(other)]
     Unknown,
@@ -224,11 +226,14 @@ impl WorkflowAction {
             Self::StartPlan | Self::StartBuild | Self::StartFix | Self::StartMerge
         )
     }
-    /// Controls that only halt work: an Auto run or one agent. They run while work is paused or
-    /// stopped and are never held, so the lead can still halt that work.
+    /// Controls that start no work: they halt an Auto run or one agent, or change the cleanup
+    /// setting. They run while work is paused or stopped and are never held.
     #[must_use]
     pub fn halts(self) -> bool {
-        matches!(self, Self::PauseAuto | Self::StopAuto | Self::CloseAgent)
+        matches!(
+            self,
+            Self::PauseAuto | Self::StopAuto | Self::CloseAgent | Self::SetWorktreeCleanup
+        )
     }
     /// Worktree stages stay active until their agents finish, so they never overlap.
     fn is_stage(self) -> bool {
@@ -426,6 +431,9 @@ pub struct Team {
     /// Patchbay workflow mode: stories and staged work instead of a direct chat lead.
     #[serde(default)]
     pub workflow: bool,
+    /// The user lets Auto decide whether to delete a merged worktree.
+    #[serde(default, rename = "autoWorktreeCleanup")]
+    pub auto_worktree_cleanup: bool,
     pub limit: usize,
     pub rounds: Vec<String>,
     #[serde(default)]
@@ -578,6 +586,8 @@ pub enum Control {
         council: CouncilSettings,
         #[serde(default)]
         workflow: Option<bool>,
+        #[serde(default, rename = "autoWorktreeCleanup")]
+        auto_worktree_cleanup: bool,
     },
     RetryCouncil {
         id: String,
@@ -717,6 +727,13 @@ fn ready(r: &Record) -> bool {
                         )
                 })
         })
+}
+/// Running with a turn that ended while its background work goes on: ready for a prompt, but
+/// its work isn't finished.
+fn awaits_background(r: &Record) -> bool {
+    r.snapshot
+        .as_ref()
+        .is_some_and(|s| s.running && s.status.agent.as_ref().is_some_and(|a| a.background_work))
 }
 /// Its last turn ended on a usage limit, so a prompt would only fail again.
 fn limit_stopped(r: &Record) -> bool {
@@ -937,6 +954,7 @@ pub fn initialize(
             agent_models: AgentModels::new(),
             council: CouncilSettings::default(),
             workflow,
+            auto_worktree_cleanup: false,
             limit: 2,
             rounds: vec![],
             requests: vec![],
@@ -1427,6 +1445,9 @@ pub fn command(
                     ensure!(t.state == State::Running || action.halts(), WORK_HELD);
                     if action == WorkflowAction::CloseAgent {
                         validate_close(&settings, &t.lead.session_id)?;
+                    }
+                    if action == WorkflowAction::SetWorktreeCleanup {
+                        validate_worktree_cleanup(&settings)?;
                     }
                     // The project's lead names the worktree each stage or Auto run works in. Checked
                     // first, so a malformed one isn't mistaken for none by the checks below.
@@ -2248,6 +2269,19 @@ fn validate_close(settings: &serde_json::Value, lead: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_worktree_cleanup(settings: &serde_json::Value) -> Result<()> {
+    ensure!(
+        settings.as_object().is_some_and(|settings| {
+            settings.len() == 1
+                && settings
+                    .get("enabled")
+                    .is_some_and(serde_json::Value::is_boolean)
+        }),
+        "setWorktreeCleanup takes only {{\"enabled\": true or false}}"
+    );
+    Ok(())
+}
+
 /// The worktree a request works in: the task its `worktree` names, else the team's own.
 fn request_worktree<'a>(team: &'a Team, settings: &'a serde_json::Value) -> Option<&'a str> {
     settings
@@ -2329,6 +2363,7 @@ pub fn control(
                 models,
                 council,
                 workflow,
+                auto_worktree_cleanup,
             } => {
                 ensure!(presets.iter().all(supported), "Unsupported agent preset");
                 council.validate(&presets)?;
@@ -2336,6 +2371,7 @@ pub fn control(
                 t.presets = presets;
                 t.agent_roles = roles;
                 t.agent_models = models;
+                t.auto_worktree_cleanup = auto_worktree_cleanup;
                 // Waiting jobs launch on the current choice, not a model refused since.
                 for j in s
                     .runs
@@ -2585,13 +2621,14 @@ pub fn control(
                         generation(r)? == t.lead.generation,
                         "Lead generation changed; refresh team state first"
                     ),
-                    Err(error) => {
-                        let Some(reset) = &t.reset else {
-                            return Err(error);
-                        };
-                        // A new preset carries its own launch template. Switching to
-                        // a retained session instead requires that target to exist.
-                        if reset.launch.is_none() {
+                    // A forgotten lead is rebuilt by the next message (`continue_lead`).
+                    // A new preset carries its own launch template; switching to another
+                    // retained session instead requires that target to exist.
+                    Err(_) => {
+                        if let Some(reset) = &t.reset
+                            && reset.launch.is_none()
+                            && reset.next_session != t.lead.session_id
+                        {
                             record(records, project, &reset.next_session)?;
                         }
                     }
@@ -2873,19 +2910,22 @@ fn queue_reset(
 ) -> Result<bool> {
     valid_id(&reset.id)?;
     ensure_available_for_team(s, t)?;
-    let r = record(records, project, &reset.next_session)?;
-    ensure!(
-        r.metadata.task == t.task
-            && !matches!(
-                r.metadata.component_id.as_str(),
-                WORKER_SCOPE
-                    | COORDINATOR_SCOPE
-                    | SCAN_SCOPE
-                    | crate::model::REVIEW_SCOPE
-                    | crate::model::MAP_SCOPE
-            ),
-        "Choose an interactive lead in this worktree"
-    );
+    match record(records, project, &reset.next_session) {
+        Ok(r) => ensure!(
+            r.metadata.task == t.task
+                && !matches!(
+                    r.metadata.component_id.as_str(),
+                    WORKER_SCOPE
+                        | COORDINATOR_SCOPE
+                        | SCAN_SCOPE
+                        | crate::model::REVIEW_SCOPE
+                        | crate::model::MAP_SCOPE
+                ),
+            "Choose an interactive lead in this worktree"
+        ),
+        // The lead's own record was forgotten: the next message rebuilds it for this change.
+        Err(error) => ensure!(reset.next_session == t.lead.session_id, error),
+    }
     if let Some(pending) = &t.reset {
         ensure!(
             pending.id == reset.id
@@ -2979,7 +3019,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
   - Fix: fix review findings with `startFix`, only when the user asks.
   - Merge: merge with `startMerge`, only when the user asks for it. A clean review is not permission to merge.
   - A complete plan → build → review → merge pipeline goes to `startAuto`.
-- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto, stopAuto and closeAgent; tell the user and wait for them to turn the agent team back on (the Team toggle in Chat's composer). Never re-request held work: the user resumes or discards it in Chat.
+- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto, stopAuto, closeAgent and setWorktreeCleanup; tell the user and wait for them to turn the agent team back on (the Team toggle in Chat's composer). Never re-request held work: the user resumes or discards it in Chat.
 - For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
 - Chat shows no plan, review, merge or next-step cards: only your replies. After each stage result, tell the user what happened, summarized, and what the next step is.
 - Do not use provider-native subagents. Use only Patchbay-managed workers and configured presets.
@@ -3015,7 +3055,7 @@ Run each command below as {cli}.
 - `agent team-status --step <idle|planning|planReady|building|built|reviewing|reviewed|fixing|fixed|merging|merged> [--note <short-text>]`: set the status Chat shows. Use `idle` when a new topic has no work under way yet.
 - `agent team-delegate-shared --id <id> --file <assignments-json>`: start configured agents in this existing worktree, without new worktrees. This is the usual way to delegate code. Shared workers finish with `team-report`, without commits or integration.
 - `agent team-delegate --id <unique-round-id> --file <json-array>`: create a round of isolated workers. Each assignment has a globally unique `id`, `instructions`, `components`, `dependencies`, `preset` and `resultKind` (`report` or `code`). Report workers inspect the committed baseline; compare their findings with local edits. Isolated code delegation needs a clean Git checkpoint.
-- `agent team-request --id <id> --action <startAgent|startTask|startPlan|startBuild|startReview|startFix|startMerge|startCouncilReview|startAuto|pauseAuto|resumeAuto|stopAuto|closeAgent> --file <settings-json>`: control existing workflows.
+- `agent team-request --id <id> --action <startAgent|startTask|startPlan|startBuild|startReview|startFix|startMerge|startCouncilReview|startAuto|pauseAuto|resumeAuto|stopAuto|closeAgent|setWorktreeCleanup> --file <settings-json>`: control existing workflows.
   - `startAgent` settings: `{preset: configured-preset-id, instructions: task, components: [component-ids], paths: [relative-file-or-directory-paths], resultKind: code or report}`. Role-to-preset mappings are in `team.agentRoles`; presets are in `team.presets` (or `team.workers` until the catalog loads). The user's model per role is in `team.agentModels`; Patchbay applies it, so never pick or pass a model yourself.
   - `startTask` settings: `{instructions: task, preset: optional-preset-id, worktree: optional-worktree-id}`. Runs a plain agent for a one-off job (a contained change in Chat mode, a code question in Workflow mode, a screenshot, clip, PDF or export) whether or not sub-builders are on, in the project folder or `worktree`. No stages, no checkpoint required. Wait for its durable report, then relay its summary concisely.
   - `startPlan` settings: `{goal: the-user's-request, story: optional-story-id, components: optional-component-ids}`. With `story`, `goal` may be omitted: the planner receives that item's story briefing and a story still in progress is saved as Planned. A `goal` beside a story reaches the planner as the user's extra direction. Starts a planner under the plan role, which saves its plan for Plan and Build. Wait for its durable result. A failed result may mean the planner is waiting on a question.
@@ -3025,8 +3065,9 @@ Run each command below as {cli}.
   - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list, mergeAnyway: optional-true}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. With uncommitted changes it fails and lists them: ask the user, and only if they agree retry under a new id with exactly those entries as `commitSource`. It also fails, naming why, while a reviewer still writes or the branch is unreviewed, changed since review, reviewed against another base, or reviewed with findings: tell the user, and retry with `mergeAnyway: true` only if they ask to merge regardless. A confirmed merge arrives as a note with the next message rather than waking you: mention it in your next reply.
   - `startPlan`, `startBuild`, `startReview`, `startFix`, `startMerge`, `startCouncilReview` and `startAuto` also take `worktree` (a worktree id from `agent team`) to run in that worktree. Without it they run in the project folder.
   - Only one `startPlan`, `startBuild`, `startFix`, `startReview`, `startCouncilReview` or `startMerge` can be active at a time in each worktree.
-  - `startAuto` accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode: ask, destinationBranch, cleanup}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background, except for a story imported from a tracker (`importedFrom` in `agent stories`), whose run is never autonomous and asks the user its questions); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `team.agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or needing the user. Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
+  - `startAuto` accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode: ask, destinationBranch, cleanup}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge. Name it only when the user asks: keep and delete always win, while `team.autoWorktreeCleanup` decides for ask or none), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background, except for a story imported from a tracker (`importedFrom` in `agent stories`), whose run is never autonomous and asks the user its questions); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `team.agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or needing the user. Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
   - `pauseAuto`, `resumeAuto` and `stopAuto` settings: `{request: optional-startAuto-request-id}` or `{worktree: worktree-id}`. Without either they control the project folder's Auto; with `request`, the run that `startAuto` request started, such as a backlog story's worktree; with `worktree`, that worktree's run.
+  - `setWorktreeCleanup` settings: `{enabled: true or false}`. The user's "Auto decides whether to delete merged worktrees" setting, shown as `team.autoWorktreeCleanup` in `agent team`. On, after a merge Auto ran, Patchbay deletes the worktree and merged branch when nothing is left in them, else keeps them and tells you why; off, the run's `cleanup` applies. Change it only when the user asks in this conversation, and confirm the new value from the result. It never approves or starts a merge.
   - `closeAgent` settings: `{session: session-id, reason: short-reason, userAsked: optional-true}`. Closes one agent you started once it has stalled (such as on a usage limit) or finished; take `session` from `agent team`. Don't close an agent that is making progress or waiting for the user's answer unless the user asks. It refuses an agent the user started: set `userAsked: true` only when the user asked to close that agent. For an unfinished Auto run's agents use `pauseAuto` or `stopAuto`. Closing a stage's agent ends its request, so a replacement can start; the worktree, its commits and uncommitted changes stay. Afterwards tell the user which agent you closed, where and why, then start a replacement only if the original request still calls for one.
   - Backlog runs: when the user asks you to work through the board (for example "up to 6 stories, 3 at a time"; at most 3 at a time unless they say otherwise), read `agent stories` and start `next` with `startAuto` and `newWorktree: true`, under a new request id each time, until that many runs are active. Each settled result frees its slot: record it and start the next `next`, so a story that needs the user never holds up the rest. A run the user stopped or paused frees no slot: it ends the backlog run, so report and ask before starting more. A story whose Auto did not start returns to the backlog: skip it for the following story rather than retrying it, unless the user asks. Stop starting stories at the user's total or when `next` is empty. Never merge, approve merges or answer agents' questions for the user. Resume a paused story only after the user agrees. When the last run settles, summarize every story's worktree branch and state, those needing the user first.
   - `startCouncilReview` settings: `{base: branch-name, focus: optional-review-focus}`, only when `team.council.enabled`. Use only this workflow for a council and wait for its durable result. It uses additional model usage. Summarize its findings with reviewer attribution, consolidate duplicates, explain disagreements and incomplete coverage, and never discard findings by majority vote or treat failed/stale reviews as clean. Council review does not authorize fixes or merges.
@@ -3487,7 +3528,7 @@ fn team_active(s: &Store, t: &Team) -> bool {
 const RESUME_RULE: &str = "This handoff is context, not a request. Continue only rounds and stages still running. Held workflow requests wait for the user to resume or discard them in Chat: never request them again yourself. Start no new plan, stage or Auto run until the user asks in a new message.";
 /// Why the lead can't start new work: work is paused (by the user, or by Patchbay after a restart)
 /// or stopped.
-pub const WORK_HELD: &str = "Work is paused or stopped, by the user or by Patchbay after a restart. Tell the user, and start nothing until they turn the agent team back on with the Team toggle in Chat's composer. pauseAuto, stopAuto and closeAgent still work.";
+pub const WORK_HELD: &str = "Work is paused or stopped, by the user or by Patchbay after a restart. Tell the user, and start nothing until they turn the agent team back on with the Team toggle in Chat's composer. pauseAuto, stopAuto, closeAgent and setWorktreeCleanup still work.";
 /// Why the lead can't request held work again under its id.
 pub const REQUEST_HELD: &str = "This request is held from when work paused or stopped. The user resumes or discards it in Chat's Leftover work: tell them, and don't request it again.";
 /// A lead stage's result when the user's Stop work ended its agent.
@@ -3526,12 +3567,14 @@ const HELD_DROPPED: &str = "Dropped: it was held when the user cleared the conve
 /// The agent ended a turn since `started_ms` and waits at its prompt, so its stage is done and
 /// stopping it would only lose its result. Mirrors the desktop's `agentTurnEnded`: only `review`
 /// counts, since a fresh agent can report `idle` before its first turn, and a self-reported end
-/// of turn no longer counts once output resumed.
+/// of turn no longer counts once output resumed. A turn that left background work running
+/// hasn't finished the stage.
 #[must_use]
 pub fn turn_ended_since(r: &Record, started_ms: u64) -> bool {
     r.snapshot.as_ref().is_some_and(|s| {
         s.status.agent.as_ref().is_some_and(|a| {
             !a.approval_pending
+                && !a.background_work
                 && a.since_ms >= started_ms
                 && a.state == crate::status::AgentState::Review
                 && (a.authoritative
@@ -3872,7 +3915,9 @@ fn finish_task(t: &mut Team, runs: &[Run], records: &[Record]) {
     // Only agents still working have a finish the new lead needs to hear about.
     let working: HashSet<_> = records
         .iter()
-        .filter(|r| r.snapshot.as_ref().is_some_and(|s| s.running) && !ready(r))
+        .filter(|r| {
+            r.snapshot.as_ref().is_some_and(|s| s.running) && (!ready(r) || awaits_background(r))
+        })
         .map(|r| r.id.as_str())
         .collect();
     t.observed_agents
@@ -4056,7 +4101,8 @@ pub fn reconcile(
                                 a.state == crate::status::AgentState::Review
                                     && noted_ms.is_some_and(|at| a.since_ms >= at)
                             })));
-                if unseen || (observed && (ready(record) || !snapshot.running)) {
+                let waiting = awaits_background(record);
+                if !waiting && (unseen || (observed && (ready(record) || !snapshot.running))) {
                     let notice_id =
                         format!("external-finished-{}-{}", record.id, snapshot.generation);
                     let notice = format!(
@@ -4073,7 +4119,7 @@ pub fn reconcile(
                         append(&mut t, notice_id, "patchbay", LEAD_RECIPIENT, None, notice)?;
                     }
                     t.observed_agents.remove(&record.id);
-                } else if snapshot.running && !ready(record) {
+                } else if snapshot.running && (!ready(record) || waiting) {
                     t.observed_agents
                         .insert(record.id.clone(), snapshot.generation);
                 }
@@ -4295,10 +4341,39 @@ pub fn new_lead(
     id: &str,
     terminal: TerminalSpec,
     request_id: String,
+    records: &[Record],
 ) -> Result<Team> {
     valid_id(&request_id)?;
     ensure!(supported(&terminal), "Choose a supported lead preset");
-    prepare_lead(root, project, project_id, id, terminal, request_id, true)
+    let replaced = modify(root, |s| {
+        let t = team(s, project_id, id)?;
+        let failed = forgotten_lead_launch_failed(t, project_id, records);
+        if !failed && !targets_forgotten_lead(t, project_id, records) {
+            return Ok(None);
+        }
+        // The pending change (a cleared context or another chat) carries on under the new lead.
+        let launch = lead_launch(project, project_id, t, &terminal, true)?;
+        if failed {
+            // It names the launch this one replaces.
+            t.error = None;
+        }
+        if let Some(reset) = &mut t.reset {
+            reset.id.clone_from(&request_id);
+            reset.next_session.clone_from(&launch.spec.id);
+            reset.launch = Some(launch);
+            reset.conversation = None;
+            reset.resumed = false;
+            reset.clear_history = true;
+            reset.interrupt_current = true;
+            reset.phase = ResetPhase::Queued;
+            reset.error = None;
+        }
+        Ok(Some(t.clone()))
+    })?;
+    match replaced {
+        Some(t) => Ok(t),
+        None => prepare_lead(root, project, project_id, id, terminal, request_id, true),
+    }
 }
 fn prepare_lead(
     root: &Path,
@@ -4319,42 +4394,8 @@ fn prepare_lead(
         if t.last_reset_id.as_deref() == Some(&request_id) {
             return Ok(t);
         }
-        let mapped = target_project(project, t.task.as_deref(), &[])?;
-        let launch_checkpoint = if clear_history {
-            Checkpoint::default()
-        } else {
-            t.checkpoint.clone()
-        };
-        let mut spec = context::chat_session_spec(
-            &mapped,
-            &[],
-            &terminal,
-            t.task.as_deref(),
-            &AllowAll,
-            // The role ends this briefing; the full handoff follows with the first message,
-            // current when delivered and free to be compacted away. The briefing keeps only the
-            // checkpoint for recovery launches, for input that reaches the lead first.
-            &[ContextSection {
-                source: None,
-                title: "Persistent chat lead".into(),
-                body: replacement_note(&launch_checkpoint),
-            }],
-        )?;
-        // Recorded as the regular flow's `service::metadata` records it: the linked preset's
-        // current command, and the link.
-        let launched = crate::config::resolve_terminal(&terminal)?;
-        let metadata: crate::session::Metadata = serde_json::from_value(serde_json::json!({
-            "projectId":project_id, "projectName":project.name, "projectRoot":project.root, "componentId":crate::model::TASK_ROOT_SCOPE,
-            "terminalId":launched.id, "task":t.task, "name":launched.name, "kind":"agent", "adapter":launched.adapter, "command":launched.command,
-            "device":launched.device, "model":crate::session::launched_model(&launched)
-        }))?;
-        let next_session = crate::model::task_session_id(
-            project_id,
-            crate::model::TASK_ROOT_SCOPE,
-            &terminal.id,
-            t.task.as_deref(),
-        );
-        spec.id.clone_from(&next_session);
+        let launch = lead_launch(project, project_id, &t, &terminal, clear_history)?;
+        let next_session = launch.spec.id.clone();
         if clear_history && t.state == State::Stopped {
             s.owners.push(Owner {
                 project_id: project_id.into(),
@@ -4375,13 +4416,92 @@ fn prepare_lead(
             interrupt_current: clear_history,
             complete_task: false,
             error: None,
-            launch: Some(LeadLaunch { metadata, spec }),
+            launch: Some(launch),
             conversation: None,
             chat: None,
             resumed: false,
         });
         Ok(t.clone())
     })
+}
+/// A new lead's launch from `terminal`, under the session ID in its spec.
+fn lead_launch(
+    project: &Project,
+    project_id: &str,
+    t: &Team,
+    terminal: &TerminalSpec,
+    clear_history: bool,
+) -> Result<LeadLaunch> {
+    let mapped = target_project(project, t.task.as_deref(), &[])?;
+    let launch_checkpoint = if clear_history {
+        Checkpoint::default()
+    } else {
+        t.checkpoint.clone()
+    };
+    let mut spec = context::chat_session_spec(
+        &mapped,
+        &[],
+        terminal,
+        t.task.as_deref(),
+        &AllowAll,
+        // The role ends this briefing; the full handoff follows with the first message,
+        // current when delivered and free to be compacted away. The briefing keeps only the
+        // checkpoint for recovery launches, for input that reaches the lead first.
+        &[ContextSection {
+            source: None,
+            title: "Persistent chat lead".into(),
+            body: replacement_note(&launch_checkpoint),
+        }],
+    )?;
+    // Recorded as the regular flow's `service::metadata` records it: the linked preset's
+    // current command, and the link.
+    let launched = crate::config::resolve_terminal(terminal)?;
+    let metadata: crate::session::Metadata = serde_json::from_value(serde_json::json!({
+        "projectId":project_id, "projectName":project.name, "projectRoot":project.root, "componentId":crate::model::TASK_ROOT_SCOPE,
+        "terminalId":launched.id, "task":t.task, "name":launched.name, "kind":"agent", "adapter":launched.adapter, "command":launched.command,
+        "device":launched.device, "model":crate::session::launched_model(&launched)
+    }))?;
+    spec.id = crate::model::task_session_id(
+        project_id,
+        crate::model::TASK_ROOT_SCOPE,
+        &terminal.id,
+        t.task.as_deref(),
+    );
+    Ok(LeadLaunch { metadata, spec })
+}
+/// The terminal ID prefix of a lead rebuilt after its session record was forgotten.
+const RECOVERY_TERMINAL: &str = "chat-recovery-";
+/// The team's saved lead preset under a fresh terminal identity.
+fn recovery_terminal(t: &Team) -> TerminalSpec {
+    let mut terminal = t.lead.preset.clone();
+    terminal.id = format!("{RECOVERY_TERMINAL}{}", new_id());
+    terminal
+}
+/// Whether the pending replacement only restarts a lead whose record was since forgotten, so it
+/// has neither a launch template nor a session to restart.
+fn targets_forgotten_lead(t: &Team, project: &str, records: &[Record]) -> bool {
+    t.reset.as_ref().is_some_and(|r| {
+        r.launch.is_none()
+            && r.next_session == t.lead.session_id
+            && record(records, project, &r.next_session).is_err()
+    })
+}
+/// Whether a forgotten lead's replacement failed to launch and left no session, so nothing is
+/// running that another replacement would orphan.
+fn forgotten_lead_launch_failed(t: &Team, project: &str, records: &[Record]) -> bool {
+    t.reset.as_ref().is_some_and(|r| {
+        r.launch.is_some()
+            && r.phase == ResetPhase::Failed
+            && record(records, project, &t.lead.session_id).is_err()
+            && record(records, project, &r.next_session).is_err()
+    })
+}
+/// Whether the replacement launches a lead rebuilt for a message the user sent.
+fn rebuilt_lead(reset: &Reset) -> bool {
+    reset
+        .launch
+        .as_ref()
+        .is_some_and(|l| l.metadata.terminal_id.starts_with(RECOVERY_TERMINAL))
 }
 /// Retain a bounded original briefing before a session can be forgotten.
 pub fn retain_briefing(root: &Path, project: &str, id: &str, text: &str) -> Result<Team> {
@@ -4465,6 +4585,20 @@ pub fn continue_lead(
     let (outcome, records) = modify(root, |s| {
         let records: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
         let t = team(s, project_id, id)?;
+        if targets_forgotten_lead(t, project_id, &records) {
+            let clear_history = t.reset.as_ref().is_some_and(|r| r.clear_history);
+            let launch = lead_launch(project, project_id, t, &recovery_terminal(t), clear_history)?;
+            if let Some(reset) = &mut t.reset {
+                // The same replacement under a fresh launch. The forgotten session's provider
+                // conversation goes with it, so a reopened chat falls back to its saved text.
+                reset.next_session.clone_from(&launch.spec.id);
+                reset.launch = Some(launch);
+                reset.conversation = None;
+                reset.resumed = false;
+                reset.phase = ResetPhase::Queued;
+                reset.error = None;
+            }
+        }
         // Leave a pending explicit conversation change's saved_context untouched (e.g. an
         // OpenChat fallback waiting to retry must not receive the previous chat's transcript).
         if t.reset.as_ref().is_some_and(|r| r.clear_history) {
@@ -4559,8 +4693,7 @@ pub fn continue_lead(
                     Ok(())
                 })?;
             } else {
-                let mut terminal = t.lead.preset.clone();
-                terminal.id = format!("chat-recovery-{}", new_id());
+                let terminal = recovery_terminal(&t);
                 prepare_lead(root, project, project_id, id, terminal, new_id(), false)?;
             }
         }
@@ -4568,9 +4701,14 @@ pub fn continue_lead(
         let fresh: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
         reconcile(root, project_id, &fresh, false)?;
         modify(root, |s| {
-            if let Some(reset) = &mut team(s, project_id, id)?.reset {
+            let t = team(s, project_id, id)?;
+            // Retries a picked agent too: the forgotten lead it replaces can't take the message.
+            let retry = forgotten_lead_launch_failed(t, project_id, &fresh);
+            if let Some(reset) = &mut t.reset {
+                // A rebuilt lead is what this message is waiting for, whatever replacement
+                // asked for it.
                 ensure!(
-                    !reset.clear_history,
+                    !reset.clear_history || rebuilt_lead(reset) || retry,
                     "An explicit conversation change is pending. Wait for it to finish."
                 );
                 reset.phase = ResetPhase::Queued;
@@ -4626,8 +4764,9 @@ pub fn replace_lead(
             return Ok(());
         };
         let current = record(records, project, &t.lead.session_id);
-        // Pausing holds recovery of a forgotten lead, not the user replacing a live one.
-        let chosen = reset.interrupt_current && current.is_ok();
+        // Pausing holds a queued change, not the user's own choice: only picking an agent, or
+        // sending a forgotten lead a message, prepares a launch.
+        let chosen = reset.launch.is_some();
         if (t.state != State::Running && reset.clear_history && !chosen)
             || reset.phase != ResetPhase::Queued
         {
@@ -4652,6 +4791,10 @@ pub fn replace_lead(
                 spec,
             }
         } else {
+            // Only a continuation, which has the project, can rebuild a forgotten lead.
+            if targets_forgotten_lead(&t, project, records) {
+                return Ok(());
+            }
             let next = record(records, project, &reset.next_session)?;
             if !replaceable(next) {
                 return Ok(());
@@ -5030,6 +5173,7 @@ mod tests {
             "resumeAuto",
             "stopAuto",
             "closeAgent",
+            "setWorktreeCleanup",
         ];
         let states = [
             "queued",
@@ -5112,7 +5256,7 @@ mod tests {
             metadata: serde_json::from_value(serde_json::json!({"projectId":"p", "projectName":"P", "projectRoot":root, "componentId":"@task", "terminalId":sid, "name":"Codex", "kind":"agent", "adapter":"codex"})).unwrap(),
             spec: SessionSpec { stop_command: String::new(), purpose: crate::pty::LaunchPurpose::Ordinary, briefing_inlined: false, id: sid.into(), command: "codex".into(), resume_command: None, rerun_on_resume: false, owns_briefing: false, exclusive_cwd: false, manual: false, merge_source: None, cwd: root.into(), env: BTreeMap::new(), ready_when: String::new(), service: false, notice: None, dirs: vec![] },
             snapshot: Some(Snapshot { chat_startup: None, launch_directory: None, truncated: false, data: vec![], end: 0, generation: 1, running: true, exit_code: None, started_ms: 1, exited_ms: None,
-                status: SessionStatus { agent: Some(AgentReport { state: AgentState::Idle, since_ms: 10, message: None, prompt: None, provider: Some(crate::adapters::Adapter::Codex), conversation_id: Some("c1".into()), turn_id: Some("turn1".into()), authoritative: true, approval_pending: false, questions: None, limit_stopped_ms: None }), ..Default::default() }, activity: vec![], progress: vec![], replies: vec![], last_reply: None, notice: None }),
+                status: SessionStatus { agent: Some(AgentReport { state: AgentState::Idle, since_ms: 10, message: None, prompt: None, provider: Some(crate::adapters::Adapter::Codex), conversation_id: Some("c1".into()), turn_id: Some("turn1".into()), authoritative: true, approval_pending: false, questions: None, limit_stopped_ms: None, background_work: false }), ..Default::default() }, activity: vec![], progress: vec![], replies: vec![], last_reply: None, notice: None }),
             history: vec![], launch_command: String::new(), restart_context: None, briefing_backup: None, interrupted: false, request_ids: vec!["lead-request".into()],
         }
     }
@@ -5166,6 +5310,7 @@ mod tests {
                     roles,
                     council: CouncilSettings::default(),
                     workflow: Some(false),
+                    auto_worktree_cleanup: false,
                 },
                 std::slice::from_ref(&self.lead),
             )
@@ -5658,6 +5803,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: settings,
                 workflow: Some(false),
+                auto_worktree_cleanup: false,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -8002,12 +8148,11 @@ mod tests {
     }
 
     #[test]
-    fn paused_team_can_replace_a_forgotten_lead_with_a_new_or_retained_session() {
+    fn pausing_holds_a_forgotten_leads_retained_replacement_but_not_a_picked_agent() {
         for new_preset in [true, false] {
             let f = Fixture::new();
             f.delegate(vec![assignment("pending", ResultKind::Report, &[])]);
             control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
-            assert!(control(&f.dir, "p", &f.team.id, Control::Resume, &[]).is_err());
             let records = if new_preset {
                 let mut next = preset();
                 next.id = "replacement".into();
@@ -8018,6 +8163,7 @@ mod tests {
                     &f.team.id,
                     next,
                     "replacement-request".into(),
+                    &[],
                 )
                 .unwrap();
                 vec![]
@@ -8037,12 +8183,16 @@ mod tests {
                 .unwrap();
                 vec![next]
             };
-            replace_lead(&f.dir, "p", &f.team.id, &records, |_| {
-                panic!("paused team launched a replacement")
-            })
-            .unwrap();
-            let resumed = control(&f.dir, "p", &f.team.id, Control::Resume, &records).unwrap();
-            assert_eq!(resumed.state, State::Running);
+            let state = if new_preset {
+                f.state()
+            } else {
+                replace_lead(&f.dir, "p", &f.team.id, &records, |_| {
+                    panic!("paused team launched a replacement")
+                })
+                .unwrap();
+                control(&f.dir, "p", &f.team.id, Control::Resume, &records).unwrap()
+            };
+            assert_eq!(state.state == State::Paused, new_preset);
             let mut launches = 0;
             replace_lead(&f.dir, "p", &f.team.id, &records, |request| {
                 match request {
@@ -8067,7 +8217,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!(launches, 1);
-            let mut next = session(&f.dir, &resumed.reset.unwrap().next_session);
+            let mut next = session(&f.dir, &state.reset.unwrap().next_session);
             next.request_ids = vec!["replacement-request".into()];
             reconcile(&f.dir, "p", std::slice::from_ref(&next), false).unwrap();
             let t = f.state();
@@ -8341,6 +8491,7 @@ mod tests {
             &f.team.id,
             terminal,
             "replacement".into(),
+            &[],
         )
         .unwrap();
         let mut requests = Vec::new();
@@ -8442,6 +8593,7 @@ mod tests {
             &f.team.id,
             terminal,
             "replacement".into(),
+            &[],
         )
         .unwrap();
         let reset = queued.reset.unwrap();
@@ -9003,6 +9155,222 @@ mod tests {
     }
 
     #[test]
+    fn continuation_rebuilds_a_forgotten_lead_its_pending_replacement_targets() {
+        for (clear_history, paused) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let f = Fixture::new();
+            control(
+                &f.dir,
+                "p",
+                &f.team.id,
+                Control::Reset {
+                    id: "pending-reset".into(),
+                    session: f.lead.id.clone(),
+                    clear_history,
+                },
+                std::slice::from_ref(&f.lead),
+            )
+            .unwrap();
+            if paused {
+                control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
+            }
+            // The driver has no project to build a launch from: it waits for a continuation.
+            replace_lead(&f.dir, "p", &f.team.id, &[], |_| panic!("launched")).unwrap();
+            assert_eq!(f.state().reset.unwrap().phase, ResetPhase::Queued);
+            // The forgotten lead had already reported its chat resumed.
+            modify(&f.dir, |s| {
+                team(s, "p", &f.team.id)?.reset.as_mut().unwrap().resumed = true;
+                Ok(())
+            })
+            .unwrap();
+            let mut records: Vec<Record> = vec![];
+            let result = continue_lead(
+                &f.dir,
+                &f.project,
+                "p",
+                &f.team.id,
+                "Keep my conversation",
+                |request| match request {
+                    Request::List => Ok(serde_json::to_value(&records).unwrap()),
+                    Request::NewConversation {
+                        request_id,
+                        metadata,
+                        spec,
+                    } => {
+                        assert_eq!(request_id, "pending-reset");
+                        assert_eq!(metadata.command, f.team.lead.preset.command);
+                        assert_ne!(spec.id, f.lead.id);
+                        let mut next = session(&f.dir, &spec.id);
+                        next.metadata = *metadata;
+                        next.request_ids = vec![request_id];
+                        records.push(next);
+                        Ok(serde_json::Value::Null)
+                    }
+                    _ => panic!("Unexpected request"),
+                },
+            )
+            .unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(result.session.id, records[0].id);
+            assert!(result.team.reset.is_none());
+            assert_eq!(result.team.state == State::Paused, paused);
+            let handoff = result.team.handoff.unwrap();
+            assert_eq!(handoff.clear_history, clear_history);
+            assert!(!handoff.resumed);
+        }
+    }
+
+    #[test]
+    fn a_forgotten_leads_conversation_can_still_be_cleared() {
+        let f = Fixture::new();
+        let reset = |session: &str| {
+            control(
+                &f.dir,
+                "p",
+                &f.team.id,
+                Control::Reset {
+                    id: "clear".into(),
+                    session: session.into(),
+                    clear_history: true,
+                },
+                &[],
+            )
+        };
+        assert!(reset("unknown-session").is_err());
+        let queued = reset(&f.lead.id).unwrap().reset.unwrap();
+        assert_eq!(queued.next_session, f.lead.id);
+        assert!(queued.launch.is_none());
+    }
+
+    #[test]
+    fn a_picked_preset_takes_over_a_change_waiting_on_a_forgotten_lead() {
+        let f = Fixture::new();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::OpenChat {
+                id: "open".into(),
+                session: f.lead.id.clone(),
+                chat: "stories".into(),
+                conversation: None,
+                saved_context: Some("Earlier talk".into()),
+            },
+            &[],
+        )
+        .unwrap();
+        let mut terminal = claude_preset();
+        terminal.id = "new-lead".into();
+        let t = new_lead(
+            &f.dir,
+            &f.project,
+            "p",
+            &f.team.id,
+            terminal,
+            "replacement".into(),
+            &[],
+        )
+        .unwrap();
+        let reset = t.reset.unwrap();
+        assert_eq!(reset.id, "replacement");
+        assert_eq!(reset.chat.as_deref(), Some("stories"));
+        assert_eq!(reset.launch.unwrap().spec.id, reset.next_session);
+        assert!(t.saved_context.contains("Earlier talk"));
+    }
+
+    #[test]
+    fn a_failed_launch_for_a_forgotten_lead_can_be_replaced_or_retried() {
+        for (spawned, pick_again) in [(false, true), (false, false), (true, true)] {
+            let f = Fixture::new();
+            let pick = |id: &str, records: &[Record]| {
+                let mut terminal = claude_preset();
+                terminal.id = format!("chat-{id}");
+                new_lead(
+                    &f.dir,
+                    &f.project,
+                    "p",
+                    &f.team.id,
+                    terminal,
+                    id.into(),
+                    records,
+                )
+            };
+            let failed = continue_lead(&f.dir, &f.project, "p", &f.team.id, "", |r| match r {
+                Request::List => Ok(serde_json::json!([])),
+                Request::NewConversation { .. } => Err(anyhow!("codex was not found")),
+                _ => panic!("Unexpected request"),
+            });
+            assert!(failed.is_err());
+            let reset = f.state().reset.unwrap();
+            assert_eq!(reset.phase, ResetPhase::Failed);
+            if spawned {
+                // The launch reached the service after all: it must be reconciled, not orphaned.
+                let launched = session(&f.dir, &reset.next_session);
+                assert!(pick("first", &[launched]).is_err());
+                continue;
+            }
+            let picked = pick("first", &[]).unwrap();
+            assert_eq!(picked.error, None);
+            let reset = picked.reset.unwrap();
+            assert_eq!(
+                (reset.id.as_str(), reset.phase),
+                ("first", ResetPhase::Queued)
+            );
+            replace_lead(&f.dir, "p", &f.team.id, &[], |_| Err(anyhow!("missing"))).unwrap();
+            assert_eq!(f.state().reset.unwrap().phase, ResetPhase::Failed);
+            if pick_again {
+                assert_eq!(pick("second", &[]).unwrap().reset.unwrap().id, "second");
+                continue;
+            }
+            let mut records: Vec<Record> = vec![];
+            let result = continue_lead(&f.dir, &f.project, "p", &f.team.id, "", |r| match r {
+                Request::List => Ok(serde_json::to_value(&records).unwrap()),
+                Request::NewConversation {
+                    request_id,
+                    metadata,
+                    spec,
+                } => {
+                    assert_eq!(request_id, "first");
+                    let mut next = session(&f.dir, &spec.id);
+                    next.metadata = *metadata;
+                    next.request_ids = vec![request_id];
+                    records.push(next);
+                    Ok(serde_json::Value::Null)
+                }
+                _ => panic!("Unexpected request"),
+            })
+            .unwrap();
+            assert_eq!(result.session.id, reset.next_session);
+        }
+    }
+
+    #[test]
+    fn resume_accepts_a_forgotten_lead() {
+        for pending_reset in [false, true] {
+            let f = Fixture::new();
+            if pending_reset {
+                control(
+                    &f.dir,
+                    "p",
+                    &f.team.id,
+                    Control::Reset {
+                        id: "pending-reset".into(),
+                        session: f.lead.id.clone(),
+                        clear_history: true,
+                    },
+                    std::slice::from_ref(&f.lead),
+                )
+                .unwrap();
+            }
+            control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
+            let resumed = control(&f.dir, "p", &f.team.id, Control::Resume, &[]).unwrap();
+            assert_eq!(resumed.state, State::Running);
+            replace_lead(&f.dir, "p", &f.team.id, &[], |_| panic!("launched")).unwrap();
+            deliver(&f.dir, "p", &f.team.id, &[], |_| panic!("delivered")).unwrap();
+        }
+    }
+
+    #[test]
     fn continuation_does_not_replace_authentication_access_or_configuration_failures() {
         for (failure, expected, reason) in [
             (
@@ -9366,6 +9734,68 @@ mod tests {
         .unwrap();
         ctl(&f, Control::Pause).unwrap();
         assert_eq!(request_state(&f, "late-stop"), WorkflowState::Queued);
+    }
+
+    #[test]
+    fn set_worktree_cleanup_takes_only_a_switch_and_runs_while_paused() {
+        let f = Fixture::new();
+        let set = |id: &str, settings| {
+            f.cmd(Command::Request {
+                id: id.into(),
+                action: "setWorktreeCleanup".into(),
+                settings,
+            })
+        };
+        for settings in [
+            serde_json::json!({}),
+            serde_json::json!(true),
+            serde_json::json!({"enabled": "yes"}),
+            serde_json::json!({"enabled": true, "worktree": null}),
+            serde_json::json!({"enabled": true, "story": "s"}),
+        ] {
+            let error = set("bad", settings).unwrap_err().to_string();
+            assert!(error.contains("takes only"), "{error}");
+        }
+        ctl(&f, Control::Pause).unwrap();
+        let on = serde_json::json!({"enabled": true});
+        let first = set("cleanup", on.clone()).unwrap();
+        assert_eq!(
+            set("cleanup", on).unwrap().requests.len(),
+            first.requests.len()
+        );
+        let error = set("cleanup", serde_json::json!({"enabled": false})).unwrap_err();
+        assert!(error.to_string().contains("Request ID already used"));
+        assert_eq!(request_state(&f, "cleanup"), WorkflowState::Queued);
+        claim(&f, "cleanup", WorkflowState::Starting, None).unwrap();
+        claim(&f, "cleanup", WorkflowState::Completed, Some("Done")).unwrap();
+        let instructions = lead_instructions();
+        assert!(instructions.contains("`setWorktreeCleanup` settings"));
+    }
+
+    #[test]
+    fn a_catalog_round_trips_the_worktree_cleanup_setting_to_the_team() {
+        let f = Fixture::new();
+        let catalog = |extra: serde_json::Value| -> Control {
+            let mut value = serde_json::json!({"kind": "catalog", "presets": []});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let on = ctl(
+            &f,
+            catalog(serde_json::json!({"autoWorktreeCleanup": true})),
+        )
+        .unwrap();
+        assert!(on.auto_worktree_cleanup);
+        assert_eq!(
+            serde_json::to_value(&on).unwrap()["autoWorktreeCleanup"],
+            true
+        );
+        // A catalog without it means the setting is off.
+        let off = ctl(&f, catalog(serde_json::json!({}))).unwrap();
+        assert!(!off.auto_worktree_cleanup);
     }
 
     #[test]
@@ -9754,6 +10184,52 @@ mod tests {
     }
 
     #[test]
+    fn background_work_keeps_the_stage_turn_open_while_the_prompt_is_ready() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        let agent = lead.snapshot.as_mut().unwrap().status.agent.as_mut();
+        let agent = agent.unwrap();
+        agent.state = crate::status::AgentState::Review;
+        agent.since_ms = 10;
+        agent.background_work = true;
+        assert!(!turn_ended_since(&lead, 5));
+        assert!(ready(&lead));
+    }
+
+    #[test]
+    fn an_external_agent_with_background_work_has_not_finished() {
+        let f = Fixture::new();
+        let mut agent = session(&f.dir, "stranger");
+        let report = |agent: &mut Record, state, background_work| {
+            let report = agent.snapshot.as_mut().unwrap().status.agent.as_mut();
+            let report = report.unwrap();
+            report.state = state;
+            report.background_work = background_work;
+        };
+        let finished = || {
+            let state = f.state();
+            let mut messages = state.messages.iter();
+            messages.any(|m| m.id.starts_with("external-finished-stranger"))
+        };
+        let mut records = vec![f.lead.clone()];
+        for (state, background_work) in [
+            (AgentState::Working, false),
+            (AgentState::Review, true),
+            (AgentState::Review, true),
+        ] {
+            report(&mut agent, state, background_work);
+            records.truncate(1);
+            records.push(agent.clone());
+            reconcile(&f.dir, "p", &records, false).unwrap();
+            assert!(!finished());
+        }
+        report(&mut agent, AgentState::Review, false);
+        records[1] = agent;
+        reconcile(&f.dir, "p", &records, false).unwrap();
+        assert!(finished());
+    }
+
+    #[test]
     fn requesting_held_work_again_says_it_is_held() {
         let f = Fixture::new();
         plan_request(&f, "plan");
@@ -9903,6 +10379,7 @@ mod tests {
             roles: BTreeMap::new(),
             council: CouncilSettings::default(),
             workflow,
+            auto_worktree_cleanup: false,
         };
         let pending = |t: &Team| {
             t.messages
@@ -9988,6 +10465,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: Some(true),
+                auto_worktree_cleanup: false,
             },
             std::slice::from_ref(&lead),
         )
@@ -10011,6 +10489,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: Some(false),
+                auto_worktree_cleanup: false,
             },
             std::slice::from_ref(&lead),
         )
@@ -10051,6 +10530,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: Some(true),
+                auto_worktree_cleanup: false,
             },
         )
         .unwrap();
@@ -10065,6 +10545,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: None,
+                auto_worktree_cleanup: false,
             },
         )
         .unwrap();
@@ -10165,6 +10646,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: Some(false),
+                auto_worktree_cleanup: false,
             },
         )
         .unwrap();
@@ -10269,6 +10751,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: Some(false),
+                auto_worktree_cleanup: false,
             },
         )
         .unwrap();
@@ -10741,6 +11224,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: Some(true),
+                auto_worktree_cleanup: false,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -10878,6 +11362,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: Some(true),
+                auto_worktree_cleanup: false,
             },
         )
         .unwrap();
@@ -11295,6 +11780,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: Some(true),
+                auto_worktree_cleanup: false,
             },
         )
         .unwrap();
@@ -11323,6 +11809,7 @@ mod tests {
                 roles: BTreeMap::new(),
                 council: CouncilSettings::default(),
                 workflow: Some(false),
+                auto_worktree_cleanup: false,
             },
         )
         .unwrap();
@@ -11508,6 +11995,7 @@ mod tests {
             models,
             council: CouncilSettings::default(),
             workflow: Some(false),
+            auto_worktree_cleanup: false,
         };
         ctl(&f, catalog(models("worker-model"))).unwrap();
         for (id, kind) in [("shared", ResultKind::Code), ("quick", ResultKind::Task)] {
@@ -11587,6 +12075,7 @@ mod tests {
                 )]),
                 council: CouncilSettings::default(),
                 workflow: Some(false),
+                auto_worktree_cleanup: false,
             },
         )
         .unwrap();
@@ -11645,6 +12134,7 @@ mod tests {
             &f.team.id,
             terminal,
             "replacement".into(),
+            &[],
         )
         .unwrap();
         let reset = queued.reset.unwrap();

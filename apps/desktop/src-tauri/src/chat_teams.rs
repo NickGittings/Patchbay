@@ -369,9 +369,20 @@ pub async fn chat_team_new_lead(
     crate::main_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
+    let bridge = state.service.clone();
     blocking(move || {
         let project = access.restrict(project, &[]).map_err(err)?;
-        chat::new_lead(&root, &project, &project_id, &id, terminal, request_id).map_err(err)
+        let records: Vec<Record> = bridge.list()?;
+        chat::new_lead(
+            &root,
+            &project,
+            &project_id,
+            &id,
+            terminal,
+            request_id,
+            &records,
+        )
+        .map_err(err)
     })
     .await
 }

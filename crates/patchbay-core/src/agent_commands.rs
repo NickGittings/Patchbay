@@ -1009,6 +1009,7 @@ mod tests {
                 approval_pending: false,
                 questions: None,
                 limit_stopped_ms: None,
+                background_work: false,
             };
             Ok(json!(crate::pty::Snapshot {
                 chat_startup: None,

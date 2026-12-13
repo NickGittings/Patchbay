@@ -59,11 +59,13 @@ vi.mock('./terminals', () => ({
 }))
 const ipc = await import('./ipc')
 const { setModel } = await import('./agentModels')
+const { useChatTeams } = await import('./chatTeams')
 const terminals = await import('./terminals')
 const { showsSession } = await import('./windows')
 const { savePlanDraft } = await import('./planDrafts')
 const {
   closeTerminal,
+  removeTaskTerminal,
   finishForgettingSession,
   forgetSession,
   handleTerminalEvent,
@@ -114,6 +116,7 @@ beforeEach(() => {
   useStore.setState(useStore.getInitialState())
   useStore.getState().loadProject(project)
   useStore.setState({ serviceConnected: true })
+  useChatTeams.setState({ teams: {} })
   vi.mocked(terminals.disposeTerminal).mockClear()
 })
 afterEach(() => vi.useRealTimers())
@@ -2019,4 +2022,72 @@ test('a refused model is reported once per run of the session', async () => {
   expect(notices[0]).toMatch(/^Builder can't use model ‘made-up’ \(Codex\): Not supported\./)
   await refuse(4)
   await vi.waitFor(() => expect(notices).toHaveLength(2))
+})
+
+test('closing the Chat lead’s tile stops it without forgetting its record', async () => {
+  const sid = sessionId(TASK_ROOT_SCOPE, 'lead', null, 'p')
+  useChatTeams.setState({
+    teams: { p: [{ task: null, lead: { sessionId: sid } } as never] },
+  })
+  useStore.setState({ sessions: { [sid]: { running: true, generation: 1 } as SessionState } })
+  await removeTaskTerminal(TASK_ROOT_SCOPE, 'lead', sid)
+  expect(ipc.terminalStop).toHaveBeenCalledWith(sid)
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['stays closed', 1, true, false],
+  ['returns for a later run', 2, true, true],
+  ['stays when nobody closed it', 1, false, true],
+])('a stopped Chat lead’s tile %s', async (_name, generation, closed, shown) => {
+  const sid = sessionId(TASK_ROOT_SCOPE, 'lead', null, 'p')
+  useChatTeams.setState({
+    teams: { p: [{ task: null, state: 'running', lead: { sessionId: sid } } as never] },
+  })
+  useStore.setState({ sessions: { [sid]: { running: true, generation: 1 } as SessionState } })
+  if (closed) await removeTaskTerminal(TASK_ROOT_SCOPE, 'lead', sid)
+  vi.mocked(ipc.sessionsList).mockResolvedValue([
+    {
+      id: sid,
+      metadata: {
+        projectId: 'p',
+        componentId: TASK_ROOT_SCOPE,
+        terminalId: 'lead',
+        name: 'Lead',
+        kind: 'agent',
+      },
+      spec: { command: 'codex', cwd: '/p' },
+      snapshot: { ...snapshot(false), generation },
+      history: [],
+    },
+  ] as unknown as Awaited<ReturnType<typeof ipc.sessionsList>>)
+  vi.stubGlobal('window', { dispatchEvent: vi.fn() })
+  const { reconcileSessions } = await import('./sessions')
+  await reconcileSessions()
+  expect(!!useStore.getState().runtimeTerminals[sid]).toBe(shown)
+})
+
+test('a Chat lead without a team keeps its record too', async () => {
+  const sid = sessionId(TASK_ROOT_SCOPE, 'lead', null, 'p')
+  useStore.setState({
+    simple: { selectedAgent: sid } as never,
+    sessions: { [sid]: { running: true, generation: 1 } as SessionState },
+  })
+  await removeTaskTerminal(TASK_ROOT_SCOPE, 'lead', sid)
+  expect(ipc.terminalStop).toHaveBeenCalledWith(sid)
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test('a root terminal that is not the Chat lead is stopped and forgotten', async () => {
+  useStore.setState({
+    rootTerminals: [{ id: 'other', name: 'Other', command: 'cat', kind: 'agent' }],
+  })
+  const sid = sessionId(TASK_ROOT_SCOPE, 'other', null, 'p')
+  useChatTeams.setState({
+    teams: { p: [{ task: null, lead: { sessionId: 'lead' } } as never] },
+  })
+  vi.mocked(ipc.taskRootStart).mockResolvedValue('')
+  await startTerminal(TASK_ROOT_SCOPE, 'other', null, 'p')
+  await removeTaskTerminal(TASK_ROOT_SCOPE, 'other', sid)
+  expect(ipc.sessionForget).toHaveBeenCalledWith(sid)
 })

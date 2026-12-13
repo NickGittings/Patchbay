@@ -55,6 +55,7 @@ test('portable settings match the Rust list', () => {
     'usage',
     'chatAgent',
     'autoKeepAwake',
+    'autoWorktreeCleanup',
     'mergeCleanup',
     'reviewCouncil',
     'chatWorkflow',

@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import type { SessionRecord } from '../types'
 import { agentDevices } from '../lib/plan'
-import { chatAutoActive, chatBusy, chatRecipient } from '../lib/chat'
+import { awaitsForgottenLead, chatAutoActive, chatBusy, chatRecipient } from '../lib/chat'
 import { EMPTY_SIMPLE_UI, simpleKey, useSimpleUi } from '../lib/simpleUi'
 import { useChatTeams } from '../lib/chatTeams'
-import { changeChatAgent, defaultChatPreset } from '../lib/chatAgent'
+import { changeChatAgent, defaultChatPreset, pickerAgent } from '../lib/chatAgent'
 import { autoOf, simpleOf } from '../lib/chatHome'
-import { modelFor, ownModel, presetLabel, recordedModel } from '../lib/agentModels'
+import { modelFor, ownModel, presetLabel } from '../lib/agentModels'
 
 export default function ChatAgentPicker({
   records,
@@ -42,17 +42,14 @@ export default function ChatAgentPicker({
   const disabled =
     !!ui.pendingAction ||
     !!ui.pendingWorkflow ||
-    !!team?.reset ||
+    // A change waiting on a forgotten lead settles only once a lead exists, so picking one may.
+    (!!team?.reset && !awaitsForgottenLead(team, records)) ||
     chatAutoActive(autoOf(s, task)?.status) ||
     (!team && (!!ui.queued || leadBusy))
-  const currentName = recipient?.metadata.name ?? preset?.name ?? 'Unavailable'
-  const currentPresetId = recipient?.metadata.device ?? preset?.id
-  const currentModel = recipient ? recordedModel(recipient.metadata) : undefined
-  const currentLabel = recipient
-    ? [currentName, currentModel].filter(Boolean).join(' · ')
-    : preset
-      ? presetLabel(preset, 'chat')
-      : currentName
+  const current = pickerAgent(recipient, team, s.devices, preset)
+  const currentPresetId = current.presetId
+  const currentModel = current.model
+  const currentLabel = current.label
 
   useEffect(() => {
     if (!open) return
@@ -106,7 +103,9 @@ export default function ChatAgentPicker({
     // since; close instead of restarting the lead.
     const picked = presets.find((a) => a.id === id)
     const model = picked && (modelFor('chat', picked) ?? ownModel(picked))
-    if (lead && id === currentPresetId && (!recipient || model === currentModel)) {
+    // A failed replacement names another agent, so picking the forgotten lead's own changes it.
+    const active = lead && id === currentPresetId && !team?.reset?.launch
+    if (active && ((!recipient && !team) || model === currentModel)) {
       setOpen(false)
       setConfirming('')
       return

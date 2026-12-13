@@ -672,12 +672,12 @@ pub fn reconcile_at(
                     }
                     let idle = agent.is_some_and(|a| {
                         a.authoritative
-                            && (matches!(
-                                a.state,
-                                crate::status::AgentState::Review
-                                    | crate::status::AgentState::Ended
-                            ) || (a.state == crate::status::AgentState::Idle
-                                && j.observed_working))
+                            && ((a.state == crate::status::AgentState::Review
+                                // The agent is woken to submit once it finishes.
+                                && !a.background_work)
+                                || a.state == crate::status::AgentState::Ended
+                                || (a.state == crate::status::AgentState::Idle
+                                    && j.observed_working))
                     });
                     if let Some(rejected) = record
                         .snapshot
@@ -2224,6 +2224,48 @@ mod tests {
         // Recent launches are also protected while the session service publishes their records.
         let sampled = reconcile_at(&f.root, "p", &[], false, r.jobs[0].launched_ms + 100).unwrap();
         assert_eq!(sampled[0].jobs[0].state, JobState::Running);
+    }
+    #[test]
+    fn a_job_waits_for_background_work_before_failing_without_a_submission() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Scan);
+        let r = f.launch(&r, &r.jobs[0].id);
+        let j = r.jobs[0].clone();
+        let record = |background_work: bool| -> Record {
+            serde_json::from_value(serde_json::json!({
+                "id": j.session_id, "requestIds": [j.request_id], "interrupted": false,
+                "metadata": {"projectId":"p", "projectName":"p", "projectRoot":f.root, "componentId":"@task", "terminalId":"claude", "name":"fake", "kind":"agent"},
+                "spec": {"id": j.session_id, "command":"sh", "cwd":f.root, "env":{}, "ready_when":"", "service":false}, "history": [], "launchCommand": "",
+                "snapshot": {"generation":1, "running":true, "exitCode":null, "data":"", "end":0, "truncated":false, "startedMs":0, "exitedMs":null, "status": {
+                    "active":false, "ready":false, "stopped":false, "lastOutputMs":null, "agent": {
+                        "state":"review", "sinceMs":1, "authoritative":true,
+                        "backgroundWork": background_work,
+                    }, "url":null, "healthy":null, "seenMs":null,
+                }},
+            }))
+            .unwrap()
+        };
+        let state = |records: &[Record]| {
+            let runs = reconcile_at(&f.root, "p", records, false, u64::MAX).unwrap();
+            (runs[0].jobs[0].state, runs[0].jobs[0].error.clone())
+        };
+        assert_eq!(state(&[record(true)]), (JobState::Running, None));
+        assert_eq!(state(&[record(false)]).0, JobState::Failed);
+        // It still completes when the woken agent submits.
+        control(
+            &f.root,
+            "p",
+            &r.id,
+            Control::Retry {
+                job: j.id.clone(),
+                terminal: None,
+            },
+        )
+        .unwrap();
+        let r = f.launch(&read(&f.root, "p", &r.id).unwrap(), &j.id);
+        let launch = auth(&r, &r.jobs[0], Role::Scanner);
+        let r = command(&f.root, &launch, Command::SubmitScan { report: report() }).unwrap();
+        assert_eq!(r.jobs[0].state, JobState::Complete);
     }
     #[test]
     fn an_uncertain_launch_reuses_its_request_and_adopts_the_existing_session() {

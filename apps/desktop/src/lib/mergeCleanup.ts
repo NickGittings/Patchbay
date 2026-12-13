@@ -1,10 +1,33 @@
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import type { MergeCleanup, MergeRequest, Project } from '../types'
-import { mergeCleanup, mergeCleanupPreview, mergeOutcome, reviewPrune, terminalStop } from './ipc'
-import { completeTeamTask, forgetTeamChat, saveProjectChat } from './chatTeams'
+import {
+  mergeCleanup,
+  mergeCleanupPreview,
+  mergeOutcome,
+  reviewPrune,
+  storyList,
+  terminalStop,
+  gitWorktrees,
+  gitBranches,
+} from './ipc'
+import {
+  completeTeamTask,
+  controlTeam,
+  forgetTeamChat,
+  projectTeam,
+  saveProjectChat,
+} from './chatTeams'
+import {
+  autoWorktreeCleanupEnabled,
+  decideWorktreeCleanup,
+  explicitCleanup,
+  openStories,
+  type CleanupDecision,
+  type OpenStory,
+} from './worktreeCleanup'
 import { LEAD_HOME_TASK } from './chatHome'
 import { autoRuns } from './autoState'
-import { reviewerBusy } from './review'
+import { reviewerBusy, waitingOnBackground } from './review'
 import { sessionLive } from './sessionList'
 import { reconcileFreshSessions } from './sessions'
 import { refreshTasks } from './tasks'
@@ -17,7 +40,12 @@ export interface CleanupJob {
   projectId: string
   request: MergeRequest
   sessionId: string
-  choice: MergeCleanup
+  /** Unset on an Auto job whose run named none. */
+  choice?: MergeCleanup
+  /** An explicit delete failed: its prompt stays for the user. */
+  retry?: boolean
+  /** Stories unfinished in the source worktree when the merge started, beside the run's own. */
+  openStories?: OpenStory[]
   auto: boolean
   /** The run's stable ownership identity, preserved across controller resumes. */
   autoOwnershipId?: string
@@ -45,12 +73,17 @@ export function trackMergeCleanup(
   request: MergeRequest,
   sessionId: string,
   id: string,
-  choice: MergeCleanup,
+  choice: MergeCleanup | undefined,
   auto: boolean,
   autoOwnershipId?: string,
 ) {
   if (!project.projectId) return
-  const task = sourceChatFor(project.projectId, request.source)
+  const projectId = project.projectId
+  const task = sourceChatFor(projectId, request.source)
+  const ownIds = [autoOwnershipId, autoRunFor(projectId, sessionId, autoOwnershipId)?.runId]
+  const linked = auto
+    ? openStories(projectStateOf(projectId)?.stories ?? [], task, ownIds)
+    : undefined
   useStore.setState((s) => ({
     workspaceSettings: {
       ...s.workspaceSettings,
@@ -72,12 +105,42 @@ export function trackMergeCleanup(
           choice,
           auto,
           autoOwnershipId,
+          ...(linked ? { openStories: linked } : {}),
           startedMs: Date.now(),
           ...(task !== undefined ? { task } : {}),
         },
       ],
     },
   }))
+  if (auto && task) void addSavedStories(projectId, id, task, ownIds)
+}
+
+/** Agent commands write the board directly, so the shown one can lag: add what the file has. */
+async function addSavedStories(
+  projectId: string,
+  id: string,
+  task: string,
+  ownIds: (string | undefined)[],
+) {
+  try {
+    const saved = openStories(await storyList(projectId), task, ownIds)
+    const job = cleanupJobs().find((j) => j.id === id)
+    if (!job) return
+    const known = job.openStories ?? []
+    const added = saved.filter((s) => !known.some((k) => k.id === s.id))
+    if (added.length) patchCleanup(id, { openStories: [...known, ...added] })
+  } catch {
+    // The board is read again when the cleanup is decided.
+  }
+}
+
+/** The Auto run behind a cleanup job, by its ownership identity, else its merge session. */
+function autoRunFor(projectId: string, sessionId: string, ownershipId?: string) {
+  const state = useStore.getState().captureProjects()[projectId]?.state
+  if (!state) return
+  return autoRuns(state).find(({ run }) =>
+    ownershipId ? (run.ownershipId ?? run.runId) === ownershipId : run.sessionId === sessionId,
+  )?.run
 }
 
 function patchCleanup(id: string, update: Partial<CleanupJob>) {
@@ -104,17 +167,14 @@ export async function readyCleanup(job: CleanupJob) {
     // A partial restoration may already have retired the destination's merge session.
     return (await mergeCleanupPreview(project, job.request).catch(() => null))?.retry ?? false
   }
-  if (reviewerBusy(session, session?.running ?? (record ? sessionLive(record) : false)))
+  // Background work, such as a dev server, outlives the merge: Git's outcome below decides.
+  if (
+    !waitingOnBackground(session) &&
+    reviewerBusy(session, session?.running ?? (record ? sessionLive(record) : false))
+  )
     return false
   if (job.auto) {
-    const state = s.captureProjects()[job.projectId]?.state
-    const run =
-      state &&
-      autoRuns(state).find(({ run }) =>
-        job.autoOwnershipId
-          ? (run.ownershipId ?? run.runId) === job.autoOwnershipId
-          : run.sessionId === job.sessionId,
-      )?.run
+    const run = autoRunFor(job.projectId, job.sessionId, job.autoOwnershipId)
     if (!run || run.status !== 'done') return false
   }
   const result = await mergeOutcome(project, job.request)
@@ -199,7 +259,80 @@ function sourceChat(job: CleanupJob) {
   return saved
 }
 
-export async function deleteMergedWork(job: CleanupJob) {
+/** Ask, keep or delete, reading the setting and the story board as they are now. */
+export async function decideCleanup(job: CleanupJob): Promise<CleanupDecision> {
+  const enabled = autoWorktreeCleanupEnabled()
+  const task = sourceChat(job)
+  let linked: OpenStory[] | null = []
+  if (enabled && job.auto && task && !explicitCleanup(job)) {
+    const run = autoRunFor(job.projectId, job.sessionId, job.autoOwnershipId)
+    try {
+      linked = openStories(await storyList(job.projectId), task, [job.autoOwnershipId, run?.runId])
+    } catch {
+      linked = null
+    }
+  }
+  return decideWorktreeCleanup({ ...job, task }, enabled, linked, projectOf(job.projectId)?.root)
+}
+
+/** Carry out a decision Patchbay made itself, then report it. It never prompts or retries. */
+export async function settleDecidedCleanup(
+  job: CleanupJob,
+  decision: Extract<CleanupDecision, { decided: true }>,
+) {
+  if (!cleanupJobs().some((j) => j.id === job.id && !j.handled)) return
+  const branch = job.request.sourceBranch
+  let message: string
+  if (decision.action === 'keep') message = `Kept worktree ${branch}: ${decision.reason}`
+  else {
+    const run = autoRunFor(job.projectId, job.sessionId, job.autoOwnershipId)
+    const spare = [
+      job.sessionId,
+      run?.sessionId,
+      ...(run?.laneSessions ?? []).map((l) => l.sessionId),
+    ].filter((id): id is string => !!id)
+    try {
+      await deleteMergedWork(job, { spare })
+      message = `Deleted worktree ${branch}: merged into ${job.request.destinationBranch} with nothing left in it`
+    } catch (e) {
+      message = await failedCleanup(job, e)
+    }
+  }
+  // After the task's completion, so a merge into main doesn't bury the note in a cleared chat.
+  await finishCleanup(job)
+  await reportWorktreeCleanup(job.projectId, job.id, message)
+}
+
+/** What a cleanup that failed partway left behind, as far as Git can tell. */
+async function failedCleanup(job: CleanupJob, error: unknown) {
+  const branch = job.request.sourceBranch
+  const why = String(error)
+  const trees = await gitWorktrees(job.projectId).catch(() => undefined)
+  if (!trees || trees.some((w) => w.path === job.request.source))
+    return `Kept worktree ${branch}: ${why}`
+  const branches = await gitBranches(job.projectId).catch(() => undefined)
+  // A repository always has a branch, so an empty list is one Git couldn't read.
+  if (!branches?.length) return `Worktree ${branch} deleted, but cleanup was incomplete: ${why}`
+  return branches.includes(branch)
+    ? `Worktree ${branch} deleted, branch kept: ${why}`
+    : `Deleted worktree and branch ${branch}, but cleanup was incomplete: ${why}`
+}
+
+/** Tell the user now, and the project's lead with its next message. `key` makes the note unique. */
+export async function reportWorktreeCleanup(projectId: string, key: string, message: string) {
+  useStore.getState().setMessage(message, false, undefined, 'info')
+  const team = projectTeam(projectId)
+  if (!team) return
+  await controlTeam(team, {
+    kind: 'note',
+    id: `worktree-cleanup-${key}`.slice(0, 80),
+    text: message,
+    sessions: [],
+  }).catch(() => {})
+}
+
+/** `onlyIfUnused` refuses, before stopping anything, a worktree something else is using. */
+export async function deleteMergedWork(job: CleanupJob, onlyIfUnused?: { spare: string[] }) {
   // Read and persist first: the deleted worktree's task is about to disappear.
   const chat = sourceChat(job)
   if (chat !== undefined && job.task === undefined) patchCleanup(job.id, { task: chat })
@@ -207,7 +340,7 @@ export async function deleteMergedWork(job: CleanupJob) {
   try {
     const project = projectOf(job.projectId)
     if (!project) throw new Error('Project is no longer open')
-    const cleared = await mergeCleanup(project, job.request)
+    const cleared = await mergeCleanup(project, job.request, onlyIfUnused)
     cleaned = true
     if (cleared === false)
       useStore

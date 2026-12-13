@@ -22,6 +22,7 @@ const ACTIONS: Record<WorkflowAction, string> = {
   resumeAuto: 'Resume Auto',
   stopAuto: 'Stop Auto',
   closeAgent: 'Close agent',
+  setWorktreeCleanup: 'Set worktree cleanup',
   unknown: 'Request',
 }
 

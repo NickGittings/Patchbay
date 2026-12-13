@@ -3,7 +3,9 @@ import { useClockTick } from '../../lib/clock'
 import { parseFindings, severityCounts, type FileRef } from '../../lib/findings'
 import { ago } from '../../lib/review'
 import { isCommitId, shortSha } from '../../lib/commitId'
-import { laneRunning, useRunningReviewLanes } from '../../lib/reviewAgents'
+import { laneRunning, useBusyReviewLanes, useRunningReviewLanes } from '../../lib/reviewAgents'
+import { reviewRoundOpen } from '../../lib/council'
+import { useChatTeams } from '../../lib/chatTeams'
 import { noVerdictReason } from '../../lib/reviewGate'
 import type { LoadedFindings } from '../../lib/useReviewFindings'
 import { SEVERITIES, type ReviewFindings, type Severity } from '../../types'
@@ -112,6 +114,10 @@ export default function FindingsPanel({
   const sections = useMemo(() => parseFindings(findings?.text ?? ''), [findings?.text])
   const parsed = useMemo(() => severityCounts(sections), [sections])
   const running = useRunningReviewLanes(branch)
+  const busy = useBusyReviewLanes(branch)
+  const roundOpen = useChatTeams((s) =>
+    reviewRoundOpen(Object.values(s.teams).flat(), findings?.round ?? ''),
+  )
   // Collapsed cards are positional, so they reset with the text; the filter resets per branch.
   const [filterState, setFilterState] = useState<{ branch?: string | null; filter: Severity[] }>({
     filter: [],
@@ -133,6 +139,10 @@ export default function FindingsPanel({
     !!findings.reviewers.length &&
     findings.reviewers.every((r) => !r.finished)
   const noVerdict = noVerdictReason(findings, (lane) => laneRunning(running, lane))
+  // A queued or running reviewer of this round may still replace the earlier text.
+  const mayStillWrite = !!findings?.reviewers.some(
+    (r) => !r.error && (r.pending ? roundOpen || !!busy : laneRunning(busy, r.lane)),
+  )
 
   if (!branch)
     return (
@@ -229,7 +239,9 @@ export default function FindingsPanel({
         )}
         {earlier && (
           <p className="findings-note">
-            Showing an earlier attempt’s findings until the current review writes its own.
+            {mayStillWrite
+              ? 'Showing an earlier attempt’s findings until the current review writes its own.'
+              : 'The latest review wrote no findings. These are from an earlier review.'}
           </p>
         )}
         {noVerdict && <p className="findings-note">{noVerdict}</p>}

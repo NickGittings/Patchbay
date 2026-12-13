@@ -1089,8 +1089,18 @@ export const gitSync = (
 ) => invoke<SyncStatus>('git_sync', { components, worktree, repo, action, projectId })
 
 /** Resolves whether the finished chat's sessions were cleared, as `taskRemove` does. */
-export const mergeCleanup = (project: Project, request: import('../types').MergeRequest) =>
-  invoke<boolean>('merge_cleanup', { projectId: project.projectId, project, request })
+export const mergeCleanup = (
+  project: Project,
+  request: import('../types').MergeRequest,
+  /** For a cleanup Patchbay decides on: refuse while another agent is open there. */
+  onlyIfUnused?: { spare: string[] },
+) =>
+  invoke<boolean>('merge_cleanup', {
+    projectId: project.projectId,
+    project,
+    request,
+    onlyIfUnused,
+  })
 
 export interface MergeCleanupPreview {
   restore: boolean

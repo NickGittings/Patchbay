@@ -6,6 +6,8 @@ The rail's **Chat mode** toggle (`chatMode`) opens the project's open conversati
 
 A project has one open Chat conversation (others wait in [Chat history](#chat-history)) and one lead, both in the project folder (`chatTeams.ts` `LEAD_HOME_TASK`, core `initialize` refuses any other worktree). The worktree picker only moves the focus (`activeTask`): Work status, Changes, Auto and Pause/Continue/Stop work follow it, while the timeline, composer, agent picker, terminal drawer, questions and **Clear lead context** stay on the conversation (`chatHome.ts` `simpleOf`/`autoOf` read the project folder's saved state wherever the focus is). Only the lead talks in the timeline (`leadThread.ts`): the user's messages and the lead's replies. Chat shows no stage narration, plan, review, merge or next-step cards; the lead reports each stage and summarizes its result (its briefing requires this). Questions and approvals from other agents carry a chip with their role, worktree and branch (`worktreeLabel.ts` `worktreeChip`). Other agents' own replies stay in their terminals and the Agents view; the lead relays them, naming the worktree and branch (its briefing requires this). The terminal drawer belongs to the conversation too: Terminal on a block or an Agents card, and a notification's View, open it under the project folder's key, showing an agent outside the conversation there rather than a block. Drafts saved per worktree by earlier builds fold into the conversation's draft when they load (`simpleUi.ts` `foldWorktreeDrafts`).
 
+Closing the lead's terminal tile (`sessions.ts` `removeTaskTerminal`) stops it but keeps its session record, so the next message resumes the same conversation; so does the project folder's Chat agent while it has no team. **Forget** in Sessions still drops the record. A lead whose record is gone is rebuilt from the team's saved preset by the next message (core `continue_lead`), including one a pending replacement was about to restart: the replacement driver waits for that message, and the composer stays usable. The picker names that preset meanwhile.
+
 The lead's stages and Auto take `worktree: <task id>` (`agent team` lists the open `worktrees` with branch and linked story, and every session in them). `chatTeams.ts` `requestTeam` gives each request the team as seen from that worktree, so `leadStages`, councils and `leadAuto` launch there; core keeps one stage at a time per worktree (`stage_active`). Results name their worktree (`stageWhere`), and so do the notes about stages the user starts from the regular views, which always go to the project's lead. Teams saved per worktree by earlier builds are stopped once their work settles (`retireWorktreeLeads`), releasing their worktree; Chat shows only their questions, as cards; their replies stay in their terminals and the Agents view, like any other agent's. Each worktree's stage model (driving the Auto panel's strip and view actions) sees only the lead's requests for it (`focusTeam`, by `requestWorktree`), and the lead's status only where its latest stage or Auto request works; the Team toggle controls the lead's team only in the project folder, while the Auto toggle controls the focused worktree's Auto run; a worktree's own lead from an earlier build drives that worktree's stage model and Team toggle until it retires. A paused or stopped lead halts only the stage models of worktrees it has requests in. The lead can't scope another team's lead (`Coordinate`), and a session is matched as a team's lead before any team's scope. A request whose worktree isn't open fails if it hadn't started (after `taskList` confirms it, since the store's list can lag), and otherwise settles from its saved run; pauseAuto, resumeAuto and stopAuto with `request` show under the run they control. A finished plan names the worktree's plan file beside `$PATCHBAY_PLAN_FILE` (`leadPlanFile`). Finishing the project folder's task confirms only its own merges. While the lead has work in other worktrees it is refused with `LEAD_BUSY_ELSEWHERE` and not recorded, so the caller's retry decides it once that work settles. A lead `startAuto` can set every Auto dialog setting except automatic merge: goal or story, effort, agents, `merge` (`destinationBranch`, `cleanup`), Advanced `overrides` in full, `stage`, `autonomous`, `background` and `resumeOnUsageReset` (see [views and Auto](views-and-auto.md)).
 
 The side views share the focus. Chat alone has an **All work** toggle (`workFocus.ts`, in memory per project; Navigation ignores it), shown on the Map and Changes, the views it changes: the Map highlights every open worktree's components with a badge per worktree and pulses their agents' activity, and Changes lists each open worktree, named once with its Auto stage, above the focused worktree's files. Picking a worktree there keeps Changes open on it. Stories marks the stories the lead runs and counts them either way. A story's **Focus work** or a map badge moves the focus. The transcript stays the project's one conversation whichever worktree is in focus. Agents always shows the whole project: the lead, then each worktree's agents in a lane labelled with its worktree and branch, with the focused worktree's cards tinted. The last Full view stays saved. Rail view buttons and Cmd/Ctrl+1–4 leave Chat for the requested Full view; Cmd/Ctrl+5 toggles Chat mode like the rail's Chat mode button (`rail.ts` `toggleChatMode`). Shortcut copy and Chat's first-use hint follow [Onboarding](views-and-auto.md#onboarding-shortcuts-tutorial-and-hints). Story Plan and notification View stay in Chat. `revealTerminal` selects the related worktree/session and scrolls to that agent's latest block without changing views. Chat uses independent `App-simple` / `App-simple-open` panel sizing; old Navigation layouts gain a collapsed chat slot through `simplePanelLayout`. Chat has no hide control: the panel opens with Chat mode, and a restored layout that shuts it opens it again (`App.tsx`, `useCollapsed`'s `onDragShut`). A drag that shuts it reopens it once the pointer is released, and Chat stays mounted until then, so its dialogs and menus survive.
@@ -214,7 +216,15 @@ pointer instead. A replacement lead's briefing carries the role, a note and (for
 recovery, not Switch lead) any non-empty checkpoint fields at launch, for input that reaches it
 first; its full handoff arrives with its first message, current when delivered, omitting empty
 sections. A lead delivery puts a pending handoff ahead of the messages that piled up during
-the replacement. The lead works in one of two modes, chosen by the **Workflow** toggle chip in the
+the replacement.
+A forgotten lead is rebuilt by the next message (`continue_lead`), from the saved preset under a
+`chat-recovery-` terminal, even while work is paused. Clear lead context, New chat and opening a
+chat still queue for it, and picking another agent takes over a change waiting that way, or one
+whose launch failed without leaving a session. A pick launches even while work is paused. Until a
+lead exists, the team's work under way still settles but nothing new starts
+(`awaitsForgottenLead`). Closing the lead's tile keeps its record and is saved with the run it
+showed (`SimpleState.closedLeads`), so reconcile leaves that tile closed until the lead runs again;
+a lead that exits by itself keeps its tile and output. The lead works in one of two modes, chosen by the **Workflow** toggle chip in the
 Chat composer or the **Patchbay workflow** checkbox in Settings → Agent roles → Chat agent
 (`chatWorkflowSettings.ts`, portable workspace setting `chatWorkflow`, off by default). `initializeTeam` passes it as `Initialize.workflow` (so a new lead
 starting in Workflow mode receives an initial passive note rather than a toggle note), and
@@ -224,7 +234,9 @@ alone). Core stores it as `Team.workflow` (`agent team` shows it); every effecti
 passive `mode-*` note for the lead's next delivery, cancelling an undelivered opposite change
 instead of sending a pointless note, and handoffs carry a `Mode:` line. Leads launched before Chat
 mode existed (whose briefing lacks `#### Chat mode`) receive the full `lead_instructions()` once via
-a passive `role-update-*` note (or on their next handoff). The briefing holds both modes (`chat.rs`
+a passive `role-update-*` note (or on their next handoff). The lead reads the Auto worktree cleanup setting as `team.autoWorktreeCleanup` (synced like
+`workflow`), changes it with `setWorktreeCleanup` only when the user asks, and hears each cleanup
+Patchbay decided in a passive note (see [Worktrees](worktrees.md)). The briefing holds both modes (`chat.rs`
 `INSTRUCTIONS`), so new leads are never re-briefed:
 
 - **Chat mode** (default): an ordinary assistant chat. The lead answers questions and reads, searches
@@ -617,7 +629,7 @@ earlier build fails them quietly instead, since only the project's lead shows Le
 then that comes back `waiting` is held too. `driveLeadRequests` never claims a held request, core
 refuses `starting` claims and new lead requests (`Command::Request`, `WORK_HELD`) unless the team
 is running, and the lead's briefing tells it to ask the user to choose Continue work or Start
-work. The lead's `pauseAuto`, `stopAuto` and `closeAgent` are exempt (`WorkflowAction::halts` ↔
+work. The lead's `pauseAuto`, `stopAuto`, `closeAgent` and `setWorktreeCleanup` are exempt (`WorkflowAction::halts` ↔
 `HALTING_ACTIONS`): they are never held and run while work is paused or stopped. Requesting held
 work again under its id is refused (`REQUEST_HELD`). While work is paused or stopped
 `driveLeadRequests` still settles stages, reviews and Auto runs already under way, but launches
@@ -639,3 +651,5 @@ stopped or paused ends the lead's backlog loop rather than freeing a slot. Regul
 lead, so held requests exist only in Chat. At confirmation the worktree and captured run or
 team identity are checked again. Each target gets its own result, and a refused continuation
 can point to a failed assignment, the relevant Auto run, or a lead-state refresh.
+
+Lead reviews, councils, lead stages and Chat's next-step prompt wait while an agent's background work runs, unless the stage's result already exists; messages still reach its prompt ([core modules](core-modules.md)).

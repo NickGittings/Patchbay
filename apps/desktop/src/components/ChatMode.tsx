@@ -24,7 +24,13 @@ import {
 } from '../lib/simpleUi'
 import { chatRolePresets } from '../lib/agentRoles'
 import { sessionReportedHooks, usePresetProviders } from '../lib/agentHooks'
-import { chatRecipient, chatAutoActive, chatInputRequests, withOfferedQuestions } from '../lib/chat'
+import {
+  awaitsForgottenLead,
+  chatRecipient,
+  chatAutoActive,
+  chatInputRequests,
+  withOfferedQuestions,
+} from '../lib/chat'
 import { listenAgentQuestions, useAgentQuestions, watchQuestions } from '../lib/agentQuestions'
 import { teamJobs, workerSession, workerStatus } from '../lib/chatProgress'
 import { workSelection } from '../lib/chatWork'
@@ -313,7 +319,9 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const chatChangeBlocked = !chatTeam
     ? 'Chat history opens once the lead has started.'
     : chatTeam.reset
-      ? 'Switching chats…'
+      ? awaitsForgottenLead(chatTeam, s.sessionRecords)
+        ? 'Send a message to restore the lead first.'
+        : 'Switching chats…'
       : chatUi.pendingAction || chatUi.pendingWorkflow
         ? 'Wait for the current action to finish.'
         : undefined

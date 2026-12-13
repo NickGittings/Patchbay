@@ -1,10 +1,16 @@
 import { projectStateOf, useStore, workspaceOf } from '../store'
-import { TASK_ROOT_SCOPE, sessionId, type AgentRoles, type DeviceManifest } from '../types'
+import {
+  TASK_ROOT_SCOPE,
+  sessionId,
+  type AgentRoles,
+  type DeviceManifest,
+  type SessionRecord,
+} from '../types'
 import { agentDevices, planTerminals } from './plan'
-import { withModel } from './agentModels'
+import { ownModel, presetLabel, recordedModel, withModel } from './agentModels'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { reconcileFreshSessions, startTerminal } from './sessions'
-import { initializeTeam, newLead, teamFor } from './chatTeams'
+import { initializeTeam, newLead, teamFor, type ChatTeam } from './chatTeams'
 import { selectChatAgent } from './agentChats'
 import { logSimple } from './simpleActions'
 
@@ -16,6 +22,37 @@ export function defaultChatPreset(
   const agents = agentDevices(devices)
   if (typeof configured === 'string' && configured) return agents.find((a) => a.id === configured)
   return agents.find((a) => a.id === roles.implement?.[0]) ?? agents[0]
+}
+
+/**
+ * The agent the composer's picker names: the recipient, else the team's lead (whose record may
+ * have been forgotten; the next message rebuilds it from this preset), else the default preset.
+ */
+export function pickerAgent(
+  recipient: SessionRecord | undefined,
+  team: ChatTeam | undefined,
+  devices: DeviceManifest[],
+  fallback: DeviceManifest | undefined,
+) {
+  const joined = (name: string, model: string | undefined) =>
+    [name, model].filter(Boolean).join(' · ')
+  if (recipient) {
+    const { name, device } = recipient.metadata
+    const model = recordedModel(recipient.metadata)
+    return { presetId: device ?? fallback?.id, model, label: joined(name, model) }
+  }
+  if (team) {
+    const lead = team.lead.preset
+    const presetId = lead.device ?? lead.id
+    const device = devices.find((d) => d.id === presetId)
+    const model = lead.model ?? (device && ownModel(device))
+    return { presetId, model, label: joined(lead.name, model) }
+  }
+  return {
+    presetId: fallback?.id,
+    model: undefined,
+    label: fallback ? presetLabel(fallback, 'chat') : 'Unavailable',
+  }
 }
 
 export function chatPreset(projectId: string, task: string | null) {

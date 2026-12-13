@@ -1,5 +1,6 @@
 vi.mock('./workspace', () => ({ flushWorkspace: vi.fn(async () => {}) }))
 vi.mock('./chatTeams', () => ({
+  projectTeam: vi.fn(),
   autoOwnership: vi.fn(async () => {}),
   completeAutoTask: vi.fn(async () => {}),
 }))
@@ -5742,7 +5743,7 @@ test.each(['light', 'standard'] as const)(
       expect(jobs.startMerge).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           request: expect.objectContaining({ expectedSourceHead: 'abc' }),
-          auto: expect.objectContaining({ cleanup: 'keep', ownershipId: 'owner' }),
+          auto: expect.objectContaining({ cleanup: undefined, ownershipId: 'owner' }),
         }),
       )
       expect(autoRun('p', 't')).toMatchObject({
@@ -5854,7 +5855,7 @@ test('a source change caught by merge preparation returns autonomous execution t
     expect(jobs.startMerge).toHaveBeenCalledWith(
       expect.objectContaining({
         request: expect.objectContaining({ expectedSourceHead: 'abc' }),
-        auto: expect.objectContaining({ cleanup: 'keep', ownershipId: 'run' }),
+        auto: expect.objectContaining({ cleanup: undefined, ownershipId: 'run' }),
       }),
     )
     expect(jobs.startReviewAgent).toHaveBeenCalledOnce()
@@ -6972,3 +6973,151 @@ test('a run continued with the available findings leaves its refused scanner alo
   expect(providers.controlProviderRun).not.toHaveBeenCalled()
   expect(autoRun('p', 't')).toMatchObject({ status: 'running' })
 })
+
+function waitInBackground(sinceMs = 1200) {
+  const session = useStore.getState().sessions.s
+  useStore.setState({
+    sessions: {
+      s: {
+        ...session,
+        status: {
+          ...session.status!,
+          agent: { ...session.status!.agent!, sinceMs, backgroundWork: true },
+        },
+      },
+    },
+  })
+}
+
+test.each(['plan', 'implement'] as const)(
+  'an agent with background work is neither prompted nor relaunched in %s',
+  async (stage) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(2000)
+    autonomousPlanner({ stage, planMark: 'old' })
+    if (stage === 'implement')
+      vi.mocked(ipc.planRead).mockResolvedValue({ text: '# Plan', cut: false })
+    waitInBackground()
+    await withFollower(async () => {
+      await flush()
+      await vi.advanceTimersByTimeAsync(120000)
+      await flush()
+      expect(autoRun('p', 't')).toMatchObject({
+        stage,
+        status: 'running',
+        reason: "Waiting for the agent's background work",
+      })
+      expect(autoRun('p', 't')?.recovery).toBeUndefined()
+      expect(ipc.terminalPrompt).not.toHaveBeenCalled()
+      expect(ipc.terminalStop).not.toHaveBeenCalled()
+    })
+  },
+)
+
+test('a saved plan settles the plan stage while background work goes on', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(2000)
+  autonomousPlanner({ planMark: 'old' })
+  vi.mocked(ipc.planRead).mockResolvedValue({ text: '# Saved plan', cut: false })
+  waitInBackground()
+  await withFollower(async () => {
+    await flush()
+    await vi.advanceTimersByTimeAsync(5000)
+    await flush()
+    expect(autoRun('p', 't')?.stage).toBe('implement')
+    expect(ipc.terminalPrompt).not.toHaveBeenCalled()
+  })
+})
+
+test('a written verdict settles a review while background work goes on', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(2000)
+  load()
+  useStore.setState({ sessions: { s: reviewSession('review') } })
+  waitInBackground()
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 's',
+        metadata: { projectId: 'p', componentId: '@review', kind: 'agent', branch: 'feature' },
+        spec: { cwd: tree.path },
+        snapshot: null,
+      },
+    ] as unknown as SessionRecord[],
+  })
+  setRun({ sessionId: 's', turnSince: 1000, launchAtMs: 1000, effort: 'light' })
+  await withFollower(async () => {
+    await flush()
+    await vi.advanceTimersByTimeAsync(60000)
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({
+      stage: 'review',
+      status: 'running',
+      reason: "Waiting for the agent's background work",
+    })
+    vi.mocked(ipc.reviewRead).mockResolvedValue({
+      ...findings(),
+      reviewers: [{ lane: null, finished: true, verdict: findings().verdict }],
+    })
+    await vi.advanceTimersByTimeAsync(5000)
+    await flush()
+    expect(autoRun('p', 't')?.stage).toBe('mergeGate')
+  })
+})
+
+test('a round no reviewer wrote says so instead of an unreadable verdict', () => {
+  const silent = {
+    ...findings(),
+    verdict: null,
+    reviewers: [{ lane: null, finished: false, verdict: null }],
+  }
+  expect(nextStep(run(), silent).reason).toBe('The review wrote no findings')
+})
+
+test('with Auto deciding cleanup, a run at the merge gate still waits for approval', async () => {
+  load()
+  useStore.setState({ workspaceSettings: { autoWorktreeCleanup: true } })
+  setRun({ stage: 'mergeGate', status: 'waitingOnYou' })
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'mergeGate', status: 'waitingOnYou' })
+    expect(jobs.startMerge).not.toHaveBeenCalled()
+  })
+})
+
+test('a merge started by hand keeps its cleanup prompt without a note that Auto kept the worktree', async () => {
+  load()
+  useStore.setState({ workspaceSettings: { autoWorktreeCleanup: true } })
+  const source = useStore.getState().tasks.find((t) => t.id === 't')!.worktree
+  useStore.setState((s) => ({
+    workspaceSettings: {
+      ...s.workspaceSettings,
+      mergeCleanupJobs: [{ id: 'manual', projectId: 'p', request: { source }, auto: false }],
+    },
+  }))
+  vi.mocked(ipc.mergeOutcome).mockResolvedValue('merged')
+  setRun({ stage: 'mergeGate', status: 'waitingOnYou' })
+  await withFollower(async () => {
+    await flush()
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'done', status: 'done' })
+    expect(useStore.getState().message).not.toContain('Auto didn’t run the merge')
+  })
+})
+
+test.each([true, false])(
+  'a merge made outside Auto says the worktree was kept only when Auto decides (%s)',
+  async (enabled) => {
+    load()
+    useStore.setState({ workspaceSettings: { autoWorktreeCleanup: enabled } })
+    vi.mocked(ipc.mergeOutcome).mockResolvedValue('merged')
+    setRun({ stage: 'mergeGate', status: 'waitingOnYou' })
+    await withFollower(async () => {
+      await flush()
+      await flush()
+      expect(autoRun('p', 't')).toMatchObject({ stage: 'done', status: 'done' })
+      const kept = useStore.getState().message.includes('Auto didn’t run the merge')
+      expect(kept).toBe(enabled)
+    })
+  },
+)

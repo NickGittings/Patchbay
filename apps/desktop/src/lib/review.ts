@@ -136,12 +136,22 @@ export function changedFileRef<T extends { path: string }>(
   return new Set(suffix.map((f) => f.path)).size === 1 ? suffix[0] : undefined
 }
 
+/**
+ * A turn that ended with background work still running. The agent is woken when it finishes, so a
+ * missing result isn't a failure yet, though its prompt takes messages meanwhile. Core clears it
+ * when the process exits.
+ */
+export function waitingOnBackground(s: Pick<SessionState, 'status'> | null | undefined): boolean {
+  return !!s?.status?.agent?.backgroundWork
+}
+
 /** Whether one reviewer, running or not, may still write findings (see `reviewWorktreeBusy`). */
 export function reviewerBusy(
   s: Pick<SessionState, 'status'> | null | undefined,
   running: boolean,
 ): boolean {
   if (!running) return false
+  if (waitingOnBackground(s)) return true
   const agent = s?.status?.agent
   // A self-reported end of turn holds until a follow-up turn produces output again.
   if (agent?.state === 'review')

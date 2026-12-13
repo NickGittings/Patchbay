@@ -6,7 +6,8 @@ import {
   terminalSnapshot,
   terminalStop,
 } from './ipc'
-import { agentTurnEnded, reviewerBusy } from './review'
+import { shortSha } from './commitId'
+import { agentTurnEnded, reviewerBusy, waitingOnBackground } from './review'
 import { useStore, projectOf, projectStateOf } from '../store'
 import {
   controlTeam,
@@ -20,7 +21,7 @@ import { agentTerminal } from './plan'
 import { rejectionText, withModel } from './agentModels'
 import { requireProviderAuth } from './providerAuth'
 import { recordStageLaunch, refuseWhileAutoRuns } from './stageRecord'
-import type { TerminalSpec, Worktree } from '../types'
+import type { TerminalSpec, Worktree, ReviewFindings } from '../types'
 
 export interface CouncilSettings {
   enabled: boolean
@@ -58,6 +59,13 @@ export interface CouncilRun {
     error?: string
   }[]
 }
+/** Whether the request behind review round `round` may still launch or wait on its reviewers. */
+export const reviewRoundOpen = (teams: readonly ChatTeam[], round: string) =>
+  teams.some((team) =>
+    team.requests?.some(
+      (r) => !['completed', 'failed'].includes(r.state) && savedCouncil(r)?.round === round,
+    ),
+  )
 const active = new Set<string>()
 const driving = new Map<string, Promise<void>>()
 type Workflow = NonNullable<ChatTeam['requests']>[number]
@@ -187,6 +195,23 @@ export async function driveCouncil(team: ChatTeam, request: Workflow) {
     driving.delete(request.id)
   }
 }
+/**
+ * What the result quotes of `run`'s round. Core keeps showing an earlier round's text until a
+ * reviewer of the latest one writes, so that text is quoted only once one did.
+ */
+function roundExcerpt(current: ReviewFindings | null, round: string, head: string | undefined) {
+  if (current && current.round !== round) return 'Saved findings belong to another review round.'
+  if (!current || (current.reviewers.length && current.reviewers.every((r) => !r.finished)))
+    return 'This review wrote no findings.'
+  const moved =
+    current.reviewedHead && head && current.reviewedHead !== head
+      ? `Reviewed commit ${shortSha(current.reviewedHead)}; the branch head is now ${shortSha(head)}.\n`
+      : ''
+  const cut =
+    current.text.length > 10000 ? '\n[Findings excerpt; open Review for the full reports.]' : ''
+  return moved + current.text.slice(0, 10000) + cut
+}
+
 async function advanceCouncil(team: ChatTeam, request: Workflow) {
   const { listenForTerminals, reconcileFreshSessions } = await import('./sessions')
   let run = savedCouncil(request)
@@ -255,12 +280,17 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
       findings?.round === run.round
         ? findings.reviewers.find((r) => (r.lane ?? null) === laneOf(run, member))
         : undefined
+    // A written verdict settles the member even while background work goes on.
     if (
       lane?.finished &&
-      !reviewerBusy(session, session?.running ?? record?.snapshot?.running ?? true)
+      ((lane.verdict && waitingOnBackground(session ?? record?.snapshot)) ||
+        !reviewerBusy(session, session?.running ?? record?.snapshot?.running ?? true))
     ) {
       member.state = lane.verdict ? 'done' : 'failed'
       if (!lane.verdict) member.error = 'Review returned no complete verdict'
+      // Its review is over: background work left running would keep it counted as writing.
+      else if (waitingOnBackground(session ?? record?.snapshot))
+        await terminalStop(member.sessionId!).catch(() => {})
     } else if (memberRejection(member)) {
       member.state = 'failed'
       member.error = memberRejection(member)
@@ -376,7 +406,7 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
     const heading = leadReview(request)
       ? `Review ${run.round} of ${run.branch} against ${run.base}. ${complete ? 'All reviewers completed.' : 'INCOMPLETE OR STALE: do not report a clean verdict.'}\n${summary}\nChat and Review show the findings, where the user can fix them or merge.`
       : `Council ${run.round} against ${run.base}. ${complete ? 'All members completed.' : 'INCOMPLETE OR STALE: do not report a clean council verdict.'}\n${summary}\nConsolidate duplicate findings with attribution and explain disagreements.`
-    const text = `${heading}\n${current?.round === run.round ? current.text.slice(0, 10000) + (current.text.length > 10000 ? '\n[Findings excerpt; open Review for the full reports.]' : '') : 'Saved findings belong to another review round.'}`
+    const text = `${heading}\n${roundExcerpt(current, run.round, source?.head)}`
     await controlTeam(team, {
       kind: 'requestState',
       id: request.id,

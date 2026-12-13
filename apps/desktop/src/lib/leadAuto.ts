@@ -26,6 +26,7 @@ import {
   type ChatTeam,
 } from './chatTeams'
 import { fnv1a } from './hash'
+import { autoWorktreeCleanupEnabled } from './worktreeCleanup'
 import { FOLLOWED, savedAutoRun, type LeadAutoRun } from './leadStageRun'
 import { gitBranches, gitWorktrees } from './ipc'
 
@@ -397,13 +398,25 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     workers: requestedWorkerIds,
     fallback: team.lead.preset.id,
   })
-  const baseMerge = fresh ? ASK_MERGE : (previous?.merge ?? ASK_MERGE)
+  const inherited: AutoRun['merge'] = fresh ? ASK_MERGE : (previous?.merge ?? ASK_MERGE)
+  // With Auto deciding cleanup, only a choice the lead names or a Keep picked then overrides it.
+  const decides = autoWorktreeCleanupEnabled()
+  const { cleanup: _cleanup, ...undecided } = inherited
+  const keptByChoice = inherited.cleanup === 'keep' && inherited.keepChosen
+  const baseMerge = decides && !keptByChoice ? undecided : inherited
   const settings = {
     goal: team.checkpoint.goal,
     effort: defaultAutoEffort(state.chatMode),
     // The lead's own run says nothing about where a new story worktree merges; otherwise a partial
     // merge inherits the previous run's destination and cleanup, always under merge approval.
-    merge: explicitMerge ? { ...baseMerge, ...explicitMerge, mode: 'ask' } : baseMerge,
+    merge: explicitMerge
+      ? {
+          ...baseMerge,
+          ...explicitMerge,
+          mode: 'ask',
+          ...(decides && explicitMerge.cleanup === 'keep' && { keepChosen: true }),
+        }
+      : baseMerge,
     // Chat inherits only the previous run's fix budget, as its dialog does; what the lead names
     // applies in full, like the regular views' Advanced settings.
     overrides:

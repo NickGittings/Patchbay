@@ -51,6 +51,7 @@ export function retirableStageAgents({
       agent?.authoritative &&
       agent.state === 'review' &&
       !agent.approvalPending &&
+      !agent.backgroundWork &&
       !awaitingTurn(simple, id, session) &&
       !launched.includes(id) &&
       !foreign.has(id) &&

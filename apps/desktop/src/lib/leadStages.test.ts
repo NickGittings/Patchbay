@@ -138,6 +138,13 @@ const ended = (id: string) =>
   withSessions({ [id]: { running: true, status: { agent: { state: 'review', sinceMs: 200 } } } })
 const planning = request('startPlan', 'starting', null, { goal: 'Plan the importer' })
 const planRun = request('startPlan', 'running', '{"sessionId":"plan","startedMs":100}')
+const waiting = (id: string) =>
+  withSessions({
+    [id]: {
+      running: true,
+      status: { agent: { state: 'review', sinceMs: 200, backgroundWork: true } },
+    },
+  })
 const mergeRun = request(
   'startMerge',
   'running',
@@ -460,5 +467,26 @@ test('a stage whose model was refused fails with the reason instead of reporting
     kind: 'requestState',
     state: 'failed',
     result: expect.stringMatching(/Builder can't use model ‘made-up’ \(Codex\): Not supported\./),
+  })
+})
+
+test('background work keeps a stage running until its result exists', async () => {
+  waiting('build')
+  await settleLeadStage(team, running)
+  waiting('plan')
+  await settleLeadStage(team, planRun)
+  waiting('merge')
+  vi.mocked(mergeOutcome).mockResolvedValueOnce('notMerged')
+  await settleLeadStage(team, mergeRun)
+  expect(controlTeam).not.toHaveBeenCalled()
+
+  await settleLeadStage(team, mergeRun)
+  expect(lastControl()).toMatchObject({ state: 'completed' })
+  waiting('plan')
+  vi.mocked(planRead).mockResolvedValueOnce({ text: '# Plan', savedMs: 150, cut: false })
+  await settleLeadStage(team, planRun)
+  expect(lastControl()).toMatchObject({
+    state: 'completed',
+    result: expect.stringContaining('Plan saved'),
   })
 })

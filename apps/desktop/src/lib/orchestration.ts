@@ -14,6 +14,7 @@ import type { DeviceManifest, Project, TerminalSpec } from '../types'
 import { autoRuns } from './autoState'
 import { withModel } from './agentModels'
 import { agentTerminal } from './plan'
+import { retireFinishedReviewers } from './reviewRetire'
 import { listenForTerminals, reconcileFreshSessions } from './sessions'
 
 export type JobState =
@@ -230,6 +231,7 @@ export function watchProviderRuns() {
       for (const id of useStore.getState().projectOrder) {
         await refreshChatTeams(id).catch(() => {})
         await driveProviderRuns(id).catch(() => {})
+        await retireFinishedReviewers(id).catch(() => {})
       }
     } finally {
       busy = false

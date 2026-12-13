@@ -1,4 +1,5 @@
 import { guardAllEditorWindows } from './fileEditor'
+import { AUTO_WORKTREE_CLEANUP } from './worktreeCleanup'
 import { mergeRestoredUsage, restoredUsage } from './usageSettings'
 import {
   mergeRestoredNotifications,
@@ -276,6 +277,7 @@ export function initializeWorkspace() {
     let savedAgentModels: unknown
     const initialKeepAwake = useStore.getState().workspaceSettings.autoKeepAwake
     const initialStopOnQuit = useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT]
+    const initialCleanup = useStore.getState().workspaceSettings[AUTO_WORKTREE_CLEANUP]
     const initialHookSources = useStore.getState().workspaceSettings.hookSources
     const initialAgentRoles = useStore.getState().agentRoles
     let savedAgentRoles: unknown
@@ -344,6 +346,9 @@ export function initializeWorkspace() {
             ...(hookSources ? { hookSources } : {}),
             ...(s.workspaceSettings.autoKeepAwake !== initialKeepAwake
               ? { autoKeepAwake: s.workspaceSettings.autoKeepAwake }
+              : {}),
+            ...(s.workspaceSettings[AUTO_WORKTREE_CLEANUP] !== initialCleanup
+              ? { [AUTO_WORKTREE_CLEANUP]: s.workspaceSettings[AUTO_WORKTREE_CLEANUP] }
               : {}),
             ...(s.workspaceSettings[STOP_SESSIONS_ON_QUIT] !== initialStopOnQuit
               ? { [STOP_SESSIONS_ON_QUIT]: s.workspaceSettings[STOP_SESSIONS_ON_QUIT] }

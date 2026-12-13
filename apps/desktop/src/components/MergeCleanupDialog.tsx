@@ -7,6 +7,8 @@ import {
   deleteMergedWork,
   finishCleanup,
   completeMergeChat,
+  decideCleanup,
+  settleDecidedCleanup,
   settleTaskContext,
   type CleanupJob,
 } from '../lib/mergeCleanup'
@@ -33,7 +35,13 @@ export default function MergeCleanupDialog() {
           if (disposed) break
           if (!(await completeMergeChat(next).catch(() => false))) continue
           if (disposed) break
-          if (next.choice === 'ask') {
+          const decision = await decideCleanup(next)
+          if (disposed) break
+          if (decision.decided) {
+            await settleDecidedCleanup(next, decision)
+            continue
+          }
+          if (decision.action === 'ask') {
             setError(undefined)
             setPreview(undefined)
             const project = projectOf(next.projectId)
@@ -47,7 +55,7 @@ export default function MergeCleanupDialog() {
             setJob(next)
             break
           }
-          if (next.choice === 'delete') {
+          if (decision.action === 'delete') {
             try {
               await deleteMergedWork(next)
             } catch (e) {
@@ -56,7 +64,7 @@ export default function MergeCleanupDialog() {
                 workspaceSettings: {
                   ...s.workspaceSettings,
                   mergeCleanupJobs: cleanupJobs().map((j) =>
-                    j.id === next.id ? { ...j, choice: 'ask' } : j,
+                    j.id === next.id ? { ...j, choice: 'ask', retry: true } : j,
                   ),
                 },
               }))

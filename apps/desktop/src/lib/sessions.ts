@@ -1,5 +1,6 @@
 import { teamFor, resetLead, useChatTeams } from './chatTeams'
 import { beginAgentChat, claimAgentChat, endAgentChat } from './agentChats'
+import { leadTileClosed, withClosedLead } from './simple'
 import { launchedRun, logLaunch } from './simpleActions'
 import { requireProviderAuth } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
@@ -14,6 +15,7 @@ import { launchFailureText, warnReservedFolder } from './reservedWorktree'
 import { executeExtensionCommand } from '../extensions/host'
 import { extensionTerminalRun } from './ipc'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
+import { LEAD_HOME_TASK } from './chatHome'
 import { showsSession } from './windows'
 import {
   MAP_AGENT_TERMINAL,
@@ -913,10 +915,26 @@ export const stopTerminal = (sessionId: string) =>
     useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
   )
 
+/** The Chat lead, or the project folder's Chat agent while no team coordinates it. */
+function isChatLead(
+  projectId: string,
+  state: Parameters<typeof workspaceOf>[0],
+  sid: string,
+  task: string | null,
+) {
+  const home = teamFor(projectId, LEAD_HOME_TASK)
+  // A stopped per-worktree team is retired: Chat never resumes its lead.
+  const own = teamFor(projectId, task)
+  const teams = [home, own?.state === 'stopped' ? undefined : own]
+  if (teams.some((team) => team?.lead.sessionId === sid)) return true
+  return !home && workspaceOf(state, LEAD_HOME_TASK).simple?.selectedAgent === sid
+}
+
 /**
  * Take a terminal out of the active task. A root or retained terminal is also stopped and its
- * service record forgotten, or the next reconcile would bring it back as a retained tile; a saved
- * component terminal just stops and stays on the map.
+ * service record forgotten, or the next reconcile would bring it back as a retained tile. A saved
+ * component terminal just stops and stays on the map. The Chat lead stops too but keeps its
+ * record, so Chat's next message resumes the same conversation.
  */
 export async function removeTaskTerminal(componentId: string, terminalId: string, sid: string) {
   const s = useStore.getState()
@@ -934,7 +952,16 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
   const saved = s.nodes.some(
     (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminalId),
   )
+  const lead = !saved && !!s.project && isChatLead(s.project.id, s, sid, s.activeTask)
+  const keepsRecord = saved || lead
   s.removeTaskTerminal(componentId, terminalId)
+  if (lead) {
+    const record = s.sessionRecords.find((r) => r.id === sid)
+    const generation = s.sessions[sid]?.generation ?? record?.snapshot?.generation ?? 0
+    s.patchTask(s.project!.id, s.activeTask, {
+      simple: withClosedLead(s.simple ?? { startedMs: Date.now(), log: [] }, sid, generation),
+    })
+  }
   // An exited run Build kept for its output leaves with its tile.
   closeTile(sid)
   useStore.setState((state) => {
@@ -944,7 +971,7 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
     return { runtimeTerminals }
   })
   try {
-    if (saved) {
+    if (keepsRecord) {
       if (useStore.getState().sessions[sid]?.running) await terminalStop(sid)
       return
     }
@@ -1536,8 +1563,19 @@ export function reconcileSessions(force = true): Promise<void> {
             : state?.taskWorkspaces[r.metadata.task ?? '']?.rootTerminals
           )?.some((t) => t.id === r.metadata.terminalId)
         const mapped = onMap(r) || root
+        // A lead keeps its record after its tile is closed, which must not bring the tile back.
+        const closedLead =
+          !mapped &&
+          !!state &&
+          r.metadata.componentId === TASK_ROOT_SCOPE &&
+          !useStore.getState().sessions[r.id]?.running &&
+          leadTileClosed(
+            workspaceOf(state, r.metadata.task ?? null).simple,
+            r.id,
+            r.snapshot?.generation,
+          )
         if (
-          (mapped || !showsInBuild(r.metadata.componentId)) &&
+          (mapped || closedLead || !showsInBuild(r.metadata.componentId)) &&
           useStore.getState().runtimeTerminals[r.id]
         )
           useStore.setState((s) => {
@@ -1548,6 +1586,7 @@ export function reconcileSessions(force = true): Promise<void> {
         if (
           showsInBuild(r.metadata.componentId) &&
           !mapped &&
+          !closedLead &&
           !useStore.getState().runtimeTerminals[r.id]
         )
           current.addRuntimeTerminal(r.id, {
