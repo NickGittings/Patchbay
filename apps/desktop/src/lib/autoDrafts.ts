@@ -5,6 +5,7 @@ import {
   type AutoRun,
   type EffortSettings,
 } from '../types'
+import { autoWorktreeCleanupEnabled } from './worktreeCleanup'
 
 /**
  * What the user gave the Auto dialog, kept while its popover is closed until a run starts. Only
@@ -70,6 +71,9 @@ export function forgetAutoDrafts(
 
 /** Carry forward configuration only. The new run starts with a fresh budget and stage detection. */
 export function replacementAutoDraft(run: AutoRun, stoppedRunId: string): AutoDraft {
+  const { cleanup, keepChosen } = run.merge
+  // Runs started while Auto didn't decide cleanup all saved a Keep, which nobody had to pick.
+  const defaultKeep = autoWorktreeCleanupEnabled() && cleanup === 'keep' && !keepChosen
   return {
     ...emptyAutoDraft(),
     replacementFor: stoppedRunId,
@@ -78,7 +82,7 @@ export function replacementAutoDraft(run: AutoRun, stoppedRunId: string): AutoDr
     ...(run.importedFrom ? { importedFrom: run.importedFrom } : {}),
     overrides: run.overrides ?? {},
     mode: run.merge.mode,
-    cleanup: run.merge.cleanup,
+    cleanup: defaultKeep ? undefined : cleanup,
     destination: run.merge.destinationBranch || undefined,
     picked: Object.fromEntries(
       AUTO_AGENT_ROLES.map((role) => [role, run.agents?.[role] ?? run.device]),

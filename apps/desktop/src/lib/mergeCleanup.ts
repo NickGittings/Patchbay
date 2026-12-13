@@ -27,7 +27,7 @@ import {
 } from './worktreeCleanup'
 import { LEAD_HOME_TASK } from './chatHome'
 import { autoRuns } from './autoState'
-import { reviewerBusy } from './review'
+import { reviewerBusy, waitingOnBackground } from './review'
 import { sessionLive } from './sessionList'
 import { reconcileFreshSessions } from './sessions'
 import { refreshTasks } from './tasks'
@@ -167,7 +167,11 @@ export async function readyCleanup(job: CleanupJob) {
     // A partial restoration may already have retired the destination's merge session.
     return (await mergeCleanupPreview(project, job.request).catch(() => null))?.retry ?? false
   }
-  if (reviewerBusy(session, session?.running ?? (record ? sessionLive(record) : false)))
+  // Background work, such as a dev server, outlives the merge: Git's outcome below decides.
+  if (
+    !waitingOnBackground(session) &&
+    reviewerBusy(session, session?.running ?? (record ? sessionLive(record) : false))
+  )
     return false
   if (job.auto) {
     const run = autoRunFor(job.projectId, job.sessionId, job.autoOwnershipId)
@@ -307,7 +311,8 @@ async function failedCleanup(job: CleanupJob, error: unknown) {
   if (!trees || trees.some((w) => w.path === job.request.source))
     return `Kept worktree ${branch}: ${why}`
   const branches = await gitBranches(job.projectId).catch(() => undefined)
-  if (!branches) return `Worktree ${branch} deleted, but cleanup was incomplete: ${why}`
+  // A repository always has a branch, so an empty list is one Git couldn't read.
+  if (!branches?.length) return `Worktree ${branch} deleted, but cleanup was incomplete: ${why}`
   return branches.includes(branch)
     ? `Worktree ${branch} deleted, branch kept: ${why}`
     : `Deleted worktree and branch ${branch}, but cleanup was incomplete: ${why}`

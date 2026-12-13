@@ -740,6 +740,26 @@ test('a running lead stage is checked for its agent finishing', async () => {
   expect(settleLeadStage).toHaveBeenCalledOnce()
   expect(startLeadStage).not.toHaveBeenCalled()
 })
+test('work under way settles while a change waits on a forgotten lead, and nothing starts', async () => {
+  const saved = mockRequestDriver('startBuild')
+  saved.reset = {
+    id: 'clear',
+    nextSession: 'lead',
+    phase: 'queued',
+    clearHistory: true,
+    error: null,
+  }
+  await refreshChatTeams('p')
+  expect(startLeadStage).not.toHaveBeenCalled()
+  saved.requests![0].state = 'running'
+  vi.mocked(settleLeadStage).mockResolvedValue(undefined)
+  await refreshChatTeams('p')
+  expect(settleLeadStage).toHaveBeenCalledOnce()
+  // A lead that still exists is being replaced now, so its work waits for that.
+  useStore.setState({ sessionRecords: [record] })
+  await refreshChatTeams('p')
+  expect(settleLeadStage).toHaveBeenCalledOnce()
+})
 test.each(['running', 'paused'] as const)(
   'closeAgent runs once while work is %s and reports what it closed',
   async (state) => {

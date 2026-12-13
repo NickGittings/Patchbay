@@ -1,6 +1,14 @@
 import { expect, test } from 'vitest'
-import { chatAutoActive, chatBusy, chatHandoff, chatRecipient } from './chat'
-import { boundedSimple, clearedSimple, restoredSimple, type SimpleState } from './simple'
+import { awaitsForgottenLead, chatAutoActive, chatBusy, chatHandoff, chatRecipient } from './chat'
+import {
+  boundedSimple,
+  clearedSimple,
+  leadTileClosed,
+  restoredSimple,
+  withClosedLead,
+  type SimpleState,
+} from './simple'
+import type { ChatTeam } from './chatTeams'
 import type { SessionRecord, SessionState } from '../types'
 
 const record = (id: string) => ({ id, metadata: { kind: 'agent' } }) as SessionRecord
@@ -191,4 +199,39 @@ test('a question a hook holds for Chat shows without a reported input wait', asy
     expect(withOfferedQuestions([], { b: offer('worker', 3) }, records, ended(state))).toEqual([])
   for (const sessions of [ended('working'), ended('review'), ended('idle', false)])
     expect(withOfferedQuestions([], { b: offer('worker', 3) }, records, sessions)).toHaveLength(1)
+})
+
+test.each([
+  ['a restart of the forgotten lead', { nextSession: 'lead', phase: 'queued' }, [], true],
+  ['a restart of a known lead', { nextSession: 'lead', phase: 'queued' }, ['lead'], false],
+  ['a switch to another session', { nextSession: 'next', phase: 'queued' }, [], false],
+  ['a launch under way', { nextSession: 'next', phase: 'launching', launch: {} }, [], false],
+  ['a failed launch', { nextSession: 'next', phase: 'failed', launch: {} }, [], true],
+  [
+    'a failed launch that ran',
+    { nextSession: 'next', phase: 'failed', launch: {} },
+    ['next'],
+    false,
+  ],
+  [
+    'a live lead’s failed launch',
+    { nextSession: 'n', phase: 'failed', launch: {} },
+    ['lead'],
+    false,
+  ],
+])('whether %s waits for a message', (_case, reset, known, waits) => {
+  const team = { lead: { sessionId: 'lead' }, reset } as unknown as ChatTeam
+  expect(awaitsForgottenLead(team, known.map(record))).toBe(waits)
+})
+
+test('closed lead tiles survive persistence and clearing, and drop malformed entries', () => {
+  const closed = withClosedLead({ startedMs: 1, log: [] }, 'lead', 2)
+  const restored = restoredSimple(clearedSimple(closed, {}, 10))
+  expect(leadTileClosed(restored, 'lead', 2)).toBe(true)
+  expect(leadTileClosed(restored, 'lead', undefined)).toBe(true)
+  expect(leadTileClosed(restored, 'lead', 3)).toBe(false)
+  expect(leadTileClosed(restored, 'other', 1)).toBe(false)
+  expect(restoredSimple({ ...closed, closedLeads: [null, { sessionId: 1 }] })?.closedLeads).toEqual(
+    [],
+  )
 })

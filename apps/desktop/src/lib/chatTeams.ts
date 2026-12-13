@@ -1,7 +1,7 @@
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { chatWorkflowEnabled } from './chatWorkflowSettings'
 import { autoWorktreeCleanupEnabled, setAutoWorktreeCleanup } from './worktreeCleanup'
-import { limitStopped } from './chat'
+import { awaitsForgottenLead, limitStopped } from './chat'
 import { planTerminals } from './plan'
 import {
   modelProvider,
@@ -1203,7 +1203,12 @@ function stageClosing(team: ChatTeam, stage: NonNullable<ChatTeam['requests']>[n
 
 /** Claim durably before invoking existing workflow controls. Lost replies are never replayed. */
 async function driveLeadRequests(team: ChatTeam) {
-  if (team.reset) return
+  if (team.reset) {
+    if (!awaitsForgottenLead(team, useStore.getState().sessionRecords)) return
+    // Only a message restores the lead, which can take any time: settle work under way, as while
+    // paused, and start nothing new until then.
+    team = { ...team, state: 'paused' }
+  }
   // Paused or stopped work starts nothing, but work already under way still settles, and the
   // lead's pauseAuto, stopAuto, closeAgent and setWorktreeCleanup still run.
   const running = team.state === 'running'

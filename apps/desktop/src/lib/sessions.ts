@@ -1,5 +1,6 @@
 import { teamFor, resetLead, useChatTeams } from './chatTeams'
 import { beginAgentChat, claimAgentChat, endAgentChat } from './agentChats'
+import { leadTileClosed, withClosedLead } from './simple'
 import { launchedRun, logLaunch } from './simpleActions'
 import { requireProviderAuth } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
@@ -951,8 +952,16 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
   const saved = s.nodes.some(
     (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminalId),
   )
-  const keepsRecord = saved || (!!s.project && isChatLead(s.project.id, s, sid, s.activeTask))
+  const lead = !saved && !!s.project && isChatLead(s.project.id, s, sid, s.activeTask)
+  const keepsRecord = saved || lead
   s.removeTaskTerminal(componentId, terminalId)
+  if (lead) {
+    const record = s.sessionRecords.find((r) => r.id === sid)
+    const generation = s.sessions[sid]?.generation ?? record?.snapshot?.generation ?? 0
+    s.patchTask(s.project!.id, s.activeTask, {
+      simple: withClosedLead(s.simple ?? { startedMs: Date.now(), log: [] }, sid, generation),
+    })
+  }
   // An exited run Build kept for its output leaves with its tile.
   closeTile(sid)
   useStore.setState((state) => {
@@ -1554,13 +1563,17 @@ export function reconcileSessions(force = true): Promise<void> {
             : state?.taskWorkspaces[r.metadata.task ?? '']?.rootTerminals
           )?.some((t) => t.id === r.metadata.terminalId)
         const mapped = onMap(r) || root
-        // The lead keeps its record after its tile is closed, which must not bring the tile back.
+        // A lead keeps its record after its tile is closed, which must not bring the tile back.
         const closedLead =
           !mapped &&
           !!state &&
           r.metadata.componentId === TASK_ROOT_SCOPE &&
           !useStore.getState().sessions[r.id]?.running &&
-          isChatLead(r.metadata.projectId, state, r.id, r.metadata.task ?? null)
+          leadTileClosed(
+            workspaceOf(state, r.metadata.task ?? null).simple,
+            r.id,
+            r.snapshot?.generation,
+          )
         if (
           (mapped || closedLead || !showsInBuild(r.metadata.componentId)) &&
           useStore.getState().runtimeTerminals[r.id]

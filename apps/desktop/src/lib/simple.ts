@@ -112,7 +112,29 @@ export interface SimpleState {
   workflowResetMs?: number
   /** A return to main whose plan or lead reset still has to be retried. */
   branchReset?: BranchReset
+  /** Leads whose Build tile the user closed, with the run it showed; their records stay. */
+  closedLeads?: { sessionId: string; generation: number }[]
 }
+/** Closed lead tiles kept per worktree. */
+const CLOSED_LEADS = 20
+export const withClosedLead = (
+  simple: SimpleState,
+  sessionId: string,
+  generation: number,
+): SimpleState => ({
+  ...simple,
+  closedLeads: [
+    ...(simple.closedLeads ?? []).filter((c) => c.sessionId !== sessionId),
+    { sessionId, generation },
+  ].slice(-CLOSED_LEADS),
+})
+/** Whether the user closed the tile of this run of a lead; a later run shows one again. */
+export const leadTileClosed = (
+  simple: SimpleState | null | undefined,
+  sessionId: string,
+  generation: number | undefined,
+) =>
+  !!simple?.closedLeads?.some((c) => c.sessionId === sessionId && (generation ?? 0) <= c.generation)
 export const BRANCH_RESET_STEPS = ['plan', 'lead'] as const
 export type BranchResetStep = (typeof BRANCH_RESET_STEPS)[number]
 export interface BranchReset {
@@ -394,6 +416,11 @@ export function restoredSimple(value: unknown): SimpleState | null {
             pending: BRANCH_RESET_STEPS.filter((step) => state.branchReset!.pending.includes(step)),
           }
         : undefined,
+    closedLeads: Array.isArray(state.closedLeads)
+      ? state.closedLeads.filter(
+          (c) => !!c && typeof c.sessionId === 'string' && Number.isSafeInteger(c.generation),
+        )
+      : undefined,
     clearBoundary:
       state.clearBoundary &&
       Number.isFinite(state.clearBoundary.atMs) &&

@@ -4347,11 +4347,16 @@ pub fn new_lead(
     ensure!(supported(&terminal), "Choose a supported lead preset");
     let replaced = modify(root, |s| {
         let t = team(s, project_id, id)?;
-        if !targets_forgotten_lead(t, project_id, records) {
+        let failed = forgotten_lead_launch_failed(t, project_id, records);
+        if !failed && !targets_forgotten_lead(t, project_id, records) {
             return Ok(None);
         }
         // The pending change (a cleared context or another chat) carries on under the new lead.
         let launch = lead_launch(project, project_id, t, &terminal, true)?;
+        if failed {
+            // It names the launch this one replaces.
+            t.error = None;
+        }
         if let Some(reset) = &mut t.reset {
             reset.id.clone_from(&request_id);
             reset.next_session.clone_from(&launch.spec.id);
@@ -4478,6 +4483,16 @@ fn targets_forgotten_lead(t: &Team, project: &str, records: &[Record]) -> bool {
     t.reset.as_ref().is_some_and(|r| {
         r.launch.is_none()
             && r.next_session == t.lead.session_id
+            && record(records, project, &r.next_session).is_err()
+    })
+}
+/// Whether a forgotten lead's replacement failed to launch and left no session, so nothing is
+/// running that another replacement would orphan.
+fn forgotten_lead_launch_failed(t: &Team, project: &str, records: &[Record]) -> bool {
+    t.reset.as_ref().is_some_and(|r| {
+        r.launch.is_some()
+            && r.phase == ResetPhase::Failed
+            && record(records, project, &t.lead.session_id).is_err()
             && record(records, project, &r.next_session).is_err()
     })
 }
@@ -4686,11 +4701,14 @@ pub fn continue_lead(
         let fresh: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
         reconcile(root, project_id, &fresh, false)?;
         modify(root, |s| {
-            if let Some(reset) = &mut team(s, project_id, id)?.reset {
+            let t = team(s, project_id, id)?;
+            // Retries a picked agent too: the forgotten lead it replaces can't take the message.
+            let retry = forgotten_lead_launch_failed(t, project_id, &fresh);
+            if let Some(reset) = &mut t.reset {
                 // A rebuilt lead is what this message is waiting for, whatever replacement
                 // asked for it.
                 ensure!(
-                    !reset.clear_history || rebuilt_lead(reset),
+                    !reset.clear_history || rebuilt_lead(reset) || retry,
                     "An explicit conversation change is pending. Wait for it to finish."
                 );
                 reset.phase = ResetPhase::Queued;
@@ -4746,9 +4764,9 @@ pub fn replace_lead(
             return Ok(());
         };
         let current = record(records, project, &t.lead.session_id);
-        // Pausing holds recovery of a forgotten lead, not the user replacing a live one or
-        // sending a forgotten one a message.
-        let chosen = (reset.interrupt_current && current.is_ok()) || rebuilt_lead(&reset);
+        // Pausing holds a queued change, not the user's own choice: only picking an agent, or
+        // sending a forgotten lead a message, prepares a launch.
+        let chosen = reset.launch.is_some();
         if (t.state != State::Running && reset.clear_history && !chosen)
             || reset.phase != ResetPhase::Queued
         {
@@ -8130,7 +8148,7 @@ mod tests {
     }
 
     #[test]
-    fn paused_team_can_replace_a_forgotten_lead_with_a_new_or_retained_session() {
+    fn pausing_holds_a_forgotten_leads_retained_replacement_but_not_a_picked_agent() {
         for new_preset in [true, false] {
             let f = Fixture::new();
             f.delegate(vec![assignment("pending", ResultKind::Report, &[])]);
@@ -8165,12 +8183,16 @@ mod tests {
                 .unwrap();
                 vec![next]
             };
-            replace_lead(&f.dir, "p", &f.team.id, &records, |_| {
-                panic!("paused team launched a replacement")
-            })
-            .unwrap();
-            let resumed = control(&f.dir, "p", &f.team.id, Control::Resume, &records).unwrap();
-            assert_eq!(resumed.state, State::Running);
+            let state = if new_preset {
+                f.state()
+            } else {
+                replace_lead(&f.dir, "p", &f.team.id, &records, |_| {
+                    panic!("paused team launched a replacement")
+                })
+                .unwrap();
+                control(&f.dir, "p", &f.team.id, Control::Resume, &records).unwrap()
+            };
+            assert_eq!(state.state == State::Paused, new_preset);
             let mut launches = 0;
             replace_lead(&f.dir, "p", &f.team.id, &records, |request| {
                 match request {
@@ -8195,7 +8217,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!(launches, 1);
-            let mut next = session(&f.dir, &resumed.reset.unwrap().next_session);
+            let mut next = session(&f.dir, &state.reset.unwrap().next_session);
             next.request_ids = vec!["replacement-request".into()];
             reconcile(&f.dir, "p", std::slice::from_ref(&next), false).unwrap();
             let t = f.state();
@@ -9254,6 +9276,72 @@ mod tests {
         assert_eq!(reset.chat.as_deref(), Some("stories"));
         assert_eq!(reset.launch.unwrap().spec.id, reset.next_session);
         assert!(t.saved_context.contains("Earlier talk"));
+    }
+
+    #[test]
+    fn a_failed_launch_for_a_forgotten_lead_can_be_replaced_or_retried() {
+        for (spawned, pick_again) in [(false, true), (false, false), (true, true)] {
+            let f = Fixture::new();
+            let pick = |id: &str, records: &[Record]| {
+                let mut terminal = claude_preset();
+                terminal.id = format!("chat-{id}");
+                new_lead(
+                    &f.dir,
+                    &f.project,
+                    "p",
+                    &f.team.id,
+                    terminal,
+                    id.into(),
+                    records,
+                )
+            };
+            let failed = continue_lead(&f.dir, &f.project, "p", &f.team.id, "", |r| match r {
+                Request::List => Ok(serde_json::json!([])),
+                Request::NewConversation { .. } => Err(anyhow!("codex was not found")),
+                _ => panic!("Unexpected request"),
+            });
+            assert!(failed.is_err());
+            let reset = f.state().reset.unwrap();
+            assert_eq!(reset.phase, ResetPhase::Failed);
+            if spawned {
+                // The launch reached the service after all: it must be reconciled, not orphaned.
+                let launched = session(&f.dir, &reset.next_session);
+                assert!(pick("first", &[launched]).is_err());
+                continue;
+            }
+            let picked = pick("first", &[]).unwrap();
+            assert_eq!(picked.error, None);
+            let reset = picked.reset.unwrap();
+            assert_eq!(
+                (reset.id.as_str(), reset.phase),
+                ("first", ResetPhase::Queued)
+            );
+            replace_lead(&f.dir, "p", &f.team.id, &[], |_| Err(anyhow!("missing"))).unwrap();
+            assert_eq!(f.state().reset.unwrap().phase, ResetPhase::Failed);
+            if pick_again {
+                assert_eq!(pick("second", &[]).unwrap().reset.unwrap().id, "second");
+                continue;
+            }
+            let mut records: Vec<Record> = vec![];
+            let result = continue_lead(&f.dir, &f.project, "p", &f.team.id, "", |r| match r {
+                Request::List => Ok(serde_json::to_value(&records).unwrap()),
+                Request::NewConversation {
+                    request_id,
+                    metadata,
+                    spec,
+                } => {
+                    assert_eq!(request_id, "first");
+                    let mut next = session(&f.dir, &spec.id);
+                    next.metadata = *metadata;
+                    next.request_ids = vec![request_id];
+                    records.push(next);
+                    Ok(serde_json::Value::Null)
+                }
+                _ => panic!("Unexpected request"),
+            })
+            .unwrap();
+            assert_eq!(result.session.id, reset.next_session);
+        }
     }
 
     #[test]

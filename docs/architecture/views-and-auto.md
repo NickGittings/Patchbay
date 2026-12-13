@@ -14,7 +14,8 @@ Both modes can select either merge setting. A Chat lead's `startAuto` uses the s
 unless the request explicitly sets an effort. After merge is a remembered ask/keep/delete choice;
 with **Auto decides whether to delete merged worktrees** on, it defaults to deciding (no `cleanup`)
 and Keep or Delete override one run (see [Worktrees](worktrees.md)). A lead's replacement run
-carries over a Keep picked while the setting was on (`merge.keepChosen`). Its `overrides` (`maxRounds`, `severityFloor`,
+carries over a Keep picked while the setting was on (`merge.keepChosen`), as does Replace in the
+dialog; an older run's default Keep goes back to deciding. Its `overrides` (`maxRounds`, `severityFloor`,
 `validate`, checked by `leadAuto.ts` `parseOverrides`) apply in full, like the regular views'
 Advanced settings, over the previous run's inherited fix budget; its `merge` layers named
 `destinationBranch` and `cleanup` fields over the previous run (when not creating a worktree),

@@ -254,6 +254,20 @@ test('waits for a finished session and confirmed Git integration', async () => {
   expect(await readyCleanup(job)).toBe(false)
 })
 
+test('a merge agent’s background work does not hold up a confirmed merge', async () => {
+  trackMergeCleanup(project, request, 'session', 'merge', 'ask', false)
+  const agent = { state: 'review', authoritative: true, sinceMs: 1 }
+  const show = (status: object) =>
+    useStore.setState({ sessions: { session: { running: true, status } } as never })
+  show({ agent: { ...agent, backgroundWork: true } })
+  expect(await readyCleanup(cleanupJobs()[0])).toBe(true)
+  vi.mocked(mergeOutcome).mockResolvedValue('notMerged')
+  expect(await readyCleanup(cleanupJobs()[0])).toBe(false)
+  vi.mocked(mergeOutcome).mockResolvedValue('merged')
+  show({ agent: { ...agent, state: 'working' } })
+  expect(await readyCleanup(cleanupJobs()[0])).toBe(false)
+})
+
 test.each(['ask', 'delete'] as const)(
   'Auto %s cleanup survives normal completion and controller resumes',
   async (choice) => {
@@ -583,6 +597,12 @@ test.each([
     'the branch went too',
     [],
     'Deleted worktree and branch feature, but cleanup was incomplete: an agent is still open',
+    ['main'],
+  ],
+  [
+    'the branches couldn’t be read',
+    [],
+    'Worktree feature deleted, but cleanup was incomplete: an agent is still open',
     [],
   ],
 ])(

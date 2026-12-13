@@ -1,4 +1,6 @@
 import { beforeEach, expect, test } from 'vitest'
+import { useStore } from '../store'
+import type { AutoRun } from '../types'
 import {
   autoDraftKey,
   autoDrafts,
@@ -8,7 +10,10 @@ import {
   savedAutoDraft,
 } from './autoDrafts'
 
-beforeEach(() => autoDrafts.clear())
+beforeEach(() => {
+  autoDrafts.clear()
+  useStore.setState({ workspaceSettings: {} })
+})
 
 const keep = (projectId: string, task: string | null) =>
   autoDrafts.set(autoDraftKey(projectId, task), {
@@ -57,3 +62,17 @@ test('replacing a stopped imported-story run keeps its importedFrom taint', () =
   )
   expect(replacement.importedFrom).toBe('patchbay.github-issues')
 })
+
+test.each([
+  [true, { cleanup: 'keep' }, undefined],
+  [true, { cleanup: 'keep', keepChosen: true }, 'keep'],
+  [true, { cleanup: 'delete' }, 'delete'],
+  [false, { cleanup: 'keep' }, 'keep'],
+] as const)(
+  'with Auto deciding cleanup %s, replacing a run with %j starts from %s',
+  (autoWorktreeCleanup, merge, expected) => {
+    useStore.setState({ workspaceSettings: { autoWorktreeCleanup } })
+    const run = { goal: 'Goal', merge: { mode: 'ask', destinationBranch: 'main', ...merge } }
+    expect(replacementAutoDraft(run as AutoRun, 'r1').cleanup).toBe(expected)
+  },
+)

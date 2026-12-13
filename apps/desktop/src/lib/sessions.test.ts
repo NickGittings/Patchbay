@@ -2036,13 +2036,16 @@ test('closing the Chat lead’s tile stops it without forgetting its record', as
 })
 
 test.each([
-  ['the Chat lead', 'running', false],
-  ['a stopped project team’s lead', 'stopped', false],
-])('reconcile leaves %s’s closed tile closed', async (_name, state, shown) => {
+  ['stays closed', 1, true, false],
+  ['returns for a later run', 2, true, true],
+  ['stays when nobody closed it', 1, false, true],
+])('a stopped Chat lead’s tile %s', async (_name, generation, closed, shown) => {
   const sid = sessionId(TASK_ROOT_SCOPE, 'lead', null, 'p')
   useChatTeams.setState({
-    teams: { p: [{ task: null, state, lead: { sessionId: sid } } as never] },
+    teams: { p: [{ task: null, state: 'running', lead: { sessionId: sid } } as never] },
   })
+  useStore.setState({ sessions: { [sid]: { running: true, generation: 1 } as SessionState } })
+  if (closed) await removeTaskTerminal(TASK_ROOT_SCOPE, 'lead', sid)
   vi.mocked(ipc.sessionsList).mockResolvedValue([
     {
       id: sid,
@@ -2054,6 +2057,7 @@ test.each([
         kind: 'agent',
       },
       spec: { command: 'codex', cwd: '/p' },
+      snapshot: { ...snapshot(false), generation },
       history: [],
     },
   ] as unknown as Awaited<ReturnType<typeof ipc.sessionsList>>)

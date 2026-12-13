@@ -103,7 +103,9 @@ export default function ChatAgentPicker({
     // since; close instead of restarting the lead.
     const picked = presets.find((a) => a.id === id)
     const model = picked && (modelFor('chat', picked) ?? ownModel(picked))
-    if (lead && id === currentPresetId && ((!recipient && !team) || model === currentModel)) {
+    // A failed replacement names another agent, so picking the forgotten lead's own changes it.
+    const active = lead && id === currentPresetId && !team?.reset?.launch
+    if (active && ((!recipient && !team) || model === currentModel)) {
       setOpen(false)
       setConfirming('')
       return

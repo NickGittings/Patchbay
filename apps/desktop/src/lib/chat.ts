@@ -9,16 +9,16 @@ export function chatRecipient(records: readonly SessionRecord[], selected?: stri
 }
 
 /**
- * A pending replacement that only restarts a lead whose record was forgotten: nothing settles it
- * until the next message rebuilds the lead, so it must not hold that message.
+ * A pending replacement of a lead whose record was forgotten that either only restarts it or
+ * failed to launch: nothing settles it until the next message or a picked agent launches a lead,
+ * so it must hold neither.
  */
 export function awaitsForgottenLead(team: ChatTeam | undefined, records: readonly SessionRecord[]) {
   const reset = team?.reset
   return (
     !!reset &&
-    !reset.launch &&
-    reset.nextSession === team.lead.sessionId &&
-    !records.some((r) => r.id === reset.nextSession)
+    (reset.launch ? reset.phase === 'failed' : reset.nextSession === team.lead.sessionId) &&
+    !records.some((r) => r.id === reset.nextSession || r.id === team.lead.sessionId)
   )
 }
 
