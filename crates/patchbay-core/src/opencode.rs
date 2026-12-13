@@ -90,22 +90,51 @@ pub(crate) fn resumes(command: &str) -> bool {
     Launch::parse(command).is_some_and(|launch| launch.session.is_some())
 }
 
-/// `command` without its local model's settings. Two commands that then match run the same
-/// local model, and `OpenCode` resumes a conversation whatever its current settings are.
+/// `command` without its local model's settings, its program included. Two commands that then
+/// match run the same local model, and `OpenCode` resumes a conversation whatever its current
+/// settings are: every installation shares one history.
 pub(crate) fn without_settings(command: &str) -> Option<String> {
     let launch = Launch::parse(command)?;
     let words = crate::context::launch_words(command)?;
+    let (program, _) = crate::context::launch_program(command)?;
     let model = model_argument(&launch.id, &launch.model);
     let kept: Vec<_> = words
         .into_iter()
-        .filter(|word| {
-            *word != model
+        .enumerate()
+        .filter(|(index, word)| {
+            *index != program
+                && *word != model
                 && !word
                     .split_once('=')
                     .is_some_and(|(name, _)| name == URL_ENV || name == CONTEXT_ENV)
         })
+        .map(|(_, word)| word)
         .collect();
     serde_json::to_string(&kept).ok()
+}
+
+/// A recorded launch with its local model's current settings, keeping its other arguments. Any
+/// other command is unchanged, as is one whose local model is gone or left `OpenCode`.
+#[must_use]
+pub fn current_launch(command: &str) -> String {
+    let refreshed = || {
+        if !is_launch(command) {
+            return None;
+        }
+        let current = crate::local_models::current_command(command);
+        if !is_launch(&current) {
+            return None;
+        }
+        let words = crate::context::launch_words(command)?;
+        let raw = crate::context::launch_raw_words(command)?;
+        let (program, _) = crate::context::launch_program(command)?;
+        let model = program + 1 + words[program + 1..].iter().position(|w| w == "--model")?;
+        let mut parts = vec![current];
+        parts.extend_from_slice(&raw[program + 1..model]);
+        parts.extend_from_slice(raw.get(model + 2..)?);
+        Some(parts.join(" "))
+    };
+    refreshed().unwrap_or_else(|| command.to_owned())
 }
 
 /// The inline configuration of one launch.
@@ -711,6 +740,7 @@ esac"#
         let mut after = model("http://other:99/v1", "");
         after.context_window = Some(32_000);
         after.model = "gemma".into();
+        after.executable = "/opt/homebrew/bin/opencode".into();
         assert_eq!(
             without_settings(&before.command()),
             without_settings(&after.command())
@@ -721,5 +751,37 @@ esac"#
             without_settings(&after.command())
         );
         assert_eq!(without_settings("claude"), None);
+    }
+
+    #[test]
+    fn a_recorded_launch_takes_current_settings_and_keeps_its_arguments() {
+        let fixture = Fixture::new();
+        let _dirs = crate::config::use_test_dirs(&fixture.0, None);
+        let recorded = model("http://old/v1", "").command();
+        // Its local model is gone.
+        assert_eq!(current_launch(&recorded), recorded);
+        let mut current = model("http://new/v1", "/opt/my agent/run");
+        current.model = "gemma".into();
+        current.context_window = Some(32_000);
+        let save = |model: &LocalModel| {
+            crate::config::update(|config| {
+                config.local_models = vec![model.clone()];
+                Ok(())
+            })
+            .unwrap();
+        };
+        save(&current);
+        assert_eq!(current_launch(&recorded), current.command());
+        assert_eq!(
+            current_launch(&format!("{recorded} --prompt 'Start  the work'")),
+            format!("{} --prompt 'Start  the work'", current.command())
+        );
+        for other in ["claude --model opus", "opencode --model pb-lan/m"] {
+            assert_eq!(current_launch(other), other);
+        }
+        // A conversation stays with the provider that has it.
+        current.adapter = crate::adapters::Adapter::Claude;
+        save(&current);
+        assert_eq!(current_launch(&recorded), recorded);
     }
 }

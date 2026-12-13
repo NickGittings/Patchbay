@@ -31,10 +31,13 @@ fn resolve(state: &AppState, request: AuthRequest) -> CmdResult<LaunchContext> {
             .ok_or("Unknown session")?;
         return Ok(LaunchContext {
             provider: request.provider,
-            command: record
-                .spec
-                .resume_command
-                .unwrap_or(record.metadata.command),
+            // As the resume itself will launch it.
+            command: patchbay_core::opencode::current_launch(
+                &record
+                    .spec
+                    .resume_command
+                    .unwrap_or(record.metadata.command),
+            ),
             cwd: record.spec.cwd,
             env: record
                 .spec

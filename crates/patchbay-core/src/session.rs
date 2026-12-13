@@ -2039,7 +2039,7 @@ impl Service {
         generation: u64,
         purpose: Option<crate::pty::LaunchPurpose>,
     ) -> Result<String> {
-        let (metadata, mut spec, backup) = {
+        let (mut metadata, mut spec, backup) = {
             let records = self.records.lock().unwrap();
             let r = records.get(id).context("Unknown session")?;
             if r.request_ids.contains(&request) {
@@ -2059,6 +2059,7 @@ impl Service {
             (r.metadata.clone(), spec, r.briefing_backup.clone())
         };
         crate::context::restore_briefing(&spec, backup.as_deref())?;
+        use_current_settings(&mut metadata, &mut spec, None);
         // fresh_conversation owns its input briefing, so give it an independent
         // copy; a rejected reset must never delete the current session's file.
         crate::context::retain_owned_briefing(&mut spec)?;
@@ -2112,6 +2113,8 @@ impl Service {
         metadata.conversation_id = Some(conversation);
         metadata.conversation_pinned = false;
         crate::context::restore_briefing(&spec, backup.as_deref())?;
+        let restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
+        let launch_command = crate::opencode::current_launch(&launch_command);
         let original = prepare_resume(&metadata, &mut spec, &launch_command)?;
         let _ = crate::profiles::launch_token(&spec.command)?;
         self.start_with_command(
@@ -2260,7 +2263,10 @@ impl Service {
                     if let Some(file) = candidate {
                         self.remove_unused_briefing(&file);
                     }
-                    if native_codex_review(&resume_metadata, &resumed) {
+                    // OpenCode can fail to answer while it still has the conversation.
+                    let unanswered = resume_metadata.adapter == Some(Adapter::OpenCode)
+                        && !error.is::<crate::adapters::HistoryUnavailable>();
+                    if unanswered || native_codex_review(&resume_metadata, &resumed) {
                         return Err(error);
                     }
                 }
@@ -2304,7 +2310,7 @@ impl Service {
         purpose: Option<crate::pty::LaunchPurpose>,
         manual: bool,
     ) -> Result<String> {
-        let (metadata, mut spec, launch_command, restart_context, briefing_backup) = {
+        let (mut metadata, mut spec, launch_command, restart_context, briefing_backup) = {
             let records = self.records.lock().unwrap();
             let r = records.get(id).context("Unknown session")?;
             if r.request_ids.contains(&request_id) {
@@ -2323,6 +2329,8 @@ impl Service {
         }
         spec.manual = manual;
         crate::context::restore_briefing(&spec, briefing_backup.as_deref())?;
+        let restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
+        let launch_command = crate::opencode::current_launch(&launch_command);
         let original = prepare_resume(&metadata, &mut spec, &launch_command)?;
         // Keep the original launch command for later resumes; context environment persists.
         self.start_with_command(
@@ -3232,6 +3240,32 @@ fn chat_resume_outcome(result: Result<String>) -> ChatResume {
                 failure,
             }
         }
+    }
+}
+
+/// Give a recorded `OpenCode` launch its local model's current settings, as Restart does from the
+/// terminal. Returns the fingerprint to record: a matching one follows the new commands, so a
+/// later Restart still recognises the launch. Other launches are unchanged.
+fn use_current_settings(
+    metadata: &mut Metadata,
+    spec: &mut SessionSpec,
+    recorded_context: Option<String>,
+) -> Option<String> {
+    let matched = recorded_context.is_some()
+        && restart_context(metadata, spec).ok().flatten() == recorded_context;
+    let command = crate::opencode::current_launch(&metadata.command);
+    if command != metadata.command {
+        metadata.model = crate::adapters::command_model(&command);
+        metadata.command = command;
+    }
+    spec.command = crate::opencode::current_launch(&spec.command);
+    if let Some(command) = &mut spec.resume_command {
+        *command = crate::opencode::current_launch(command);
+    }
+    if matched {
+        restart_context(metadata, spec).ok().flatten()
+    } else {
+        recorded_context
     }
 }
 
@@ -7049,6 +7083,119 @@ mod tests {
         service.restart("other".into(), metadata, spec).unwrap();
         let output = String::from_utf8_lossy(&wait_for_exit(&service, &id).data).into_owned();
         assert!(!output.contains("--session"), "{output}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recorded_opencode_launches_use_their_models_current_settings() {
+        let fixture = crate::opencode::tests::Fixture::new();
+        let _dirs = crate::config::use_test_dirs(&fixture.0, None);
+        let program = fixture.program(&format!(
+            "[ \"$1\" = db ] && {{ echo '[{{\"id\":\"{OPENCODE_SESSION}\"}}]'; exit; }}\n\
+             echo \"args:$*\"; echo \"$OPENCODE_CONFIG_CONTENT\"; echo 'opencode -s {OPENCODE_SESSION}'"
+        ));
+        let save = |model: &crate::local_models::LocalModel| {
+            crate::config::update(|config| {
+                config.local_models = vec![model.clone()];
+                Ok(())
+            })
+            .unwrap();
+        };
+        let server = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = |s: &std::net::TcpListener| format!("http://{}/v1", s.local_addr().unwrap());
+        let mut current = server();
+        let mut model = crate::opencode::tests::model(&url(&current), &program);
+        save(&model);
+        let service = Service::load(&fixture.0).unwrap();
+        let (metadata, mut spec) = opencode_fixture(&fixture.0, &model.command());
+        spec.resume_command = Some(spec.command.clone());
+        let id = service.start("first".into(), metadata, spec).unwrap();
+        wait_for_exit(&service, &id);
+        for route in ["resume", "switch", "reset", "restart"] {
+            // The old server is gone, so a launch that still names it is refused.
+            current = server();
+            model.base_url = url(&current);
+            model.model = format!("model-for-{route}");
+            save(&model);
+            let generation = service.snapshot(&id).unwrap().generation;
+            match route {
+                "resume" => {
+                    service
+                        .records
+                        .lock()
+                        .unwrap()
+                        .get_mut(&id)
+                        .unwrap()
+                        .metadata
+                        .conversation_id = Some(OPENCODE_SESSION.into());
+                    service.resume(&id, route.into())
+                }
+                "switch" => service.resume_conversation(
+                    &id,
+                    route.into(),
+                    generation,
+                    OPENCODE_SESSION.into(),
+                    None,
+                ),
+                "reset" => service.reset_conversation(&id, route.into(), generation, None),
+                _ => {
+                    // Restart still recognises a launch whose settings a resume replaced.
+                    let (metadata, mut spec) = opencode_fixture(&fixture.0, &model.command());
+                    spec.resume_command = Some(spec.command.clone());
+                    service.restart(route.into(), metadata, spec)
+                }
+            }
+            .unwrap();
+            let output = String::from_utf8_lossy(&wait_for_exit(&service, &id).data).into_owned();
+            assert!(output.contains(&model.base_url), "{route}: {output}");
+            assert_eq!(
+                output.contains("args:--session"),
+                route != "reset",
+                "{output}"
+            );
+            let records = service.records.lock().unwrap();
+            let record = &records[&id];
+            assert_eq!(record.metadata.command, model.command());
+            assert_eq!(record.launch_command, model.command());
+            assert_eq!(record.spec.resume_command, Some(model.command()));
+            if route != "restart" {
+                assert_eq!(record.metadata.model.as_ref(), Some(&model.model));
+            }
+        }
+        drop(current);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restarting_opencode_starts_fresh_only_when_its_conversation_is_gone() {
+        let fixture = crate::opencode::tests::Fixture::new();
+        let program = |answer: &str| {
+            fixture.program(&format!(
+                "[ \"$1\" = db ] && {{ {answer}; }}\n\
+                 echo \"args:$*\"; echo 'opencode -s {OPENCODE_SESSION}'"
+            ))
+        };
+        let executable = program("echo 'database is locked' >&2; exit 1");
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let service = Service::load(&fixture.0).unwrap();
+        let command = crate::opencode::tests::model(&url, &executable).command();
+        let launch = || opencode_fixture(&fixture.0, &command);
+        let (metadata, spec) = launch();
+        let id = service.start("first".into(), metadata, spec).unwrap();
+        let first = wait_for_exit(&service, &id);
+        let (metadata, spec) = launch();
+        let error = service
+            .restart("locked".into(), metadata, spec)
+            .unwrap_err();
+        assert!(error.to_string().contains("database is locked"), "{error}");
+        let kept = service.snapshot(&id).unwrap();
+        assert_eq!(kept.generation, first.generation);
+        program("echo '[]'; exit");
+        let (metadata, spec) = launch();
+        service.restart("gone".into(), metadata, spec).unwrap();
+        let output = String::from_utf8_lossy(&wait_for_exit(&service, &id).data).into_owned();
+        assert!(output.contains("args:--model"), "{output}");
     }
 
     #[cfg(unix)]
