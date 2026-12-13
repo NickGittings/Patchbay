@@ -8,6 +8,7 @@ import {
   storyList,
   terminalStop,
   gitWorktrees,
+  gitBranches,
 } from './ipc'
 import {
   completeTeamTask,
@@ -290,16 +291,26 @@ export async function settleDecidedCleanup(
       await deleteMergedWork(job, { spare })
       message = `Deleted worktree ${branch}: merged into ${job.request.destinationBranch} with nothing left in it`
     } catch (e) {
-      const trees = await gitWorktrees(job.projectId).catch(() => undefined)
-      message =
-        trees && !trees.some((w) => w.path === job.request.source)
-          ? `Worktree ${branch} deleted, branch kept: ${String(e)}`
-          : `Kept worktree ${branch}: ${String(e)}`
+      message = await failedCleanup(job, e)
     }
   }
   // After the task's completion, so a merge into main doesn't bury the note in a cleared chat.
   await finishCleanup(job)
   await reportWorktreeCleanup(job.projectId, job.id, message)
+}
+
+/** What a cleanup that failed partway left behind, as far as Git can tell. */
+async function failedCleanup(job: CleanupJob, error: unknown) {
+  const branch = job.request.sourceBranch
+  const why = String(error)
+  const trees = await gitWorktrees(job.projectId).catch(() => undefined)
+  if (!trees || trees.some((w) => w.path === job.request.source))
+    return `Kept worktree ${branch}: ${why}`
+  const branches = await gitBranches(job.projectId).catch(() => undefined)
+  if (!branches) return `Worktree ${branch} deleted, but cleanup was incomplete: ${why}`
+  return branches.includes(branch)
+    ? `Worktree ${branch} deleted, branch kept: ${why}`
+    : `Deleted worktree and branch ${branch}, but cleanup was incomplete: ${why}`
 }
 
 /** Tell the user now, and the project's lead with its next message. `key` makes the note unique. */

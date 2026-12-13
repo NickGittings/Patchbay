@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import type { SessionRecord } from '../types'
 import { agentDevices } from '../lib/plan'
-import { chatAutoActive, chatBusy, chatRecipient } from '../lib/chat'
+import { awaitsForgottenLead, chatAutoActive, chatBusy, chatRecipient } from '../lib/chat'
 import { EMPTY_SIMPLE_UI, simpleKey, useSimpleUi } from '../lib/simpleUi'
 import { useChatTeams } from '../lib/chatTeams'
 import { changeChatAgent, defaultChatPreset, pickerAgent } from '../lib/chatAgent'
@@ -42,7 +42,8 @@ export default function ChatAgentPicker({
   const disabled =
     !!ui.pendingAction ||
     !!ui.pendingWorkflow ||
-    !!team?.reset ||
+    // A change waiting on a forgotten lead settles only once a lead exists, so picking one may.
+    (!!team?.reset && !awaitsForgottenLead(team, records)) ||
     chatAutoActive(autoOf(s, task)?.status) ||
     (!team && (!!ui.queued || leadBusy))
   const current = pickerAgent(recipient, team, s.devices, preset)
@@ -102,7 +103,7 @@ export default function ChatAgentPicker({
     // since; close instead of restarting the lead.
     const picked = presets.find((a) => a.id === id)
     const model = picked && (modelFor('chat', picked) ?? ownModel(picked))
-    if (lead && id === currentPresetId && (!recipient || model === currentModel)) {
+    if (lead && id === currentPresetId && ((!recipient && !team) || model === currentModel)) {
       setOpen(false)
       setConfirming('')
       return

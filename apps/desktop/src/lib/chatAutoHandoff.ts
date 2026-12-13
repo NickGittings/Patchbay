@@ -21,10 +21,18 @@ export function chatAutoHandoff(
   handoff: { id: string; name: string; session?: SessionState } | undefined,
   connected: boolean,
   elsewhere = false,
+  /** The pending replacement only settles once a message restores a forgotten lead. */
+  forgottenLead = false,
 ) {
   const agent = elsewhere ? undefined : handoff
   if (ui.connection) return { message: ui.connection }
-  if (ui.coordinationReset) return { message: 'Wait for the lead replacement to settle.' }
+  if (ui.coordinationReset)
+    return forgottenLead
+      ? {
+          message: 'Send a message to restore the lead before handing off to Auto.',
+          composer: true,
+        }
+      : { message: 'Wait for the lead replacement to settle.' }
   if (ui.pendingAction) return { message: 'Wait for the Chat message or agent request to finish.' }
   if (ui.pendingWorkflow) return { message: 'Wait for the current work command to finish.' }
   if (ui.unconfirmed && !elsewhere)

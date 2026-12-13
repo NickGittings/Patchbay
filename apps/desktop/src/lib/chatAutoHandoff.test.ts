@@ -16,6 +16,15 @@ test('a busy lead holds up the handoff only where it works', () => {
   expect(chatAutoHandoff({}, lead, true, true)).toBeUndefined()
 })
 
+test('a replacement waiting on a forgotten lead asks for a message', () => {
+  expect(
+    chatAutoHandoff({ coordinationReset: true } as never, undefined, true, false, true),
+  ).toEqual({
+    message: 'Send a message to restore the lead before handing off to Auto.',
+    composer: true,
+  })
+})
+
 test('messages queued for a lead working elsewhere leave another worktree free', () => {
   expect(chatAutoHandoff({ queued: true } as never, lead, true)?.queued).toBe(true)
   expect(chatAutoHandoff({ queued: true } as never, lead, true, true)).toBeUndefined()

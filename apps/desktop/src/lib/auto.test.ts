@@ -7085,6 +7085,26 @@ test('with Auto deciding cleanup, a run at the merge gate still waits for approv
   })
 })
 
+test('a merge started by hand keeps its cleanup prompt without a note that Auto kept the worktree', async () => {
+  load()
+  useStore.setState({ workspaceSettings: { autoWorktreeCleanup: true } })
+  const source = useStore.getState().tasks.find((t) => t.id === 't')!.worktree
+  useStore.setState((s) => ({
+    workspaceSettings: {
+      ...s.workspaceSettings,
+      mergeCleanupJobs: [{ id: 'manual', projectId: 'p', request: { source }, auto: false }],
+    },
+  }))
+  vi.mocked(ipc.mergeOutcome).mockResolvedValue('merged')
+  setRun({ stage: 'mergeGate', status: 'waitingOnYou' })
+  await withFollower(async () => {
+    await flush()
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'done', status: 'done' })
+    expect(useStore.getState().message).not.toContain('Auto didn’t run the merge')
+  })
+})
+
 test.each([true, false])(
   'a merge made outside Auto says the worktree was kept only when Auto decides (%s)',
   async (enabled) => {

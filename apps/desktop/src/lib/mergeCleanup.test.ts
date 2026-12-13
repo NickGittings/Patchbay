@@ -13,6 +13,7 @@ import {
   trackMergeCleanup,
 } from './mergeCleanup'
 import {
+  gitBranches,
   gitWorktrees,
   mergeCleanup,
   mergeCleanupPreview,
@@ -39,6 +40,7 @@ vi.mock('./ipc', () => ({
   mergeCleanupPreview: vi.fn(),
   reviewPrune: vi.fn(async () => {}),
   gitWorktrees: vi.fn(),
+  gitBranches: vi.fn(),
   storyList: vi.fn(async () => []),
   terminalStop: vi.fn().mockResolvedValue(undefined),
 }))
@@ -565,15 +567,35 @@ test('a decided delete refuses a worktree in use and reports once to the lead', 
 })
 
 test.each([
-  ['the worktree stays', [{ path: '/feature' }], 'Kept worktree feature: an agent is still open'],
-  ['only the branch stays', [], 'Worktree feature deleted, branch kept: an agent is still open'],
-])('a failed decided delete says when %s and never prompts', async (_case, trees, expected) => {
-  await decidingJob()
-  vi.mocked(mergeCleanup).mockRejectedValue('an agent is still open there')
-  vi.mocked(gitWorktrees).mockResolvedValue(trees as never)
-  expect(await settle()).toContain(expected)
-  expect(cleanupJobs()[0]).toMatchObject({ handled: true })
-})
+  [
+    'the worktree stays',
+    [{ path: '/feature' }],
+    'Kept worktree feature: an agent is still open',
+    ['feature'],
+  ],
+  [
+    'only the branch stays',
+    [],
+    'Worktree feature deleted, branch kept: an agent is still open',
+    ['feature'],
+  ],
+  [
+    'the branch went too',
+    [],
+    'Deleted worktree and branch feature, but cleanup was incomplete: an agent is still open',
+    [],
+  ],
+])(
+  'a failed decided delete says when %s and never prompts',
+  async (_case, trees, expected, branches) => {
+    await decidingJob()
+    vi.mocked(gitBranches).mockResolvedValue(branches)
+    vi.mocked(mergeCleanup).mockRejectedValue('an agent is still open there')
+    vi.mocked(gitWorktrees).mockResolvedValue(trees as never)
+    expect(await settle()).toContain(expected)
+    expect(cleanupJobs()[0]).toMatchObject({ handled: true })
+  },
+)
 
 test('a second story saved on the board keeps the worktree, even once it is done', async () => {
   const other = { id: 's2', title: 'Other', kind: 'story', task: 'task', status: 'planned' }

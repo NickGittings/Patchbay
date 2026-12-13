@@ -59,6 +59,13 @@ export interface CouncilRun {
     error?: string
   }[]
 }
+/** Whether the request behind review round `round` may still launch or wait on its reviewers. */
+export const reviewRoundOpen = (teams: readonly ChatTeam[], round: string) =>
+  teams.some((team) =>
+    team.requests?.some(
+      (r) => !['completed', 'failed'].includes(r.state) && savedCouncil(r)?.round === round,
+    ),
+  )
 const active = new Set<string>()
 const driving = new Map<string, Promise<void>>()
 type Workflow = NonNullable<ChatTeam['requests']>[number]
@@ -281,6 +288,9 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
     ) {
       member.state = lane.verdict ? 'done' : 'failed'
       if (!lane.verdict) member.error = 'Review returned no complete verdict'
+      // Its review is over: background work left running would keep it counted as writing.
+      else if (waitingOnBackground(session ?? record?.snapshot))
+        await terminalStop(member.sessionId!).catch(() => {})
     } else if (memberRejection(member)) {
       member.state = 'failed'
       member.error = memberRejection(member)

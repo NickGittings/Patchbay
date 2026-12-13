@@ -915,13 +915,18 @@ export const stopTerminal = (sessionId: string) =>
   )
 
 /** The Chat lead, or the project folder's Chat agent while no team coordinates it. */
-function isChatLead(sid: string, task: string | null) {
-  const s = useStore.getState()
-  const projectId = s.project?.id
-  if (!projectId) return false
+function isChatLead(
+  projectId: string,
+  state: Parameters<typeof workspaceOf>[0],
+  sid: string,
+  task: string | null,
+) {
   const home = teamFor(projectId, LEAD_HOME_TASK)
-  if ([home, teamFor(projectId, task)].some((team) => team?.lead.sessionId === sid)) return true
-  return !home && workspaceOf(s, LEAD_HOME_TASK).simple?.selectedAgent === sid
+  // A stopped per-worktree team is retired: Chat never resumes its lead.
+  const own = teamFor(projectId, task)
+  const teams = [home, own?.state === 'stopped' ? undefined : own]
+  if (teams.some((team) => team?.lead.sessionId === sid)) return true
+  return !home && workspaceOf(state, LEAD_HOME_TASK).simple?.selectedAgent === sid
 }
 
 /**
@@ -946,7 +951,7 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
   const saved = s.nodes.some(
     (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminalId),
   )
-  const keepsRecord = saved || isChatLead(sid, s.activeTask)
+  const keepsRecord = saved || (!!s.project && isChatLead(s.project.id, s, sid, s.activeTask))
   s.removeTaskTerminal(componentId, terminalId)
   // An exited run Build kept for its output leaves with its tile.
   closeTile(sid)
@@ -1549,8 +1554,15 @@ export function reconcileSessions(force = true): Promise<void> {
             : state?.taskWorkspaces[r.metadata.task ?? '']?.rootTerminals
           )?.some((t) => t.id === r.metadata.terminalId)
         const mapped = onMap(r) || root
+        // The lead keeps its record after its tile is closed, which must not bring the tile back.
+        const closedLead =
+          !mapped &&
+          !!state &&
+          r.metadata.componentId === TASK_ROOT_SCOPE &&
+          !useStore.getState().sessions[r.id]?.running &&
+          isChatLead(r.metadata.projectId, state, r.id, r.metadata.task ?? null)
         if (
-          (mapped || !showsInBuild(r.metadata.componentId)) &&
+          (mapped || closedLead || !showsInBuild(r.metadata.componentId)) &&
           useStore.getState().runtimeTerminals[r.id]
         )
           useStore.setState((s) => {
@@ -1561,6 +1573,7 @@ export function reconcileSessions(force = true): Promise<void> {
         if (
           showsInBuild(r.metadata.componentId) &&
           !mapped &&
+          !closedLead &&
           !useStore.getState().runtimeTerminals[r.id]
         )
           current.addRuntimeTerminal(r.id, {

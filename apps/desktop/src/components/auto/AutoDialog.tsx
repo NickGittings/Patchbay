@@ -259,6 +259,7 @@ export default function AutoDialog({
         mode,
         destinationBranch: destination,
         ...(cleanupChoice && { cleanup: cleanupChoice }),
+        ...(decidesCleanup && cleanupChoice === 'keep' && { keepChosen: true }),
       }
   // Chat hides Advanced by default, but replacing a run that set severity or validation (such as
   // one started by the lead) keeps those overrides visible and editable instead of dropping them.

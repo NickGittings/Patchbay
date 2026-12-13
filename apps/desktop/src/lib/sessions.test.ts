@@ -2035,6 +2035,34 @@ test('closing the Chat lead’s tile stops it without forgetting its record', as
   expect(ipc.sessionForget).not.toHaveBeenCalled()
 })
 
+test.each([
+  ['the Chat lead', 'running', false],
+  ['a stopped project team’s lead', 'stopped', false],
+])('reconcile leaves %s’s closed tile closed', async (_name, state, shown) => {
+  const sid = sessionId(TASK_ROOT_SCOPE, 'lead', null, 'p')
+  useChatTeams.setState({
+    teams: { p: [{ task: null, state, lead: { sessionId: sid } } as never] },
+  })
+  vi.mocked(ipc.sessionsList).mockResolvedValue([
+    {
+      id: sid,
+      metadata: {
+        projectId: 'p',
+        componentId: TASK_ROOT_SCOPE,
+        terminalId: 'lead',
+        name: 'Lead',
+        kind: 'agent',
+      },
+      spec: { command: 'codex', cwd: '/p' },
+      history: [],
+    },
+  ] as unknown as Awaited<ReturnType<typeof ipc.sessionsList>>)
+  vi.stubGlobal('window', { dispatchEvent: vi.fn() })
+  const { reconcileSessions } = await import('./sessions')
+  await reconcileSessions()
+  expect(!!useStore.getState().runtimeTerminals[sid]).toBe(shown)
+})
+
 test('a Chat lead without a team keeps its record too', async () => {
   const sid = sessionId(TASK_ROOT_SCOPE, 'lead', null, 'p')
   useStore.setState({

@@ -46,7 +46,14 @@ import {
   type CouncilRun,
 } from './council'
 import { controlTeam, requireTeamPreset, type ChatTeam } from './chatTeams'
-import { gitBranches, gitWorktrees, reviewAgentStart, reviewRead, terminalSnapshot } from './ipc'
+import {
+  gitBranches,
+  gitWorktrees,
+  reviewAgentStart,
+  reviewRead,
+  terminalSnapshot,
+  terminalStop,
+} from './ipc'
 import { requireProviderAuth } from './providerAuth'
 import { reviewBase } from './reviewGate'
 import { reconcileFreshSessions } from './sessions'
@@ -402,6 +409,8 @@ test('a written verdict settles a reviewer whose background work goes on', async
     { path: '/p', branch: 'feature', head: 'fff9999000' },
   ] as Awaited<ReturnType<typeof gitWorktrees>>)
   await driveCouncil(team, runningReview())
+  // Its review is over, so what it left running stops with it.
+  expect(terminalStop).toHaveBeenCalledWith('review')
   expect(lastResult()?.result).toContain('codex: done')
   expect(lastResult()?.result).toContain('Reviewed commit abc1234; the branch head is now fff9999.')
   expect(lastResult()?.result).toContain('One bug in app.ts')

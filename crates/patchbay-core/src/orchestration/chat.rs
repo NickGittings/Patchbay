@@ -2910,19 +2910,22 @@ fn queue_reset(
 ) -> Result<bool> {
     valid_id(&reset.id)?;
     ensure_available_for_team(s, t)?;
-    let r = record(records, project, &reset.next_session)?;
-    ensure!(
-        r.metadata.task == t.task
-            && !matches!(
-                r.metadata.component_id.as_str(),
-                WORKER_SCOPE
-                    | COORDINATOR_SCOPE
-                    | SCAN_SCOPE
-                    | crate::model::REVIEW_SCOPE
-                    | crate::model::MAP_SCOPE
-            ),
-        "Choose an interactive lead in this worktree"
-    );
+    match record(records, project, &reset.next_session) {
+        Ok(r) => ensure!(
+            r.metadata.task == t.task
+                && !matches!(
+                    r.metadata.component_id.as_str(),
+                    WORKER_SCOPE
+                        | COORDINATOR_SCOPE
+                        | SCAN_SCOPE
+                        | crate::model::REVIEW_SCOPE
+                        | crate::model::MAP_SCOPE
+                ),
+            "Choose an interactive lead in this worktree"
+        ),
+        // The lead's own record was forgotten: the next message rebuilds it for this change.
+        Err(error) => ensure!(reset.next_session == t.lead.session_id, error),
+    }
     if let Some(pending) = &t.reset {
         ensure!(
             pending.id == reset.id
@@ -4338,10 +4341,34 @@ pub fn new_lead(
     id: &str,
     terminal: TerminalSpec,
     request_id: String,
+    records: &[Record],
 ) -> Result<Team> {
     valid_id(&request_id)?;
     ensure!(supported(&terminal), "Choose a supported lead preset");
-    prepare_lead(root, project, project_id, id, terminal, request_id, true)
+    let replaced = modify(root, |s| {
+        let t = team(s, project_id, id)?;
+        if !targets_forgotten_lead(t, project_id, records) {
+            return Ok(None);
+        }
+        // The pending change (a cleared context or another chat) carries on under the new lead.
+        let launch = lead_launch(project, project_id, t, &terminal, true)?;
+        if let Some(reset) = &mut t.reset {
+            reset.id.clone_from(&request_id);
+            reset.next_session.clone_from(&launch.spec.id);
+            reset.launch = Some(launch);
+            reset.conversation = None;
+            reset.resumed = false;
+            reset.clear_history = true;
+            reset.interrupt_current = true;
+            reset.phase = ResetPhase::Queued;
+            reset.error = None;
+        }
+        Ok(Some(t.clone()))
+    })?;
+    match replaced {
+        Some(t) => Ok(t),
+        None => prepare_lead(root, project, project_id, id, terminal, request_id, true),
+    }
 }
 fn prepare_lead(
     root: &Path,
@@ -4454,6 +4481,13 @@ fn targets_forgotten_lead(t: &Team, project: &str, records: &[Record]) -> bool {
             && record(records, project, &r.next_session).is_err()
     })
 }
+/// Whether the replacement launches a lead rebuilt for a message the user sent.
+fn rebuilt_lead(reset: &Reset) -> bool {
+    reset
+        .launch
+        .as_ref()
+        .is_some_and(|l| l.metadata.terminal_id.starts_with(RECOVERY_TERMINAL))
+}
 /// Retain a bounded original briefing before a session can be forgotten.
 pub fn retain_briefing(root: &Path, project: &str, id: &str, text: &str) -> Result<Team> {
     modify(root, |s| {
@@ -4545,6 +4579,7 @@ pub fn continue_lead(
                 reset.next_session.clone_from(&launch.spec.id);
                 reset.launch = Some(launch);
                 reset.conversation = None;
+                reset.resumed = false;
                 reset.phase = ResetPhase::Queued;
                 reset.error = None;
             }
@@ -4654,12 +4689,8 @@ pub fn continue_lead(
             if let Some(reset) = &mut team(s, project_id, id)?.reset {
                 // A rebuilt lead is what this message is waiting for, whatever replacement
                 // asked for it.
-                let rebuilt = reset
-                    .launch
-                    .as_ref()
-                    .is_some_and(|l| l.metadata.terminal_id.starts_with(RECOVERY_TERMINAL));
                 ensure!(
-                    !reset.clear_history || rebuilt,
+                    !reset.clear_history || rebuilt_lead(reset),
                     "An explicit conversation change is pending. Wait for it to finish."
                 );
                 reset.phase = ResetPhase::Queued;
@@ -4715,8 +4746,9 @@ pub fn replace_lead(
             return Ok(());
         };
         let current = record(records, project, &t.lead.session_id);
-        // Pausing holds recovery of a forgotten lead, not the user replacing a live one.
-        let chosen = reset.interrupt_current && current.is_ok();
+        // Pausing holds recovery of a forgotten lead, not the user replacing a live one or
+        // sending a forgotten one a message.
+        let chosen = (reset.interrupt_current && current.is_ok()) || rebuilt_lead(&reset);
         if (t.state != State::Running && reset.clear_history && !chosen)
             || reset.phase != ResetPhase::Queued
         {
@@ -8113,6 +8145,7 @@ mod tests {
                     &f.team.id,
                     next,
                     "replacement-request".into(),
+                    &[],
                 )
                 .unwrap();
                 vec![]
@@ -8436,6 +8469,7 @@ mod tests {
             &f.team.id,
             terminal,
             "replacement".into(),
+            &[],
         )
         .unwrap();
         let mut requests = Vec::new();
@@ -8537,6 +8571,7 @@ mod tests {
             &f.team.id,
             terminal,
             "replacement".into(),
+            &[],
         )
         .unwrap();
         let reset = queued.reset.unwrap();
@@ -9099,7 +9134,8 @@ mod tests {
 
     #[test]
     fn continuation_rebuilds_a_forgotten_lead_its_pending_replacement_targets() {
-        for clear_history in [false, true] {
+        for (clear_history, paused) in [(false, false), (true, false), (false, true), (true, true)]
+        {
             let f = Fixture::new();
             control(
                 &f.dir,
@@ -9113,9 +9149,18 @@ mod tests {
                 std::slice::from_ref(&f.lead),
             )
             .unwrap();
+            if paused {
+                control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
+            }
             // The driver has no project to build a launch from: it waits for a continuation.
             replace_lead(&f.dir, "p", &f.team.id, &[], |_| panic!("launched")).unwrap();
             assert_eq!(f.state().reset.unwrap().phase, ResetPhase::Queued);
+            // The forgotten lead had already reported its chat resumed.
+            modify(&f.dir, |s| {
+                team(s, "p", &f.team.id)?.reset.as_mut().unwrap().resumed = true;
+                Ok(())
+            })
+            .unwrap();
             let mut records: Vec<Record> = vec![];
             let result = continue_lead(
                 &f.dir,
@@ -9146,8 +9191,69 @@ mod tests {
             assert_eq!(records.len(), 1);
             assert_eq!(result.session.id, records[0].id);
             assert!(result.team.reset.is_none());
-            assert_eq!(result.team.handoff.unwrap().clear_history, clear_history);
+            assert_eq!(result.team.state == State::Paused, paused);
+            let handoff = result.team.handoff.unwrap();
+            assert_eq!(handoff.clear_history, clear_history);
+            assert!(!handoff.resumed);
         }
+    }
+
+    #[test]
+    fn a_forgotten_leads_conversation_can_still_be_cleared() {
+        let f = Fixture::new();
+        let reset = |session: &str| {
+            control(
+                &f.dir,
+                "p",
+                &f.team.id,
+                Control::Reset {
+                    id: "clear".into(),
+                    session: session.into(),
+                    clear_history: true,
+                },
+                &[],
+            )
+        };
+        assert!(reset("unknown-session").is_err());
+        let queued = reset(&f.lead.id).unwrap().reset.unwrap();
+        assert_eq!(queued.next_session, f.lead.id);
+        assert!(queued.launch.is_none());
+    }
+
+    #[test]
+    fn a_picked_preset_takes_over_a_change_waiting_on_a_forgotten_lead() {
+        let f = Fixture::new();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::OpenChat {
+                id: "open".into(),
+                session: f.lead.id.clone(),
+                chat: "stories".into(),
+                conversation: None,
+                saved_context: Some("Earlier talk".into()),
+            },
+            &[],
+        )
+        .unwrap();
+        let mut terminal = claude_preset();
+        terminal.id = "new-lead".into();
+        let t = new_lead(
+            &f.dir,
+            &f.project,
+            "p",
+            &f.team.id,
+            terminal,
+            "replacement".into(),
+            &[],
+        )
+        .unwrap();
+        let reset = t.reset.unwrap();
+        assert_eq!(reset.id, "replacement");
+        assert_eq!(reset.chat.as_deref(), Some("stories"));
+        assert_eq!(reset.launch.unwrap().spec.id, reset.next_session);
+        assert!(t.saved_context.contains("Earlier talk"));
     }
 
     #[test]
@@ -11940,6 +12046,7 @@ mod tests {
             &f.team.id,
             terminal,
             "replacement".into(),
+            &[],
         )
         .unwrap();
         let reset = queued.reset.unwrap();

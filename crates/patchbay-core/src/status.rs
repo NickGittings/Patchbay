@@ -32,6 +32,9 @@ const TERMINAL_CONFIRM_MESSAGE: &str = "Antigravity may be waiting for approval 
 /// interrupted agent may never report that it stopped, while a working one
 /// keeps animating.
 const STALE_WORKING_MS: u64 = 15_000;
+/// How long a turn's background work is waited on. A dev server or watcher never finishes and
+/// nothing in the report tells it from work that will, so afterwards the turn reads as ended.
+const BACKGROUND_WAIT_MS: u64 = 30 * 60 * 1000;
 /// After Chat's interrupt, a tool the turn starts later than this shows the turn went on.
 const INTERRUPT_START_GRACE_MS: u64 = 500;
 /// How long a tool that was running when Chat interrupted may take to report its end.
@@ -1546,6 +1549,7 @@ impl Tracker {
         let approval_pending = self.approval_pending.is_some();
         self.status.agent = self.report.clone().map(|mut r| {
             r.approval_pending = approval_pending;
+            r.background_work &= now.saturating_sub(r.since_ms) <= BACKGROUND_WAIT_MS;
             if r.state == AgentState::Working && stale && !r.authoritative {
                 r.state = AgentState::Idle;
                 r.since_ms = last_heard;
@@ -2038,6 +2042,27 @@ mod tests {
         assert!(!agent.background_work);
         tracker.on_hook(hook("Stop", Some("turn-2"), 4), 400);
         let agent = tracker.status(400).agent.unwrap();
+        assert_eq!(agent.state, AgentState::Review);
+        assert!(!agent.background_work);
+    }
+
+    #[test]
+    fn background_work_is_waited_on_only_so_long() {
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn-1"), 1), 100);
+        let mut stop = hook("Stop", Some("turn-1"), 2);
+        stop.background_work = true;
+        tracker.on_hook(stop, 200);
+        let limit = 200 + BACKGROUND_WAIT_MS;
+        assert!(
+            tracker
+                .changed(limit)
+                .unwrap()
+                .agent
+                .unwrap()
+                .background_work
+        );
+        let agent = tracker.changed(limit + 1).unwrap().agent.unwrap();
         assert_eq!(agent.state, AgentState::Review);
         assert!(!agent.background_work);
     }

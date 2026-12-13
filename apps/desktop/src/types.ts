@@ -249,7 +249,13 @@ export interface AutoRun {
   revalidate?: boolean
   effort: 'light' | 'standard' | 'thorough'
   overrides?: Partial<EffortSettings>
-  merge: { mode: 'ask' | 'auto'; destinationBranch: string; cleanup?: MergeCleanup }
+  merge: {
+    mode: 'ask' | 'auto'
+    destinationBranch: string
+    cleanup?: MergeCleanup
+    /** `cleanup: keep` was picked while Auto decided cleanup, not saved as the old default. */
+    keepChosen?: boolean
+  }
   /** The preset for any stage `agents` leaves unset (and every stage of older runs). */
   device: string
   /** The preset each agent stage launches. */

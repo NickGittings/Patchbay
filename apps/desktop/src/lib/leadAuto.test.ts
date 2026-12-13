@@ -676,9 +676,29 @@ describe('prepare Advanced and merge settings', () => {
       mode: 'ask',
       destinationBranch: 'release',
       cleanup: 'keep',
+      keepChosen: true,
     })
     useStore.setState({ workspaceSettings: {} })
   })
+
+  test.each([
+    [true, { cleanup: 'keep', keepChosen: true }],
+    // The default a run saved while the setting was off is no choice.
+    [false, {}],
+  ] as const)(
+    'with Auto deciding cleanup, a picked Keep carries over (%s)',
+    async (keepChosen, kept) => {
+      const merge = { mode: 'ask', destinationBranch: 'release', cleanup: 'keep' } as const
+      project([], run({ merge: { ...merge, ...(keepChosen && { keepChosen }) } }), 'lead', true)
+      useStore.setState({ workspaceSettings: { autoWorktreeCleanup: true } })
+      expect((await prepared({})).settings.merge).toEqual({
+        mode: 'ask',
+        destinationBranch: 'release',
+        ...kept,
+      })
+      useStore.setState({ workspaceSettings: {} })
+    },
+  )
 
   test('takes a merge destination and cleanup, preserving omitted fields from the previous run', async () => {
     project([], undefined, 'lead', true)

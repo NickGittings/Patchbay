@@ -13,7 +13,9 @@ const mock = vi.hoisted(() => ({
   stage: null as null | { autoCurrent: boolean; stepper: unknown[] },
 }))
 vi.mock('../../store', () => ({
-  useStore: (select: (s: Snapshot) => unknown) => select(mock.state),
+  useStore: Object.assign((select: (s: Snapshot) => unknown) => select(mock.state), {
+    subscribe: () => () => {},
+  }),
 }))
 vi.mock('../../lib/auto', () => ({
   STAGE_LABELS: { review: 'Review' },

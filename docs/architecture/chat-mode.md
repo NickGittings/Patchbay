@@ -216,7 +216,12 @@ pointer instead. A replacement lead's briefing carries the role, a note and (for
 recovery, not Switch lead) any non-empty checkpoint fields at launch, for input that reaches it
 first; its full handoff arrives with its first message, current when delivered, omitting empty
 sections. A lead delivery puts a pending handoff ahead of the messages that piled up during
-the replacement. The lead works in one of two modes, chosen by the **Workflow** toggle chip in the
+the replacement.
+A forgotten lead is rebuilt by the next message (`continue_lead`), from the saved preset under a
+`chat-recovery-` terminal, even while work is paused. Clear lead context, New chat and opening a
+chat still queue for it, and picking another agent takes over a change waiting that way (while
+paused, it launches on Continue work). Closing the lead's tile keeps its record, and reconcile
+leaves that tile closed until the lead runs again. The lead works in one of two modes, chosen by the **Workflow** toggle chip in the
 Chat composer or the **Patchbay workflow** checkbox in Settings → Agent roles → Chat agent
 (`chatWorkflowSettings.ts`, portable workspace setting `chatWorkflow`, off by default). `initializeTeam` passes it as `Initialize.workflow` (so a new lead
 starting in Workflow mode receives an initial passive note rather than a toggle note), and

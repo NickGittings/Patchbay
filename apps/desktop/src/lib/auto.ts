@@ -2095,8 +2095,15 @@ function settleIntegrated(projectId: string, task: string | null, run: AutoRun) 
 function reportUnmergedByAuto(projectId: string, task: string | null, run: AutoRun) {
   if (!task || inPlace(run) || !autoWorktreeCleanupEnabled()) return
   const id = run.ownershipId ?? run.runId
-  if (cleanupJobs().some((j) => j.projectId === projectId && j.autoOwnershipId === id)) return
-  const branch = projectStateOf(projectId)?.tasks.find((t) => t.id === task)?.branch ?? task
+  const tree = projectStateOf(projectId)?.tasks.find((t) => t.id === task)
+  // A merge still awaiting its cleanup, such as one started by hand, decides this worktree.
+  const pending = cleanupJobs().some(
+    (j) =>
+      j.projectId === projectId &&
+      (j.autoOwnershipId === id || (!j.handled && j.request.source === tree?.worktree)),
+  )
+  if (pending) return
+  const branch = tree?.branch ?? task
   void reportWorktreeCleanup(projectId, id, `Kept worktree ${branch}: Auto didn’t run the merge`)
 }
 export function mergeNow(projectId: string, task: string | null) {
