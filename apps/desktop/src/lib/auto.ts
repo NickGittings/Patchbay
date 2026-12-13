@@ -109,6 +109,8 @@ import { autoRuns, autoWorkspace, sameAutoRun } from './autoState'
 import { recordStageLaunch, refuseWhileAutoRuns, type StageAction } from './stageRecord'
 import { taskOfWorktree } from './launchStage'
 import { completeAutoStories, relinkAutoStories } from './stories'
+import { cleanupJobs, reportWorktreeCleanup } from './mergeCleanup'
+import { autoWorktreeCleanupEnabled } from './worktreeCleanup'
 import { withTerminalAuthority } from './simpleComposer'
 import type { AgentProvider } from '../types'
 export { EFFORT, STAGES, STAGE_LABELS } from './autoSettings'
@@ -2087,6 +2089,15 @@ function settleIntegrated(projectId: string, task: string | null, run: AutoRun) 
   )
   // The panel offers no Stop for a finished run, so its agents would be left running.
   void stopTracked(run)
+  reportUnmergedByAuto(projectId, task, run)
+}
+/** With Auto deciding cleanup, say why a worktree merged without Auto's merge stage stays. */
+function reportUnmergedByAuto(projectId: string, task: string | null, run: AutoRun) {
+  if (!task || inPlace(run) || !autoWorktreeCleanupEnabled()) return
+  const id = run.ownershipId ?? run.runId
+  if (cleanupJobs().some((j) => j.projectId === projectId && j.autoOwnershipId === id)) return
+  const branch = projectStateOf(projectId)?.tasks.find((t) => t.id === task)?.branch ?? task
+  void reportWorktreeCleanup(projectId, id, `Kept worktree ${branch}: Auto didn’t run the merge`)
 }
 export function mergeNow(projectId: string, task: string | null) {
   checkAutoStop(projectId, task)
@@ -3531,7 +3542,7 @@ async function drive(projectId: string, task: string | null) {
           request,
           auto: {
             brief,
-            cleanup: run.merge.cleanup ?? 'keep',
+            cleanup: run.merge.cleanup,
             ownershipId: run.ownershipId ?? run.runId,
           },
         })

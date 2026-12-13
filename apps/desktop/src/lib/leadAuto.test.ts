@@ -662,6 +662,24 @@ describe('prepare Advanced and merge settings', () => {
     await expect(prepared({ overrides: { validate: 'yes' } })).rejects.toThrow('Invalid overrides')
   })
 
+  test('with Auto deciding cleanup, only a choice the lead names is kept', async () => {
+    const previous = run({
+      merge: { mode: 'ask', destinationBranch: 'release', cleanup: 'delete' },
+    })
+    project([], previous, 'lead', true)
+    useStore.setState({ workspaceSettings: { autoWorktreeCleanup: true } })
+    expect((await prepared({})).settings.merge).toEqual({
+      mode: 'ask',
+      destinationBranch: 'release',
+    })
+    expect((await prepared({ merge: { cleanup: 'keep' } })).settings.merge).toEqual({
+      mode: 'ask',
+      destinationBranch: 'release',
+      cleanup: 'keep',
+    })
+    useStore.setState({ workspaceSettings: {} })
+  })
+
   test('takes a merge destination and cleanup, preserving omitted fields from the previous run', async () => {
     project([], undefined, 'lead', true)
     expect(

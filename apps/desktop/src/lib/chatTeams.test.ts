@@ -751,6 +751,40 @@ test.each(['running', 'paused'] as const)(
     expect(saved.requests![0]).toMatchObject({ state: 'completed', result: 'Closed Builder.' })
   },
 )
+test.each(['running', 'paused'] as const)(
+  'setWorktreeCleanup saves the setting while work is %s and reports it',
+  async (state) => {
+    const saved = mockRequestDriver('setWorktreeCleanup', { enabled: true })
+    saved.state = state
+    await refreshChatTeams('p')
+    expect(useStore.getState().workspaceSettings.autoWorktreeCleanup).toBe(true)
+    expect(saved.requests![0]).toMatchObject({
+      state: 'completed',
+      result: 'Auto worktree cleanup is now on',
+    })
+    expect(invoke).toHaveBeenCalledWith(
+      'chat_team_control',
+      expect.objectContaining({
+        control: expect.objectContaining({ kind: 'catalog', autoWorktreeCleanup: true }),
+      }),
+    )
+  },
+)
+test('a changed cleanup setting reaches the team before the next message', async () => {
+  useStore.setState({ workspaceSettings: { autoWorktreeCleanup: true } })
+  const stale = team()
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ session: record, generation: 1, outcome: 'connected', team: stale })
+    .mockResolvedValueOnce(team({ autoWorktreeCleanup: true }))
+  const result = await continueChat(stale)
+  expect(result.team.autoWorktreeCleanup).toBe(true)
+  expect(invoke).toHaveBeenCalledWith(
+    'chat_team_control',
+    expect.objectContaining({
+      control: expect.objectContaining({ kind: 'catalog', autoWorktreeCleanup: true }),
+    }),
+  )
+})
 test('a refused closeAgent reports why', async () => {
   const saved = mockRequestDriver('closeAgent', { session: 'mine', reason: 'Stalled' })
   vi.mocked(closeLeadAgent).mockRejectedValueOnce(new Error('The user started this agent.'))

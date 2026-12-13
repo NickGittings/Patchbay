@@ -35,6 +35,7 @@ import {
   savedAutoDraft,
 } from '../../lib/autoDrafts'
 import { seedAutoTask } from '../../lib/autoWorktree'
+import { autoWorktreeCleanupEnabled } from '../../lib/worktreeCleanup'
 import { CloseMenu } from '../menuContext'
 import type { HookProvider } from '../../lib/agentHooks'
 
@@ -79,8 +80,13 @@ export default function AutoDialog({
   // This run's choices; unpicked stages follow the global agent roles.
   const { picked, reviewers: pickedReviewers, overrides, mode, stage } = draft
   const effort = draft.replacementEffort ?? defaultAutoEffort(simple)
-  const cleanupChoice =
-    draft.cleanup ?? (cleanup === 'ask' || cleanup === 'delete' ? cleanup : 'keep')
+  const decidesCleanup = useStore((s) => autoWorktreeCleanupEnabled(s.workspaceSettings))
+  // Undefined leaves the run's cleanup to Patchbay, which only a deciding setting offers.
+  const cleanupChoice: AutoRun['merge']['cleanup'] = decidesCleanup
+    ? draft.cleanup === 'keep' || draft.cleanup === 'delete'
+      ? draft.cleanup
+      : undefined
+    : (draft.cleanup ?? (cleanup === 'ask' || cleanup === 'delete' ? cleanup : 'keep'))
   const [roundsEmpty, setRoundsEmpty] = useState(false)
   const {
     device,
@@ -249,7 +255,11 @@ export default function AutoDialog({
   }, [distinct, devices])
   const merge: AutoRun['merge'] = inPlaceSnapshot
     ? IN_PLACE_MERGE
-    : { mode, destinationBranch: destination, cleanup: cleanupChoice }
+    : {
+        mode,
+        destinationBranch: destination,
+        ...(cleanupChoice && { cleanup: cleanupChoice }),
+      }
   // Chat hides Advanced by default, but replacing a run that set severity or validation (such as
   // one started by the lead) keeps those overrides visible and editable instead of dropping them.
   const showAdvanced =
@@ -412,7 +422,9 @@ export default function AutoDialog({
           }
           mode={mode}
           onMode={(mode) => edit({ mode })}
-          cleanup={cleanupChoice}
+          cleanup={cleanupChoice ?? ''}
+          decides={decidesCleanup}
+          onCleanup={(cleanup) => edit({ cleanup })}
           destination={destination}
           destinations={destinations}
           onDestination={(destination) => edit({ destination })}

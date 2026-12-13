@@ -1,5 +1,6 @@
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { chatWorkflowEnabled } from './chatWorkflowSettings'
+import { autoWorktreeCleanupEnabled, setAutoWorktreeCleanup } from './worktreeCleanup'
 import { limitStopped } from './chat'
 import { planTerminals } from './plan'
 import {
@@ -91,6 +92,8 @@ export interface ChatTeam {
   council?: CouncilSettings
   /** Patchbay workflow mode (`chatWorkflow` setting); Chat mode when false or missing. */
   workflow?: boolean
+  /** The `autoWorktreeCleanup` setting as the team last synced it. */
+  autoWorktreeCleanup?: boolean
   limit: number
   rounds: string[]
   requests?: {
@@ -174,6 +177,7 @@ export type TeamControl =
       models: AgentModels
       council?: CouncilSettings
       workflow?: boolean
+      autoWorktreeCleanup: boolean
     }
   | {
       kind: 'requestState'
@@ -246,8 +250,13 @@ function workspaceTask(
 
 /** Lead request states that haven't started anything yet. */
 export const PENDING_REQUESTS: readonly WorkflowState[] = ['queued', 'waiting']
-/** Lead controls that only halt an Auto run or one agent, so they run while work is paused or stopped. Mirrors core `WorkflowAction::halts`. */
-export const HALTING_ACTIONS: readonly string[] = ['pauseAuto', 'stopAuto', 'closeAgent']
+/** Lead controls that start no work (halting an Auto run or one agent, or the cleanup setting), so they run while work is paused or stopped. Mirrors core `WorkflowAction::halts`. */
+export const HALTING_ACTIONS: readonly string[] = [
+  'pauseAuto',
+  'stopAuto',
+  'closeAgent',
+  'setWorktreeCleanup',
+]
 /** Lead request states still under way: they keep the lead at work. */
 export const UNSETTLED_REQUESTS: readonly WorkflowState[] = [
   ...PENDING_REQUESTS,
@@ -580,7 +589,10 @@ async function resolveChat(team: ChatTeam) {
   cacheTeam(result.team)
   // A Patchbay workflow toggle promises to apply with the user's next message, so sync it
   // before the caller reads pending lead notes instead of waiting for the background poll.
-  if (!!result.team.workflow !== chatWorkflowEnabled())
+  if (
+    !!result.team.workflow !== chatWorkflowEnabled() ||
+    !!result.team.autoWorktreeCleanup !== autoWorktreeCleanupEnabled()
+  )
     result.team = await syncTeamCatalog(result.team).catch(() => result.team)
   const saved = projectStateOf(team.projectId)
   if (saved) {
@@ -882,6 +894,7 @@ async function syncTeamCatalog(team: ChatTeam) {
   const roles = useStore.getState().agentRoles
   const models = savedAgentModels()
   const workflow = chatWorkflowEnabled()
+  const autoWorktreeCleanup = autoWorktreeCleanupEnabled()
   const rolesChanged = [
     ...new Set([...Object.keys(roles), ...Object.keys(team.agentRoles ?? {})]),
   ].some(
@@ -892,6 +905,7 @@ async function syncTeamCatalog(team: ChatTeam) {
   if (
     JSON.stringify(team.council) !== JSON.stringify(council) ||
     !!team.workflow !== workflow ||
+    !!team.autoWorktreeCleanup !== autoWorktreeCleanup ||
     rolesChanged ||
     !sameAgentModels(models, team.agentModels ?? {}) ||
     (team.presets ?? []).length !== available.length ||
@@ -913,6 +927,7 @@ async function syncTeamCatalog(team: ChatTeam) {
       models,
       council,
       workflow,
+      autoWorktreeCleanup,
     })
   }
   return syncTeamWorkers(team, available, roles.worker ?? [])
@@ -1190,7 +1205,7 @@ function stageClosing(team: ChatTeam, stage: NonNullable<ChatTeam['requests']>[n
 async function driveLeadRequests(team: ChatTeam) {
   if (team.reset) return
   // Paused or stopped work starts nothing, but work already under way still settles, and the
-  // lead's pauseAuto, stopAuto and closeAgent still run.
+  // lead's pauseAuto, stopAuto, closeAgent and setWorktreeCleanup still run.
   const running = team.state === 'running'
   // One listing from the service per pass, read only when the store doesn't know a worktree.
   let listing: Promise<Task[] | null> | undefined
@@ -1390,6 +1405,12 @@ async function driveLeadRequests(team: ChatTeam) {
       } else if (request.action === 'closeAgent') {
         const { closeLeadAgent } = await import('./leadClose')
         controlled = await closeLeadAgent(team, request)
+      } else if (request.action === 'setWorktreeCleanup') {
+        const enabled = request.settings.enabled === true
+        setAutoWorktreeCleanup(enabled)
+        // A failed sync is left to the next refresh: the setting itself is saved.
+        await syncTeamCatalog(team).catch(() => {})
+        controlled = `Auto worktree cleanup is now ${enabled ? 'on' : 'off'}`
       } else throw new Error('Unknown workflow action')
       await controlTeam(team, {
         kind: 'requestState',

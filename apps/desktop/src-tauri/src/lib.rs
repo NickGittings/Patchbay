@@ -2646,6 +2646,14 @@ async fn merge_cleanup_preview(
     .await
 }
 
+/// Limits a cleanup Patchbay decides on by itself to a worktree nothing else is using.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OnlyIfUnused {
+    /// Sessions of the run that finished there, which cleanup may stop.
+    spare: Vec<String>,
+}
+
 /// Cleanup is restricted to the main window and registered repository. Like
 /// [`task_remove`], returns whether the finished chat's sessions were cleared: a
 /// failure to clear them or retire its chat never fails a cleanup that already
@@ -2658,6 +2666,7 @@ async fn merge_cleanup(
     project_id: String,
     mut project: Project,
     request: patchbay_core::merges::MergeRequest,
+    only_if_unused: Option<OnlyIfUnused>,
 ) -> CmdResult<bool> {
     main_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
@@ -2681,6 +2690,18 @@ async fn merge_cleanup(
                     .is_ok_and(|p| p.to_string_lossy() == preview.removed_worktree)
         }) {
             return Err("The worktree to remove is open as a project".into());
+        }
+        // Refuse before anything below stops a session.
+        if let Some(unused) = only_if_unused {
+            if preview.restore {
+                return Err("the run worked in the project folder".into());
+            }
+            let records: Vec<patchbay_core::session::Record> =
+                bridge.call(patchbay_core::session::Request::List)?;
+            let trees = git::worktrees(&root);
+            if preview.agent_running(&request, &trees, &records, &unused.spare) {
+                return Err("an agent is still open there".into());
+            }
         }
         stories::complete_merge(&root, Path::new(&request.source)).map_err(err)?;
         let known = tasks::list(&root).map_err(err)?;

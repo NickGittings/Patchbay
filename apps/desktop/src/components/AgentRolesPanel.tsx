@@ -11,6 +11,7 @@ import { AGENT_PROVIDERS } from '../lib/providers'
 import { defaultChatPreset } from '../lib/chatAgent'
 import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW, setChatWorkflow } from '../lib/chatWorkflowSettings'
+import { autoWorktreeCleanupEnabled, setAutoWorktreeCleanup } from '../lib/worktreeCleanup'
 import { agentDevices } from '../lib/plan'
 import { useStore } from '../store'
 import { AGENT_ROLES, type AgentRole } from '../types'
@@ -34,6 +35,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
   const agents = agentDevices(devices)
   const chatAgent = useStore((s) => s.workspaceSettings.chatAgent)
   const chatWorkflow = useStore((s) => s.workspaceSettings[CHAT_WORKFLOW] === true)
+  const worktreeCleanup = useStore((s) => autoWorktreeCleanupEnabled(s.workspaceSettings))
   const chatDefault = defaultChatPreset(devices, roles, chatAgent)
   const projectId = useStore((s) => s.project?.id ?? '')
   const lead = useChatTeams(
@@ -158,6 +160,20 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
           changes. On: the lead proposes stories and runs plan → build → review stages, handing all
           work, questions included, to agents. Also available from the Workflow toggle in the Chat
           composer. Applies with your next message.
+        </p>
+        <label className="settings-field">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={worktreeCleanup}
+            onChange={(e) => setAutoWorktreeCleanup(e.target.checked)}
+          />
+          Auto decides whether to delete merged worktrees
+        </label>
+        <p className="hint">
+          After Auto’s merge, deletes the worktree and branch unless the run worked in the project
+          folder, a story is unfinished or an agent is open there, or work is uncommitted or
+          unmerged. Also available by asking the Chat lead.
         </p>
       </SettingsSection>
       <ChatWorkerSettings />

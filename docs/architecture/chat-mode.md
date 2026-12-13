@@ -226,7 +226,9 @@ alone). Core stores it as `Team.workflow` (`agent team` shows it); every effecti
 passive `mode-*` note for the lead's next delivery, cancelling an undelivered opposite change
 instead of sending a pointless note, and handoffs carry a `Mode:` line. Leads launched before Chat
 mode existed (whose briefing lacks `#### Chat mode`) receive the full `lead_instructions()` once via
-a passive `role-update-*` note (or on their next handoff). The briefing holds both modes (`chat.rs`
+a passive `role-update-*` note (or on their next handoff). The lead reads the Auto worktree cleanup setting as `team.autoWorktreeCleanup` (synced like
+`workflow`), changes it with `setWorktreeCleanup` only when the user asks, and hears each cleanup
+Patchbay decided in a passive note (see [Worktrees](worktrees.md)). The briefing holds both modes (`chat.rs`
 `INSTRUCTIONS`), so new leads are never re-briefed:
 
 - **Chat mode** (default): an ordinary assistant chat. The lead answers questions and reads, searches
@@ -619,7 +621,7 @@ earlier build fails them quietly instead, since only the project's lead shows Le
 then that comes back `waiting` is held too. `driveLeadRequests` never claims a held request, core
 refuses `starting` claims and new lead requests (`Command::Request`, `WORK_HELD`) unless the team
 is running, and the lead's briefing tells it to ask the user to choose Continue work or Start
-work. The lead's `pauseAuto`, `stopAuto` and `closeAgent` are exempt (`WorkflowAction::halts` ↔
+work. The lead's `pauseAuto`, `stopAuto`, `closeAgent` and `setWorktreeCleanup` are exempt (`WorkflowAction::halts` ↔
 `HALTING_ACTIONS`): they are never held and run while work is paused or stopped. Requesting held
 work again under its id is refused (`REQUEST_HELD`). While work is paused or stopped
 `driveLeadRequests` still settles stages, reviews and Auto runs already under way, but launches

@@ -9,6 +9,8 @@ export default function MergeFields({
   mode,
   onMode,
   cleanup,
+  decides = false,
+  onCleanup,
   destination,
   destinations,
   onDestination,
@@ -16,7 +18,11 @@ export default function MergeFields({
   inPlaceBase: { branch: string; head: string } | null
   mode: AutoRun['merge']['mode']
   onMode: (mode: AutoRun['merge']['mode']) => void
+  /** The select's value; empty leaves it to Patchbay, offered when `decides`. */
   cleanup: string
+  /** Auto decides cleanup: keep and delete override it for this run only. */
+  decides?: boolean
+  onCleanup?: (cleanup: AutoRun['merge']['cleanup']) => void
   destination: string
   destinations: ReturnType<typeof mergeDestinations>
   onDestination: (destination: string) => void
@@ -43,17 +49,27 @@ export default function MergeFields({
         After merge
         <select
           value={cleanup}
-          onChange={(e) =>
-            useStore.setState((s) => ({
-              workspaceSettings: { ...s.workspaceSettings, mergeCleanup: e.target.value },
-            }))
-          }
+          onChange={(e) => {
+            if (decides) onCleanup?.((e.target.value || undefined) as AutoRun['merge']['cleanup'])
+            else
+              useStore.setState((s) => ({
+                workspaceSettings: { ...s.workspaceSettings, mergeCleanup: e.target.value },
+              }))
+          }}
         >
-          <option value="ask">Ask</option>
+          {decides ? (
+            <option value="">Decide automatically</option>
+          ) : (
+            <option value="ask">Ask</option>
+          )}
           <option value="keep">Keep worktree and branch</option>
           <option value="delete">Delete worktree and branch</option>
         </select>
-        <small className="auto-hint">Remembered for new Auto runs in all projects.</small>
+        <small className="auto-hint">
+          {decides
+            ? 'Keep and Delete apply to this run only.'
+            : 'Remembered for new Auto runs in all projects.'}
+        </small>
       </label>
       <label>
         Destination branch

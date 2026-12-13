@@ -26,6 +26,7 @@ import {
   type ChatTeam,
 } from './chatTeams'
 import { fnv1a } from './hash'
+import { autoWorktreeCleanupEnabled } from './worktreeCleanup'
 import { FOLLOWED, savedAutoRun, type LeadAutoRun } from './leadStageRun'
 import { gitBranches, gitWorktrees } from './ipc'
 
@@ -397,7 +398,10 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     workers: requestedWorkerIds,
     fallback: team.lead.preset.id,
   })
-  const baseMerge = fresh ? ASK_MERGE : (previous?.merge ?? ASK_MERGE)
+  const inherited: AutoRun['merge'] = fresh ? ASK_MERGE : (previous?.merge ?? ASK_MERGE)
+  // With Auto deciding cleanup, only a choice the lead names overrides it.
+  const { cleanup: _cleanup, ...undecided } = inherited
+  const baseMerge = autoWorktreeCleanupEnabled() ? undecided : inherited
   const settings = {
     goal: team.checkpoint.goal,
     effort: defaultAutoEffort(state.chatMode),

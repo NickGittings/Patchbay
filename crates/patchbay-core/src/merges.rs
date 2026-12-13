@@ -3,9 +3,12 @@
 //! agent commits source changes only when the user confirmed that exact list.
 use crate::context;
 use crate::git::{self, Worktree};
-use crate::model::{MERGE_SCOPE, PLAN_SCOPE, Project, REVIEW_SCOPE, TASK_ROOT_SCOPE, TerminalSpec};
+use crate::model::{
+    MERGE_SCOPE, PLAN_SCOPE, Project, REVIEW_SCOPE, TASK_ROOT_SCOPE, TerminalKind, TerminalSpec,
+};
 use crate::policy::Policy;
 use crate::pty::SessionSpec;
+use crate::session::Record;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -146,6 +149,28 @@ impl CleanupPreview {
                     .is_ok_and(|a| other.canonicalize().is_ok_and(|b| a == b))
         };
         same(Path::new(&request.source)) || same(Path::new(&self.removed_worktree))
+    }
+    /// Whether a running agent, idle ones included, sits in what cleanup removes. `spare` names
+    /// the sessions of the run that finished there; this request's merge agents are spared too.
+    #[must_use]
+    pub fn agent_running(
+        &self,
+        request: &MergeRequest,
+        trees: &[Worktree],
+        records: &[Record],
+        spare: &[String],
+    ) -> bool {
+        records.iter().any(|record| {
+            record.metadata.kind == TerminalKind::Agent
+                && record.snapshot.as_ref().is_some_and(|s| s.running)
+                && !spare.contains(&record.id)
+                && !self.owns_merge_agent(
+                    request,
+                    &record.metadata.component_id,
+                    record.spec.merge_source.as_deref(),
+                )
+                && self.owns_session(request, trees, &record.spec.cwd)
+        })
     }
 }
 
@@ -997,8 +1022,8 @@ mod tests {
         assert!(!chat_stage_scope(crate::model::MAP_SCOPE, None));
         assert!(!chat_stage_scope("web", None));
     }
-    use crate::model::TerminalKind;
     use crate::policy::AllowAll;
+    use crate::pty::Snapshot;
     use std::fs;
 
     struct Fixture {
@@ -1023,6 +1048,93 @@ mod tests {
         assert!(!preview.owns_merge_agent(&f.request, TASK_ROOT_SCOPE, Some(source)));
         let destination = Path::new(&f.request.destination);
         assert!(!preview.owns_session(&f.request, &[], destination));
+    }
+
+    #[test]
+    fn only_a_running_agent_in_the_removed_worktree_counts_as_in_use() {
+        let preview = CleanupPreview {
+            restore: false,
+            retry: false,
+            removed_worktree: "/repo-worktrees/feat".into(),
+        };
+        let request = MergeRequest {
+            expected_source_head: None,
+            commit_source: None,
+            source: "/repo-worktrees/feat".into(),
+            source_branch: "feat".into(),
+            destination: "/repo".into(),
+            destination_branch: "main".into(),
+        };
+        let record = |id: &str, kind: &str, cwd: &str, running: bool| Record {
+            id: id.into(),
+            metadata: serde_json::from_value(serde_json::json!({
+                "projectId": "p", "projectName": "P", "projectRoot": "/repo",
+                "componentId": "@task", "terminalId": id, "name": id, "kind": kind
+            }))
+            .unwrap(),
+            spec: SessionSpec {
+                stop_command: String::new(),
+                purpose: crate::pty::LaunchPurpose::Ordinary,
+                briefing_inlined: false,
+                id: id.into(),
+                command: "codex".into(),
+                resume_command: None,
+                rerun_on_resume: false,
+                owns_briefing: false,
+                exclusive_cwd: false,
+                manual: false,
+                merge_source: None,
+                cwd: cwd.into(),
+                env: std::collections::BTreeMap::new(),
+                ready_when: String::new(),
+                service: false,
+                notice: None,
+                dirs: vec![],
+            },
+            snapshot: Some(Snapshot {
+                chat_startup: None,
+                launch_directory: None,
+                truncated: false,
+                data: vec![],
+                end: 0,
+                generation: 1,
+                running,
+                exit_code: None,
+                started_ms: 1,
+                exited_ms: None,
+                status: crate::status::SessionStatus::default(),
+                activity: vec![],
+                progress: vec![],
+                replies: vec![],
+                last_reply: None,
+                notice: None,
+            }),
+            history: vec![],
+            launch_command: String::new(),
+            restart_context: None,
+            briefing_backup: None,
+            interrupted: false,
+            request_ids: vec![],
+        };
+        let used = |records: &[Record], spare: &[String]| {
+            preview.agent_running(&request, &[], records, spare)
+        };
+        let inside = "/repo-worktrees/feat/web";
+        let agent = record("a", "agent", inside, true);
+        assert!(used(std::slice::from_ref(&agent), &[]));
+        assert!(!used(std::slice::from_ref(&agent), &["a".into()]));
+        assert!(!used(
+            &[
+                record("shell", "shell", inside, true),
+                record("exited", "agent", inside, false),
+                record("elsewhere", "agent", "/repo", true),
+            ],
+            &[],
+        ));
+        let mut merger = record("m", "agent", inside, true);
+        merger.metadata.component_id = MERGE_SCOPE.into();
+        merger.spec.merge_source = Some("/repo-worktrees/feat".into());
+        assert!(!used(&[merger], &[]));
     }
 
     #[test]

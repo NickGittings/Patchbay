@@ -144,7 +144,8 @@ export function restoredAuto(value: unknown): AutoRun | null {
     overrides: r.overrides,
     merge: {
       ...r.merge,
-      cleanup: r.merge.cleanup === 'ask' || r.merge.cleanup === 'delete' ? r.merge.cleanup : 'keep',
+      // A run that named no cleanup stays that way, for the setting to decide.
+      cleanup: (['ask', 'keep', 'delete'] as const).find((c) => c === r.merge.cleanup),
     },
     device: r.device,
     agents: restoredAgents(r.agents),

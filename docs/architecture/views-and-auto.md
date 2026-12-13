@@ -10,7 +10,7 @@ agents to make reasonable decisions, resolve routine problems and save required 
 preserving command permissions. The regular views use Standard effort with Advanced overrides. Chat
 uses Light effort and applies only the fix budget override, including when a Chat lead inherits
 settings from the previous run. Clearing Fix rounds disables Start until the field has a value.
-Both modes can select either merge setting. A Chat lead's `startAuto` uses the same mode default
+Both modes can select either merge setting. A Chat lead's `startAuto` uses the same mode default After merge is a remembered ask/keep/delete choice; with **Auto decides whether to delete merged worktrees** on, it defaults to deciding (no `cleanup`) and Keep or Delete override one run (see [Worktrees](worktrees.md)).
 unless the request explicitly sets an effort. Its `overrides` (`maxRounds`, `severityFloor`,
 `validate`, checked by `leadAuto.ts` `parseOverrides`) apply in full, like the regular views'
 Advanced settings, over the previous run's inherited fix budget; its `merge` layers named

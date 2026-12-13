@@ -17,6 +17,7 @@ export const PORTABLE_SETTINGS = [
   'usage',
   'chatAgent',
   'autoKeepAwake',
+  'autoWorktreeCleanup',
   'mergeCleanup',
   'reviewCouncil',
   'chatWorkflow',
