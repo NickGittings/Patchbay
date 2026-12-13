@@ -471,10 +471,12 @@ fn model_option_words(words: &[String], short: bool) -> usize {
 /// `command` launching `model`: the provider's flag goes right after the program and replaces
 /// any model the command already chose, since Codex refuses a repeated flag. The rest keeps
 /// its original shell spelling, and applying the same model twice gives the same command.
+/// The program must be that provider's CLI or a script named after it: after `caffeinate` or
+/// `npx`, the flag would go to the wrapper.
 ///
 /// # Errors
-/// Fails for an id that can't be one argument, or a command Patchbay can't parse: it is never
-/// launched without the chosen model.
+/// Fails for an id that can't be one argument, or a command Patchbay can't parse or that starts
+/// another program: it is never launched without the chosen model.
 pub fn with_model(command: &str, adapter: Adapter, model: &str) -> Result<String> {
     anyhow::ensure!(
         valid_model(model),
@@ -486,6 +488,7 @@ pub fn with_model(command: &str, adapter: Adapter, model: &str) -> Result<String
              Choose Default in Settings → Agent roles, or simplify the command"
         )
     };
+    anyhow::ensure!(Adapter::default_for(command) == Some(adapter), unreadable());
     let words = crate::context::launch_words(command).with_context(unreadable)?;
     let raw = crate::context::launch_raw_words(command).with_context(unreadable)?;
     let (program, range) = crate::context::launch_program(command).with_context(unreadable)?;
@@ -1103,6 +1106,14 @@ mod tests {
     }
 
     #[test]
+    fn a_script_named_after_the_cli_takes_the_model() {
+        assert_eq!(
+            with_model("env A=1 ~/bin/claude.sh --fast", Adapter::Claude, "opus").unwrap(),
+            "env A=1 ~/bin/claude.sh --model 'opus' --fast"
+        );
+    }
+
+    #[test]
     fn a_profile_launches_the_chosen_model_in_its_own_environment() {
         let profile: crate::profiles::Profile = serde_json::from_value(serde_json::json!({
             "id": "fixture", "name": "Work", "executable": "claude", "configDir": "/tmp/a b",
@@ -1128,7 +1139,14 @@ mod tests {
             assert!(with_model("claude", Adapter::Claude, model).is_err());
         }
         assert!(valid_model("provider/model:free"));
-        for command in ["claude | tee log", "claude -- prompt", ""] {
+        for command in [
+            "claude | tee log",
+            "claude -- prompt",
+            "",
+            "caffeinate -i claude",
+            "npx @anthropic-ai/claude-code",
+            "codex",
+        ] {
             let error = with_model(command, Adapter::Claude, "opus").unwrap_err();
             assert!(error.to_string().contains("opus"), "{error}");
         }

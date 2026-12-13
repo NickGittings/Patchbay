@@ -6903,6 +6903,7 @@ test('a provider job’s refused model pauses the run, and Resume retries it on 
         id: 'job',
         state: 'failed',
         sessionId: 'worker',
+        requestId: 'req',
         error: reason,
         terminal: { id: 'codex', name: 'Codex', command: 'codex', kind: 'agent', model: 'made-up' },
       },
@@ -6915,8 +6916,12 @@ test('a provider job’s refused model pauses the run, and Resume retries it on 
     sessions: {
       worker: { running: true, status: { modelRejected: 'Not supported.' } } as SessionState,
     },
+    sessionRecords: [
+      { id: 'worker', requestIds: ['req'], metadata: {}, spec: {} } as unknown as SessionRecord,
+    ],
     workspaceSettings: { agentModels: { worker: { codex: 'gpt-5' } } },
   })
+  vi.mocked(ipc.terminalSnapshot).mockResolvedValue({ startedMs: 1000, running: true } as never)
   setRun({ stage: 'implement', implementationRun: 'build', workers: ['codex'], autonomous: true })
   await withFollower(async () => {
     await flush()
@@ -6927,6 +6932,9 @@ test('a provider job’s refused model pauses the run, and Resume retries it on 
       expect.objectContaining({ kind: 'retry' }),
     )
   })
+  expect(ipc.terminalStop).toHaveBeenCalledWith('worker')
+  // A later prompt in the refused terminal clears its status; the job's error still names it.
+  useStore.setState({ sessions: { worker: { running: false, status: {} } as SessionState } })
   await resumeAuto('p', 't')
   expect(providers.controlProviderRun).toHaveBeenCalledWith('p', 'build', {
     kind: 'retry',

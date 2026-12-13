@@ -71,7 +71,7 @@ import {
 } from './ipc'
 import { graphActionIn } from './actions'
 import { agentDevices, planTerminals } from './plan'
-import { jobTerminal, rejectionText } from './agentModels'
+import { jobTerminal, namesRejection, rejectionText } from './agentModels'
 import { implementPlannerPlan } from './planHandoff'
 import { refreshTasks } from './tasks'
 import { fixReviewFindings } from './reviewHandoff'
@@ -1134,11 +1134,22 @@ const limitedJobs = (provider: ProviderRun) =>
     (job): job is NonNullable<typeof job> =>
       job?.state === 'failed' && sessionAgent(job.sessionId)?.limitStoppedMs != null,
   )
-/** Provider jobs that failed because their provider refused their model. */
+/**
+ * Provider jobs that failed because their provider refused their model. The saved error counts
+ * too: a later prompt in the refused terminal clears the session's status, not the job.
+ */
 const rejectedJobs = (provider: ProviderRun) =>
   [provider.coordinator, ...provider.jobs].filter(
     (job): job is NonNullable<typeof job> =>
-      job?.state === 'failed' && !!sessionStatus(job.sessionId)?.modelRejected,
+      job?.state === 'failed' &&
+      (namesRejection(job.error) || !!sessionStatus(job.sessionId)?.modelRejected),
+  )
+/** A refused job's agent stays at its prompt, and its replacement would share the checkout. */
+const stopJobs = (jobs: ReturnType<typeof rejectedJobs>) =>
+  stopLaunches(
+    jobs.flatMap((job) =>
+      job.sessionId ? [{ sessionId: job.sessionId, requestId: job.requestId, owned: true }] : [],
+    ),
   )
 /**
  * Pause on a limit reached mid-turn. Stopping the tracked sessions frees their slots, so Resume
@@ -1301,7 +1312,9 @@ async function resume(
             job: job.id,
             terminal: jobTerminal(existing, job, terminal),
           })
-        for (const job of rejectedJobs(existing))
+        const refused = rejectedJobs(existing)
+        await stopJobs(refused)
+        for (const job of refused)
           await controlProviderRun(projectId, id, {
             kind: 'retry',
             job: job.id,
@@ -1654,9 +1667,10 @@ function ownsSession(
  * Stop the tracked `sessionIds` whose process generations still belong to this run. Resolves to
  * those known to be no longer running: stopped here, or already gone.
  */
-async function stopOwned(run: AutoRun, sessionIds: string[]) {
+const stopOwned = (run: AutoRun, sessionIds: string[]) =>
+  stopLaunches(launches(run).filter((launch) => sessionIds.includes(launch.sessionId)))
+async function stopLaunches(stopping: Tracked[]) {
   const gone: string[] = []
-  const stopping = launches(run).filter((launch) => sessionIds.includes(launch.sessionId))
   // Ownership through a launch request reads the records: refresh them once, so a hand relaunch
   // is seen.
   if (stopping.some((launch) => launch.owned && launch.startedMs === undefined))
@@ -2581,9 +2595,10 @@ async function drive(projectId: string, task: string | null) {
         return
       }
       // Before any recovery, which would launch the same refused model again.
-      const rejected = rejectedJobs(providerRun)[0]
-      if (rejected) {
-        pause(rejected.error ?? 'An agent’s model was refused; inspect its terminal')
+      const rejected = rejectedJobs(providerRun)
+      if (rejected.length) {
+        pause(rejected[0].error ?? 'An agent’s model was refused; inspect its terminal')
+        await stopJobs(rejected)
         return
       }
       if (run.autonomous && (await recoverProviderRun(projectId, task, providerRun))) return

@@ -7,7 +7,7 @@ import { EMPTY_SIMPLE_UI, simpleKey, useSimpleUi } from '../lib/simpleUi'
 import { useChatTeams } from '../lib/chatTeams'
 import { changeChatAgent, defaultChatPreset } from '../lib/chatAgent'
 import { autoOf, simpleOf } from '../lib/chatHome'
-import { modelFor, ownModel, presetLabel } from '../lib/agentModels'
+import { modelFor, ownModel, presetLabel, recordedModel } from '../lib/agentModels'
 
 export default function ChatAgentPicker({
   records,
@@ -47,10 +47,7 @@ export default function ChatAgentPicker({
     (!team && (!!ui.queued || leadBusy))
   const currentName = recipient?.metadata.name ?? preset?.name ?? 'Unavailable'
   const currentPresetId = recipient?.metadata.device ?? preset?.id
-  // Records from before models were recorded only show one in their command.
-  const currentModel =
-    recipient?.metadata.model ??
-    (recipient ? ownModel({ command: recipient.metadata.command ?? '' }) : undefined)
+  const currentModel = recipient ? recordedModel(recipient.metadata) : undefined
   const currentLabel = recipient
     ? [currentName, currentModel].filter(Boolean).join(' · ')
     : preset

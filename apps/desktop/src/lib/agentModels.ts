@@ -139,6 +139,10 @@ export function presetLabel(preset: ModelPreset & { name: string }, role: ModelR
   return model ? `${preset.name} · ${model}` : preset.name
 }
 
+/** The model a session launched with. Records from before it was recorded name it in their command. */
+export const recordedModel = (metadata: { model?: string | null; command?: string | null }) =>
+  metadata.model ?? ownModel({ command: metadata.command ?? '' })
+
 /** `job`'s terminal (or `terminal`, its new agent) on the model its role has now, for a retry. */
 export const jobTerminal = (
   run: Pick<ProviderRun, 'kind' | 'coordinator'>,
@@ -181,6 +185,11 @@ export async function loadModels(provider: AgentProvider, refresh = false) {
   }
 }
 
+/** What names a refused model in a saved error, such as a provider job's. */
+const REJECTED_PHRASE = "can't use model ‘"
+export const namesRejection = (error: string | null | undefined) =>
+  !!error?.includes(REJECTED_PHRASE)
+
 /** Mirrors `adapters::rejection_message`. */
 export const rejectionMessage = (
   role: string,
@@ -188,7 +197,7 @@ export const rejectionMessage = (
   provider: AgentProvider | null | undefined,
   message: string,
 ) =>
-  `${role} can't use model ‘${model}’${provider ? ` (${providerLabel(provider)})` : ''}: ${message.replace(/\.+$/, '')}. Choose another in Settings → Agent roles.`
+  `${role} ${REJECTED_PHRASE}${model}’${provider ? ` (${providerLabel(provider)})` : ''}: ${message.replace(/\.+$/, '')}. Choose another in Settings → Agent roles.`
 
 const REJECTED_ROLES: Record<string, string> = {
   Build: 'Builder',

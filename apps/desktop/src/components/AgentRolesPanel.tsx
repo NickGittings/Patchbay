@@ -1,4 +1,4 @@
-import { Fragment } from 'react'
+import { Fragment, type ComponentProps } from 'react'
 import CouncilSettings from './CouncilSettings'
 import ChatWorkerSettings from './ChatWorkerSettings'
 import { useRail } from '../lib/rail'
@@ -9,10 +9,11 @@ import { assigned, ROLE_LABELS, roleDevice, roleDevices } from '../lib/agentRole
 import { loadModels, useModelLists } from '../lib/agentModels'
 import { AGENT_PROVIDERS } from '../lib/providers'
 import { defaultChatPreset } from '../lib/chatAgent'
+import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW, setChatWorkflow } from '../lib/chatWorkflowSettings'
 import { agentDevices } from '../lib/plan'
 import { useStore } from '../store'
-import { AGENT_ROLES, type AgentRole, type DeviceManifest } from '../types'
+import { AGENT_ROLES, type AgentRole } from '../types'
 
 const DEFAULTS: Record<AgentRole, string> = {
   scan: 'Off',
@@ -34,6 +35,14 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
   const chatAgent = useStore((s) => s.workspaceSettings.chatAgent)
   const chatWorkflow = useStore((s) => s.workspaceSettings[CHAT_WORKFLOW] === true)
   const chatDefault = defaultChatPreset(devices, roles, chatAgent)
+  const projectId = useStore((s) => s.project?.id ?? '')
+  const lead = useChatTeams(
+    (s) => s.teams[projectId]?.find((t) => t.task === LEAD_HOME_TASK)?.lead.preset,
+  )
+  // Quick tasks follow the lead in use, which the composer can switch from the default.
+  const leadDefault = lead
+    ? (agents.find((a) => a.id === (lead.device ?? lead.id)) ?? lead)
+    : chatDefault
   const lists = useModelLists()
   const loaded = AGENT_PROVIDERS.filter((provider) => lists[provider])
   /** The preset `role` launches while nothing is assigned to it, as `DEFAULTS` words it. */
@@ -42,10 +51,8 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
       ? roleDevice(devices, roles, 'plan')
       : role === 'fix'
         ? roleDevice(devices, roles, 'review')
-        : role === 'task'
-          ? chatDefault
-          : undefined
-  const models = (role: AgentRole, presets: DeviceManifest[]) =>
+        : undefined
+  const models = (role: AgentRole, presets: ComponentProps<typeof ModelPicker>['preset'][]) =>
     presets.map((preset) => (
       <ModelPicker
         key={`${role}:${preset.id}`}
@@ -193,7 +200,14 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                   ))}
                 </select>
               </label>
-              {models(role, [roleDevice(devices, roles, role, fallback(role))].filter(Boolean))}
+              {models(
+                role,
+                [
+                  role === 'task' && !(id && !missing) && leadDefault
+                    ? leadDefault
+                    : roleDevice(devices, roles, role, fallback(role)),
+                ].filter(Boolean),
+              )}
             </Fragment>
           )
         })}
