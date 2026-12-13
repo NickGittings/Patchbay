@@ -6942,3 +6942,33 @@ test('a provider job’s refused model pauses the run, and Resume retries it on 
     terminal: expect.objectContaining({ id: 'codex', model: 'gpt-5' }),
   })
 })
+
+test('a run continued with the available findings leaves its refused scanner alone', async () => {
+  load()
+  const providers = await import('./orchestration')
+  vi.mocked(providers.controlProviderRun).mockClear()
+  const continued = {
+    id: 'scan',
+    state: 'complete',
+    kind: 'scan',
+    jobs: [
+      {
+        id: 'job',
+        state: 'failed',
+        error: "Scanner can't use model ‘made-up’ (Codex): Not supported.",
+        terminal: { id: 'codex', name: 'Codex', command: 'codex', kind: 'agent' },
+      },
+    ],
+  } as unknown as import('./orchestration').ProviderRun
+  vi.mocked(providers.providerRuns).mockResolvedValue([continued])
+  setRun({
+    stage: 'scan',
+    scanRound: 'scan',
+    status: 'paused',
+    scanners: ['codex'],
+    autonomous: true,
+  })
+  await resumeAuto('p', 't')
+  expect(providers.controlProviderRun).not.toHaveBeenCalled()
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running' })
+})

@@ -2177,9 +2177,11 @@ impl Service {
             (
                 r.request_ids.contains(&request_id),
                 r.restart_context.clone(),
+                r.metadata.command.clone(),
+                r.spec.resume_command.clone(),
             )
         });
-        let Some((retried, recorded_context)) = known else {
+        let Some((retried, recorded_context, recorded_command, recorded_resume)) = known else {
             return self.start(request_id, metadata, spec);
         };
         if retried {
@@ -2190,7 +2192,17 @@ impl Service {
         if metadata.kind == TerminalKind::Agent
             && metadata.adapter.is_some()
             && context.is_some()
-            && context == recorded_context
+            && (context == recorded_context
+                // A native review reruns afresh: its resume can't fall back, and a refused
+                // model may have left no conversation.
+                || !native_codex_review(&metadata, &spec)
+                    && only_model_changed(
+                        &metadata,
+                        &spec,
+                        &recorded_command,
+                        recorded_resume.as_deref(),
+                        recorded_context.as_deref(),
+                    ))
         {
             // Read the final native hooks and output only for a matching restart.
             self.refresh_restart_conversation(&id);
@@ -3254,6 +3266,38 @@ fn prepare_resume(
     spec.command = adapter.resume_with_env(resume_command, conversation, &spec.cwd, &spec.env)?;
     crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
     Ok(original)
+}
+
+/// Whether only the model differs from the recorded launch, which a resume can carry: the new
+/// settings with the recorded commands match its fingerprint, and those differ in no other way.
+fn only_model_changed(
+    metadata: &Metadata,
+    spec: &SessionSpec,
+    command: &str,
+    resume_command: Option<&str>,
+    recorded_context: Option<&str>,
+) -> bool {
+    let Some(adapter) = metadata.adapter else {
+        return false;
+    };
+    // Naming the same model in both leaves every other difference.
+    let same = |a: &str, b: &str| {
+        let named = |command| crate::adapters::with_model(command, adapter, "any").ok();
+        a == b || named(a).is_some_and(|a| named(b) == Some(a))
+    };
+    let resume_same = match (spec.resume_command.as_deref(), resume_command) {
+        (Some(a), Some(b)) => same(a, b),
+        (a, b) => a == b,
+    };
+    if !(same(&metadata.command, command) && resume_same) {
+        return false;
+    }
+    let mut metadata = metadata.clone();
+    metadata.command = command.to_owned();
+    let mut spec = spec.clone();
+    spec.resume_command = resume_command.map(str::to_owned);
+    recorded_context.is_some()
+        && restart_context(&metadata, &spec).ok().flatten().as_deref() == recorded_context
 }
 
 /// A stable digest: temporary bridge credentials and decorated resume commands are excluded.
@@ -6261,6 +6305,39 @@ mod tests {
         std::fs::write(&file, "Changed highlights, peers, and plan").unwrap();
         assert_ne!(before, restart_context(&metadata, &spec).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_changed_model_alone_still_resumes_a_restart() {
+        let dir = std::env::temp_dir();
+        let launch = |command: &str| {
+            let metadata: Metadata = serde_json::from_value(serde_json::json!({
+                "projectId": "p", "projectName": "P", "projectRoot": dir,
+                "componentId": "web", "terminalId": "agent", "name": "Agent",
+                "kind": "agent", "adapter": "claude", "command": command
+            }))
+            .unwrap();
+            let spec: SessionSpec = serde_json::from_value(serde_json::json!({
+                "id": "s", "command": command, "resume_command": command, "cwd": dir,
+                "env": {}, "ready_when": "", "service": false, "notice": null
+            }))
+            .unwrap();
+            (metadata, spec)
+        };
+        let resumes = |before: &str, after: &str| {
+            let (metadata, spec) = launch(before);
+            let recorded = restart_context(&metadata, &spec).unwrap();
+            let (metadata, spec) = launch(after);
+            only_model_changed(&metadata, &spec, before, Some(before), recorded.as_deref())
+        };
+        assert!(resumes("claude --verbose", "claude --model opus --verbose"));
+        assert!(resumes("claude --model opus --verbose", "claude --verbose"));
+        assert!(resumes("claude --model sonnet", "claude --model opus"));
+        assert!(!resumes(
+            "claude --model sonnet",
+            "claude --model opus --verbose"
+        ));
+        assert!(!resumes("claude", "claude --add-dir /other"));
     }
 
     #[test]

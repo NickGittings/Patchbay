@@ -44,7 +44,8 @@ export function baseProvider(provider: string | null | undefined): AgentProvider
 
 /** The provider a plain command runs, as core's `context::command_provider` recognises it. */
 export function commandProvider(command: string) {
-  if (/[;&|]/.test(command)) return null
+  // Shell operators, not the characters inside a quoted argument.
+  if (/[;&|]/.test(command.replace(/"[^"]*"|'[^']*'/g, ''))) return null
   const tokens = (command.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((token) =>
     token.replace(/^["']|["']$/g, ''),
   )
@@ -54,7 +55,8 @@ export function commandProvider(command: string) {
     ?.split(/[/\\]/)
     .pop()
     ?.toLowerCase()
-    .replace(/\.(exe|cmd|bat)$/, '')
+    // A script named after the provider counts, as `claude.sh` does.
+    .replace(/(?<=.)\.[^.]*$/, '')
   if (name === 'agy') return 'antigravity'
   return name && isAgentProvider(name) ? name : null
 }

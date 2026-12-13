@@ -52,6 +52,20 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
       : role === 'fix'
         ? roleDevice(devices, roles, 'review')
         : undefined
+  /**
+   * The presets `role` can launch with a model: while nothing is assigned, the Builder takes
+   * whichever agent planned, and Fix the first preset of whichever provider reviewed.
+   */
+  const launched = (role: AgentRole) => {
+    const first = roleDevice(devices, roles, role, fallback(role))
+    if (assigned(devices, roles, role).length || (role !== 'implement' && role !== 'fix'))
+      return [first].filter(Boolean)
+    const others =
+      role === 'implement'
+        ? agents
+        : agents.filter((a, i) => agents.findIndex((b) => b.adapter === a.adapter) === i)
+    return [...new Set([first, ...others])].filter(Boolean)
+  }
   const models = (role: AgentRole, presets: ComponentProps<typeof ModelPicker>['preset'][]) =>
     presets.map((preset) => (
       <ModelPicker
@@ -202,11 +216,9 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
               </label>
               {models(
                 role,
-                [
-                  role === 'task' && !(id && !missing) && leadDefault
-                    ? leadDefault
-                    : roleDevice(devices, roles, role, fallback(role)),
-                ].filter(Boolean),
+                role === 'task' && !(id && !missing) && leadDefault
+                  ? [leadDefault]
+                  : launched(role),
               )}
             </Fragment>
           )

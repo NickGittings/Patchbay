@@ -532,7 +532,7 @@ pub fn command_model(command: &str) -> Option<String> {
     let words = crate::context::launch_words(command)?;
     let (program, _) = crate::context::launch_program(command)?;
     let adapter = Adapter::default_for(command);
-    let short = !matches!(adapter, Some(Adapter::Claude | Adapter::Antigravity));
+    let short = matches!(adapter, Some(Adapter::Codex | Adapter::Muse));
     let mut index = program + 1;
     while index < words.len() {
         let model = match model_option_words(&words[index..], short) {
@@ -1161,6 +1161,8 @@ mod tests {
             ("codex -mgpt", Some("gpt")),
             ("codex resume 12345678 --model=gpt", Some("gpt")),
             ("my-agent --model custom", Some("custom")),
+            ("muse -m gpt", Some("gpt")),
+            ("python -m aider", None),
             ("claude --model $MODEL", None),
             ("claude --model opus && true", None),
         ] {

@@ -68,6 +68,7 @@ vi.mock('../store', () => ({
   useStore: { getState: vi.fn() },
   projectOf: vi.fn(() => ({ projectId: 'p', components: [{ id: 'api' }] })),
   projectStateOf: vi.fn(() => ({ stories: [] })),
+  workspaceOf: vi.fn(() => ({ rootTerminals: [] })),
 }))
 vi.mock('./stories', () => ({
   findStory: vi.fn(async (_project: string, id: string) => ({ id, components: ['api'] })),

@@ -20,6 +20,7 @@ import {
   useModelLists,
   validModel,
   withModel,
+  modelProvider,
 } from './agentModels'
 import { agentModels } from './ipc'
 import type { ProviderJob } from './orchestration'
@@ -169,4 +170,34 @@ test('a rejection names the role, model and provider', () => {
   ).toMatch(/^Lead can't/)
   expect(rejectionText(record, { status: {} } as SessionState)).toBeUndefined()
   expect(rejectionText(undefined, session)).toBeUndefined()
+})
+
+test('a preset behind a wrapper takes only Default, a provider-named script does not', () => {
+  const preset = (command: string) => ({ id: 'p', command, adapter: 'claude' as const })
+  expect(modelProvider(preset('caffeinate -i claude'))).toBeNull()
+  expect(modelProvider(preset('npx @anthropic-ai/claude-code'))).toBeNull()
+  expect(modelProvider(preset('./claude.sh'))).toBe('claude')
+  expect(modelProvider(preset('claude --append-system-prompt "a; b"'))).toBe('claude')
+})
+
+test('-m names a model only for Codex and Muse', () => {
+  expect(ownModel({ command: 'codex -m gpt' })).toBe('gpt')
+  expect(ownModel({ command: 'muse -mgpt' })).toBe('gpt')
+  expect(ownModel({ command: 'python -m aider' })).toBeUndefined()
+  expect(ownModel({ command: 'aider --model gpt' })).toBe('gpt')
+})
+
+test('a rejection’s remedy fits the lead and a hand-added agent', () => {
+  const session = { status: { modelRejected: 'No.' } } as SessionState
+  const record = (componentId: string, spec = {}) =>
+    ({
+      metadata: { componentId, kind: 'agent', adapter: 'claude', model: 'x', name: 'Mine' },
+      spec,
+    }) as SessionRecord
+  expect(rejectionText(record(REVIEW_SCOPE, { purpose: 'chat' }), session)).toMatch(
+    /lead picker\.$/,
+  )
+  expect(rejectionText(record('web'), session)).toBe(
+    "Mine can't use model ‘x’ (Claude): No. Change the model in this agent’s command or profile.",
+  )
 })

@@ -1136,11 +1136,13 @@ const limitedJobs = (provider: ProviderRun) =>
   )
 /**
  * Provider jobs that failed because their provider refused their model. The saved error counts
- * too: a later prompt in the refused terminal clears the session's status, not the job.
+ * too: a later prompt in the refused terminal clears the session's status, not the job. A
+ * complete run, such as one continued with the available findings, takes no retry.
  */
 const rejectedJobs = (provider: ProviderRun) =>
   [provider.coordinator, ...provider.jobs].filter(
     (job): job is NonNullable<typeof job> =>
+      provider.state !== 'complete' &&
       job?.state === 'failed' &&
       (namesRejection(job.error) || !!sessionStatus(job.sessionId)?.modelRejected),
   )

@@ -1,8 +1,9 @@
 import { create } from 'zustand'
-import { useStore } from '../store'
+import { projectStateOf, useStore, workspaceOf } from '../store'
 import {
   AGENT_ROLES,
   isReservedScope,
+  TASK_ROOT_SCOPE,
   type AgentModel,
   type AgentProvider,
   type AgentRole,
@@ -77,11 +78,22 @@ export interface ModelPreset {
   device?: string
 }
 
-/** The provider whose models `preset` can run; none for a local model or an unknown program. */
-export function modelProvider(preset: ModelPreset): AgentProvider | null {
+/** The provider behind `preset`; none for a local model or an unknown program. */
+function presetProvider(preset: ModelPreset): AgentProvider | null {
   if (preset.source === LOCAL_SOURCE || localModelId(preset.command)) return null
   if (commandProfile(preset.command)) return 'claude'
   return preset.adapter ?? commandProvider(preset.command)
+}
+
+/**
+ * The provider whose models `preset` can run: its command must start that provider's CLI, as
+ * `adapters::with_model` requires, since after a wrapper the flag would go to the wrapper.
+ */
+export function modelProvider(preset: ModelPreset): AgentProvider | null {
+  const provider = presetProvider(preset)
+  return commandProfile(preset.command) || provider === commandProvider(preset.command)
+    ? provider
+    : null
 }
 
 /** Whether the provider's own list applies: OpenRouter serves other models than Claude's. */
@@ -92,9 +104,13 @@ export const listsModels = (preset: ModelPreset) =>
 export function ownModel(preset: Pick<ModelPreset, 'command'>): string | undefined {
   const profile = commandProfile(preset.command)
   if (profile) return profile.model || undefined
-  const named = preset.command.match(
-    /(?:^|\s)(?:--model(?:=|\s+)|-m(?:=|\s*))("[^"]*"|'[^']*'|\S+)/,
-  )?.[1]
+  // Only Codex and Muse read `-m` as a model; `python -m` names a module.
+  const provider = commandProvider(preset.command)
+  const flag =
+    provider === 'codex' || provider === 'muse'
+      ? /(?:^|\s)(?:--model(?:=|\s+)|-m(?:=|\s*))("[^"]*"|'[^']*'|\S+)/
+      : /(?:^|\s)--model(?:=|\s+)("[^"]*"|'[^']*'|\S+)/
+  const named = preset.command.match(flag)?.[1]
   const model = named?.replace(/^["']|["']$/g, '')
   return model && validModel(model) && !model.includes('$') ? model : undefined
 }
@@ -164,7 +180,7 @@ export const jobTerminal = (
  * unconfirmed launch keeps its own agent, and one with no known provider has no model to change
  * (core refuses it as a new agent). */
 export const retryTerminal = (run: Pick<ProviderRun, 'kind' | 'coordinator'>, job: ProviderJob) =>
-  job.state === 'failed' && modelProvider(job.terminal) ? jobTerminal(run, job) : undefined
+  job.state === 'failed' && presetProvider(job.terminal) ? jobTerminal(run, job) : undefined
 
 interface ModelList {
   models?: AgentModel[]
@@ -190,14 +206,26 @@ const REJECTED_PHRASE = "can't use model ‘"
 export const namesRejection = (error: string | null | undefined) =>
   !!error?.includes(REJECTED_PHRASE)
 
-/** Mirrors `adapters::rejection_message`. */
+const CHOOSE = 'Choose another in Settings → Agent roles'
+/** Mirrors `adapters::rejection_message`, whose remedy is the default. */
 export const rejectionMessage = (
   role: string,
   model: string,
   provider: AgentProvider | null | undefined,
   message: string,
+  remedy = CHOOSE,
 ) =>
-  `${role} ${REJECTED_PHRASE}${model}’${provider ? ` (${providerLabel(provider)})` : ''}: ${message.replace(/\.+$/, '')}. Choose another in Settings → Agent roles.`
+  `${role} ${REJECTED_PHRASE}${model}’${provider ? ` (${providerLabel(provider)})` : ''}: ${message.replace(/\.+$/, '')}. ${remedy}.`
+
+/** Whether the user added this agent themselves, so its command names its model, not a role. */
+function addedByHand({ componentId, projectId, task, terminalId }: SessionRecord['metadata']) {
+  if (!isReservedScope(componentId)) return true
+  if (componentId !== TASK_ROOT_SCOPE) return false
+  const state = projectStateOf(projectId)
+  const terminal =
+    state && workspaceOf(state, task ?? null).rootTerminals.find((t) => t.id === terminalId)
+  return !!terminal && !terminal.role
+}
 
 const REJECTED_ROLES: Record<string, string> = {
   Build: 'Builder',
@@ -222,13 +250,13 @@ export function rejectionText(
   if (!message || !record) return undefined
   const { metadata } = record
   const role = sessionRole(metadata).role
-  const name =
-    record.spec.purpose === 'chat'
-      ? 'Lead'
-      : task
-        ? 'Task'
-        : isReservedScope(metadata.componentId)
-          ? (REJECTED_ROLES[role] ?? role)
-          : metadata.name
-  return rejectionMessage(name, metadata.model ?? 'default', metadata.adapter, message)
+  const lead = record.spec.purpose === 'chat'
+  const own = !lead && !task && addedByHand(metadata)
+  const name = lead ? 'Lead' : task ? 'Task' : own ? metadata.name : (REJECTED_ROLES[role] ?? role)
+  const remedy = lead
+    ? `${CHOOSE}, then pick the agent again in Chat’s lead picker`
+    : own
+      ? 'Change the model in this agent’s command or profile'
+      : CHOOSE
+  return rejectionMessage(name, metadata.model ?? 'default', metadata.adapter, message, remedy)
 }
