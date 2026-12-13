@@ -1,7 +1,13 @@
 import { mentionKey } from '../lib/chatMentions'
 import type { ChatFailureKind } from '../lib/chatTeams'
 import { useChatIdentity } from '../lib/chatIdentity'
-import { chatRecipient, chatAutoActive, limitStopped, recipientProvider } from '../lib/chat'
+import {
+  awaitsForgottenLead,
+  chatRecipient,
+  chatAutoActive,
+  limitStopped,
+  recipientProvider,
+} from '../lib/chat'
 import { useClockNow } from '../lib/clock'
 import { exhaustedWindows, useUsage } from '../lib/usage'
 import { chatPreset, startChatAgent } from '../lib/chatAgent'
@@ -153,7 +159,10 @@ export default function SimpleComposer({
   const shown = open ? terminalRecord : recipient
   const terminalIdentity = useChatIdentity(shown)
   const pending =
-    !!ui.pendingAction || (!!ui.coordinationReset && team?.reset?.clearHistory !== false)
+    !!ui.pendingAction ||
+    (!!ui.coordinationReset &&
+      team?.reset?.clearHistory !== false &&
+      !awaitsForgottenLead(team, records))
   const setError = (text: string, kind?: ChatFailureKind) =>
     patch({ composerError: text ? { text, kind } : undefined })
   const setCommandError = (text: string) =>

@@ -5,9 +5,9 @@ import { agentDevices } from '../lib/plan'
 import { chatAutoActive, chatBusy, chatRecipient } from '../lib/chat'
 import { EMPTY_SIMPLE_UI, simpleKey, useSimpleUi } from '../lib/simpleUi'
 import { useChatTeams } from '../lib/chatTeams'
-import { changeChatAgent, defaultChatPreset } from '../lib/chatAgent'
+import { changeChatAgent, defaultChatPreset, pickerAgent } from '../lib/chatAgent'
 import { autoOf, simpleOf } from '../lib/chatHome'
-import { modelFor, ownModel, presetLabel, recordedModel } from '../lib/agentModels'
+import { modelFor, ownModel, presetLabel } from '../lib/agentModels'
 
 export default function ChatAgentPicker({
   records,
@@ -45,14 +45,10 @@ export default function ChatAgentPicker({
     !!team?.reset ||
     chatAutoActive(autoOf(s, task)?.status) ||
     (!team && (!!ui.queued || leadBusy))
-  const currentName = recipient?.metadata.name ?? preset?.name ?? 'Unavailable'
-  const currentPresetId = recipient?.metadata.device ?? preset?.id
-  const currentModel = recipient ? recordedModel(recipient.metadata) : undefined
-  const currentLabel = recipient
-    ? [currentName, currentModel].filter(Boolean).join(' · ')
-    : preset
-      ? presetLabel(preset, 'chat')
-      : currentName
+  const current = pickerAgent(recipient, team, s.devices, preset)
+  const currentPresetId = current.presetId
+  const currentModel = current.model
+  const currentLabel = current.label
 
   useEffect(() => {
     if (!open) return

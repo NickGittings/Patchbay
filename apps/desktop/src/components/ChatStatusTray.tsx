@@ -9,7 +9,13 @@ import {
   type HookProvider,
 } from '../lib/agentHooks'
 import { autoOf, simpleOf } from '../lib/chatHome'
-import { chatAutoActive, chatRecipient, limitStopped, recipientProvider } from '../lib/chat'
+import {
+  awaitsForgottenLead,
+  chatAutoActive,
+  chatRecipient,
+  limitStopped,
+  recipientProvider,
+} from '../lib/chat'
 import { chatPreset } from '../lib/chatAgent'
 import type { ChatTeam } from '../lib/chatTeams'
 import type { WorkCommand, WorkOutcome } from '../lib/chatWork'
@@ -145,7 +151,10 @@ export default function ChatStatusTray({
   }, [compactSettle])
   const ready = promptReady(session, lastSubmit)
   const pending =
-    !!ui.pendingAction || (!!ui.coordinationReset && team?.reset?.clearHistory !== false)
+    !!ui.pendingAction ||
+    (!!ui.coordinationReset &&
+      team?.reset?.clearHistory !== false &&
+      !awaitsForgottenLead(team, records))
   const autoActive = !team && chatAutoActive(s.autoStatus)
   const provider = recipient ? recipientProvider(recipient) : null
 

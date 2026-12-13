@@ -2585,13 +2585,14 @@ pub fn control(
                         generation(r)? == t.lead.generation,
                         "Lead generation changed; refresh team state first"
                     ),
-                    Err(error) => {
-                        let Some(reset) = &t.reset else {
-                            return Err(error);
-                        };
-                        // A new preset carries its own launch template. Switching to
-                        // a retained session instead requires that target to exist.
-                        if reset.launch.is_none() {
+                    // A forgotten lead is rebuilt by the next message (`continue_lead`).
+                    // A new preset carries its own launch template; switching to another
+                    // retained session instead requires that target to exist.
+                    Err(_) => {
+                        if let Some(reset) = &t.reset
+                            && reset.launch.is_none()
+                            && reset.next_session != t.lead.session_id
+                        {
                             record(records, project, &reset.next_session)?;
                         }
                     }
@@ -4319,42 +4320,8 @@ fn prepare_lead(
         if t.last_reset_id.as_deref() == Some(&request_id) {
             return Ok(t);
         }
-        let mapped = target_project(project, t.task.as_deref(), &[])?;
-        let launch_checkpoint = if clear_history {
-            Checkpoint::default()
-        } else {
-            t.checkpoint.clone()
-        };
-        let mut spec = context::chat_session_spec(
-            &mapped,
-            &[],
-            &terminal,
-            t.task.as_deref(),
-            &AllowAll,
-            // The role ends this briefing; the full handoff follows with the first message,
-            // current when delivered and free to be compacted away. The briefing keeps only the
-            // checkpoint for recovery launches, for input that reaches the lead first.
-            &[ContextSection {
-                source: None,
-                title: "Persistent chat lead".into(),
-                body: replacement_note(&launch_checkpoint),
-            }],
-        )?;
-        // Recorded as the regular flow's `service::metadata` records it: the linked preset's
-        // current command, and the link.
-        let launched = crate::config::resolve_terminal(&terminal)?;
-        let metadata: crate::session::Metadata = serde_json::from_value(serde_json::json!({
-            "projectId":project_id, "projectName":project.name, "projectRoot":project.root, "componentId":crate::model::TASK_ROOT_SCOPE,
-            "terminalId":launched.id, "task":t.task, "name":launched.name, "kind":"agent", "adapter":launched.adapter, "command":launched.command,
-            "device":launched.device, "model":crate::session::launched_model(&launched)
-        }))?;
-        let next_session = crate::model::task_session_id(
-            project_id,
-            crate::model::TASK_ROOT_SCOPE,
-            &terminal.id,
-            t.task.as_deref(),
-        );
-        spec.id.clone_from(&next_session);
+        let launch = lead_launch(project, project_id, &t, &terminal, clear_history)?;
+        let next_session = launch.spec.id.clone();
         if clear_history && t.state == State::Stopped {
             s.owners.push(Owner {
                 project_id: project_id.into(),
@@ -4375,12 +4342,74 @@ fn prepare_lead(
             interrupt_current: clear_history,
             complete_task: false,
             error: None,
-            launch: Some(LeadLaunch { metadata, spec }),
+            launch: Some(launch),
             conversation: None,
             chat: None,
             resumed: false,
         });
         Ok(t.clone())
+    })
+}
+/// A new lead's launch from `terminal`, under the session ID in its spec.
+fn lead_launch(
+    project: &Project,
+    project_id: &str,
+    t: &Team,
+    terminal: &TerminalSpec,
+    clear_history: bool,
+) -> Result<LeadLaunch> {
+    let mapped = target_project(project, t.task.as_deref(), &[])?;
+    let launch_checkpoint = if clear_history {
+        Checkpoint::default()
+    } else {
+        t.checkpoint.clone()
+    };
+    let mut spec = context::chat_session_spec(
+        &mapped,
+        &[],
+        terminal,
+        t.task.as_deref(),
+        &AllowAll,
+        // The role ends this briefing; the full handoff follows with the first message,
+        // current when delivered and free to be compacted away. The briefing keeps only the
+        // checkpoint for recovery launches, for input that reaches the lead first.
+        &[ContextSection {
+            source: None,
+            title: "Persistent chat lead".into(),
+            body: replacement_note(&launch_checkpoint),
+        }],
+    )?;
+    // Recorded as the regular flow's `service::metadata` records it: the linked preset's
+    // current command, and the link.
+    let launched = crate::config::resolve_terminal(terminal)?;
+    let metadata: crate::session::Metadata = serde_json::from_value(serde_json::json!({
+        "projectId":project_id, "projectName":project.name, "projectRoot":project.root, "componentId":crate::model::TASK_ROOT_SCOPE,
+        "terminalId":launched.id, "task":t.task, "name":launched.name, "kind":"agent", "adapter":launched.adapter, "command":launched.command,
+        "device":launched.device, "model":crate::session::launched_model(&launched)
+    }))?;
+    spec.id = crate::model::task_session_id(
+        project_id,
+        crate::model::TASK_ROOT_SCOPE,
+        &terminal.id,
+        t.task.as_deref(),
+    );
+    Ok(LeadLaunch { metadata, spec })
+}
+/// The terminal ID prefix of a lead rebuilt after its session record was forgotten.
+const RECOVERY_TERMINAL: &str = "chat-recovery-";
+/// The team's saved lead preset under a fresh terminal identity.
+fn recovery_terminal(t: &Team) -> TerminalSpec {
+    let mut terminal = t.lead.preset.clone();
+    terminal.id = format!("{RECOVERY_TERMINAL}{}", new_id());
+    terminal
+}
+/// Whether the pending replacement only restarts a lead whose record was since forgotten, so it
+/// has neither a launch template nor a session to restart.
+fn targets_forgotten_lead(t: &Team, project: &str, records: &[Record]) -> bool {
+    t.reset.as_ref().is_some_and(|r| {
+        r.launch.is_none()
+            && r.next_session == t.lead.session_id
+            && record(records, project, &r.next_session).is_err()
     })
 }
 /// Retain a bounded original briefing before a session can be forgotten.
@@ -4465,6 +4494,19 @@ pub fn continue_lead(
     let (outcome, records) = modify(root, |s| {
         let records: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
         let t = team(s, project_id, id)?;
+        if targets_forgotten_lead(t, project_id, &records) {
+            let clear_history = t.reset.as_ref().is_some_and(|r| r.clear_history);
+            let launch = lead_launch(project, project_id, t, &recovery_terminal(t), clear_history)?;
+            if let Some(reset) = &mut t.reset {
+                // The same replacement under a fresh launch. The forgotten session's provider
+                // conversation goes with it, so a reopened chat falls back to its saved text.
+                reset.next_session.clone_from(&launch.spec.id);
+                reset.launch = Some(launch);
+                reset.conversation = None;
+                reset.phase = ResetPhase::Queued;
+                reset.error = None;
+            }
+        }
         // Leave a pending explicit conversation change's saved_context untouched (e.g. an
         // OpenChat fallback waiting to retry must not receive the previous chat's transcript).
         if t.reset.as_ref().is_some_and(|r| r.clear_history) {
@@ -4559,8 +4601,7 @@ pub fn continue_lead(
                     Ok(())
                 })?;
             } else {
-                let mut terminal = t.lead.preset.clone();
-                terminal.id = format!("chat-recovery-{}", new_id());
+                let terminal = recovery_terminal(&t);
                 prepare_lead(root, project, project_id, id, terminal, new_id(), false)?;
             }
         }
@@ -4569,8 +4610,14 @@ pub fn continue_lead(
         reconcile(root, project_id, &fresh, false)?;
         modify(root, |s| {
             if let Some(reset) = &mut team(s, project_id, id)?.reset {
+                // A rebuilt lead is what this message is waiting for, whatever replacement
+                // asked for it.
+                let rebuilt = reset
+                    .launch
+                    .as_ref()
+                    .is_some_and(|l| l.metadata.terminal_id.starts_with(RECOVERY_TERMINAL));
                 ensure!(
-                    !reset.clear_history,
+                    !reset.clear_history || rebuilt,
                     "An explicit conversation change is pending. Wait for it to finish."
                 );
                 reset.phase = ResetPhase::Queued;
@@ -4652,6 +4699,10 @@ pub fn replace_lead(
                 spec,
             }
         } else {
+            // Only a continuation, which has the project, can rebuild a forgotten lead.
+            if targets_forgotten_lead(&t, project, records) {
+                return Ok(());
+            }
             let next = record(records, project, &reset.next_session)?;
             if !replaceable(next) {
                 return Ok(());
@@ -8007,7 +8058,6 @@ mod tests {
             let f = Fixture::new();
             f.delegate(vec![assignment("pending", ResultKind::Report, &[])]);
             control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
-            assert!(control(&f.dir, "p", &f.team.id, Control::Resume, &[]).is_err());
             let records = if new_preset {
                 let mut next = preset();
                 next.id = "replacement".into();
@@ -9000,6 +9050,85 @@ mod tests {
         assert!(!result.team.handoff.as_ref().unwrap().clear_history);
         assert_eq!(records.len(), 1);
         assert!(result.team.saved_context.contains("Keep my conversation"));
+    }
+
+    #[test]
+    fn continuation_rebuilds_a_forgotten_lead_its_pending_replacement_targets() {
+        for clear_history in [false, true] {
+            let f = Fixture::new();
+            control(
+                &f.dir,
+                "p",
+                &f.team.id,
+                Control::Reset {
+                    id: "pending-reset".into(),
+                    session: f.lead.id.clone(),
+                    clear_history,
+                },
+                std::slice::from_ref(&f.lead),
+            )
+            .unwrap();
+            // The driver has no project to build a launch from: it waits for a continuation.
+            replace_lead(&f.dir, "p", &f.team.id, &[], |_| panic!("launched")).unwrap();
+            assert_eq!(f.state().reset.unwrap().phase, ResetPhase::Queued);
+            let mut records: Vec<Record> = vec![];
+            let result = continue_lead(
+                &f.dir,
+                &f.project,
+                "p",
+                &f.team.id,
+                "Keep my conversation",
+                |request| match request {
+                    Request::List => Ok(serde_json::to_value(&records).unwrap()),
+                    Request::NewConversation {
+                        request_id,
+                        metadata,
+                        spec,
+                    } => {
+                        assert_eq!(request_id, "pending-reset");
+                        assert_eq!(metadata.command, f.team.lead.preset.command);
+                        assert_ne!(spec.id, f.lead.id);
+                        let mut next = session(&f.dir, &spec.id);
+                        next.metadata = *metadata;
+                        next.request_ids = vec![request_id];
+                        records.push(next);
+                        Ok(serde_json::Value::Null)
+                    }
+                    _ => panic!("Unexpected request"),
+                },
+            )
+            .unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(result.session.id, records[0].id);
+            assert!(result.team.reset.is_none());
+            assert_eq!(result.team.handoff.unwrap().clear_history, clear_history);
+        }
+    }
+
+    #[test]
+    fn resume_accepts_a_forgotten_lead() {
+        for pending_reset in [false, true] {
+            let f = Fixture::new();
+            if pending_reset {
+                control(
+                    &f.dir,
+                    "p",
+                    &f.team.id,
+                    Control::Reset {
+                        id: "pending-reset".into(),
+                        session: f.lead.id.clone(),
+                        clear_history: true,
+                    },
+                    std::slice::from_ref(&f.lead),
+                )
+                .unwrap();
+            }
+            control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
+            let resumed = control(&f.dir, "p", &f.team.id, Control::Resume, &[]).unwrap();
+            assert_eq!(resumed.state, State::Running);
+            replace_lead(&f.dir, "p", &f.team.id, &[], |_| panic!("launched")).unwrap();
+            deliver(&f.dir, "p", &f.team.id, &[], |_| panic!("delivered")).unwrap();
+        }
     }
 
     #[test]

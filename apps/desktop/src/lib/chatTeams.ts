@@ -128,6 +128,8 @@ export interface ChatTeam {
   deliveries?: { recipient: string; generation: number; readySince: number }[]
   messages: TeamMessage[]
   reset: {
+    /** A new lead's launch; absent when the replacement restarts an existing session. */
+    launch?: object | null
     id: string
     nextSession: string
     phase: 'queued' | 'launching' | 'failed'

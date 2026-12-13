@@ -19,7 +19,7 @@ import { setModel } from './agentModels'
 import { useSimpleUi, simpleKey } from './simpleUi'
 import { startTerminal, reconcileFreshSessions } from './sessions'
 import { initializeTeam, newLead, teamFor } from './chatTeams'
-import { defaultChatPreset, startChatAgent, switchChatAgent } from './chatAgent'
+import { defaultChatPreset, pickerAgent, startChatAgent, switchChatAgent } from './chatAgent'
 import { sendToSession, waitForPrompt } from './simpleComposer'
 import { terminalPrompt } from './ipc'
 import {
@@ -207,4 +207,13 @@ test('starting and switching the lead use Chat’s own model for each preset', a
   setModel('chat', 'claude', 'opus')
   await switchChatAgent('p', null, 'claude')
   expect(vi.mocked(newLead).mock.lastCall![1]).toMatchObject({ device: 'claude', model: 'opus' })
+})
+
+test('the picker names a forgotten lead by its team preset, not the default agent', () => {
+  const team = {
+    lead: { sessionId: 'gone', preset: { id: 'lead', name: 'claude', device: 'claude' } },
+  } as NonNullable<ReturnType<typeof teamFor>>
+  const picked = pickerAgent(undefined, team, agents, agents[1])
+  expect(picked).toMatchObject({ presetId: 'claude', label: 'claude' })
+  expect(pickerAgent(undefined, undefined, agents, agents[1]).presetId).toBe('codex')
 })

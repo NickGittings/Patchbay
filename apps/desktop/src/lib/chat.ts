@@ -1,10 +1,25 @@
 import type { AgentQuestion, SessionRecord, SessionState, UserQuestion } from '../types'
 import type { SimpleState } from './simple'
+import type { ChatTeam } from './chatTeams'
 import { profileHookProvider } from './agentProfiles'
 
 /** Selection never follows a workflow stage or another agent's input wait. */
 export function chatRecipient(records: readonly SessionRecord[], selected?: string) {
   return records.find((r) => r.id === selected && r.metadata.kind === 'agent')
+}
+
+/**
+ * A pending replacement that only restarts a lead whose record was forgotten: nothing settles it
+ * until the next message rebuilds the lead, so it must not hold that message.
+ */
+export function awaitsForgottenLead(team: ChatTeam | undefined, records: readonly SessionRecord[]) {
+  const reset = team?.reset
+  return (
+    !!reset &&
+    !reset.launch &&
+    reset.nextSession === team.lead.sessionId &&
+    !records.some((r) => r.id === reset.nextSession)
+  )
 }
 
 export function chatAutoActive(status: string | undefined) {

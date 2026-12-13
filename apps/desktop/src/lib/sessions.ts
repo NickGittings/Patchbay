@@ -14,6 +14,7 @@ import { launchFailureText, warnReservedFolder } from './reservedWorktree'
 import { executeExtensionCommand } from '../extensions/host'
 import { extensionTerminalRun } from './ipc'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
+import { LEAD_HOME_TASK } from './chatHome'
 import { showsSession } from './windows'
 import {
   MAP_AGENT_TERMINAL,
@@ -913,10 +914,21 @@ export const stopTerminal = (sessionId: string) =>
     useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
   )
 
+/** The Chat lead, or the project folder's Chat agent while no team coordinates it. */
+function isChatLead(sid: string, task: string | null) {
+  const s = useStore.getState()
+  const projectId = s.project?.id
+  if (!projectId) return false
+  const home = teamFor(projectId, LEAD_HOME_TASK)
+  if ([home, teamFor(projectId, task)].some((team) => team?.lead.sessionId === sid)) return true
+  return !home && workspaceOf(s, LEAD_HOME_TASK).simple?.selectedAgent === sid
+}
+
 /**
  * Take a terminal out of the active task. A root or retained terminal is also stopped and its
- * service record forgotten, or the next reconcile would bring it back as a retained tile; a saved
- * component terminal just stops and stays on the map.
+ * service record forgotten, or the next reconcile would bring it back as a retained tile. A saved
+ * component terminal just stops and stays on the map. The Chat lead stops too but keeps its
+ * record, so Chat's next message resumes the same conversation.
  */
 export async function removeTaskTerminal(componentId: string, terminalId: string, sid: string) {
   const s = useStore.getState()
@@ -934,6 +946,7 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
   const saved = s.nodes.some(
     (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminalId),
   )
+  const keepsRecord = saved || isChatLead(sid, s.activeTask)
   s.removeTaskTerminal(componentId, terminalId)
   // An exited run Build kept for its output leaves with its tile.
   closeTile(sid)
@@ -944,7 +957,7 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
     return { runtimeTerminals }
   })
   try {
-    if (saved) {
+    if (keepsRecord) {
       if (useStore.getState().sessions[sid]?.running) await terminalStop(sid)
       return
     }
