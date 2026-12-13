@@ -6,6 +6,7 @@ import {
   sameNotifications,
 } from './notificationSettings'
 import { restoredAgentDefaults } from './agentRoles'
+import { AGENT_MODELS } from './agentModels'
 import { mergeRestoredHookSources } from './agentHooks'
 import { restoredSimple } from './simple'
 import { restoredAuto } from './autoRestore'
@@ -271,6 +272,8 @@ export function initializeWorkspace() {
     let savedUsage: unknown
     const initialNotifications = useStore.getState().notifications
     const initialChatAgent = useStore.getState().workspaceSettings.chatAgent
+    const initialAgentModels = useStore.getState().workspaceSettings[AGENT_MODELS]
+    let savedAgentModels: unknown
     const initialKeepAwake = useStore.getState().workspaceSettings.autoKeepAwake
     const initialStopOnQuit = useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT]
     const initialHookSources = useStore.getState().workspaceSettings.hookSources
@@ -314,6 +317,7 @@ export function initializeWorkspace() {
       savedStopOnQuit = document.settings?.[STOP_SESSIONS_ON_QUIT]
       savedChatAgent = document.settings?.chatAgent
       savedAgentRoles = document.settings?.agentRoles
+      savedAgentModels = document.settings?.[AGENT_MODELS]
       const agentDefaults = restoredAgentDefaults(document)
       useStore.setState((s) => {
         const {
@@ -333,6 +337,9 @@ export function initializeWorkspace() {
             ...settings,
             ...(s.workspaceSettings.chatAgent !== initialChatAgent
               ? { chatAgent: s.workspaceSettings.chatAgent }
+              : {}),
+            ...(s.workspaceSettings[AGENT_MODELS] !== initialAgentModels
+              ? { [AGENT_MODELS]: s.workspaceSettings[AGENT_MODELS] }
               : {}),
             ...(hookSources ? { hookSources } : {}),
             ...(s.workspaceSettings.autoKeepAwake !== initialKeepAwake
@@ -469,6 +476,8 @@ export function initializeWorkspace() {
       JSON.stringify(useStore.getState().workspaceSettings.hookSources) !==
         JSON.stringify(savedHookSources) ||
       useStore.getState().workspaceSettings.chatAgent !== savedChatAgent ||
+      JSON.stringify(useStore.getState().workspaceSettings[AGENT_MODELS]) !==
+        JSON.stringify(savedAgentModels) ||
       JSON.stringify(useStore.getState().agentRoles) !== JSON.stringify(savedAgentRoles)
     ) {
       clearTimeout(timer)

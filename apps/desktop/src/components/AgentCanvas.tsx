@@ -140,12 +140,6 @@ const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProp
         </button>
         {card.detail && <span className="agent-card-detail">{card.detail}</span>}
       </header>
-      {/* Other agents' worktree labels their lane; the lead sits above the lanes, so its card says. */}
-      {card.place && card.row === 'lead' && (
-        <p className="agent-card-place" title={card.place}>
-          {card.place}
-        </p>
-      )}
       <div className="agent-card-snippet">
         {agentSnippet(card, session).map((line, index) => (
           <p key={index} title={line}>

@@ -1,6 +1,7 @@
 import { projectOf, projectStateOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId, type MergeRequest } from '../types'
 import { roleDevice } from './agentRoles'
+import { rejectionText } from './agentModels'
 import { controlTeam, readChatTeams, type ChatTeam } from './chatTeams'
 import {
   gitBranches,
@@ -270,7 +271,7 @@ export function leadPlanFile(task: string | null) {
   return task ? `"$(dirname "$PATCHBAY_PLAN_FILE")/${task}.md"` : '$PATCHBAY_PLAN_FILE'
 }
 
-async function settlePlan(team: ChatTeam, run: StageRun, finish: Finish) {
+async function settlePlan(team: ChatTeam, run: StageRun, finish: Finish, closed?: string) {
   const plan = await planRead(team.projectId, team.task ?? undefined).catch(() => null)
   return plan?.text.trim() && (plan.savedMs ?? 0) >= run.startedMs
     ? finish(
@@ -279,14 +280,17 @@ async function settlePlan(team: ChatTeam, run: StageRun, finish: Finish) {
       )
     : finish(
         'failed',
-        'Plan agent stopped without saving a plan. It may be waiting on a question in its terminal.',
+        closed
+          ? `Plan agent closed by the lead before saving a plan: ${closed}.`
+          : 'Plan agent stopped without saving a plan. It may be waiting on a question in its terminal.',
       )
 }
 
-async function settleMerge(team: ChatTeam, run: StageRun, finish: Finish) {
+async function settleMerge(team: ChatTeam, run: StageRun, finish: Finish, closed?: string) {
+  const why = closed ? ` The lead closed its agent: ${closed}.` : ''
   const project = projectOf(team.projectId)
   if (!project || !run.merge)
-    return finish('failed', 'Merge agent stopped, but its merge can no longer be checked.')
+    return finish('failed', `Merge agent stopped, but its merge can no longer be checked.${why}`)
   const outcome = await mergeOutcome(project, run.merge).catch(() => null)
   const into = run.merge.destinationBranch
   // A lead turn would count as new work after the merge, so the lead hears of it with its next
@@ -296,13 +300,17 @@ async function settleMerge(team: ChatTeam, run: StageRun, finish: Finish) {
   return finish(
     'failed',
     outcome
-      ? `Merge into ${into} did not complete (${outcome}). Tell the user.`
-      : `Merge agent stopped, but the merge into ${into} could not be confirmed. Tell the user.`,
+      ? `Merge into ${into} did not complete (${outcome}).${why} Tell the user.`
+      : `Merge agent stopped, but the merge into ${into} could not be confirmed.${why} Tell the user.`,
   )
 }
 
-/** Report a running stage once its agent ended a turn, exited or no longer exists. */
-export async function settleLeadStage(team: ChatTeam, request: Workflow) {
+/**
+ * Report a running stage once its agent ended a turn, exited or no longer exists. `closed` is why
+ * the lead closed its agent, which has stopped even if the store doesn't show it yet. That outcome
+ * is passive, because the close's own result wakes the lead.
+ */
+export async function settleLeadStage(team: ChatTeam, request: Workflow, closed?: string) {
   const run = savedStage(request.result)
   const name = stageName(request)
   const where = stageWhere(team)
@@ -312,20 +320,31 @@ export async function settleLeadStage(team: ChatTeam, request: Workflow) {
       id: request.id,
       state,
       result: where ? `${name}${where}: ${result}` : result,
-      ...(passive ? { passive } : {}),
+      ...(passive || closed ? { passive: true } : {}),
     })
   if (!run) return finish('failed', `${name} agent can no longer be tracked. Inspect the worktree.`)
   const { sessions, sessionRecords } = useStore.getState()
   const live =
     sessions[run.sessionId] ?? sessionRecords.find((r) => r.id === run.sessionId)?.snapshot
+  // A refused turn ends idle rather than for review, and nothing it was asked for happened.
+  const rejected = rejectionText(
+    sessionRecords.find((r) => r.id === run.sessionId),
+    live,
+  )
+  if (rejected && !closed) return finish('failed', `${rejected} Tell the user.`)
   const ended = agentTurnEnded(live, run.startedMs)
-  if (!ended && live?.running !== false) {
+  if (!closed && !ended && live?.running !== false) {
     if (!live && !(await terminalSnapshot(run.sessionId, 0).catch(() => true)))
       return finish('failed', `${name} agent's session no longer exists. Inspect the worktree.`)
     return
   }
-  if (request.action === 'startPlan') return settlePlan(team, run, finish)
-  if (request.action === 'startMerge') return settleMerge(team, run, finish)
+  if (request.action === 'startPlan') return settlePlan(team, run, finish, closed)
+  if (request.action === 'startMerge') return settleMerge(team, run, finish, closed)
+  if (closed)
+    return finish(
+      'failed',
+      `agent closed by the lead: ${closed}. Its changes are kept in the worktree.`,
+    )
   const inspect = 'Inspect its results and validation before treating the work as complete.'
   return finish(
     'completed',

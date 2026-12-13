@@ -671,7 +671,7 @@ fn unsupported_codex_subcommand(args: &[String]) -> bool {
     false
 }
 
-fn muse_option_takes_value(arg: &str) -> bool {
+pub(crate) fn muse_option_takes_value(arg: &str) -> bool {
     matches!(
         arg,
         "-c" | "--config"
@@ -1635,6 +1635,16 @@ fn codex_review_options(tokens: &[String], raw: &[String], program: usize) -> St
         i += 1 + usize::from(takes_value);
     }
     kept.join(" ")
+}
+
+/// The option that runs a native Codex review on `model`: the user's `review_model` setting
+/// would otherwise override `-m` there.
+pub(crate) fn codex_review_model(model: &str) -> String {
+    let shell = Shell::current();
+    format!(
+        "-c {}",
+        shell.quote(&format!("review_model={}", toml_string(shell, model)))
+    )
 }
 
 /// Build from the recorded preset, never from the non-interactive review command.
@@ -3405,6 +3415,7 @@ mod tests {
     #[test]
     fn extra_terminals_launch_in_the_component_and_replace_same_ids() {
         let terminal = TerminalSpec {
+            model: None,
             device: None,
             stop_command: String::new(),
             adapter: None,
@@ -3424,6 +3435,7 @@ mod tests {
         assert_eq!(spec.cwd, PathBuf::from("/repo/services/api"));
         assert!(!spec.env.contains_key(CONTEXT_ENV));
         let missing = TerminalSpec {
+            model: None,
             device: None,
             stop_command: String::new(),
             adapter: None,
@@ -3462,6 +3474,7 @@ mod tests {
                     "api",
                     "services/api",
                     vec![TerminalSpec {
+                        model: None,
                         device: None,
                         stop_command: String::new(),
                         adapter: None,
@@ -3632,6 +3645,7 @@ mod tests {
 
     fn planner() -> TerminalSpec {
         TerminalSpec {
+            model: None,
             device: None,
             stop_command: String::new(),
             adapter: None,
@@ -3840,6 +3854,7 @@ mod tests {
         };
         set_window(64_000);
         let linked = TerminalSpec {
+            model: None,
             device: Some("lm".into()),
             stop_command: String::new(),
             adapter: None,

@@ -52,6 +52,7 @@ pub mod adapters;
 pub mod agent_bridge;
 pub mod agent_commands;
 pub mod agent_hooks;
+pub mod agent_models;
 pub mod agent_questions;
 pub mod auto_setup;
 pub mod session;

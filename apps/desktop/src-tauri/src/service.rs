@@ -699,6 +699,7 @@ pub fn metadata(
         branch: None,
         lane: None,
         command: terminal.command.clone(),
+        model: patchbay_core::session::launched_model(terminal),
     }
 }
 

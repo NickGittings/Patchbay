@@ -636,11 +636,13 @@ pub fn reconcile_at(
             if matches!(r.state, State::Complete | State::Stopped) {
                 continue;
             }
-            for j in r
-                .jobs
-                .iter_mut()
-                .chain(r.coordinator.iter_mut().filter(|_| r.chat_team.is_none()))
-            {
+            let kind = r.kind;
+            for (j, coordinates) in r.jobs.iter_mut().map(|j| (j, false)).chain(
+                r.coordinator
+                    .iter_mut()
+                    .filter(|_| r.chat_team.is_none())
+                    .map(|j| (j, true)),
+            ) {
                 if !matches!(j.state, JobState::Launching | JobState::Running)
                     && !(j.state == JobState::Pending && j.session_id.is_some())
                 {
@@ -677,7 +679,27 @@ pub fn reconcile_at(
                             ) || (a.state == crate::status::AgentState::Idle
                                 && j.observed_working))
                     });
-                    if agent.is_some_and(|a| a.limit_stopped_ms.is_some()) {
+                    if let Some(rejected) = record
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.status.model_rejected.as_ref())
+                    {
+                        let role = match (coordinates, kind, j.result_kind) {
+                            (true, _, _) => "Builder",
+                            (_, Kind::Scan, _) => "Scanner",
+                            (_, _, ResultKind::Task) => "Task",
+                            _ => "Sub-builder",
+                        };
+                        j.state = JobState::Failed;
+                        j.error = Some(crate::adapters::rejection_message(
+                            role,
+                            record.metadata.model.as_deref().unwrap_or("default"),
+                            record.metadata.adapter,
+                            rejected,
+                        ));
+                        r.state = State::Paused;
+                        r.error.clone_from(&j.error);
+                    } else if agent.is_some_and(|a| a.limit_stopped_ms.is_some()) {
                         j.state = JobState::Failed;
                         j.error = Some(LIMIT_STOPPED.into());
                         r.state = State::Paused;
@@ -722,6 +744,20 @@ pub fn reconcile_at(
             .cloned()
             .collect())
     })
+}
+/// Give the preset's unlaunched jobs and later assignments the model `terminal` carries, so one
+/// its provider refused is not launched again.
+fn share_model(r: &mut Run, terminal: &TerminalSpec) {
+    let unlaunched = r
+        .jobs
+        .iter_mut()
+        .filter(|j| j.state == JobState::Pending)
+        .map(|j| &mut j.terminal);
+    for t in r.workers.iter_mut().chain(unlaunched) {
+        if t.id == terminal.id {
+            t.model.clone_from(&terminal.model);
+        }
+    }
 }
 /// Manual controls do not delete artifacts or reset a worker's preserved checkout.
 pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Result<Run> {
@@ -836,12 +872,18 @@ pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Res
                     j.request_id = new_id();
                     j.session_id = None;
                 }
-                if let Some(terminal) = terminal {
-                    j.terminal = terminal;
+                if let Some(terminal) = &terminal {
+                    j.terminal = terminal.clone();
                 }
                 j.state = JobState::Pending;
                 j.error = None;
                 j.observed_working = false;
+                // The Builder's model is its own role's; scanners and sub-builders share theirs.
+                if let Some(terminal) = terminal
+                    && r.coordinator.as_ref().is_none_or(|c| c.id != job)
+                {
+                    share_model(r, &terminal);
+                }
                 r.state = if r
                     .jobs
                     .iter()
@@ -2089,6 +2131,76 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(f.root.join("shared.txt")).unwrap(),
             "resolved\n"
+        );
+    }
+    #[test]
+    fn a_retried_sub_builders_new_model_reaches_waiting_and_later_assignments() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Implementation);
+        let (r, coordinator) = f.coordinator(&r);
+        let on = |id: &str, preset: &str, dependencies: Vec<String>| AssignmentDraft {
+            preset: preset.into(),
+            ..assignment(id, dependencies)
+        };
+        let add = |assignments| {
+            command(
+                &f.root,
+                &coordinator,
+                Command::CreateAssignments { assignments },
+            )
+            .unwrap()
+        };
+        add(vec![
+            on("a", "codex", vec![]),
+            on("b", "codex", vec!["a".into()]),
+            on("c", "claude", vec!["a".into()]),
+        ]);
+        let retry = |job: &str, model: &str| {
+            modify(&f.root, |store| {
+                let r = get(store, &r.id)?;
+                r.jobs
+                    .iter_mut()
+                    .chain(r.coordinator.iter_mut())
+                    .find(|j| j.id == job)
+                    .unwrap()
+                    .state = JobState::Failed;
+                Ok(())
+            })
+            .unwrap();
+            let preset = if job == "a" { "codex" } else { "claude" };
+            control(
+                &f.root,
+                "p",
+                &r.id,
+                Control::Retry {
+                    job: job.into(),
+                    terminal: Some(TerminalSpec {
+                        model: Some(model.into()),
+                        command: preset.into(),
+                        ..terminal(preset)
+                    }),
+                },
+            )
+            .unwrap()
+        };
+        retry("a", "next");
+        let r = add(vec![on("d", "codex", vec![])]);
+        let models = |r: &Run| {
+            r.jobs
+                .iter()
+                .map(|j| j.terminal.model.clone())
+                .collect::<Vec<_>>()
+        };
+        let next = Some("next".to_owned());
+        let expected = [next.clone(), next.clone(), None, next];
+        assert_eq!(models(&r), expected);
+        // The Builder's model is its own role's, even on a preset its sub-builders share.
+        let r = retry(&r.coordinator.as_ref().unwrap().id, "builder");
+        assert_eq!(models(&r), expected);
+        assert!(
+            r.workers
+                .iter()
+                .all(|w| w.model.as_deref() != Some("builder"))
         );
     }
     #[test]

@@ -50,15 +50,17 @@ vi.mock('./reviewAgents', () => ({
       : { kind: 'started', request: mergeRequest, sessionId: 'merge', requestId: 'merge-launch' }
   }),
 }))
-vi.mock('./sessionList', () => ({ sessionTimeMs: vi.fn(() => 0) }))
+vi.mock('./sessionList', async (original) => ({
+  ...(await original<typeof import('./sessionList')>()),
+  sessionTimeMs: vi.fn(() => 0),
+}))
 vi.mock('./launchStage', () => ({
   taskOfWorktree: vi.fn(() => null),
   requireMergeReadiness: vi.fn(async () => {}),
   planningAgent: vi.fn(() => 'planner'),
 }))
-vi.mock('../types', () => ({
-  PLAN_SCOPE: '__plan__',
-  REVIEW_SCOPE: '__review__',
+vi.mock('../types', async (original) => ({
+  ...(await original<typeof import('../types')>()),
   plannerChatTask: vi.fn(),
   plannerSessionId: vi.fn(() => 'plan'),
 }))
@@ -66,6 +68,7 @@ vi.mock('../store', () => ({
   useStore: { getState: vi.fn() },
   projectOf: vi.fn(() => ({ projectId: 'p', components: [{ id: 'api' }] })),
   projectStateOf: vi.fn(() => ({ stories: [] })),
+  workspaceOf: vi.fn(() => ({ rootTerminals: [] })),
 }))
 vi.mock('./stories', () => ({
   findStory: vi.fn(async (_project: string, id: string) => ({ id, components: ['api'] })),
@@ -73,6 +76,7 @@ vi.mock('./stories', () => ({
   launchStoryPlanner: vi.fn(async () => 'story-launch'),
 }))
 import { useStore } from '../store'
+import { PLAN_SCOPE, TASK_ROOT_SCOPE } from '../types'
 import { controlTeam, readChatTeams, type ChatTeam } from './chatTeams'
 import { roleDevice } from './agentRoles'
 import {
@@ -143,7 +147,7 @@ const mergeRun = request(
 test('a plan starts the plan role with the request in its briefing', async () => {
   await startLeadStage(team, planning)
   expect(startTerminal).toHaveBeenCalledWith(
-    '__plan__',
+    PLAN_SCOPE,
     'planner',
     't1',
     'p',
@@ -363,6 +367,42 @@ test('an agent that exited before any check still reports to the lead', async ()
   })
 })
 
+test.each(['startBuild', 'startFix'])(
+  'a %s whose agent the lead closed fails with the reason, before the store shows its exit',
+  async (action) => {
+    withSessions({ build: { running: true } })
+    await settleLeadStage(team, { ...running, action } as typeof running, 'usage limit')
+    expect(lastControl()).toMatchObject({
+      state: 'failed',
+      passive: true,
+      result: expect.stringContaining(
+        'agent closed by the lead: usage limit. Its changes are kept',
+      ),
+    })
+  },
+)
+
+test('a closed plan or merge agent still completes work it had finished', async () => {
+  await settleLeadStage(team, planRun, 'usage limit')
+  expect(lastControl()).toMatchObject({
+    state: 'failed',
+    passive: true,
+    result: expect.stringContaining('before saving a plan: usage limit'),
+  })
+  vi.mocked(planRead).mockResolvedValueOnce({ text: 'Plan', savedMs: 150, cut: false })
+  await settleLeadStage(team, planRun, 'usage limit')
+  expect(lastControl()).toMatchObject({ state: 'completed', passive: true })
+  await settleLeadStage(team, mergeRun, 'usage limit')
+  expect(lastControl()).toMatchObject({ state: 'completed', passive: true })
+  vi.mocked(mergeOutcome).mockResolvedValueOnce('conflicted' as never)
+  await settleLeadStage(team, mergeRun, 'usage limit')
+  expect(lastControl()).toMatchObject({
+    state: 'failed',
+    passive: true,
+    result: expect.stringContaining('The lead closed its agent: usage limit.'),
+  })
+})
+
 test('a stage whose session no longer exists fails', async () => {
   vi.mocked(terminalSnapshot).mockResolvedValueOnce(null)
   await settleLeadStage(team, running)
@@ -385,4 +425,40 @@ test('the lead may still plan while Auto runs, as Chat and the Plan view may', a
   await startLeadStage(team, request('startPlan', 'starting', null, { goal: 'Next' }))
   expect(lastControl()).toMatchObject({ kind: 'requestState', state: 'running' })
   vi.mocked(refuseWhileAutoRuns).mockReset()
+})
+
+test('a stage whose model was refused fails with the reason instead of reporting a finished turn', async () => {
+  vi.mocked(useStore.getState).mockReturnValue({
+    sessionRecords: [
+      {
+        id: 'build',
+        metadata: {
+          componentId: TASK_ROOT_SCOPE,
+          name: 'Builder',
+          kind: 'agent',
+          adapter: 'codex',
+          model: 'made-up',
+        },
+        spec: {},
+      },
+    ],
+    sessions: {
+      build: {
+        running: true,
+        startedMs: 100,
+        status: {
+          modelRejected: 'Not supported.',
+          agent: { state: 'idle', authoritative: true, sinceMs: 200 },
+        },
+      },
+    },
+    devices: [],
+    agentRoles: {},
+  } as unknown as ReturnType<typeof useStore.getState>)
+  await settleLeadStage(team, running)
+  expect(lastControl()).toMatchObject({
+    kind: 'requestState',
+    state: 'failed',
+    result: expect.stringMatching(/Builder can't use model ‘made-up’ \(Codex\): Not supported\./),
+  })
 })

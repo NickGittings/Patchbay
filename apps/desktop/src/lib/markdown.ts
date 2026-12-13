@@ -158,3 +158,27 @@ export function parseInline(text: string): Inline[] {
   if (last < text.length) out.push({ kind: 'text', text: text.slice(last) })
   return out
 }
+
+/** Shorter words, such as dates and `CI/CD`, fit a table column whole. */
+const LONG_PATH_CHARS = 20
+
+/** Splits after each separator inside a long path, where a table cell may wrap. */
+export function pathParts(text: string): string[] {
+  const parts = ['']
+  for (const word of text.split(/(\s+)/)) {
+    const [first, ...rest] =
+      word.length > LONG_PATH_CHARS ? word.split(/(?<=[^/\\][/\\])(?=[^/\\])/) : [word]
+    parts[parts.length - 1] += first
+    parts.push(...rest)
+  }
+  return parts
+}
+
+const WIDE_CELL_CHARS = 40
+
+/** Marks the table columns holding prose, judged by displayed text rather than Markdown source. */
+export function wideColumns(header: string[], rows: string[][]): boolean[] {
+  const isWide = (cell: string) =>
+    parseInline(cell).reduce((length, run) => length + run.text.length, 0) > WIDE_CELL_CHARS
+  return header.map((cell, i) => isWide(cell) || rows.some((row) => isWide(row[i])))
+}

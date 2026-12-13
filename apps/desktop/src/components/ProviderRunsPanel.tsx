@@ -4,6 +4,7 @@ import { projectOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId } from '../types'
 import { roleDevice, roleDevices } from '../lib/agentRoles'
 import { unfinished } from '../lib/autoSettings'
+import { presetLabel, retryTerminal, useAgentModels } from '../lib/agentModels'
 import {
   controlProviderRun,
   createProviderRun,
@@ -21,6 +22,7 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
   const projectId = useStore((s) => s.project?.id)
   const task = useStore((s) => s.activeTask)
   const roles = useStore((s) => s.agentRoles)
+  useAgentModels()
   const devices = useStore((s) => s.devices)
   const highlighted = useStore((s) => s.highlighted)
   const auto = useStore((s) => s.auto)
@@ -97,6 +99,7 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
           >
             Scan and plan
           </button>
+          <span className="hint">{scanners.map((s) => presetLabel(s, 'scan')).join(', ')}</span>
         </div>
       )}
       {run && (
@@ -211,6 +214,7 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
                   </td>
                   <td>
                     {job.terminal.name} ({job.preset})
+                    {job.terminal.model && ` · ${job.terminal.model}`}
                   </td>
                   <td>
                     {job.state}
@@ -224,6 +228,8 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
                               controlProviderRun(projectId!, run.id, {
                                 kind: 'retry',
                                 job: job.id,
+                                // The model chosen now, as the old one may be why it failed.
+                                terminal: retryTerminal(run, job),
                               }),
                             )
                           }

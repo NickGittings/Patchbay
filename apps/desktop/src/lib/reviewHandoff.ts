@@ -66,7 +66,7 @@ export async function fixReviewFindings(
   const switched = useStore.getState()
   if (!target && switched.activeTask !== task)
     throw new Error("Couldn't switch to the reviewed worktree")
-  const id = switched.addRootTerminal(device, target)
+  const id = switched.addRootTerminal(device, target, 'fix')
   let requestId: string | undefined
   try {
     requestId = await startTerminal(TASK_ROOT_SCOPE, id, task, projectId, {

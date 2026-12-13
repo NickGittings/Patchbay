@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import type { SessionRecord, SessionState, TerminalSpec } from '../types'
+import type { SessionRecord, SessionState, Task, TerminalSpec, Worktree } from '../types'
 import { PLAN_SCOPE, sessionId, setProjectIdentity } from '../types'
 import { mostUrgent } from './display'
 
@@ -24,8 +24,14 @@ const revealState = vi.hoisted(() => ({
   select: vi.fn(),
 }))
 vi.mock('../store', () => ({ useStore: { getState: () => revealState } }))
-const { attentionCounts, attentionItems, componentTerminals, worktreeAttention, revealTerminal } =
-  await import('./attention')
+const {
+  attentionCounts,
+  attentionItems,
+  componentTerminals,
+  recordWorktree,
+  worktreeAttention,
+  revealTerminal,
+} = await import('./attention')
 
 setProjectIdentity('p-1')
 
@@ -368,4 +374,45 @@ test('revealTerminal closes Chat history for both drawer and logged conversation
     revealState.sessions = {}
     revealState.simple = null
   }
+})
+
+test("an agent's worktree is its task, or the folder a review or merge agent runs in", () => {
+  const tasks = [{ id: 'abc', worktree: '/trees/abc' }] as Task[]
+  const worktrees = [
+    { path: '/repo', branch: 'main', main: true, current: true },
+    { path: '/trees/abc', branch: 'feat/abc', main: false },
+    { path: '/trees/plain', branch: 'release', main: false },
+  ] as Worktree[]
+  const where = (componentId: string, cwd: string, metadata = {}) =>
+    recordWorktree(
+      { spec: { cwd }, metadata: { componentId, ...metadata } } as unknown as SessionRecord,
+      tasks,
+      worktrees,
+    )
+  for (const scope of ['@review', '@merge']) {
+    expect(where(scope, '/trees/abc')).toBe('abc')
+    expect(where(scope, '/repo')).toBeNull()
+    // A checkout never added to Patchbay has no task.
+    expect(where(scope, '/trees/plain')).toBe('/trees/plain')
+    expect(where(scope, '/gone')).toBeNull()
+  }
+  for (const task of ['_worktree_main', '_project_draft', null, undefined])
+    expect(where(PLAN_SCOPE, '/repo', { task })).toBeNull()
+  expect(where(PLAN_SCOPE, '/trees/abc', { task: 'abc' })).toBe('abc')
+  expect(where('@task', '/trees/abc', { task: 'abc', branch: 'feat/abc' })).toBe('abc')
+})
+
+test('the project folder is the worktree the project is open in, even a linked one', () => {
+  const worktrees = [
+    { path: '/repo', branch: 'main', main: true, current: false },
+    { path: '/trees/open', branch: 'feat/open', main: false, current: true },
+  ] as Worktree[]
+  const where = (cwd: string) =>
+    recordWorktree(
+      { spec: { cwd }, metadata: { componentId: '@review' } } as unknown as SessionRecord,
+      [],
+      worktrees,
+    )
+  expect(where('/trees/open')).toBeNull()
+  expect(where('/repo')).toBe('/repo')
 })

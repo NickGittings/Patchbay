@@ -138,7 +138,9 @@ export function chatIdentity(
   const preset = record?.metadata.name
   // A preset named after its provider adds nothing beside the provider label.
   const distinct = preset && preset.toLowerCase() !== providerLabel?.toLowerCase()
-  const detail = [providerLabel, distinct ? preset : undefined].filter(Boolean).join(' · ')
+  const detail = [providerLabel, distinct ? preset : undefined, record?.metadata.model]
+    .filter(Boolean)
+    .join(' · ')
   return { role, roleKey, detail, title: detail ? `${role} · ${detail}` : role }
 }
 

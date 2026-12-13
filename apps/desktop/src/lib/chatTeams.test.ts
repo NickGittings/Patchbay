@@ -29,6 +29,7 @@ vi.mock('./auto', () => ({
   stopAuto: vi.fn(),
 }))
 vi.mock('./chatWork', () => ({ leadAutoControl: vi.fn(async () => 'Auto paused.') }))
+vi.mock('./leadClose', () => ({ closeLeadAgent: vi.fn() }))
 vi.mock('./leadStages', () => ({ startLeadStage: vi.fn(), settleLeadStage: vi.fn() }))
 vi.mock('./stories', () => ({
   findStory: vi.fn(async (_project: string, id: string) => ({
@@ -54,9 +55,12 @@ vi.mock('./tasks', () => ({
 }))
 import { startAuto } from './auto'
 import { leadAutoControl } from './chatWork'
+import { setModel } from './agentModels'
+import { closeLeadAgent } from './leadClose'
 import { settleLeadStage, startLeadStage } from './leadStages'
 import { invoke } from '@tauri-apps/api/core'
 import { taskList } from './ipc'
+import type { ProviderRun } from './orchestration'
 import { useStore, workspaceOf } from '../store'
 import { useChatHistory } from './chatHistory'
 import { useSimpleUi, simpleKey } from './simpleUi'
@@ -75,6 +79,7 @@ import {
   settleLeadNotes,
   refreshChatTeams,
   resetLead,
+  retryOnAgent,
   routeCompletedTaskResults,
   sendWorkerMessage,
   updateTeamSettings,
@@ -88,7 +93,9 @@ import {
   type SessionRecord,
   type Story,
   type Task,
+  type TerminalSpec,
   type WorkflowAction,
+  type WorkflowState,
 } from '../types'
 const preset = {
   id: 'codex',
@@ -732,6 +739,48 @@ test('a running lead stage is checked for its agent finishing', async () => {
   await refreshChatTeams('p')
   expect(settleLeadStage).toHaveBeenCalledOnce()
   expect(startLeadStage).not.toHaveBeenCalled()
+})
+test.each(['running', 'paused'] as const)(
+  'closeAgent runs once while work is %s and reports what it closed',
+  async (state) => {
+    const saved = mockRequestDriver('closeAgent', { session: 'fixer', reason: 'Stalled' })
+    saved.state = state
+    vi.mocked(closeLeadAgent).mockResolvedValue('Closed Builder.')
+    await Promise.all([refreshChatTeams('p'), refreshChatTeams('p')])
+    expect(closeLeadAgent).toHaveBeenCalledOnce()
+    expect(saved.requests![0]).toMatchObject({ state: 'completed', result: 'Closed Builder.' })
+  },
+)
+test('a refused closeAgent reports why', async () => {
+  const saved = mockRequestDriver('closeAgent', { session: 'mine', reason: 'Stalled' })
+  vi.mocked(closeLeadAgent).mockRejectedValueOnce(new Error('The user started this agent.'))
+  await refreshChatTeams('p')
+  expect(saved.requests![0]).toMatchObject({
+    state: 'failed',
+    result: expect.stringContaining('The user started this agent.'),
+  })
+})
+test('a stage is left to the closeAgent that is stopping its agent', async () => {
+  const saved = mockRequestDriver('startFix')
+  Object.assign(saved.requests![0], {
+    state: 'running',
+    result: JSON.stringify({ sessionId: 'fixer', startedMs: 1 }),
+  })
+  const closing = {
+    id: 'close',
+    action: 'closeAgent' as const,
+    settings: { session: 'fixer', reason: 'Stalled' },
+    state: 'starting' as WorkflowState,
+    result: null,
+  }
+  saved.requests!.push(closing)
+  await refreshChatTeams('p')
+  expect(settleLeadStage).not.toHaveBeenCalled()
+  // A restart leaves the close uncertain, so the stage settles from its agent again.
+  closing.state = 'uncertain'
+  vi.mocked(settleLeadStage).mockResolvedValueOnce(undefined)
+  await refreshChatTeams('p')
+  expect(settleLeadStage).toHaveBeenCalledOnce()
 })
 test('a queued request in a worktree the store has not loaded yet starts there', async () => {
   const saved = mockRequestDriver('startBuild', { worktree: 'w2' })
@@ -1697,4 +1746,56 @@ test('a completed task result for a non-open chat lands in that SavedChat with u
     paths: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
     summary: 'Recorded 5s clip',
   })
+})
+
+test('the catalog carries the chosen models and is sent again once one changes', async () => {
+  setModel('worker', 'codex', 'gpt-5')
+  const models = { worker: { codex: 'gpt-5' } }
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(team())
+    .mockResolvedValueOnce(team({ agentModels: models }))
+  await initializeTeam('p', null, record)
+  expect(invoke).toHaveBeenNthCalledWith(
+    2,
+    'chat_team_control',
+    expect.objectContaining({ control: expect.objectContaining({ kind: 'catalog', models }) }),
+  )
+})
+
+test('a retry on another agent uses the model of the job’s role', async () => {
+  setModel('task', 'codex', 'task-model')
+  setModel('worker', 'codex', 'worker-model')
+  useChatTeams.setState({
+    runs: {
+      p: [
+        { jobs: [{ id: 'quick', resultKind: 'task' }, { id: 'sub' }] },
+      ] as unknown as ProviderRun[],
+    },
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+    cmd === 'chat_team_control' ? team() : undefined,
+  )
+  const sent = () =>
+    (
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([cmd]) => cmd === 'chat_team_control')
+        .at(-1)![1] as {
+        control: { terminal: TerminalSpec }
+      }
+    ).control.terminal.model
+  await retryOnAgent(team(), 'quick', preset)
+  expect(sent()).toBe('task-model')
+  await retryOnAgent(team(), 'sub', preset)
+  expect(sent()).toBe('worker-model')
+})
+
+test('a lead record keeps the model chosen for it, not the one its preset names', () => {
+  const launched = (model: string) =>
+    leadPreset({ ...record, metadata: { ...record.metadata, device: 'codex', model } })
+  useStore.setState({
+    devices: [{ ...preset, command: 'codex -m own', category: 'Agents', source: 'builtin' }],
+  })
+  expect(launched('gpt-5')).toMatchObject({ device: 'codex', model: 'gpt-5' })
+  expect(launched('own')).not.toHaveProperty('model')
 })

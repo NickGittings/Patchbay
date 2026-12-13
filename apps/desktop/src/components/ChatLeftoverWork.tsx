@@ -21,6 +21,7 @@ const ACTIONS: Record<WorkflowAction, string> = {
   pauseAuto: 'Pause Auto',
   resumeAuto: 'Resume Auto',
   stopAuto: 'Stop Auto',
+  closeAgent: 'Close agent',
   unknown: 'Request',
 }
 

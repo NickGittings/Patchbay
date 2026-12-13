@@ -1,10 +1,15 @@
+import { Fragment, type ComponentProps } from 'react'
 import CouncilSettings from './CouncilSettings'
 import ChatWorkerSettings from './ChatWorkerSettings'
 import { useRail } from '../lib/rail'
 import SettingsDialog, { SettingsSection } from './SettingsDialog'
 import ReviewerPicker from './ReviewerPicker'
-import { ROLE_LABELS } from '../lib/agentRoles'
+import ModelPicker from './ModelPicker'
+import { assigned, ROLE_LABELS, roleDevice, roleDevices } from '../lib/agentRoles'
+import { loadModels, useModelLists } from '../lib/agentModels'
+import { AGENT_PROVIDERS } from '../lib/providers'
 import { defaultChatPreset } from '../lib/chatAgent'
+import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW, setChatWorkflow } from '../lib/chatWorkflowSettings'
 import { agentDevices } from '../lib/plan'
 import { useStore } from '../store'
@@ -30,6 +35,46 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
   const chatAgent = useStore((s) => s.workspaceSettings.chatAgent)
   const chatWorkflow = useStore((s) => s.workspaceSettings[CHAT_WORKFLOW] === true)
   const chatDefault = defaultChatPreset(devices, roles, chatAgent)
+  const projectId = useStore((s) => s.project?.id ?? '')
+  const lead = useChatTeams(
+    (s) => s.teams[projectId]?.find((t) => t.task === LEAD_HOME_TASK)?.lead.preset,
+  )
+  // Quick tasks follow the lead in use, which the composer can switch from the default.
+  const leadDefault = lead
+    ? (agents.find((a) => a.id === (lead.device ?? lead.id)) ?? lead)
+    : chatDefault
+  const lists = useModelLists()
+  const loaded = AGENT_PROVIDERS.filter((provider) => lists[provider])
+  /** The preset `role` launches while nothing is assigned to it, as `DEFAULTS` words it. */
+  const fallback = (role: AgentRole) =>
+    role === 'implement'
+      ? roleDevice(devices, roles, 'plan')
+      : role === 'fix'
+        ? roleDevice(devices, roles, 'review')
+        : undefined
+  /**
+   * The presets `role` can launch with a model: while nothing is assigned, the Builder takes
+   * whichever agent planned, and Fix the first preset of whichever provider reviewed.
+   */
+  const launched = (role: AgentRole) => {
+    const first = roleDevice(devices, roles, role, fallback(role))
+    if (assigned(devices, roles, role).length || (role !== 'implement' && role !== 'fix'))
+      return [first].filter(Boolean)
+    const others =
+      role === 'implement'
+        ? agents
+        : agents.filter((a, i) => agents.findIndex((b) => b.adapter === a.adapter) === i)
+    return [...new Set([first, ...others])].filter(Boolean)
+  }
+  const models = (role: AgentRole, presets: ComponentProps<typeof ModelPicker>['preset'][]) =>
+    presets.map((preset) => (
+      <ModelPicker
+        key={`${role}:${preset.id}`}
+        role={role}
+        roleName={ROLE_LABELS[role]}
+        preset={preset}
+      />
+    ))
   const reviewers = (
     <div key="review" className="settings-field">
       <span title="Select several agents to review independently in parallel.">Review</span>
@@ -57,6 +102,13 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
         <button onClick={() => useRail.setState({ settings: 'profiles' })}>
           Manage agent profiles…
         </button>
+        <button
+          disabled={!loaded.length || loaded.some((provider) => lists[provider]?.loading)}
+          title="Ask each provider’s CLI for its models again"
+          onClick={() => loaded.forEach((provider) => void loadModels(provider, true))}
+        >
+          Refresh model lists
+        </button>
       </div>
       <SettingsSection title="Chat agent">
         <label className="settings-field">
@@ -81,6 +133,18 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
             ))}
           </select>
         </label>
+        {chatDefault && (
+          <ModelPicker
+            key={chatDefault.id}
+            role="chat"
+            roleName="Chat agent"
+            preset={chatDefault}
+          />
+        )}
+        <p className="hint">
+          A running lead keeps its model, New chat included, until you choose it again in Chat’s
+          lead picker.
+        </p>
         <label className="settings-field">
           <input
             type="checkbox"
@@ -100,46 +164,63 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
       <CouncilSettings />
       <SettingsSection title="Role defaults">
         {AGENT_ROLES.map((role) => {
-          if (role === 'review') return reviewers
+          if (role === 'review')
+            return (
+              <Fragment key={role}>
+                {reviewers}
+                {models(role, roleDevices(devices, roles, role))}
+              </Fragment>
+            )
           // Sub-builders have their own section above.
           if (role === 'worker') return null
           if (role === 'scan')
             return (
-              <div key={role} className="settings-field">
-                <span>{ROLE_LABELS[role]}</span>
-                <ReviewerPicker
-                  label={ROLE_LABELS[role]}
-                  agents={agents}
-                  selected={roles[role] ?? []}
-                  showMissing
-                  dropdown
-                  emptyLabel="Off"
-                  onChange={(next) => setRoles({ ...roles, scan: next })}
-                />
-              </div>
+              <Fragment key={role}>
+                <div className="settings-field">
+                  <span>{ROLE_LABELS[role]}</span>
+                  <ReviewerPicker
+                    label={ROLE_LABELS[role]}
+                    agents={agents}
+                    selected={roles[role] ?? []}
+                    showMissing
+                    dropdown
+                    emptyLabel="Off"
+                    onChange={(next) => setRoles({ ...roles, scan: next })}
+                  />
+                </div>
+                {models(role, assigned(devices, roles, role))}
+              </Fragment>
             )
           const id = roles[role]?.[0] ?? ''
           const missing = id && !agents.some((a) => a.id === id)
           return (
-            <label key={role} className="settings-field">
-              {ROLE_LABELS[role]}
-              <select
-                aria-label={ROLE_LABELS[role]}
-                value={id}
-                onChange={(e) => {
-                  const { [role]: _, ...rest } = roles
-                  setRoles(e.target.value ? { ...rest, [role]: [e.target.value] } : rest)
-                }}
-              >
-                <option value="">Default: {DEFAULTS[role]}</option>
-                {missing && <option value={id}>{id} (not installed)</option>}
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Fragment key={role}>
+              <label className="settings-field">
+                {ROLE_LABELS[role]}
+                <select
+                  aria-label={ROLE_LABELS[role]}
+                  value={id}
+                  onChange={(e) => {
+                    const { [role]: _, ...rest } = roles
+                    setRoles(e.target.value ? { ...rest, [role]: [e.target.value] } : rest)
+                  }}
+                >
+                  <option value="">Default: {DEFAULTS[role]}</option>
+                  {missing && <option value={id}>{id} (not installed)</option>}
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {models(
+                role,
+                role === 'task' && !(id && !missing) && leadDefault
+                  ? [leadDefault]
+                  : launched(role),
+              )}
+            </Fragment>
           )
         })}
       </SettingsSection>

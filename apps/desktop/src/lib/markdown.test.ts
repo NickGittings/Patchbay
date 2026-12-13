@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { parseBlocks, parseInline } from './markdown'
+import { parseBlocks, parseInline, pathParts, wideColumns } from './markdown'
 
 describe('parseBlocks', () => {
   test('reads headings, paragraphs, lists, code, quotes and tables', () => {
@@ -95,4 +95,34 @@ test('code copy source preserves whitespace, CRLF and fence-like code', () => {
   expect(parseBlocks('````ts\r\n  a\t \r\n```\r\n\r\n````')).toEqual([
     { kind: 'code', text: '  a\t \r\n```\r\n\r\n' },
   ])
+})
+
+test.each([
+  ['src/components/AgentCanvas.tsx:170', ['src/', 'components/', 'AgentCanvas.tsx:170']],
+  ['C:\\projects\\src\\main.rs', ['C:\\', 'projects\\', 'src\\', 'main.rs']],
+  ['AgentCanvas.tsx:170', ['AgentCanvas.tsx:170']],
+  ['/tmp', ['/tmp']],
+  ['https://example.com/docs', ['https://example.com/', 'docs']],
+  ['', ['']],
+  // Short values stay whole, even beside a long path.
+  ['12/11/2026', ['12/11/2026']],
+  ['CI/CD', ['CI/CD']],
+  ['and/or src/components/AgentCanvas.tsx', ['and/or src/', 'components/', 'AgentCanvas.tsx']],
+])('splits %s only after separators in long paths', (text, parts) => {
+  expect(pathParts(text)).toEqual(parts)
+  expect(pathParts(text).join('')).toBe(text)
+})
+test('marks only table columns whose displayed text is long', () => {
+  const prose = 'The canvas drops the selected agent when the window is resized.'
+  const link = `[docs](https://example.com/${'a'.repeat(60)})`
+  expect(
+    wideColumns(
+      ['Severity', 'Link', 'Problem'],
+      [
+        ['Low', link, 'Short'],
+        ['Medium', link, prose],
+      ],
+    ),
+  ).toEqual([false, false, true])
+  expect(wideColumns([prose, 'b'], [])).toEqual([true, false])
 })

@@ -250,6 +250,10 @@ pub struct SessionStatus {
     pub stopped: bool,
     /// When a window last showed it to the user, in Unix milliseconds.
     pub seen_ms: Option<u64>,
+    /// The provider refused the model it was launched with, in the provider's words; cleared
+    /// by the next turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_rejected: Option<String>,
 }
 
 impl SessionStatus {
@@ -566,6 +570,8 @@ pub struct Tracker {
     /// Look for a local URL or `ready_when` (task terminals only).
     service: bool,
     ready_when: String,
+    /// The model named in the launch command, which a rejection must name too.
+    model: Option<String>,
     lines: LineScanner,
     last_input_ms: Option<u64>,
     /// The last input that answered or interrupted the agent, and its effect.
@@ -645,6 +651,26 @@ impl Tracker {
         self
     }
 
+    /// Watch for the provider refusing the model this process was launched with.
+    #[must_use]
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model;
+        self
+    }
+
+    /// Record `text` when it says the provider refused the launched model.
+    fn reject_model(&mut self, text: &str, confirmed: bool) -> bool {
+        let rejected = self
+            .model
+            .as_deref()
+            .and_then(|model| crate::adapters::model_rejection(text, model, confirmed));
+        let found = rejected.is_some();
+        if found {
+            self.status.model_rejected = rejected;
+        }
+        found
+    }
+
     /// Accept telemetry only for this generation's established conversation.
     pub fn on_context(&mut self, observation: crate::agent_context::Observation) {
         if self.session_identity.as_ref() != Some(&(observation.session, observation.generation))
@@ -677,12 +703,13 @@ impl Tracker {
         }
     }
 
-    /// End the current turn on a limit read from the provider's transcript. Replayed history
-    /// predates the turn's prompt, and a provider's late `Stop` is rejected once it closes.
-    pub fn on_usage_limit(
+    /// End the current turn on a usage limit or rejected model read from the provider's
+    /// transcript; other errors leave it to the provider's hooks. Replayed history predates the
+    /// turn's prompt, and a provider's late `Stop` is rejected once it closes.
+    pub fn on_failed_turn(
         &mut self,
         conversation: &str,
-        stop: &crate::agent_context::LimitStop,
+        stop: &crate::agent_context::FailedTurn,
         now: u64,
     ) {
         if self.hook_conversation.as_deref() != Some(conversation)
@@ -694,11 +721,15 @@ impl Tracker {
         {
             return;
         }
-        let Some(report) = self
+        if self
             .report
-            .as_mut()
-            .filter(|r| r.conversation_id.as_deref() == Some(conversation))
-        else {
+            .as_ref()
+            .is_none_or(|r| r.conversation_id.as_deref() != Some(conversation))
+            || !(stop.limit || self.reject_model(&stop.message, stop.model_not_found))
+        {
+            return;
+        }
+        let Some(report) = self.report.as_mut() else {
             return;
         };
         report.state = AgentState::Idle;
@@ -707,7 +738,7 @@ impl Tracker {
         report.questions = None;
         report.authoritative = true;
         report.approval_pending = false;
-        report.limit_stopped_ms = Some(stop.at_ms);
+        report.limit_stopped_ms = stop.limit.then_some(stop.at_ms);
         self.approval_pending = None;
         self.terminal_wait = None;
         self.interrupted_ms = None;
@@ -861,6 +892,7 @@ impl Tracker {
         // A provider that reports prompts without turn identity cannot establish
         // reliable progress. Retain Active/Quiet instead of its startup Idle state.
         if event.event == hook_event::USER_PROMPT_SUBMIT && event.turn.is_none() {
+            self.status.model_rejected = None;
             self.report = None;
             self.approval_pending = None;
             self.terminal_wait = None;
@@ -888,6 +920,7 @@ impl Tracker {
                 {
                     self.retired_turns.insert(previous);
                 }
+                self.status.model_rejected = None;
                 self.turn_started_ms = Some(event.at_ms);
                 self.turn_closed = false;
                 self.interrupted_ms = None;
@@ -1113,6 +1146,11 @@ impl Tracker {
         } else {
             (None, None)
         };
+        if event.event == hook_event::STOP_FAILURE
+            && let Some(error) = &event.error
+        {
+            self.reject_model(error, event.model_not_found);
+        }
         let limit_stopped_ms =
             (event.event == hook_event::STOP_FAILURE && event.usage_limit).then_some(event.at_ms);
         self.report = Some(AgentReport {
@@ -1249,6 +1287,30 @@ impl Tracker {
     /// The user asked the process to stop.
     pub fn on_stop(&mut self) {
         self.status.stopped = true;
+    }
+
+    /// The process failed with `output` as the end of its plain text. A provider that refuses
+    /// the model as it starts (Antigravity, a native Codex review) says so only there.
+    pub fn on_failed_exit(&mut self, output: &[u8]) {
+        let finished = !self.replies.is_empty()
+            || self
+                .report
+                .as_ref()
+                .is_some_and(|r| r.state == AgentState::Review);
+        if self.model.is_none() || self.status.stopped || finished {
+            return;
+        }
+        let mut lines = Vec::new();
+        let mut scanner = LineScanner::default();
+        // A trailing newline ends the last line.
+        for part in [output, b"\n".as_slice()] {
+            scanner.feed(part, true, |line| lines.push(line.to_owned()));
+        }
+        for line in lines {
+            if self.reject_model(&line, false) {
+                return;
+            }
+        }
     }
 
     /// Finalize unresolved work before publishing the PTY's exit. Later snapshots
@@ -1918,6 +1980,8 @@ mod tests {
 
     fn hook(event: &str, turn: Option<&str>, sequence: u64) -> crate::agent_hooks::HookEvent {
         crate::agent_hooks::HookEvent {
+            error: None,
+            model_not_found: false,
             session: "session".into(),
             generation: 42,
             provider: crate::adapters::Adapter::Codex,
@@ -2012,17 +2076,21 @@ mod tests {
     #[test]
     fn a_transcript_limit_ends_only_the_current_turn_until_the_next_prompt() {
         let conversation = "12345678-conversation";
-        let stop = |at_ms| crate::agent_context::LimitStop { at_ms, turn: None };
+        let stop = |at_ms| crate::agent_context::FailedTurn {
+            at_ms,
+            limit: true,
+            ..Default::default()
+        };
         let mut tracker = Tracker::new("", false).with_identity("session", 42);
         tracker.on_hook(hook("UserPromptSubmit", Some("turn-1"), 2), 200);
-        tracker.on_usage_limit(conversation, &stop(150), 210);
+        tracker.on_failed_turn(conversation, &stop(150), 210);
         assert_eq!(
             tracker.changed(210).unwrap().agent.unwrap().state,
             AgentState::Working,
             "history from before the prompt cannot end the turn"
         );
-        tracker.on_usage_limit("other-conversation", &stop(250), 220);
-        tracker.on_usage_limit(conversation, &stop(250), 260);
+        tracker.on_failed_turn("other-conversation", &stop(250), 220);
+        tracker.on_failed_turn(conversation, &stop(250), 260);
         let agent = tracker.changed(260).unwrap().agent.unwrap();
         assert_eq!(agent.state, AgentState::Idle);
         assert_eq!(agent.limit_stopped_ms, Some(250));
@@ -3210,5 +3278,79 @@ mod tests {
         let report = tracker.report.as_ref().unwrap();
         assert_eq!(report.state, AgentState::Working);
         assert!(report.questions.is_none());
+    }
+
+    #[test]
+    fn a_rejected_model_is_kept_until_the_next_turn() {
+        let refusal = "The 'x' model is not supported when using Codex with a ChatGPT account.";
+        let conversation = "12345678-conversation";
+        // Claude, Antigravity and Muse report it through their failed-turn hook.
+        let mut tracker = Tracker::new("", false)
+            .with_identity("session", 42)
+            .with_model(Some("x".into()));
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn-1"), 2), 200);
+        let mut failure = hook("StopFailure", Some("turn-1"), 3);
+        failure.error = Some("Model x is overloaded".into());
+        tracker.on_hook(failure.clone(), 300);
+        assert_eq!(tracker.status(300).model_rejected, None);
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn-2"), 4), 400);
+        failure.error = Some(refusal.into());
+        failure.turn = Some("turn-2".into());
+        failure.sequence = 5;
+        tracker.on_hook(failure, 500);
+        let status = tracker.status(500);
+        assert_eq!(status.model_rejected.as_deref(), Some(refusal));
+        assert_eq!(status.agent.unwrap().state, AgentState::Idle);
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn-3"), 6), 600);
+        assert_eq!(tracker.status(600).model_rejected, None);
+
+        // Codex reports it only in its transcript.
+        let at_ms = tracker.turn_started_ms.unwrap();
+        let mut failed = crate::agent_context::FailedTurn {
+            at_ms,
+            message: "Server overloaded".into(),
+            ..Default::default()
+        };
+        tracker.on_failed_turn(conversation, &failed, 700);
+        assert_eq!(
+            tracker.status(700).agent.unwrap().state,
+            AgentState::Working,
+            "another error is left to the provider's hooks"
+        );
+        failed.message = refusal.into();
+        tracker.on_failed_turn(conversation, &failed, 800);
+        let status = tracker.status(800);
+        assert_eq!(status.model_rejected.as_deref(), Some(refusal));
+        let agent = status.agent.unwrap();
+        assert_eq!(agent.state, AgentState::Idle);
+        assert_eq!(agent.limit_stopped_ms, None);
+    }
+
+    #[test]
+    fn a_failed_startup_names_the_rejected_model_unless_a_turn_finished() {
+        let output = b"\x1b[31merror: invalid model selection (--model \"x\")\x1b[0m\r\nAvailable models:\r\n  y\r\n";
+        let tracker = |model: Option<&str>| {
+            Tracker::new("", false)
+                .with_identity("session", 42)
+                .with_model(model.map(Into::into))
+        };
+        let mut rejected = tracker(Some("x"));
+        rejected.on_failed_exit(output);
+        assert_eq!(
+            rejected.status(0).model_rejected.as_deref(),
+            Some("error: invalid model selection (--model \"x\")")
+        );
+        let mut default = tracker(None);
+        default.on_failed_exit(output);
+        assert_eq!(default.status(0).model_rejected, None);
+        let mut stopped = tracker(Some("x"));
+        stopped.on_stop();
+        stopped.on_failed_exit(output);
+        assert_eq!(stopped.status(0).model_rejected, None);
+        let mut finished = tracker(Some("x"));
+        finished.on_hook(hook("UserPromptSubmit", Some("turn"), 2), 200);
+        finished.on_hook(hook("Stop", Some("turn"), 3), 300);
+        finished.on_failed_exit(output);
+        assert_eq!(finished.status(300).model_rejected, None);
     }
 }

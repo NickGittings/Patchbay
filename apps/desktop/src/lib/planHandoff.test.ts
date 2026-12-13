@@ -540,3 +540,9 @@ test.each([false, true])(
       )
   },
 )
+
+test('the Builder is added for the implement role, whose model each launch takes', async () => {
+  await implementPlannerPlan('claude')
+  expect(useStore.getState().rootTerminals.at(-1)).toMatchObject({ role: 'implement' })
+  expect(useStore.getState().rootTerminals.at(-1)).not.toHaveProperty('model')
+})

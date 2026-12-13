@@ -5,6 +5,7 @@ import type { SessionRecord } from '../types'
 import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { autoOf, simpleOf } from '../lib/chatHome'
 import { leadThread } from '../lib/leadThread'
+import { recordWorktree } from '../lib/attention'
 import { worktreeChip } from '../lib/worktreeLabel'
 import { chatIdentity } from '../lib/chatIdentity'
 import { thread } from '../lib/simple'
@@ -285,8 +286,8 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   if (!s.project) return null
   const openDiff = (diff: SimpleDiff) =>
     useSimpleUi.getState().patch(key, { changes: true, agents: false, diff })
-  // The project folder is git's main worktree.
-  const projectBranch = reader.worktrees.find((w) => w.main)?.branch
+  // The project folder is the worktree the project is open in, which may be a linked one.
+  const projectBranch = reader.worktrees.find((w) => w.current)?.branch
   // Every agent that has been this conversation's lead, so a Switch agent or a cleared context
   // keeps the history before it.
   const leads = new Set(
@@ -320,7 +321,12 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     leads.has(record.id)
       ? undefined
       : `${chatIdentity(record, allTeams, allRuns).role} · ${
-          worktreeChip(s.tasks, record.metadata.task, projectBranch).label
+          worktreeChip(
+            s.tasks,
+            recordWorktree(record, s.tasks, reader.worktrees),
+            projectBranch,
+            reader.worktrees,
+          ).label
         }`
   const cancelCloseTerminal = () => {
     clearTimeout(closeTerminalTimer.current)

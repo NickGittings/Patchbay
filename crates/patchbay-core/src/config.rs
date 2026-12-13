@@ -338,10 +338,36 @@ pub fn migrate_at(state: &Path, codex_home: Option<&Path>) -> Result<Config> {
 /// 2. holding the exact command a local model was migrated from: that model, now linked;
 /// 3. otherwise unchanged.
 ///
+/// The terminal's chosen `model` then goes into that command, except for a local model, whose
+/// server defines it. Resolving the result again changes nothing.
+///
 /// # Errors
 /// Fails when `config.json` can't be read and the terminal links to a preset that isn't
-/// built in, since its command can't be known.
+/// built in, since its command can't be known, or when the chosen model can't be added.
 pub fn resolve_terminal(terminal: &TerminalSpec) -> Result<TerminalSpec> {
+    apply_model(resolve_preset(terminal)?)
+}
+
+fn apply_model(mut terminal: TerminalSpec) -> Result<TerminalSpec> {
+    let Some(model) = terminal.model.take_if(|_| {
+        terminal.kind == crate::TerminalKind::Agent
+            && crate::local_models::marker(&terminal.command).is_none()
+    }) else {
+        terminal.model = None;
+        return Ok(terminal);
+    };
+    let adapter = crate::context::agent_provider(&terminal).with_context(|| {
+        format!(
+            "Can't use model {model:?}: {} has no known provider. Choose Default in Settings → Agent roles",
+            terminal.name
+        )
+    })?;
+    terminal.command = crate::adapters::with_model(&terminal.command, adapter, &model)?;
+    terminal.model = Some(model);
+    Ok(terminal)
+}
+
+fn resolve_preset(terminal: &TerminalSpec) -> Result<TerminalSpec> {
     #[cfg(test)]
     if TEST_DIRS.with(|d| d.borrow().is_none()) {
         // Unit tests never read the developer's own settings.
@@ -593,6 +619,7 @@ mod tests {
         let mut config = load_at(&state.0, Some(&state.codex())).unwrap();
         config.local_models[0].context_window = Some(128_000);
         let terminal = |command: &str, device: Option<&str>| TerminalSpec {
+            model: None,
             adapter: None,
             id: "t".into(),
             name: "T".into(),
@@ -677,5 +704,70 @@ mod tests {
             Ok(())
         });
         assert!(taken.unwrap_err().to_string().contains("built-in"));
+    }
+
+    #[test]
+    fn a_chosen_model_is_applied_after_the_preset_resolves() {
+        let state = legacy_state();
+        let _dirs = use_test_dirs(&state.0, Some(&state.codex()));
+        let profile: crate::profiles::Profile = serde_json::from_value(serde_json::json!({
+            "id": "6b1f1c52-9a0e-4c57-9d55-0d1c2f7f0001", "name": "Work",
+            "executable": "claude", "configDir": state.0.join("work"),
+            "model": "sonnet", "openRouter": false
+        }))
+        .unwrap();
+        load_at(&state.0, Some(&state.codex())).unwrap();
+        let mut edited = profile.clone();
+        edited.environment.insert("EDITED".into(), "1".into());
+        update_at(&state.0, None, |c| {
+            c.agent_profiles.push(edited);
+            Ok(())
+        })
+        .unwrap();
+        let terminal = |command: &str, device: &str, model: Option<&str>| -> TerminalSpec {
+            serde_json::from_value(serde_json::json!({
+                "id": "t", "name": "T", "command": command, "kind": "agent",
+                "device": device, "model": model
+            }))
+            .unwrap()
+        };
+        let resolved = |t: &TerminalSpec| resolve_terminal(t).unwrap();
+
+        // No choice keeps every command as it is.
+        assert_eq!(
+            resolved(&terminal("claude", "claude", None)).command,
+            "claude"
+        );
+        let builtin = resolved(&terminal("claude", "claude", Some("opus")));
+        assert_eq!(
+            crate::adapters::command_model(&builtin.command).as_deref(),
+            Some("opus")
+        );
+        // Builders resolve a terminal the caller may already have resolved.
+        assert_eq!(resolved(&builtin).command, builtin.command);
+
+        // An edited profile supplies its current command, then the model replaces its own.
+        let snapshot = crate::profiles::command(&profile).unwrap();
+        let device = format!("profile-{}", profile.id);
+        let linked = resolved(&terminal(&snapshot, &device, Some("opus")));
+        assert!(linked.command.contains("EDITED="));
+        assert_eq!(
+            crate::adapters::command_model(&linked.command).as_deref(),
+            Some("opus")
+        );
+        assert_eq!(resolved(&linked).command, linked.command);
+
+        // A local server defines its own model.
+        let stored = "PATCHBAY_LOCAL_MODEL=claude-lmstudio claude --model stale";
+        let local = resolved(&terminal(stored, "claude-lmstudio", Some("opus")));
+        assert_eq!(
+            local.command,
+            resolved(&terminal(stored, "claude-lmstudio", None)).command
+        );
+        assert!(local.model.is_none());
+
+        // Never launched without the model.
+        assert!(resolve_terminal(&terminal("claude | tee log", "x", Some("opus"))).is_err());
+        assert!(resolve_terminal(&terminal("my-agent", "claude", Some("opus"))).is_err());
     }
 }

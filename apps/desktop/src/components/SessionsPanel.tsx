@@ -70,6 +70,7 @@ function SessionTitle({ metadata }: { metadata: SessionRecord['metadata'] }) {
       <span>
         {label && `${label} · `}
         <span className="session-name">{metadata.name}</span>
+        {metadata.model && ` · ${metadata.model}`}
       </span>
     </strong>
   )

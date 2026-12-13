@@ -17,6 +17,7 @@ export type WorkflowAction =
   | 'pauseAuto'
   | 'resumeAuto'
   | 'stopAuto'
+  | 'closeAgent'
   /** Saved by another Patchbay build (core's `#[serde(other)]` fallback); never run. */
   | 'unknown'
 export type WorkflowState =
@@ -384,6 +385,10 @@ export interface TerminalSpec {
    * config.json (local model, custom preset, agent profile) supplies the command at launch.
    */
   device?: string
+  /** The model chosen for its role (`model::TerminalSpec::model`); absent keeps the command's. */
+  model?: string
+  /** The role a root agent was added for; frontend only. Each launch takes that role's model. */
+  role?: AgentRole
 }
 
 export interface DetectionProvenance {
@@ -698,6 +703,13 @@ export interface DeviceManifest {
   adapter?: AgentProvider
   readyWhen?: string
   source: string
+  /** The model its role launches it with; frontend only, set by `withModel` before a launch. */
+  model?: string
+}
+/** `agent_models::AgentModel`: a model a provider offers. */
+export interface AgentModel {
+  id: string
+  name: string
 }
 
 /** `status::ActivityKind`: what a tool does, for grouping a turn's steps. */
@@ -830,6 +842,8 @@ export interface SessionStatus {
   stopped: boolean
   /** When a window last showed it to the user (`terminal_seen`), in Unix ms. */
   seenMs: number | null
+  /** The provider refused the launched model, in its words; the next turn clears it. */
+  modelRejected?: string
 }
 
 /** `plans::Plan`: a saved plan for the editor, `cut` when the file is longer than it holds. */
@@ -1028,6 +1042,8 @@ export interface SessionRecord {
     lane?: string | null
     /** The preset the terminal was linked to at launch (`TerminalSpec::device`). */
     device?: string | null
+    /** The model it was launched with; absent is the provider's default (`Metadata::model`). */
+    model?: string | null
     conversationId: string | null
     /** Set by the user, so captured resume hints don't replace it. */
     conversationPinned?: boolean

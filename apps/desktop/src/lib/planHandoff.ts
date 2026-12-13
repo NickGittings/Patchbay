@@ -142,7 +142,7 @@ async function handoffPlannerPlan(
       implementationRun: run.id,
     }
   } else {
-    const terminalId = useStore.getState().addRootTerminal(device, target)
+    const terminalId = useStore.getState().addRootTerminal(device, target, 'implement')
     let requestId: string | undefined
     try {
       requestId = await startTerminal(TASK_ROOT_SCOPE, terminalId, task, projectId, {

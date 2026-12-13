@@ -58,6 +58,7 @@ vi.mock('./terminals', () => ({
   writeOutput: vi.fn(),
 }))
 const ipc = await import('./ipc')
+const { setModel } = await import('./agentModels')
 const terminals = await import('./terminals')
 const { showsSession } = await import('./windows')
 const { savePlanDraft } = await import('./planDrafts')
@@ -505,6 +506,31 @@ test('root agent restart prepares the current scope through taskRootStart', asyn
     undefined,
     true,
   )
+})
+
+test('a Builder or Fix tile launches on the model its role has now, an added agent on none', async () => {
+  const device = { ...agent, id: 'codex', command: 'codex' }
+  const launched = () => vi.mocked(ipc.taskRootStart).mock.lastCall?.[2]
+  const choose = (model?: string) =>
+    useStore.setState({
+      workspaceSettings: { agentModels: model ? { fix: { codex: model } } : {} },
+    })
+  choose('refused')
+  const fixId = useStore.getState().addRootTerminal(device, undefined, 'fix')
+  const addedId = useStore.getState().addRootTerminal(device)
+  await startTerminal(TASK_ROOT_SCOPE, fixId)
+  expect(launched()).toMatchObject({ id: fixId, model: 'refused' })
+  expect(launched()).not.toHaveProperty('role')
+  choose('gpt-5')
+  await restartTerminal(TASK_ROOT_SCOPE, fixId)
+  expect(launched()).toMatchObject({ id: fixId, model: 'gpt-5' })
+  choose()
+  await restartTerminal(TASK_ROOT_SCOPE, fixId)
+  expect(launched()).not.toHaveProperty('model')
+  choose('gpt-5')
+  await startTerminal(TASK_ROOT_SCOPE, addedId)
+  expect(launched()).toMatchObject({ id: addedId })
+  expect(launched()).not.toHaveProperty('model')
 })
 
 test('an uncertain restart reply never triggers a second launch', async () => {
@@ -1949,4 +1975,48 @@ test('an automated launch never asks about reservations', async () => {
     kickoff: { kind: 'implementPlan' },
   })
   expect(ipc.worktreeReservations).not.toHaveBeenCalled()
+})
+
+test('the planner launches with the plan role’s model', async () => {
+  setModel('plan', 'claude', 'opus')
+  await restartTerminal(PLAN_SCOPE, 'claude')
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[2]).toMatchObject({ model: 'opus' })
+  setModel('plan', 'claude', '')
+  await restartTerminal(PLAN_SCOPE, 'claude')
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[2]).not.toHaveProperty('model')
+})
+
+test('a refused model is reported once per run of the session', async () => {
+  const sid = sessionId('web', 'dev', null, 'p')
+  vi.mocked(ipc.sessionsList).mockResolvedValue([
+    {
+      id: sid,
+      metadata: {
+        projectId: 'p',
+        componentId: 'web',
+        terminalId: 'dev',
+        name: 'Builder',
+        kind: 'agent',
+        adapter: 'codex',
+        model: 'made-up',
+      },
+      spec: { command: 'codex', cwd: '/p' },
+      history: [],
+    },
+  ] as unknown as Awaited<ReturnType<typeof ipc.sessionsList>>)
+  const notices: string[] = []
+  useStore.setState({ setMessage: (text) => void notices.push(String(text)) })
+  const refuse = async (generation: number) => {
+    const base = { sessionId: sid, generation }
+    handleTerminalEvent({ ...base, type: 'started', startedMs: Date.now(), notice: null })
+    const status = { ...snapshot(true).status, modelRejected: 'Not supported.' }
+    handleTerminalEvent({ ...base, type: 'status', status })
+    handleTerminalEvent({ ...base, type: 'status', status })
+    await new Promise((done) => setTimeout(done))
+  }
+  await refuse(3)
+  await vi.waitFor(() => expect(notices).toHaveLength(1))
+  expect(notices[0]).toMatch(/^Builder can't use model ‘made-up’ \(Codex\): Not supported\./)
+  await refuse(4)
+  await vi.waitFor(() => expect(notices).toHaveLength(2))
 })

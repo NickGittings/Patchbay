@@ -25,13 +25,20 @@ export const agentDevices = (devices: DeviceManifest[]) => {
 }
 
 /** The terminal that launches agent preset `device`. */
-export const agentTerminal = ({ id, name, command, adapter }: DeviceManifest): TerminalSpec => ({
+export const agentTerminal = ({
+  id,
+  name,
+  command,
+  adapter,
+  model,
+}: DeviceManifest): TerminalSpec => ({
   id,
   name,
   command,
   adapter,
   kind: 'agent',
   device: id,
+  ...(model ? { model } : {}),
 })
 
 /** Planner terminals are session UI state, never persisted on a component. */

@@ -6,6 +6,7 @@ vi.mock('./providerAuth', () => ({
 import { beforeEach, expect, test, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { taskWorkspace, useStore } from '../store'
+import { setModel } from './agentModels'
 import type { AutoRun } from '../types'
 import { reconcileFreshSessions } from './sessions'
 import { restoredAuto } from './autoRestore'
@@ -239,4 +240,40 @@ test('unfinished multi-provider runs restore paused with their rounds and assign
     workers: ['codex', 'claude'],
     plannerTurn: true,
   })
+})
+
+test.each([
+  ['scan', undefined, 'scan-model'],
+  ['implementation', undefined, 'worker-model'],
+] as const)('a %s round launches its presets with their role’s model', async (kind, _, model) => {
+  const project = setup()
+  setModel('scan', 'claude', 'scan-model')
+  setModel('worker', 'claude', 'worker-model')
+  setModel('implement', 'claude', 'builder-model')
+  vi.mocked(invoke).mockResolvedValue(run({ kind }))
+  const device = (id: string) => ({
+    id,
+    name: id,
+    command: id,
+    kind: 'agent' as const,
+    category: 'agent',
+    source: 'builtin',
+  })
+  await createProviderRun(
+    project,
+    kind,
+    'Goal',
+    ['web'],
+    null,
+    [device('claude'), device('codex')],
+    kind === 'implementation' ? device('claude') : undefined,
+    'id',
+  )
+  const { draft } = vi.mocked(invoke).mock.calls.at(-1)![1] as {
+    draft: { presets: { model?: string }[]; coordinator?: { model?: string } }
+  }
+  expect(draft.presets[0].model).toBe(model)
+  // Default adds nothing.
+  expect(draft.presets[1]).not.toHaveProperty('model')
+  expect(draft.coordinator?.model).toBe(kind === 'implementation' ? 'builder-model' : undefined)
 })

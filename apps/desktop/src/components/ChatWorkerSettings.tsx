@@ -3,6 +3,8 @@ import { useStore } from '../store'
 import { LEAD_HOME_TASK, updateTeamSettings, useChatTeams, type ChatTeam } from '../lib/chatTeams'
 import { profileHookProvider } from '../lib/agentProfiles'
 import { agentDevices, planTerminals } from '../lib/plan'
+import ModelPicker from './ModelPicker'
+import { assigned } from '../lib/agentRoles'
 import ReviewerPicker from './ReviewerPicker'
 import { SettingsSection } from './SettingsDialog'
 
@@ -44,6 +46,9 @@ export default function ChatWorkerSettings() {
           }}
         />
       </div>
+      {assigned(devices, roles, 'worker').map((preset) => (
+        <ModelPicker key={preset.id} role="worker" roleName="Sub-builders" preset={preset} />
+      ))}
       {unusable.length > 0 && (
         <p className="hint">
           {unusable.length === (roles.worker ?? []).length

@@ -14,6 +14,7 @@ import {
 } from '../lib/stack'
 import { validatorKey } from '../lib/validators'
 import { planTerminals } from '../lib/plan'
+import { presetLabel, useAgentModels } from '../lib/agentModels'
 import { roleTerminal } from '../lib/agentRoles'
 import { revealTerminal } from '../lib/attention'
 import {
@@ -872,6 +873,7 @@ function StackAgent({ projectId, pending }: { projectId: string; pending?: Pendi
   const roles = useStore((s) => s.agentRoles)
   const running = useStore((s) => !!s.sessions[stackAgentSession(projectId)]?.running)
   const blocked = useStore((s) => mapEditsBlocked(s.projects[projectId]))
+  useAgentModels()
   const presets = planTerminals(devices)
   const [choice, setChoice] = useState<string>()
   const [target, setTarget] = useState('')
@@ -911,7 +913,7 @@ function StackAgent({ projectId, pending }: { projectId: string; pending?: Pendi
             {!presets.length && <option value="">No agents available</option>}
             {presets.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.name}
+                {presetLabel(t, 'plan')}
               </option>
             ))}
           </select>

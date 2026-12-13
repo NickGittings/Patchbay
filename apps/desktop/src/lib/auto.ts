@@ -71,6 +71,7 @@ import {
 } from './ipc'
 import { graphActionIn } from './actions'
 import { agentDevices, planTerminals } from './plan'
+import { jobTerminal, namesRejection, rejectionText } from './agentModels'
 import { implementPlannerPlan } from './planHandoff'
 import { refreshTasks } from './tasks'
 import { fixReviewFindings } from './reviewHandoff'
@@ -1121,17 +1122,36 @@ export function pauseAuto(
     if (reportFailure && failed) throw failed.reason
   })
 }
-const sessionAgent = (id: string | null | undefined) => {
+const sessionStatus = (id: string | null | undefined) => {
   if (!id) return undefined
   const state = useStore.getState()
   return (state.sessions[id] ?? state.sessionRecords.find((r) => r.id === id)?.snapshot)?.status
-    ?.agent
 }
+const sessionAgent = (id: string | null | undefined) => sessionStatus(id)?.agent
 /** Provider jobs that failed because their agent reached its usage limit. */
 const limitedJobs = (provider: ProviderRun) =>
   [provider.coordinator, ...provider.jobs].filter(
     (job): job is NonNullable<typeof job> =>
       job?.state === 'failed' && sessionAgent(job.sessionId)?.limitStoppedMs != null,
+  )
+/**
+ * Provider jobs that failed because their provider refused their model. The saved error counts
+ * too: a later prompt in the refused terminal clears the session's status, not the job. A
+ * complete run, such as one continued with the available findings, takes no retry.
+ */
+const rejectedJobs = (provider: ProviderRun) =>
+  [provider.coordinator, ...provider.jobs].filter(
+    (job): job is NonNullable<typeof job> =>
+      provider.state !== 'complete' &&
+      job?.state === 'failed' &&
+      (namesRejection(job.error) || !!sessionStatus(job.sessionId)?.modelRejected),
+  )
+/** A refused job's agent stays at its prompt, and its replacement would share the checkout. */
+const stopJobs = (jobs: ReturnType<typeof rejectedJobs>) =>
+  stopLaunches(
+    jobs.flatMap((job) =>
+      job.sessionId ? [{ sessionId: job.sessionId, requestId: job.requestId, owned: true }] : [],
+    ),
   )
 /**
  * Pause on a limit reached mid-turn. Stopping the tracked sessions frees their slots, so Resume
@@ -1285,9 +1305,24 @@ async function resume(
       // A scan ID is saved before creation; a failed write must be retried with that same ID.
       if (!existing && run.stage !== 'scan') throw new Error('The provider run is missing')
       if (autoRun(projectId, task) !== run) return
-      // A retry replaces each limited job's stopped turn; Resume refuses failed jobs.
-      for (const job of existing ? limitedJobs(existing) : [])
-        await controlProviderRun(projectId, id, { kind: 'retry', job: job.id, terminal })
+      // A retry replaces each limited or refused job's stopped turn; Resume refuses failed jobs.
+      // Each launches with the model its role has now.
+      if (existing) {
+        for (const job of limitedJobs(existing))
+          await controlProviderRun(projectId, id, {
+            kind: 'retry',
+            job: job.id,
+            terminal: jobTerminal(existing, job, terminal),
+          })
+        const refused = rejectedJobs(existing)
+        await stopJobs(refused)
+        for (const job of refused)
+          await controlProviderRun(projectId, id, {
+            kind: 'retry',
+            job: job.id,
+            terminal: jobTerminal(existing, job),
+          })
+      }
       if (autoRun(projectId, task) !== run) return
       if (existing?.state === 'paused') await controlProviderRun(projectId, id, { kind: 'resume' })
     }
@@ -1534,9 +1569,12 @@ function observe(run: AutoRun, waitingOn?: string) {
       relaunched,
       done,
       limited,
+      /** Why the provider refused its model; the next attempt would fail the same way. */
+      rejected: relaunched ? undefined : rejectionText(record, snapshot),
       failed:
         forgotten ||
         limited ||
+        !!snapshot?.status?.modelRejected ||
         !!snapshot?.status?.stopped ||
         relaunched ||
         (!done && !!snapshot && (!snapshot.running || idled)),
@@ -1560,6 +1598,7 @@ const wroteFindings = (r: Observed, findings: ReviewFindings | null) =>
   r.lane !== undefined &&
   !!findings?.reviewers.some((f) => f.finished && (f.lane ?? null) === r.lane)
 function failureReason(run: AutoRun, r: Observed, waitingOn?: string) {
+  if (r.rejected) return r.rejected
   if (r.sessionId === run.sessionId)
     return r.forgotten
       ? 'The tracked session was forgotten'
@@ -1630,9 +1669,10 @@ function ownsSession(
  * Stop the tracked `sessionIds` whose process generations still belong to this run. Resolves to
  * those known to be no longer running: stopped here, or already gone.
  */
-async function stopOwned(run: AutoRun, sessionIds: string[]) {
+const stopOwned = (run: AutoRun, sessionIds: string[]) =>
+  stopLaunches(launches(run).filter((launch) => sessionIds.includes(launch.sessionId)))
+async function stopLaunches(stopping: Tracked[]) {
   const gone: string[] = []
-  const stopping = launches(run).filter((launch) => sessionIds.includes(launch.sessionId))
   // Ownership through a launch request reads the records: refresh them once, so a hand relaunch
   // is seen.
   if (stopping.some((launch) => launch.owned && launch.startedMs === undefined))
@@ -2556,6 +2596,13 @@ async function drive(projectId: string, task: string | null) {
         )
         return
       }
+      // Before any recovery, which would launch the same refused model again.
+      const rejected = rejectedJobs(providerRun)
+      if (rejected.length) {
+        pause(rejected[0].error ?? 'An agent’s model was refused; inspect its terminal')
+        await stopJobs(rejected)
+        return
+      }
       if (run.autonomous && (await recoverProviderRun(projectId, task, providerRun))) return
       if (providerRun.state === 'paused' || providerRun.state === 'stopped') {
         pause(providerRun.error ?? 'Provider run is paused; inspect its results')
@@ -2679,6 +2726,17 @@ async function drive(projectId: string, task: string | null) {
           )
           return
         }
+      }
+      const rejected = reviewers.find((r) => r.rejected)
+      if (rejected) {
+        if (await mergedByHand()) return
+        pause(rejected.rejected!)
+        // Left at its prompt it would keep its slot, and Resume would wait on it again.
+        await stopOwned(
+          run,
+          reviewers.filter((r) => r.rejected).map((r) => r.sessionId),
+        )
+        return
       }
       // Outside review, a failed agent pauses at once; a failed reviewer may have written first.
       if (failed.length && run.stage !== 'review') {

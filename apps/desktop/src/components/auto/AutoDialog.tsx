@@ -22,6 +22,7 @@ import {
   type AutoSnapshot,
 } from '../../lib/auto'
 import { ROLE_LABELS, autoRoleAgents } from '../../lib/agentRoles'
+import { presetLabel, useAgentModels } from '../../lib/agentModels'
 import { agentDevices } from '../../lib/plan'
 import { autoOverrides, defaultAutoEffort, integrated, MAX_ROUNDS } from '../../lib/autoSettings'
 import { defaultMergeDestination, mergeDestinations } from '../../lib/reviewAgents'
@@ -67,6 +68,7 @@ export default function AutoDialog({
   const closeMenu = useContext(CloseMenu)
   const devices = useStore((s) => s.devices)
   const roles = useStore((s) => s.agentRoles)
+  useAgentModels()
   const agents = useMemo(() => agentDevices(devices), [devices])
   // Closing the popover unmounts the dialog; what the user gave it waits for it to reopen.
   const draftKey = autoDraftKey(projectId, task)
@@ -445,6 +447,7 @@ export default function AutoDialog({
                     label={ROLE_LABELS[stage]}
                     agents={agents}
                     selected={stage === 'scan' ? scanners : workers}
+                    describe={(a) => presetLabel(a, stage)}
                     dropdown
                     emptyLabel="Off"
                     onChange={(ids) =>
@@ -458,6 +461,7 @@ export default function AutoDialog({
                   <ReviewerPicker
                     agents={agents}
                     selected={reviewers}
+                    describe={(a) => presetLabel(a, stage)}
                     onChange={(reviewers) => edit({ reviewers })}
                     dropdown
                   />
@@ -471,7 +475,7 @@ export default function AutoDialog({
                   >
                     {agents.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.name}
+                        {presetLabel(a, stage)}
                       </option>
                     ))}
                   </select>

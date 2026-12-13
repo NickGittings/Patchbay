@@ -50,6 +50,7 @@ beforeEach(() => {
 test('portable settings match the Rust list', () => {
   expect(PORTABLE_SETTINGS).toEqual([
     'agentRoles',
+    'agentModels',
     'notifications',
     'usage',
     'chatAgent',
@@ -193,4 +194,11 @@ test('import notes name local models left without a token', () => {
   expect(importNotes({ ...base, localModelsWithoutTokens: ['LM Studio'] })).toEqual([
     'Set a token in Local models if the server needs one, for: LM Studio.',
   ])
+})
+
+test('agent models travel with the settings', () => {
+  const agentModels = { chat: { claude: 'opus' } }
+  expect(
+    importedSettingsState({ agentModels }, { workspaceSettings: { agentModels: {} } }),
+  ).toEqual({ workspaceSettings: { agentModels } })
 })

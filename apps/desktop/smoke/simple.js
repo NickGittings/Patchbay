@@ -562,6 +562,27 @@
     // Only the lead's blocks show in Chat; the reviewer's terminal opens from its Agents card.
     click(await until('Agents before the reviewer terminal', agentsTab))
     click(
+      await until('reviewer details button', () =>
+        document.querySelector(
+          `.agent-card[data-session="${CSS.escape(reviewer)}"] .agent-card-name`,
+        ),
+      ),
+    )
+    const place = await until('reviewer details', () =>
+      document.querySelector('.agent-details[aria-label^="Reviewer"] .agent-details-place'),
+    )
+    const reviewBranch = state().tasks.find((t) => t.id === state().activeTask)?.branch
+    assert(
+      reviewBranch && place.textContent.endsWith(` · ${reviewBranch}`),
+      `reviewer placed outside its worktree: ${place.textContent}`,
+    )
+    assert(
+      document.querySelector('.agent-card[data-row="lead"]') &&
+        !document.querySelector('.agent-card-place'),
+      'lead card missing or still names its worktree',
+    )
+    click(button('Close details', document.querySelector('.agent-details')))
+    click(
       await until('reviewer terminal button', () =>
         document.querySelector(
           `.agent-card[data-session="${CSS.escape(reviewer)}"] button[aria-label^="View "]`,

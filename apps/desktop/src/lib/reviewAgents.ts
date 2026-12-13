@@ -37,6 +37,7 @@ export {
   reviewState,
 } from './reviewGate'
 import { agentTerminal } from './plan'
+import { withModel } from './agentModels'
 
 /** Always start with the branch being reviewed, including the primary checkout. */
 export function initialMergeSelection(
@@ -283,7 +284,14 @@ async function launchMerge(
   autoOwnershipId?: string,
 ) {
   await listenForTerminals()
-  const sid = await launchJob(mergeAgentStart, project, request, device, requestId, auto)
+  const sid = await launchJob(
+    mergeAgentStart,
+    project,
+    request,
+    withModel(device, 'merge'),
+    requestId,
+    auto,
+  )
   // Retain cleanup even if refreshing the successfully launched session fails.
   trackMergeCleanup(project, request, sid, requestId, cleanup, !!auto, autoOwnershipId)
   await reconcileFreshSessions()
@@ -296,7 +304,7 @@ export const startReviewAgent = (
   device: DeviceManifest,
   requestId: string,
   auto?: import('../types').AutoBrief,
-) => startJobAgent(reviewAgentStart, project, request, device, requestId, auto)
+) => startJobAgent(reviewAgentStart, project, request, withModel(device, 'review'), requestId, auto)
 
 /**
  * Start one review, or several reviewers at once, each in its own lane of one round so their
@@ -327,7 +335,7 @@ export async function startReviewAgents(
         reviewAgentStart,
         project,
         devices.length > 1 ? { ...request, lane: device.id, round } : { ...request, round },
-        device,
+        withModel(device, 'review'),
         requests[index],
         auto,
       ),

@@ -26,6 +26,7 @@ import {
   type SessionState,
   type SessionRecord,
   type TerminalSpec,
+  type Worktree,
 } from '../types'
 import { mostUrgent, terminalStatus, type TerminalStatus } from './display'
 import { planTerminals } from './plan'
@@ -75,6 +76,25 @@ export function recordTask(record: SessionRecord, tasks: Snapshot['tasks']) {
   return isReviewAgentScope(record.metadata.componentId)
     ? tasks.find((t) => !t.missing && t.worktree === record.spec.cwd)
     : tasks.find((t) => t.id === record.metadata.task)
+}
+
+/**
+ * The worktree an agent works in: its task, the path of a listed worktree Patchbay has no task for,
+ * or null for the project folder.
+ */
+export function recordWorktree(
+  record: SessionRecord,
+  tasks: Snapshot['tasks'],
+  worktrees: readonly Worktree[],
+): string | null {
+  if (isReviewAgentScope(record.metadata.componentId)) {
+    const task = recordTask(record, tasks)
+    if (task) return task.id
+    // Git says which worktree the project is open in; its root can be a subfolder of it.
+    return worktrees.find((w) => !w.current && w.path === record.spec.cwd)?.path ?? null
+  }
+  const task = plannerChatTask(record.metadata.task)
+  return task === PROJECT_DRAFT ? null : task
 }
 
 function since(session: SessionState | undefined) {

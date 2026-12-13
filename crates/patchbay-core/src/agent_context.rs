@@ -149,26 +149,40 @@ fn codex(value: &Value) -> Option<AgentContext> {
     })
 }
 
-/// A turn the provider's transcript says ended on an account usage limit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LimitStop {
+/// A turn the provider's transcript says ended on an error.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FailedTurn {
     pub at_ms: u64,
     pub turn: Option<String>,
+    /// It ended on an account usage limit.
+    pub limit: bool,
+    /// The provider says the model doesn't exist or is off limits.
+    pub model_not_found: bool,
+    pub message: String,
 }
 
-/// Codex finishes such a turn with `task_complete` carrying `usage_limit_exceeded`.
-fn codex_limit(value: &Value) -> Option<LimitStop> {
+/// Codex finishes such a turn with `task_complete` carrying its `error`.
+fn codex_failure(value: &Value) -> Option<FailedTurn> {
     let payload = value.get("payload")?;
     if value.get("type")?.as_str()? != EVENT_MSG
         || payload.get("type")?.as_str()? != "task_complete"
     {
         return None;
     }
-    let info = payload.get("error")?.get("codex_error_info")?;
-    if info.as_str() != Some("usage_limit_exceeded") && info.get("usage_limit_exceeded").is_none() {
-        return None;
-    }
-    Some(LimitStop {
+    let error = payload.get("error").filter(|error| error.is_object())?;
+    let is = |code: &str| {
+        error
+            .get("codex_error_info")
+            .is_some_and(|info| info.as_str() == Some(code) || info.get(code).is_some())
+    };
+    Some(FailedTurn {
+        limit: is("usage_limit_exceeded"),
+        model_not_found: is(crate::agent_hooks::MODEL_NOT_FOUND),
+        message: error
+            .get("message")
+            .and_then(Value::as_str)
+            .map(|text| text.chars().take(1000).collect())
+            .unwrap_or_default(),
         at_ms: chrono::DateTime::parse_from_rfc3339(value.get("timestamp")?.as_str()?)
             .ok()?
             .timestamp_millis()
@@ -184,7 +198,7 @@ fn codex_limit(value: &Value) -> Option<LimitStop> {
 /// One exact conversation, bounded I/O per monitor tick, retaining incomplete JSONL writes.
 #[derive(Default)]
 pub struct CodexReader {
-    limit: Option<LimitStop>,
+    failure: Option<FailedTurn>,
     root: Option<PathBuf>,
     resolving: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     conversation: String,
@@ -235,7 +249,7 @@ impl CodexReader {
         }
         if self.conversation != conversation {
             self.conversation = conversation.into();
-            self.limit = None;
+            self.failure = None;
             self.file = None;
             self.discovery = None;
             self.offset = 0;
@@ -306,8 +320,8 @@ impl CodexReader {
                     }
                     continue;
                 }
-                if let Some(limit) = codex_limit(&value) {
-                    self.limit = Some(limit);
+                if let Some(failure) = codex_failure(&value) {
+                    self.failure = Some(failure);
                 }
                 if let Some(context) = codex(&value) {
                     contexts.push(context);
@@ -329,9 +343,9 @@ impl CodexReader {
         contexts
     }
 
-    /// The newest limit stop read since the last call.
-    pub fn take_limit(&mut self) -> Option<LimitStop> {
-        self.limit.take()
+    /// The newest failed turn read since the last call.
+    pub fn take_failure(&mut self) -> Option<FailedTurn> {
+        self.failure.take()
     }
 
     /// Catch up before the watcher is removed permanently. Shell resolution may still
@@ -412,20 +426,30 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn codex_limit_stops_come_only_from_usage_limited_turn_completions() {
+    fn codex_failed_turns_tell_usage_limits_and_rejected_models_apart() {
         let event = |error: Value| {
             json!({"timestamp":"2026-11-15T03:38:07.113Z","type":"event_msg","payload":{
                 "type":"task_complete","turn_id":"turn-1","last_agent_message":null,"error":error
             }})
         };
-        let stop = codex_limit(&event(json!({
+        let stop = codex_failure(&event(json!({
             "message":"You've hit your usage limit.","codex_error_info":"usage_limit_exceeded"
         })))
         .unwrap();
+        assert!(stop.limit && !stop.model_not_found);
         assert_eq!(stop.turn.as_deref(), Some("turn-1"));
         assert_eq!(stop.at_ms, 1_794_713_887_113);
-        assert!(codex_limit(&event(json!({"codex_error_info":"server_overloaded"}))).is_none());
-        assert!(codex_limit(&event(Value::Null)).is_none());
+        let other = codex_failure(&event(json!({"codex_error_info":"server_overloaded"}))).unwrap();
+        assert!(!other.limit && !other.model_not_found);
+        // Captured from codex-cli 0.174.0.
+        let model = codex_failure(&event(json!({
+            "message":"The 'x' model is not supported when using Codex with a ChatGPT account.",
+            "codex_error_info":"model_not_found"
+        })))
+        .unwrap();
+        assert!(model.model_not_found && !model.limit);
+        assert!(model.message.starts_with("The 'x' model"));
+        assert!(codex_failure(&event(Value::Null)).is_none());
     }
 
     #[test]

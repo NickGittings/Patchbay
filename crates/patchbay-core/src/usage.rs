@@ -1242,7 +1242,7 @@ fn chain_shell() -> (std::ffi::OsString, &'static str) {
 }
 
 /// Ends the shell and everything it started, since descendants may outlive it.
-fn kill_tree(child: &mut std::process::Child) {
+pub(crate) fn kill_tree(child: &mut std::process::Child) {
     use std::process::{Command, Stdio};
     #[cfg(unix)]
     let _ = Command::new("kill")

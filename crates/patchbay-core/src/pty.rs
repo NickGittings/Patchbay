@@ -258,6 +258,18 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Output read for the reason a process failed.
+const FAILURE_TAIL: usize = 16 * 1024;
+
+/// The model in an agent's launch command, whose rejection its status reports.
+fn launched_agent_model(spec: &SessionSpec) -> Option<String> {
+    let agent = spec.env.contains_key(crate::agent_hooks::PROVIDER_ENV)
+        || crate::context::command_provider(&spec.command).is_some();
+    agent
+        .then(|| crate::adapters::command_model(&spec.command))
+        .flatten()
+}
+
 impl Backlog {
     /// Apply drained hooks under the backlog lock. A monitor may finish draining after
     /// the waiter emitted Exited: retain that history, but never emit live activity then.
@@ -299,6 +311,14 @@ impl Backlog {
                 }
             }
         }
+    }
+
+    fn tail(&self, limit: usize) -> Vec<u8> {
+        self.data
+            .iter()
+            .skip(self.data.len().saturating_sub(limit))
+            .copied()
+            .collect()
     }
 
     fn append(&mut self, data: &[u8]) -> u64 {
@@ -802,6 +822,7 @@ impl PtyManager {
             started_ms,
             tracker: Tracker::new(&spec.ready_when, spec.service)
                 .with_identity(&spec.id, generation)
+                .with_model(launched_agent_model(&spec))
                 .with_chat_startup(spec.chat_bootstrap()),
             notice: spec.notice.clone(),
             launch: Some(spec.clone()),
@@ -960,8 +981,17 @@ impl PtyManager {
                 .zip(context_reader.as_mut())
                 .map(|(conversation, reader)| reader.drain(conversation, exited_ms))
                 .unwrap_or_default();
+            let failed_turn = context_reader
+                .as_mut()
+                .and_then(|reader| reader.take_failure())
+                .filter(|failure| !failure.limit);
             let mut backlog = backlog.lock().unwrap();
             if let Some(conversation) = conversation {
+                if let Some(failure) = &failed_turn {
+                    backlog
+                        .tracker
+                        .on_failed_turn(&conversation, failure, exited_ms);
+                }
                 for context in contexts {
                     backlog
                         .tracker
@@ -977,6 +1007,10 @@ impl PtyManager {
             backlog.cleanup_error = cleanup_error;
             backlog.exit_code = Some(exit_code);
             backlog.exited_ms = Some(exited_ms);
+            if exit_code != 0 {
+                let tail = backlog.tail(FAILURE_TAIL);
+                backlog.tracker.on_failed_exit(&tail);
+            }
             backlog.tracker.on_exit(exited_ms);
             // The monitor stopped watching it, so report e.g. a stop it missed.
             // Emitted under the backlog lock, like the monitor's, so no
@@ -1085,7 +1119,7 @@ impl PtyManager {
                 .as_deref()
                 .map(|c| context_reader.read(c, now))
                 .unwrap_or_default();
-            let limit_stop = context_reader.take_limit();
+            let failed_turn = context_reader.take_failure();
             let hooks = journal
                 .map(|dir| crate::agent_hooks::drain(&dir))
                 .unwrap_or_default();
@@ -1107,10 +1141,10 @@ impl PtyManager {
             }
             if let Some(conversation) = conversation {
                 // After this tick's hooks, so the prompt that started the turn is known.
-                if let Some(stop) = &limit_stop {
+                if let Some(failure) = &failed_turn {
                     guard
                         .tracker
-                        .on_usage_limit(&conversation, stop, observed_ms);
+                        .on_failed_turn(&conversation, failure, observed_ms);
                 }
                 for context in codex_contexts {
                     guard.tracker.on_context(crate::agent_context::Observation {
@@ -2544,6 +2578,41 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_exits_over_its_model_reports_the_rejection() {
+        let pty = Arc::new(PtyManager::new());
+        let dir = scratch("rejected");
+        let agent = dir.join("agy");
+        std::fs::write(
+            &agent,
+            "#!/bin/sh\necho \"error: invalid model selection: model $2 is not recognized\"\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let mut spec = stop_spec("c/agent", &dir, "", "");
+        spec.command = crate::adapters::with_model(
+            &crate::context::quote_argument(&agent.display().to_string()),
+            crate::adapters::Adapter::Antigravity,
+            "made-up",
+        )
+        .unwrap();
+        pty.spawn(spec, Arc::new(Collect::default())).unwrap();
+        let mut snapshot = None;
+        for _ in 0..400 {
+            snapshot = pty.snapshot("c/agent").filter(|s| !s.running);
+            if snapshot.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            snapshot.unwrap().status.model_rejected.as_deref(),
+            Some("error: invalid model selection: model made-up is not recognized")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_failed_stop_command_reports_its_exit_code() {
         let dir = scratch("failed");
         let shown = run_stop_command(
@@ -3031,6 +3100,8 @@ printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence
             .into_iter()
             .enumerate()
             .map(|(index, event)| crate::agent_hooks::HookEvent {
+                error: None,
+                model_not_found: false,
                 session: "session".into(),
                 generation: 42,
                 provider: crate::adapters::Adapter::Codex,

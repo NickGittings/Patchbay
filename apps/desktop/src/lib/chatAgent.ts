@@ -1,6 +1,7 @@
 import { projectStateOf, useStore, workspaceOf } from '../store'
 import { TASK_ROOT_SCOPE, sessionId, type AgentRoles, type DeviceManifest } from '../types'
 import { agentDevices, planTerminals } from './plan'
+import { withModel } from './agentModels'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { reconcileFreshSessions, startTerminal } from './sessions'
 import { initializeTeam, newLead, teamFor } from './chatTeams'
@@ -42,7 +43,7 @@ async function launchChatAgent(projectId: string, task: string | null) {
   const preset = chatPreset(projectId, task)
   if (!preset) throw new Error('Choose an available Chat agent in Settings → Agent roles.')
   const base = planTerminals(s.devices).find((t) => t.id === preset.id)!
-  const terminal = { ...base, id: `chat-${crypto.randomUUID()}` }
+  const terminal = { ...withModel(base, 'chat'), id: `chat-${crypto.randomUUID()}` }
   const project = projectStateOf(projectId)
   if (!project) throw new Error('The project is no longer available. Your draft was kept.')
   const workspace = workspaceOf(project, task)
@@ -99,7 +100,7 @@ export async function switchChatAgent(projectId: string, task: string | null, pr
     await startChatAgent(projectId, task)
     return
   }
-  const terminal = { ...preset, id: `chat-${crypto.randomUUID()}` }
+  const terminal = { ...withModel(preset, 'chat'), id: `chat-${crypto.randomUUID()}` }
   const project = projectStateOf(projectId)
   if (!project) throw new Error('The project is no longer available. Your draft was kept.')
   const workspace = workspaceOf(project, task)

@@ -610,6 +610,9 @@ export const projectRelink = (projectId: string) =>
 export const sessionHistory = (sessionId: string, incarnation: number) =>
   invoke<TerminalSnapshot | null>('session_history', { sessionId, incarnation })
 
+/** The models `provider`'s CLI offers; empty when it can't list them. */
+export const agentModels = (provider: import('../types').AgentProvider) =>
+  invoke<import('../types').AgentModel[]>('agent_models', { provider })
 export const agentProvider = (terminal: Pick<TerminalSpec, 'command' | 'adapter'>) =>
   invoke<import('../types').AgentProvider | null>('agent_provider', {
     terminal: { id: 'auto', name: 'Auto', kind: 'agent', ...terminal },

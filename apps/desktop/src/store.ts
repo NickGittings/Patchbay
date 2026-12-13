@@ -30,6 +30,7 @@ import { unseenFinished } from './lib/taskActions'
 import { editTerminal } from './lib/presetLinks'
 import { themeExtensionsChanged } from './lib/themes'
 import type {
+  AgentRole,
   AgentRoles,
   Story,
   NotificationSettings,
@@ -370,6 +371,7 @@ interface State {
   addRootTerminal: (
     device: DeviceManifest | null,
     target?: { projectId: string; task: string | null },
+    role?: AgentRole,
   ) => string
   addTaskComponentTerminal: (componentId: string, terminalId: string) => void
   /** Drops a terminal from the requested (default: active) task; map terminals stay. */
@@ -665,7 +667,7 @@ const createState: StateCreator<State> = (set, get) => ({
     else set(patch)
   },
   setMaximizedTerminal: (maximizedTerminal) => set({ maximizedTerminal }),
-  addRootTerminal: (device, target) => {
+  addRootTerminal: (device, target, role) => {
     const terminal: TerminalSpec = {
       id: newId(device?.id ?? 'shell'),
       name: device?.name ?? 'Shell',
@@ -673,6 +675,7 @@ const createState: StateCreator<State> = (set, get) => ({
       kind: device?.kind ?? 'shell',
       ...(device?.adapter ? { adapter: device.adapter } : {}),
       ...(device ? { device: device.id } : {}),
+      ...(role ? { role } : {}),
     }
     if (target) {
       const state = projectStateOf(target.projectId, get())

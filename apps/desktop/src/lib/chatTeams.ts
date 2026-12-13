@@ -2,6 +2,14 @@ import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { chatWorkflowEnabled } from './chatWorkflowSettings'
 import { limitStopped } from './chat'
 import { planTerminals } from './plan'
+import {
+  modelProvider,
+  ownModel,
+  sameAgentModels,
+  savedAgentModels,
+  withModel,
+  type AgentModels,
+} from './agentModels'
 import { checkHooks, hooksUsable } from './agentHooks'
 import { ProviderSetupRequired, requireProviderAuth } from './providerAuth'
 import { agentProvider, taskList } from './ipc'
@@ -23,7 +31,7 @@ import {
   WORKTREE_BUSY,
 } from '../types'
 import type { ProviderRun } from './orchestration'
-import { LEAD_STAGE_ACTIONS } from './leadStageRun'
+import { LEAD_STAGE_ACTIONS, savedStage } from './leadStageRun'
 import { clearedSimple, type SimpleEntry } from './simple'
 import {
   appendTaskResultToChat,
@@ -79,6 +87,7 @@ export interface ChatTeam {
   workers: TerminalSpec[]
   presets?: TerminalSpec[]
   agentRoles?: Record<string, string[]>
+  agentModels?: AgentModels
   council?: CouncilSettings
   /** Patchbay workflow mode (`chatWorkflow` setting); Chat mode when false or missing. */
   workflow?: boolean
@@ -160,6 +169,7 @@ export type TeamControl =
       kind: 'catalog'
       presets: TerminalSpec[]
       roles: Record<string, string[]>
+      models: AgentModels
       council?: CouncilSettings
       workflow?: boolean
     }
@@ -234,8 +244,8 @@ function workspaceTask(
 
 /** Lead request states that haven't started anything yet. */
 export const PENDING_REQUESTS: readonly WorkflowState[] = ['queued', 'waiting']
-/** Lead controls that only halt an Auto run, so they run while work is paused or stopped. Mirrors core `WorkflowAction::halts`. */
-export const HALTING_ACTIONS: readonly string[] = ['pauseAuto', 'stopAuto']
+/** Lead controls that only halt an Auto run or one agent, so they run while work is paused or stopped. Mirrors core `WorkflowAction::halts`. */
+export const HALTING_ACTIONS: readonly string[] = ['pauseAuto', 'stopAuto', 'closeAgent']
 /** Lead request states still under way: they keep the lead at work. */
 export const UNSETTLED_REQUESTS: readonly WorkflowState[] = [
   ...PENDING_REQUESTS,
@@ -343,6 +353,7 @@ export function leadPreset(record: SessionRecord): TerminalSpec {
   const command = record.metadata.command || record.spec.resume_command || record.spec.command
   // The linked preset first, so an edited one is still found by its id.
   const linked = record.metadata.device
+  const model = record.metadata.model
   const preset =
     (linked ? state.devices.find((d) => d.id === linked) : undefined) ??
     state.devices.find((d) => d.id === record.metadata.terminalId || d.command === command)
@@ -353,6 +364,8 @@ export function leadPreset(record: SessionRecord): TerminalSpec {
     kind: 'agent',
     adapter: preset?.adapter ?? record.metadata.adapter ?? undefined,
     ...(preset || linked ? { device: preset?.id ?? linked ?? undefined } : {}),
+    // Unless the preset's own command names it, the model was chosen for this lead.
+    ...(preset && model && model !== ownModel(preset) && modelProvider(preset) ? { model } : {}),
   }
 }
 export async function initializeTeam(
@@ -407,7 +420,15 @@ export async function retryOnAgent(team: ChatTeam, assignment: string, terminal:
   const project = projectOf(team.projectId)
   if (!project) throw new Error('Open the project before changing agent')
   await requireTeamPreset(terminal, project, team.task)
-  return controlTeam(team, { kind: 'retry', assignment, terminal })
+  const job = useChatTeams
+    .getState()
+    .runs[team.projectId]?.flatMap((run) => run.jobs)
+    .find((j) => j.id === assignment)
+  return controlTeam(team, {
+    kind: 'retry',
+    assignment,
+    terminal: withModel(terminal, job?.resultKind === 'task' ? 'task' : 'worker'),
+  })
 }
 export async function newLead(team: ChatTeam, terminal: TerminalSpec) {
   const project = projectOf(team.projectId)
@@ -857,6 +878,7 @@ async function syncTeamCatalog(team: ChatTeam) {
   council.enabled &&=
     council.members.length >= 2 && council.members.every((id) => available.some((p) => p.id === id))
   const roles = useStore.getState().agentRoles
+  const models = savedAgentModels()
   const workflow = chatWorkflowEnabled()
   const rolesChanged = [
     ...new Set([...Object.keys(roles), ...Object.keys(team.agentRoles ?? {})]),
@@ -869,6 +891,7 @@ async function syncTeamCatalog(team: ChatTeam) {
     JSON.stringify(team.council) !== JSON.stringify(council) ||
     !!team.workflow !== workflow ||
     rolesChanged ||
+    !sameAgentModels(models, team.agentModels ?? {}) ||
     (team.presets ?? []).length !== available.length ||
     available.some(
       (preset) =>
@@ -885,6 +908,7 @@ async function syncTeamCatalog(team: ChatTeam) {
       kind: 'catalog',
       presets: available,
       roles,
+      models,
       council,
       workflow,
     })
@@ -1144,11 +1168,27 @@ function openChatTaskContext(team: ChatTeam) {
   return { chatId, chatTitle: title }
 }
 
+/**
+ * Whether a `closeAgent` under way is stopping this stage's agent. That close settles the stage with
+ * its reason, so a concurrent pass that sees the exit first must not report a plain finish. Reads
+ * the newest saved requests: a restart marks the close `uncertain`, and the stage settles normally.
+ */
+function stageClosing(team: ChatTeam, stage: NonNullable<ChatTeam['requests']>[number]) {
+  const session = savedStage(stage.result)?.sessionId
+  const saved = useChatTeams.getState().teams[team.projectId]?.find((t) => t.id === team.id) ?? team
+  return (
+    !!session &&
+    (saved.requests ?? []).some(
+      (r) => r.action === 'closeAgent' && r.state === 'starting' && r.settings.session === session,
+    )
+  )
+}
+
 /** Claim durably before invoking existing workflow controls. Lost replies are never replayed. */
 async function driveLeadRequests(team: ChatTeam) {
   if (team.reset) return
   // Paused or stopped work starts nothing, but work already under way still settles, and the
-  // lead's pauseAuto and stopAuto still run.
+  // lead's pauseAuto, stopAuto and closeAgent still run.
   const running = team.state === 'running'
   // One listing from the service per pass, read only when the store doesn't know a worktree.
   let listing: Promise<Task[] | null> | undefined
@@ -1192,6 +1232,7 @@ async function driveLeadRequests(team: ChatTeam) {
     const reviewRound = ['startCouncilReview', 'startReview'].includes(request.action)
     const leadStage = LEAD_STAGE_ACTIONS.includes(request.action)
     if (leadStage && request.state === 'running') {
+      if (stageClosing(team, request)) continue
       const { settleLeadStage } = await import('./leadStages')
       // A concurrent refresh may settle it first; the next one sees the saved outcome.
       await settleLeadStage(scoped, request).catch(() => {})
@@ -1344,6 +1385,9 @@ async function driveLeadRequests(team: ChatTeam) {
               ? 'continue'
               : 'stop'
         controlled = await leadAutoControl(team.projectId, task, command)
+      } else if (request.action === 'closeAgent') {
+        const { closeLeadAgent } = await import('./leadClose')
+        controlled = await closeLeadAgent(team, request)
       } else throw new Error('Unknown workflow action')
       await controlTeam(team, {
         kind: 'requestState',

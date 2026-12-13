@@ -12,7 +12,13 @@ import type {
   UsageWaitWindow,
   UsageWindow,
 } from '../types'
-import { AGENT_PROVIDERS, baseProvider, isAgentProvider, providerLabel } from './providers'
+import {
+  AGENT_PROVIDERS,
+  baseProvider,
+  commandProvider,
+  isAgentProvider,
+  providerLabel,
+} from './providers'
 import { onUsageChanged, usageRead } from './ipc'
 import { sendUsageNotification } from './notifications'
 export { restoredUsage, mergeRestoredUsage, parseThreshold } from './usageSettings'
@@ -110,23 +116,6 @@ type UsagePreset = {
   command: string
   adapter?: import('../types').AgentProvider | null
   source?: string
-}
-
-/** The provider a plain command runs, as core's `context::command_provider` recognises it. */
-function commandProvider(command: string) {
-  if (/[;&|]/.test(command)) return null
-  const tokens = (command.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((token) =>
-    token.replace(/^["']|["']$/g, ''),
-  )
-  let program = tokens[0] === 'env' ? 1 : 0
-  while (/^[A-Za-z_]\w*=/.test(tokens[program] ?? '')) program++
-  const name = tokens[program]
-    ?.split(/[/\\]/)
-    .pop()
-    ?.toLowerCase()
-    .replace(/\.(exe|cmd|bat)$/, '')
-  if (name === 'agy') return 'antigravity'
-  return name && isAgentProvider(name) ? name : null
 }
 
 /** The subscription a preset spends; OpenRouter profiles and local models spend none. */

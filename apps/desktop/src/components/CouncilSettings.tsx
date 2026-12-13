@@ -4,6 +4,9 @@ import { councilSettings, cancelCouncil, savedCouncil } from '../lib/council'
 import { commandProfile } from '../lib/agentProfiles'
 import { agentDevices } from '../lib/plan'
 import { controlTeam, LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
+import { modelFor, ownModel } from '../lib/agentModels'
+import { roleDevices } from '../lib/agentRoles'
+import ModelPicker from './ModelPicker'
 import ReviewerPicker from './ReviewerPicker'
 import { SettingsSection } from './SettingsDialog'
 
@@ -15,6 +18,8 @@ export default function CouncilSettings() {
   const teams = useChatTeams((s) => s.teams)
   const [error, setError] = useState('')
   const value = councilSettings(settings.reviewCouncil, roles.review)
+  // Their models are under Review in Role defaults.
+  const reviewers = roleDevices(devices, roles, 'review')
   const agents = agentDevices(devices).filter((a) => !!(a.adapter || commandProfile(a.command)))
   const valid =
     value.members.length >= 2 && value.members.every((id) => agents.some((a) => a.id === id))
@@ -63,16 +68,21 @@ export default function CouncilSettings() {
           dropdown
           emptyLabel="None"
           describe={(agent) => {
-            const profile = commandProfile(agent.command)
-            const model =
-              profile?.model ||
-              agent.command.match(/(?:--model(?:=|\s+)|-m\s+)([^\s]+)/)?.[1] ||
-              'provider default'
-            return `${agent.name} · ${profile?.openRouter ? 'OpenRouter' : (agent.adapter ?? 'profile')} · ${model}`
+            const provider = commandProfile(agent.command)?.openRouter
+              ? 'OpenRouter'
+              : (agent.adapter ?? 'profile')
+            const model = modelFor('review', agent) ?? ownModel(agent) ?? 'provider default'
+            return `${agent.name} · ${provider} · ${model}`
           }}
           onChange={(members) => update({ ...value, members })}
         />
       </div>
+      <p className="hint">Members use the models chosen for Review.</p>
+      {agents
+        .filter((a) => value.members.includes(a.id) && !reviewers.some((r) => r.id === a.id))
+        .map((a) => (
+          <ModelPicker key={a.id} role="review" roleName="Review" preset={a} />
+        ))}
       <label className="settings-field">
         Concurrent reviewers
         <select

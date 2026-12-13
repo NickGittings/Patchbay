@@ -20,9 +20,9 @@ export interface AgentCard {
   role: string
   roleKey: ChatRoleKey
   detail: string
-  /** The worktree the agent works in (its task; null for the project folder). */
+  /** The worktree the agent works in (`recordWorktree`; null for the project folder). */
   worktree: string | null
-  /** That worktree's name and branch: shown on the lead's card and above each worktree's lane. */
+  /** That worktree's name and branch: shown above each worktree's lane and in the details. */
   place: string
   /** It works in the worktree in focus. */
   focused?: boolean
@@ -53,6 +53,7 @@ export function chatAgentCards({
   includeSharedPlanners = false,
   project = false,
   autoOf,
+  worktreeOf,
   placeOf = () => '',
 }: {
   records: readonly SessionRecord[]
@@ -67,6 +68,8 @@ export function chatAgentCards({
   includeSharedPlanners?: boolean
   /** Every running agent of the project, in any worktree: the project's lead works in all. */
   project?: boolean
+  /** The worktree a session works in; null for the project folder. */
+  worktreeOf: (record: SessionRecord) => string | null
   /** A worktree's label: its name and branch. */
   placeOf?: (task: string | null) => string
   /** Each worktree's Auto run, so runs the lead follows after a pause stay its (`leadLaunches`). */
@@ -79,7 +82,7 @@ export function chatAgentCards({
   const leadRunning = (record: SessionRecord) => !!(sessions[record.id] ?? record.snapshot)?.running
   const sessionCard = (record: SessionRecord): AgentCard => {
     const { role, roleKey, detail } = identity(record)
-    const task = record.metadata.task ?? null
+    const task = worktreeOf(record)
     const session = sessions[record.id]
     const lead = isLead(record)
     return {
@@ -126,7 +129,7 @@ export function chatAgentCards({
   const jobCards = jobs.map((job): AgentCard => {
     const record = workerSession(job, records as SessionRecord[], worktree.projectId)
     const known = record && identity(record)
-    const task = record?.metadata.task ?? job.task ?? null
+    const task = (record && worktreeOf(record)) ?? job.task ?? null
     const session = record && sessions[record.id]
     return {
       worktree: task,

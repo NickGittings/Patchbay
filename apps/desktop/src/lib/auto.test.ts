@@ -6721,3 +6721,254 @@ test('auto.onDidChange reports storyId on startAuto and across resumeAuto before
     stop()
   }
 })
+
+test.each([false, true])(
+  'a refused model pauses without recovery, naming it (autonomous: %s)',
+  async (autonomous) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1000)
+    load()
+    setRun({
+      stage: 'implement',
+      sessionId: 's',
+      sessionOwned: true,
+      sessionStartedMs: 1000,
+      turnSince: 1000,
+      autonomous,
+    })
+    useStore.setState({
+      sessionRecords: [
+        {
+          id: 's',
+          metadata: {
+            projectId: 'p',
+            componentId: '@task',
+            name: 'Builder',
+            kind: 'agent',
+            adapter: 'codex',
+            model: 'made-up',
+          },
+          spec: { command: 'codex', cwd: '/t' },
+          history: [],
+        } as unknown as SessionRecord,
+      ],
+    })
+    await withFollower(async () => {
+      agent('working', 1100)
+      await flush()
+      agent('idle', 1200)
+      const session = useStore.getState().sessions.s
+      useStore.setState({
+        sessions: {
+          s: { ...session, status: { ...session.status!, modelRejected: 'Not supported.' } },
+        },
+      })
+      await flush()
+      await flush()
+    })
+    expect(autoRun('p', 't')).toMatchObject({ status: 'paused', pauseKind: 'needsUser' })
+    expect(autoRun('p', 't')?.reason).toMatch(
+      /^Builder can't use model ‘made-up’ \(Codex\): Not supported\./,
+    )
+    expect(autoRun('p', 't')?.recovery).toBeUndefined()
+  },
+)
+
+test.each(['plan', 'merge'] as const)(
+  'a refused %s agent left at its prompt is stopped, so Resume starts another',
+  async (stage) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1000)
+    load()
+    const { plannerSessionId } = await import('../types')
+    const sid = stage === 'plan' ? plannerSessionId('codex', 'p', 't') : 'merge-old'
+    const session = (running: boolean): SessionState =>
+      ({
+        running,
+        startedMs: 1000,
+        status: {
+          stopped: !running,
+          modelRejected: 'Not supported.',
+          agent: { state: 'idle', sinceMs: 1200, authoritative: true, message: null, prompt: null },
+        },
+      }) as SessionState
+    vi.mocked(ipc.terminalStop).mockImplementation(async (id) => {
+      useStore.setState((s) => ({ sessions: { ...s.sessions, [id]: session(false) } }))
+    })
+    if (stage === 'plan') {
+      mockScopePlannerLaunch()
+      vi.mocked(ipc.gitReview).mockResolvedValue({ ahead: false, changes: {}, affected: [] })
+    } else vi.mocked(ipc.reviewRead).mockResolvedValue(findings())
+    setRun({
+      stage,
+      effort: 'light',
+      merge: { mode: 'auto', destinationBranch: 'main' },
+      sessionId: sid,
+      sessionOwned: true,
+      sessionStartedMs: 1000,
+      turnSince: 1000,
+      observedWorking: true,
+    })
+    useStore.setState({
+      sessions: { [sid]: session(true) },
+      sessionRecords: [
+        {
+          id: sid,
+          metadata: {
+            projectId: 'p',
+            projectRoot: '/p',
+            componentId: stage === 'plan' ? '@plan' : '@merge',
+            terminalId: 'codex',
+            task: 't',
+            branch: 'feature',
+            name: 'Codex',
+            kind: 'agent',
+            adapter: 'codex',
+            model: 'made-up',
+          },
+          spec: { command: 'codex', cwd: tree.path },
+          history: [],
+        } as unknown as SessionRecord,
+      ],
+    })
+    const launched = () =>
+      stage === 'plan'
+        ? vi.mocked(awaitSessions.startTerminal).mock.calls.length
+        : vi.mocked(jobs.startMerge).mock.calls.length
+    await withFollower(async () => {
+      await flush()
+      expect(autoRun('p', 't')).toMatchObject({ status: 'paused', pauseKind: 'needsUser' })
+      expect(autoRun('p', 't')?.reason).toContain("can't use model ‘made-up’")
+      expect(ipc.terminalStop).toHaveBeenCalledExactlyOnceWith(sid)
+      expect(launched()).toBe(0)
+      await resumeAuto('p', 't')
+      await flush()
+      expect(launched()).toBe(1)
+      expect(autoRun('p', 't')).toMatchObject({ stage, status: 'running' })
+    })
+  },
+)
+
+test('Resume after a usage limit retries a provider job on the model chosen since', async () => {
+  load()
+  const providers = await import('./orchestration')
+  const limited = {
+    id: 'build',
+    state: 'paused',
+    kind: 'implementation',
+    coordinator: null,
+    jobs: [
+      {
+        id: 'job',
+        state: 'failed',
+        sessionId: 'worker',
+        terminal: { id: 'codex', name: 'Codex', command: 'codex', kind: 'agent', model: 'old' },
+      },
+    ],
+  } as unknown as import('./orchestration').ProviderRun
+  vi.mocked(providers.providerRuns).mockResolvedValue([limited])
+  vi.mocked(providers.controlProviderRun).mockResolvedValue(limited)
+  useStore.setState({
+    sessions: {
+      worker: { running: true, status: { agent: { limitStoppedMs: 1200 } } } as SessionState,
+    },
+    workspaceSettings: { agentModels: { worker: { codex: 'gpt-5' } } },
+  })
+  setRun({
+    stage: 'implement',
+    implementationRun: 'build',
+    workers: ['codex'],
+    status: 'paused',
+    pauseKind: 'usage',
+  })
+  await resumeAuto('p', 't')
+  expect(providers.controlProviderRun).toHaveBeenCalledWith('p', 'build', {
+    kind: 'retry',
+    job: 'job',
+    terminal: expect.objectContaining({ id: 'codex', model: 'gpt-5' }),
+  })
+})
+
+test('a provider job’s refused model pauses the run, and Resume retries it on the current choice', async () => {
+  vi.useFakeTimers()
+  load()
+  const providers = await import('./orchestration')
+  const reason = "Sub-builder can't use model ‘made-up’ (Codex): Not supported."
+  const building = {
+    id: 'build',
+    state: 'paused',
+    kind: 'implementation',
+    jobs: [
+      {
+        id: 'job',
+        state: 'failed',
+        sessionId: 'worker',
+        requestId: 'req',
+        error: reason,
+        terminal: { id: 'codex', name: 'Codex', command: 'codex', kind: 'agent', model: 'made-up' },
+      },
+    ],
+  } as unknown as import('./orchestration').ProviderRun
+  vi.mocked(providers.driveProviderRuns).mockResolvedValue([building])
+  vi.mocked(providers.providerRuns).mockResolvedValue([building])
+  vi.mocked(providers.controlProviderRun).mockResolvedValue(building)
+  useStore.setState({
+    sessions: {
+      worker: { running: true, status: { modelRejected: 'Not supported.' } } as SessionState,
+    },
+    sessionRecords: [
+      { id: 'worker', requestIds: ['req'], metadata: {}, spec: {} } as unknown as SessionRecord,
+    ],
+    workspaceSettings: { agentModels: { worker: { codex: 'gpt-5' } } },
+  })
+  vi.mocked(ipc.terminalSnapshot).mockResolvedValue({ startedMs: 1000, running: true } as never)
+  setRun({ stage: 'implement', implementationRun: 'build', workers: ['codex'], autonomous: true })
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ status: 'paused', reason })
+    expect(providers.controlProviderRun).not.toHaveBeenCalledWith(
+      'p',
+      'build',
+      expect.objectContaining({ kind: 'retry' }),
+    )
+  })
+  expect(ipc.terminalStop).toHaveBeenCalledWith('worker')
+  // A later prompt in the refused terminal clears its status; the job's error still names it.
+  useStore.setState({ sessions: { worker: { running: false, status: {} } as SessionState } })
+  await resumeAuto('p', 't')
+  expect(providers.controlProviderRun).toHaveBeenCalledWith('p', 'build', {
+    kind: 'retry',
+    job: 'job',
+    terminal: expect.objectContaining({ id: 'codex', model: 'gpt-5' }),
+  })
+})
+
+test('a run continued with the available findings leaves its refused scanner alone', async () => {
+  load()
+  const providers = await import('./orchestration')
+  vi.mocked(providers.controlProviderRun).mockClear()
+  const continued = {
+    id: 'scan',
+    state: 'complete',
+    kind: 'scan',
+    jobs: [
+      {
+        id: 'job',
+        state: 'failed',
+        error: "Scanner can't use model ‘made-up’ (Codex): Not supported.",
+        terminal: { id: 'codex', name: 'Codex', command: 'codex', kind: 'agent' },
+      },
+    ],
+  } as unknown as import('./orchestration').ProviderRun
+  vi.mocked(providers.providerRuns).mockResolvedValue([continued])
+  setRun({
+    stage: 'scan',
+    scanRound: 'scan',
+    status: 'paused',
+    scanners: ['codex'],
+    autonomous: true,
+  })
+  await resumeAuto('p', 't')
+  expect(providers.controlProviderRun).not.toHaveBeenCalled()
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running' })
+})
