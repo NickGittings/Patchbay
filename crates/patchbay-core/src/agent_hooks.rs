@@ -1504,7 +1504,10 @@ fn handler(provider: Adapter, reporter: &Path) -> Result<Value> {
             // Both run command hooks through a shell. Windows launches through PowerShell explicitly.
             let name = provider.name();
             let command = if cfg!(windows) {
-                let quoted = format!("& '{}' report-status {name}", path.replace('\'', "''"));
+                let quoted = format!(
+                    "& '{}' report-status {name}",
+                    crate::context::powershell_escape(path)
+                );
                 use base64::Engine;
                 let bytes: Vec<_> = quoted.encode_utf16().flat_map(u16::to_le_bytes).collect();
                 format!(

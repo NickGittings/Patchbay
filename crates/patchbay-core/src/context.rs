@@ -264,6 +264,23 @@ pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// The inside of a single-quoted PowerShell string. PowerShell ends one at a curly single quote
+/// too, as in `O’Neil`; doubling any of them keeps it.
+pub(crate) fn powershell_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        out.push(c);
+        if is_powershell_quote(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub(crate) fn is_powershell_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}'..='\u{201b}')
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Agent {
     Claude,

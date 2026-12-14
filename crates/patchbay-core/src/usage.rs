@@ -34,6 +34,8 @@ const REPORTER_NAMES: [&str; 4] = [
     "patchbay-sessiond",
     "patchbay-sessiond.exe",
 ];
+/// Marks a usage folder already restricted to this user, on Windows.
+const SECURED_FILE: &str = ".secured";
 /// Starts a Windows status line whose paths need quoting.
 const ENCODED_PREFIX: &str = "powershell.exe -NoProfile -NonInteractive -EncodedCommand ";
 /// Set on a chained status line, so a Patchbay reporter it runs never chains again.
@@ -883,7 +885,7 @@ fn windows_status_line(reporter: &str, dir: &str) -> String {
     if plain(&reporter) && plain(&dir) {
         return format!("{reporter} status-line {dir}");
     }
-    let quote = |path: &str| format!("'{}'", path.replace('\'', "''"));
+    let quote = |path: &str| format!("'{}'", crate::context::powershell_escape(path));
     let script = format!("& {} status-line {}", quote(&reporter), quote(&dir));
     let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     format!(
@@ -909,8 +911,17 @@ fn status_line_words(command: &str) -> Option<Vec<String>> {
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     let script = String::from_utf16(&units).ok()?;
-    // Only a doubled quote differs between PowerShell's single quotes and a POSIX shell's.
-    crate::context::sh_words(&script.strip_prefix("& ")?.replace("''", r"'\''"))
+    // Doubled quotes are all that differs between PowerShell's single quotes and a POSIX shell's.
+    let mut posix = String::with_capacity(script.len());
+    let mut chars = script.strip_prefix("& ")?.chars().peekable();
+    while let Some(c) = chars.next() {
+        if crate::context::is_powershell_quote(c) && chars.next_if_eq(&c).is_some() && c == '\'' {
+            posix.push_str(r"'\''");
+        } else {
+            posix.push(c);
+        }
+    }
+    crate::context::sh_words(&posix)
 }
 
 /// The command Claude's settings run to capture usage into `dir`.
@@ -1109,7 +1120,7 @@ fn configure_at(
         "Provider configuration changed during setup; check capture and retry"
     );
     if install && !ours {
-        crate::workspace::private_dir(dir)?;
+        secure_usage_dir(dir)?;
         agent_hooks::atomic_replace(
             &dir.join("statusline-chain.json"),
             &serde_json::to_vec(
@@ -1155,11 +1166,12 @@ pub fn configure_status_line(
     )
 }
 
-/// Rewrite an installed capture whose command is spelled for Git Bash only, as earlier Windows
-/// versions wrote it. Any status line Patchbay doesn't own, and every other platform, is left alone.
+/// Bring an installed capture up to date on Windows: respell a command earlier versions wrote for
+/// Git Bash only, replace an older reporter and secure the usage folder. Any status line Patchbay doesn't own, and every other platform, is left alone.
 ///
 /// # Errors
-/// Fails for malformed or inaccessible settings, a missing helper, or filesystem errors.
+/// Fails for malformed or inaccessible settings, a missing helper, or filesystem errors. The
+/// command is respelled even when a running reporter can't be replaced yet.
 pub fn refresh_status_line(helper: &Path) -> Result<()> {
     if !cfg!(windows) {
         return Ok(());
@@ -1175,11 +1187,45 @@ pub fn refresh_status_line(helper: &Path) -> Result<()> {
 }
 
 fn refresh_at(source: &Path, helper: &Path, reporter: &Path, dir: &Path) -> Result<()> {
-    let value = agent_hooks::read_json(source, Adapter::Claude)?;
-    let line = value.get("statusLine");
-    let current = status_command(reporter, Some(dir))?;
-    if owned(line, reporter, dir) && line.and_then(|v| v.get("command")) != current.get("command") {
-        configure_at(source, helper, reporter, dir, true)?;
+    // Replace the settings a link names, never the link.
+    let resolved = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_owned());
+    let source = resolved.as_path();
+    let before = agent_hooks::read_optional(source)?;
+    let mut value = agent_hooks::read_json(source, Adapter::Claude)?;
+    if !owned(value.get("statusLine"), reporter, dir) {
+        return Ok(());
+    }
+    // Only the command is Patchbay's: the user may have added options such as `padding`.
+    let command = status_command(reporter, Some(dir))?["command"].take();
+    if value["statusLine"]["command"] != command {
+        value["statusLine"]["command"] = command;
+        let bytes = serde_json::to_vec_pretty(&value)?;
+        anyhow::ensure!(
+            agent_hooks::read_optional(source)? == before,
+            "Provider configuration changed while updating usage capture"
+        );
+        agent_hooks::atomic_replace(source, &bytes, false)?;
+    }
+    secure_usage_dir(dir)?;
+    // Windows can't replace a reporter that is running, so this comes last and is retried at
+    // the next start.
+    if std::fs::read(reporter).ok() != Some(std::fs::read(helper)?) {
+        agent_hooks::deploy_helper(helper, reporter)?;
+    }
+    Ok(())
+}
+
+/// Restrict the usage folder to this user. On Windows that starts two programs, and Claude stops
+/// a status line still running at its next update, so a marker written afterwards lets later
+/// captures skip it.
+fn secure_usage_dir(dir: &Path) -> Result<()> {
+    let marker = dir.join(SECURED_FILE);
+    if cfg!(windows) && marker.is_file() {
+        return Ok(());
+    }
+    crate::workspace::private_dir(dir)?;
+    if cfg!(windows) {
+        std::fs::write(marker, "")?;
     }
     Ok(())
 }
@@ -1221,11 +1267,7 @@ fn save_capture(dir: &Path, input: &Value, now_ms: u64) -> Result<Option<Provide
     let Some(mut usage) = claude_input(input, now_ms) else {
         return Ok(None);
     };
-    // Install made the folder private. Windows starts two programs to do that, and Claude stops
-    // a status line still running at its next update.
-    if !cfg!(windows) || !dir.is_dir() {
-        crate::workspace::private_dir(dir)?;
-    }
+    secure_usage_dir(dir)?;
     let lock = crate::workspace::lock(&dir.join("capture.lock"))?;
     // A capture holds the lock for a few small reads and writes. Waiting briefly keeps a
     // contended reading from going unrecorded, which would make its later redraws look new;
@@ -2279,6 +2321,7 @@ mod tests {
             "C:/Users/Jo O'Neil",
             "C:/Users/Zoë",
             "C:/Users/a$b",
+            "C:/Users/Jo O’Neil",
             "//host/me",
         ] {
             let reporter = format!("{home}/reporters/patchbay-status-v1.exe");
@@ -2310,10 +2353,22 @@ mod tests {
         refresh_at(&source, &helper, &reporter, &dir).unwrap();
         assert_eq!(line(), theirs["statusLine"]);
         configure_at(&source, &helper, &reporter, &dir, true).unwrap();
-        let legacy = json!({"statusLine":status_command(&reporter, None).unwrap()});
-        std::fs::write(&source, legacy.to_string()).unwrap();
+        let mut legacy = status_command(&reporter, None).unwrap();
+        legacy["padding"] = json!(0);
+        std::fs::write(&source, json!({ "statusLine": legacy }).to_string()).unwrap();
+        std::fs::write(&helper, b"newer helper").unwrap();
         refresh_at(&source, &helper, &reporter, &dir).unwrap();
-        assert_eq!(line(), status_command(&reporter, Some(&dir)).unwrap());
+        let mut expected = status_command(&reporter, Some(&dir)).unwrap();
+        expected["padding"] = json!(0);
+        assert_eq!(line(), expected);
+        assert_eq!(std::fs::read(&reporter).unwrap(), b"newer helper");
+        // A reporter that can't be replaced yet doesn't hold back the command.
+        std::fs::write(&source, json!({ "statusLine": legacy }).to_string()).unwrap();
+        std::fs::remove_file(&reporter).unwrap();
+        std::fs::create_dir(&reporter).unwrap();
+        assert!(refresh_at(&source, &helper, &reporter, &dir).is_err());
+        assert_eq!(line(), expected);
+        std::fs::remove_dir(&reporter).unwrap();
         configure_at(&source, &helper, &reporter, &dir, false).unwrap();
         assert_eq!(line(), theirs["statusLine"]);
     }

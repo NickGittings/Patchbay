@@ -216,7 +216,7 @@ fn context_capture_without_account_limits_preserves_chained_output() {
 #[test]
 fn the_installed_windows_command_captures_from_git_bash_and_powershell() {
     let bash = r"C:\Program Files\Git\bin\bash.exe";
-    for name in ["plain", "with spaces & it's"] {
+    for name in ["plain", "with spaces & it's", "O’Neil"] {
         for (shell, flags) in [
             (bash, &["-c"][..]),
             ("powershell.exe", &["-NoProfile", "-Command"][..]),
