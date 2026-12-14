@@ -22,6 +22,50 @@ export function awaitsForgottenLead(team: ChatTeam | undefined, records: readonl
   )
 }
 
+/** Mirrors core `replaceable`: no turn is left to protect on this session. */
+function replaceableSession(session: SessionState | undefined) {
+  if (!session?.running) return true
+  if (limitStopped(session)) return true
+  const agent = session.status?.agent
+  return (
+    !session.disconnected &&
+    !session.interrupted &&
+    session.chatStartup !== 'pending' &&
+    session.status?.context?.compaction !== 'compacting' &&
+    !session.status?.stopped &&
+    !!agent?.authoritative &&
+    !agent.approvalPending &&
+    (agent.state === 'idle' || agent.state === 'review')
+  )
+}
+
+/**
+ * Only the next message settles the pending replacement: a forgotten lead's, or a new conversation
+ * that paused or stopped work holds while the lead has no turn to protect. Mirrors core
+ * `continue_lead`, so neither locks the composer.
+ */
+export function awaitsMessage(
+  team: ChatTeam | undefined,
+  records: readonly SessionRecord[],
+  sessions: Record<string, SessionState>,
+) {
+  if (awaitsForgottenLead(team, records)) return true
+  if (!team?.reset?.clearHistory) return false
+  const { reset } = team
+  if (
+    team.state === 'running' ||
+    reset.phase === 'launching' ||
+    (reset.launch && reset.phase === 'queued')
+  )
+    return false
+  if (!replaceableSession(sessions[team.lead.sessionId])) return false
+  if (!reset.launch && reset.nextSession !== team.lead.sessionId) {
+    if (!records.some((r) => r.id === reset.nextSession)) return false
+    if (!replaceableSession(sessions[reset.nextSession])) return false
+  }
+  return true
+}
+
 export function chatAutoActive(status: string | undefined) {
   return status === 'running' || status === 'waitingOnYou'
 }

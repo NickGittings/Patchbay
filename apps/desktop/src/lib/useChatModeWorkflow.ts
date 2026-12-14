@@ -18,7 +18,7 @@ import { simpleOf } from './chatHome'
 import { autoRun } from './auto'
 import { openSavedChat, resetLead, type ChatTeam } from './chatTeams'
 import type { SavedChat } from './chatHistory'
-import { awaitsForgottenLead, chatRecipient, chatHandoff } from './chat'
+import { awaitsMessage, chatRecipient, chatHandoff } from './chat'
 import { unfinished } from './autoSettings'
 import { autoDrafts, autoDraftKey, emptyAutoDraft } from './autoDrafts'
 
@@ -200,7 +200,7 @@ export function useChatModeWorkflow({
       agent,
       useStore.getState().serviceConnected,
       elsewhere(agent),
-      awaitsForgottenLead(chat.team, useStore.getState().sessionRecords),
+      awaitsMessage(chat.team, useStore.getState().sessionRecords, useStore.getState().sessions),
     )
   }
   const closeAutoPrompt = () => setAutoPrompt(undefined)

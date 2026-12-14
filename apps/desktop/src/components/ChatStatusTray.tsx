@@ -11,6 +11,7 @@ import {
 import { autoOf, simpleOf } from '../lib/chatHome'
 import {
   awaitsForgottenLead,
+  awaitsMessage,
   chatAutoActive,
   chatRecipient,
   limitStopped,
@@ -150,11 +151,10 @@ export default function ChatStatusTray({
     return () => clearTimeout(timer)
   }, [compactSettle])
   const ready = promptReady(session, lastSubmit)
+  const awaiting = awaitsMessage(team, records, s.sessions)
   const pending =
     !!ui.pendingAction ||
-    (!!ui.coordinationReset &&
-      team?.reset?.clearHistory !== false &&
-      !awaitsForgottenLead(team, records))
+    (!!ui.coordinationReset && team?.reset?.clearHistory !== false && !awaiting)
   const autoActive = !team && chatAutoActive(s.autoStatus)
   const provider = recipient ? recipientProvider(recipient) : null
 
@@ -167,7 +167,7 @@ export default function ChatStatusTray({
     provider: provider === undefined ? undefined : baseProvider(provider),
     installed,
     session,
-    ready,
+    ready: ready || awaiting,
   })
   const status =
     !recipient || autoActive
@@ -198,6 +198,19 @@ export default function ChatStatusTray({
   const statusSeverity = composerStatusSeverity(activeStatusLabel)
 
   const rows: TrayRow[] = [...extraRows, ...coordination.rows, ...limitRows, ...leftoverRows]
+
+  // A forgotten lead's composer already says to send; a held change replaces the conversation.
+  if (awaiting && !ui.pendingAction && !awaitsForgottenLead(team, records)) {
+    rows.push({
+      id: 'held-replacement',
+      priority: 47,
+      tone: 'warning',
+      role: 'status',
+      content: team?.reset?.chat
+        ? 'Your next message opens the chat you chose.'
+        : 'Your next message starts a new conversation. The current one stays in History.',
+    })
+  }
 
   if (readerError) {
     rows.push({
@@ -434,16 +447,18 @@ export default function ChatStatusTray({
       tone: 'warning',
       role: 'status',
       className: 'simple-queued',
-      content: limitStopped(queuedSession)
-        ? 'Queued — this agent stopped at its usage limit. Send now once it resets; switching agents returns this as a draft'
-        : queuedSession?.status?.agent?.state === 'needsInput'
-          ? 'Queued — sends once you answer in the terminal and the agent finishes its turn'
-          : queuedSession?.status?.agent?.authoritative
-            ? 'Queued — sends when the agent finishes its turn'
-            : 'Queued — the agent isn’t confirmed working, so this may not send; continue in its terminal or cancel',
+      content: ui.coordinationReset
+        ? 'Queued — cancel to move it to your draft before starting the new conversation'
+        : limitStopped(queuedSession)
+          ? 'Queued — this agent stopped at its usage limit. Send now once it resets; switching agents returns this as a draft'
+          : queuedSession?.status?.agent?.state === 'needsInput'
+            ? 'Queued — sends once you answer in the terminal and the agent finishes its turn'
+            : queuedSession?.status?.agent?.authoritative
+              ? 'Queued — sends when the agent finishes its turn'
+              : 'Queued — the agent isn’t confirmed working, so this may not send; continue in its terminal or cancel',
       actions: (
         <>
-          {sendNowOffered(queuedSession) && (
+          {!ui.coordinationReset && sendNowOffered(queuedSession) && (
             <button
               disabled={pending || !s.serviceConnected || !sendableNow(ui.queued, queuedSession)}
               title={

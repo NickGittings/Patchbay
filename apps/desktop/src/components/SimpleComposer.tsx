@@ -2,7 +2,7 @@ import { mentionKey } from '../lib/chatMentions'
 import type { ChatFailureKind } from '../lib/chatTeams'
 import { useChatIdentity } from '../lib/chatIdentity'
 import {
-  awaitsForgottenLead,
+  awaitsMessage,
   chatRecipient,
   chatAutoActive,
   limitStopped,
@@ -42,7 +42,7 @@ import { autoOf, simpleOf } from '../lib/chatHome'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionRecord } from '../types'
 import { recordStage, type SimpleStage } from '../lib/simple'
-import { useSimpleUi, EMPTY_SIMPLE_UI } from '../lib/simpleUi'
+import { appendDraft, useSimpleUi, EMPTY_SIMPLE_UI } from '../lib/simpleUi'
 import {
   CLEAR_COMMAND,
   COMPACT_COMMAND,
@@ -158,11 +158,10 @@ export default function SimpleComposer({
   const open = ui.terminal !== 'closed' && !!terminalRecord
   const shown = open ? terminalRecord : recipient
   const terminalIdentity = useChatIdentity(shown)
+  const awaiting = useStore((s) => awaitsMessage(team, records, s.sessions))
   const pending =
     !!ui.pendingAction ||
-    (!!ui.coordinationReset &&
-      team?.reset?.clearHistory !== false &&
-      !awaitsForgottenLead(team, records))
+    (!!ui.coordinationReset && team?.reset?.clearHistory !== false && !awaiting)
   const setError = (text: string, kind?: ChatFailureKind) =>
     patch({ composerError: text ? { text, kind } : undefined })
   const setCommandError = (text: string) =>
@@ -303,7 +302,7 @@ export default function SimpleComposer({
     provider: provider === undefined ? undefined : baseProvider(provider),
     installed,
     session: state,
-    ready,
+    ready: ready || awaiting,
   })
   const autoActive = !team && chatAutoActive(s.autoStatus)
   const status =
@@ -324,7 +323,9 @@ export default function SimpleComposer({
   const typedCommands = query
     ? []
     : commandCandidates(ui.draft, caret).filter((c) =>
-        c.command === CLEAR_COMMAND ? !!clearLead && leadSelected : compactable && ready,
+        c.command === CLEAR_COMMAND
+          ? !!clearLead && leadSelected
+          : compactable && ready && !team?.reset,
       )
   const mentionListId = useId()
   const queryKey = JSON.stringify([
@@ -429,6 +430,7 @@ export default function SimpleComposer({
   // A control command waits for a ready prompt: a working turn would read it as plain input.
   const canForce =
     !autoActive &&
+    !awaiting &&
     running &&
     !ready &&
     s.serviceConnected &&
@@ -459,6 +461,8 @@ export default function SimpleComposer({
     if (command === COMPACT_COMMAND) {
       if (team && !leadSelected)
         return setCommandError('/compact compacts the lead’s context. Select the lead to use it.')
+      if (team?.reset)
+        return setCommandError('Send a message to finish the pending chat change before /compact.')
       if (!compactable)
         return setCommandError(
           '/compact needs a running Claude agent; open the terminal to compact this one.',
@@ -472,10 +476,17 @@ export default function SimpleComposer({
     const original = typed ?? ui.draft
     const projectId = s.project.id,
       // A matched control command is sent trimmed, so the provider reads it as one.
-      draft = isControlCommand(command) ? original.trim() : original,
-      mentions = isControlCommand(command) || typed !== undefined ? [] : [...ui.mentions],
+      rawDraft = isControlCommand(command) ? original.trim() : original,
+      rawMentions = isControlCommand(command) || typed !== undefined ? [] : [...ui.mentions]
+    const queued = awaiting ? useSimpleUi.getState().worktrees[scopeKey]?.queued : undefined
+    const combined = queued
+      ? appendDraft(queued, { draft: rawDraft, mentions: rawMentions })
+      : { draft: rawDraft, mentions: rawMentions }
+    const draft = combined.draft,
+      mentions = combined.mentions,
       // What the draft held at send time, which is cleared only if still unchanged.
-      originalMentions = typed !== undefined ? [] : [...ui.mentions]
+      sentDraft = queued ? combined.draft : original,
+      sentMentions = queued ? combined.mentions : typed !== undefined ? [] : [...ui.mentions]
     const mountedEpoch = lifecycle.current
     const initialGeneration = state?.generation
     const text = transmittedText(draft, mentions, useStore.getState().stories)
@@ -495,6 +506,7 @@ export default function SimpleComposer({
     if (provider && exhaustedWindows(usage, provider, Date.now()).length)
       patch({ limitTried: provider })
     if (
+      !awaiting &&
       recipient &&
       state?.generation !== undefined &&
       (status.action === 'queue' || useSimpleUi.getState().worktrees[scopeKey]?.queued)
@@ -520,7 +532,10 @@ export default function SimpleComposer({
       return
     }
     submitting.current = true
-    patch({ pendingAction: true })
+    patch({
+      pendingAction: true,
+      ...(queued ? { queued: undefined, draft: sentDraft, mentions: sentMentions } : {}),
+    })
     setError('')
     let cancelled = false
     const unsubscribe = useStore.subscribe((next, prev) => {
@@ -647,8 +662,8 @@ export default function SimpleComposer({
       })
       const latest = useSimpleUi.getState().worktrees[scopeKey]
       if (
-        latest?.draft === original &&
-        JSON.stringify(latest.mentions) === JSON.stringify(originalMentions)
+        latest?.draft === sentDraft &&
+        JSON.stringify(latest.mentions) === JSON.stringify(sentMentions)
       )
         patch({ draft: '', mentions: [] })
     } catch (e) {
@@ -694,7 +709,7 @@ export default function SimpleComposer({
       input.current?.setSelectionRange(start + token.length, start + token.length),
     )
   }
-  const canInterrupt = !autoActive && s.serviceConnected && interruptible(state, ready)
+  const canInterrupt = !autoActive && s.serviceConnected && interruptible(state, ready || awaiting)
   const interrupt = async () => {
     if (!recipient || state?.generation === undefined) return
     setError('')

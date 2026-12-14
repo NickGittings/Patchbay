@@ -1,5 +1,12 @@
 import { expect, test } from 'vitest'
-import { awaitsForgottenLead, chatAutoActive, chatBusy, chatHandoff, chatRecipient } from './chat'
+import {
+  awaitsForgottenLead,
+  awaitsMessage,
+  chatAutoActive,
+  chatBusy,
+  chatHandoff,
+  chatRecipient,
+} from './chat'
 import {
   boundedSimple,
   clearedSimple,
@@ -222,6 +229,59 @@ test.each([
 ])('whether %s waits for a message', (_case, reset, known, waits) => {
   const team = { lead: { sessionId: 'lead' }, reset } as unknown as ChatTeam
   expect(awaitsForgottenLead(team, known.map(record))).toBe(waits)
+})
+
+const agent = (state: string, extra = {}, sessionExtra = {}) =>
+  ({
+    running: true,
+    ...sessionExtra,
+    status: { agent: { state, authoritative: true, ...extra } },
+  }) as SessionState
+test.each([
+  ['an exited lead', 'paused', {}, { running: false } as SessionState, true],
+  ['an idle lead', 'paused', {}, agent('review'), true],
+  ['a failed change', 'paused', { phase: 'failed' }, { running: false } as SessionState, true],
+  ['a limit-stopped lead', 'paused', {}, agent('working', { limitStoppedMs: 1 }), true],
+  ['a busy lead', 'paused', {}, agent('working'), false],
+  ['an ended lead still running', 'paused', {}, agent('ended'), false],
+  ['a lead awaiting approval', 'paused', {}, agent('review', { approvalPending: true }), false],
+  ['a lead still starting', 'paused', {}, agent('review', {}, { chatStartup: 'pending' }), false],
+  [
+    'a queued switch-lead launch',
+    'paused',
+    { launch: {}, phase: 'queued' },
+    agent('review'),
+    false,
+  ],
+  ['a failed switch-lead launch', 'paused', { launch: {}, phase: 'failed' }, agent('review'), true],
+  ['a launch under way', 'paused', { phase: 'launching' }, agent('review'), false],
+  [
+    'running work, which replaces it itself',
+    'running',
+    {},
+    { running: false } as SessionState,
+    false,
+  ],
+])('a held new conversation with %s', (_case, state, change, lead, waits) => {
+  const reset = { nextSession: 'lead', phase: 'queued', clearHistory: true, ...change }
+  const team = { lead: { sessionId: 'lead' }, state, reset } as unknown as ChatTeam
+  expect(awaitsMessage(team, [record('lead')], { lead })).toBe(waits)
+})
+
+test('a held chat switch checks its target session when switching slots', () => {
+  const reset = { nextSession: 'other', phase: 'queued', clearHistory: true, chat: 'saved' }
+  const team = { lead: { sessionId: 'lead' }, state: 'paused', reset } as unknown as ChatTeam
+  const idle = agent('review')
+  expect(awaitsMessage(team, [record('lead'), record('other')], { lead: idle, other: idle })).toBe(
+    true,
+  )
+  expect(
+    awaitsMessage(team, [record('lead'), record('other')], {
+      lead: idle,
+      other: agent('working'),
+    }),
+  ).toBe(false)
+  expect(awaitsMessage(team, [record('lead')], { lead: idle })).toBe(false)
 })
 
 test('closed lead tiles survive persistence and clearing, and drop malformed entries', () => {

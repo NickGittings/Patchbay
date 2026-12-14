@@ -1,7 +1,7 @@
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { chatWorkflowEnabled } from './chatWorkflowSettings'
 import { autoWorktreeCleanupEnabled, setAutoWorktreeCleanup } from './worktreeCleanup'
-import { awaitsForgottenLead, limitStopped } from './chat'
+import { awaitsMessage, limitStopped } from './chat'
 import { planTerminals } from './plan'
 import {
   modelProvider,
@@ -49,7 +49,7 @@ import {
 import type { SimpleStep } from './simpleFlow'
 import { logSimple } from './simpleActions'
 import { claimAgentChat, selectChatAgent } from './agentChats'
-import { forgetSimpleUi, simpleKey, useSimpleUi } from './simpleUi'
+import { forgetSimpleUi, returnQueuedToDraft, simpleKey, useSimpleUi } from './simpleUi'
 
 export const readChatTeams = (projectId: string) => invoke<ChatTeam[]>('chat_teams', { projectId })
 
@@ -615,12 +615,14 @@ export async function resetLead(team: ChatTeam, session = team.lead.sessionId) {
   const key = simpleKey(team.projectId, team.task)
   useSimpleUi.getState().patch(key, { coordinationReset: true })
   try {
-    return await controlTeam(team, {
+    const result = await controlTeam(team, {
       kind: 'reset',
       id: crypto.randomUUID(),
       session,
       clearHistory: true,
     })
+    returnQueuedToDraft(key)
+    return result
   } catch (error) {
     useSimpleUi.getState().patch(key, { coordinationReset: !!team.reset })
     throw error
@@ -680,7 +682,7 @@ export async function openSavedChat(team: ChatTeam, chat: SavedChat) {
   const key = simpleKey(team.projectId, team.task)
   useSimpleUi.getState().patch(key, { coordinationReset: true })
   try {
-    return await controlTeam(team, {
+    const result = await controlTeam(team, {
       kind: 'openChat',
       id: crypto.randomUUID(),
       session: target?.id ?? team.lead.sessionId,
@@ -688,6 +690,8 @@ export async function openSavedChat(team: ChatTeam, chat: SavedChat) {
       ...(target ? { conversation: saved!.conversation! } : {}),
       savedContext: savedContext(chat.entries),
     })
+    returnQueuedToDraft(key)
+    return result
   } catch (error) {
     useSimpleUi.getState().patch(key, { coordinationReset: !!team.reset })
     throw error
@@ -1204,7 +1208,8 @@ function stageClosing(team: ChatTeam, stage: NonNullable<ChatTeam['requests']>[n
 /** Claim durably before invoking existing workflow controls. Lost replies are never replayed. */
 async function driveLeadRequests(team: ChatTeam) {
   if (team.reset) {
-    if (!awaitsForgottenLead(team, useStore.getState().sessionRecords)) return
+    const { sessionRecords, sessions } = useStore.getState()
+    if (!awaitsMessage(team, sessionRecords, sessions)) return
     // Only a message restores the lead, which can take any time: settle work under way, as while
     // paused, and start nothing new until then.
     team = { ...team, state: 'paused' }

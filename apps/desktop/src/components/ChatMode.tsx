@@ -25,7 +25,7 @@ import {
 import { chatRolePresets } from '../lib/agentRoles'
 import { sessionReportedHooks, usePresetProviders } from '../lib/agentHooks'
 import {
-  awaitsForgottenLead,
+  awaitsMessage,
   chatRecipient,
   chatAutoActive,
   chatInputRequests,
@@ -319,7 +319,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const chatChangeBlocked = !chatTeam
     ? 'Chat history opens once the lead has started.'
     : chatTeam.reset
-      ? awaitsForgottenLead(chatTeam, s.sessionRecords)
+      ? awaitsMessage(chatTeam, s.sessionRecords, s.sessions)
         ? 'Send a message to restore the lead first.'
         : 'Switching chats…'
       : chatUi.pendingAction || chatUi.pendingWorkflow

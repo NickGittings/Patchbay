@@ -136,7 +136,7 @@ conversation nor checks `LEAD_BUSY_ELSEWHERE`. For the project folder's own task
 that is busy, has had a turn since the merge or run finished, or has active rounds or open requests
 keeps its conversation. Otherwise the completion queues a fresh
 conversation or joins one already pending; without a lead session it clears the task at once.
-Stopped teams stay stopped; paused teams keep the reset queued until **Continue work**. Once the
+Stopped teams stay stopped; paused teams keep the reset queued until **Continue work** or the user's next message. Once the
 replacement is confirmed, the checkpoint's goal, decisions, remaining work and validation, the saved
 context, plan copy and retained briefing are cleared. Waiting lead messages from finished work are
 settled, and `Team.finished` keeps settled rounds and requests out of recovery text while durable
@@ -222,7 +222,13 @@ A forgotten lead is rebuilt by the next message (`continue_lead`), from the save
 chat still queue for it, and picking another agent takes over a change waiting that way, or one
 whose launch failed without leaving a session. A pick launches even while work is paused. Until a
 lead exists, the team's work under way still settles but nothing new starts
-(`awaitsForgottenLead`). Closing the lead's tile keeps its record and is saved with the run it
+(`awaitsForgottenLead`). The next message also runs a new conversation that paused or stopped work
+holds for a retained lead, once that lead has exited or has no turn to protect (`continue_lead`,
+mirrored by `chat.ts` `awaitsMessage`): the composer stays usable, the status tray says what the
+message will do, and the team stays paused. A busy lead is never interrupted. Starting a new chat
+or opening a saved chat returns any queued prompt to the draft, and sending while a held replacement
+waits bypasses the queue. A lead resumed by hand while its replacement is queued or failed keeps
+that replacement (`reconcile` adopts its generation). Closing the lead's tile keeps its record and is saved with the run it
 showed (`SimpleState.closedLeads`), so reconcile leaves that tile closed until the lead runs again;
 a lead that exits by itself keeps its tile and output. The lead works in one of two modes, chosen by the **Workflow** toggle chip in the
 Chat composer or the **Patchbay workflow** checkbox in Settings → Agent roles → Chat agent
@@ -457,7 +463,7 @@ the replacement generation before delivery resumes. The visible transcript clear
 confirmed replacement, and retains a concise handoff with an idempotent application marker. Failed
 or interrupted replacement preserves history and retries the same request identity after explicit
 Resume. Unfinished coordination restores paused after app restart, including uncertain deliveries;
-A restart (`Restoring::Interrupted`, the first reconcile of a project) pauses a running team with the restart notice only when it cut off work: rounds, questions or requests under way, a message sending or of uncertain delivery, a message that would start the lead's turn (passive notes wait for the next turn anyway), or a lead replacement (`chat::interrupted`). An idle team keeps running (its rounds too) and still hands off with its next message; a lead that exited with the restart (sessions stop on quit by default) comes back with that message through `continue_lead`, as for any exited lead. The workspace setting `pauseCoordinationAfterRestart` (`coordinationSettings.ts`, read by the backend's `restoring_mode` on a blocking worker, like `stopSessionsOnQuit`) pauses every running team instead (`Restoring::All`). Stop clears the restart notice (`RESTART_NOTICE`) from the team and its rounds; other errors, such as Block reasons, remain. The status line shows the notice in place of `Paused` rather than as a separate alert.
+A restart (`Restoring::Interrupted`, the first reconcile of a project) pauses a running team with the restart notice only when it cut off work: rounds, questions or requests under way, a message sending or of uncertain delivery, a message that would start the lead's turn (passive notes wait for the next turn anyway), or a lead replacement mid-launch (`chat::interrupted`). A replacement still queued cut nothing off, so the driver finishes it after the restart. An idle team keeps running (its rounds too) and still hands off with its next message; a lead that exited with the restart (sessions stop on quit by default) comes back with that message through `continue_lead`, as for any exited lead. The workspace setting `pauseCoordinationAfterRestart` (`coordinationSettings.ts`, read by the backend's `restoring_mode` on a blocking worker, like `stopSessionsOnQuit`) pauses every running team instead (`Restoring::All`). Stop clears the restart notice (`RESTART_NOTICE`) from the team and its rounds; other errors, such as Block reasons, remain. The status line shows the notice in place of `Paused` rather than as a separate alert.
 Session protocol 23 retains protocol 22’s generation-bound resets for existing leads by session ID and generation inside the service, retaining
 their private environment, original launch options and recoverable briefing without exposing those
 settings in session summaries. Retried reset identities launch only once, and stale generations
