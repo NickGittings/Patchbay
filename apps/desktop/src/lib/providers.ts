@@ -1,4 +1,5 @@
 import type { AgentProvider } from '../types'
+import { isOpencodeLaunch } from './localModels'
 
 /** Every agent CLI Patchbay integrates with, as core `adapters::Adapter` names them. */
 export const AGENT_PROVIDERS = [
@@ -6,6 +7,7 @@ export const AGENT_PROVIDERS = [
   'codex',
   'antigravity',
   'muse',
+  'opencode',
 ] as const satisfies readonly AgentProvider[]
 
 const LABELS: Record<AgentProvider, string> = {
@@ -13,18 +15,21 @@ const LABELS: Record<AgentProvider, string> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
   muse: 'Muse',
+  opencode: 'OpenCode',
 }
 const PRODUCTS: Record<AgentProvider, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   antigravity: 'Antigravity CLI',
   muse: 'Muse Code',
+  opencode: 'OpenCode',
 }
 const INSTALL_GUIDES: Record<AgentProvider, string> = {
   claude: 'https://code.claude.com/docs/en/setup',
   codex: 'https://developers.openai.com/codex/cli/',
   antigravity: 'https://antigravity.google/docs/install?tab=cli',
   muse: 'https://dev.meta.ai/docs/muse-code/',
+  opencode: 'https://opencode.ai/docs/',
 }
 
 /** The provider's short name, as Chat and notices show it. */
@@ -43,7 +48,9 @@ export function baseProvider(provider: string | null | undefined): AgentProvider
 }
 
 /** The provider a plain command runs, as core's `context::command_provider` recognises it. */
-export function commandProvider(command: string) {
+export function commandProvider(command: string): AgentProvider | null {
+  // Patchbay runs OpenCode only for local models; a hand-written command is a custom one.
+  if (isOpencodeLaunch(command)) return 'opencode'
   // Shell operators, not the characters inside a quoted argument.
   if (/[;&|]/.test(command.replace(/"[^"]*"|'[^']*'/g, ''))) return null
   const tokens = (command.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((token) =>
@@ -58,5 +65,5 @@ export function commandProvider(command: string) {
     // A script named after the provider counts, as `claude.sh` does.
     .replace(/(?<=.)\.[^.]*$/, '')
   if (name === 'agy') return 'antigravity'
-  return name && isAgentProvider(name) ? name : null
+  return isAgentProvider(name) && name !== 'opencode' ? name : null
 }

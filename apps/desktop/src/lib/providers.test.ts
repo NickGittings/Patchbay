@@ -1,5 +1,12 @@
 import { expect, test } from 'vitest'
-import { baseProvider, providerInstallGuide, providerLabel, providerProduct } from './providers'
+import {
+  AGENT_PROVIDERS,
+  baseProvider,
+  commandProvider,
+  providerInstallGuide,
+  providerLabel,
+  providerProduct,
+} from './providers'
 import { providerLabel as chatProviderLabel } from './chatIdentity'
 import { exhaustedWindows, presetProvider, usageProvider } from './usage'
 
@@ -36,4 +43,28 @@ test('every provider spends its own usage', () => {
   expect(presetProvider({ command: 'codex', adapter: null })).toBe('codex')
   expect(exhaustedWindows(null, 'antigravity', 0)).toEqual([])
   expect(exhaustedWindows(null, 'muse', 0)).toEqual([])
+})
+
+// The command pins core's `LocalModel::command` for OpenCode.
+const OPENCODE =
+  'PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://h:1234/v1 opencode --model pb-lan/m'
+
+test('only a command generated for a local model counts as OpenCode', () => {
+  expect(commandProvider(OPENCODE)).toBe('opencode')
+  expect(commandProvider(OPENCODE.replace('opencode --', "'/opt/my agent/run' --"))).toBe(
+    'opencode',
+  )
+  expect(commandProvider('opencode')).toBeNull()
+  expect(commandProvider('/opt/homebrew/bin/opencode --model pb-lan/m')).toBeNull()
+  expect(commandProvider('PATCHBAY_OPENCODE_URL=http://h opencode')).toBeNull()
+})
+
+test('an OpenCode local model spends no subscription', () => {
+  expect(presetProvider({ command: OPENCODE, adapter: 'opencode' })).toBeNull()
+  expect(exhaustedWindows(null, 'opencode', 0)).toEqual([])
+})
+
+test('every provider has a label', () => {
+  for (const provider of AGENT_PROVIDERS) expect(providerLabel(provider)).toBeTruthy()
+  expect(chatProviderLabel('opencode')).toBe('OpenCode')
 })

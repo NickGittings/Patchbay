@@ -107,6 +107,7 @@ const requests: Partial<Record<HookProvider, number>> = {
   codex: 0,
   antigravity: 0,
   muse: 0,
+  opencode: 0,
 }
 const inflight = new Map<HookProvider, { key: string; promise: Promise<void> }>()
 const checked: Partial<Record<HookProvider, { key: string; atMs: number }>> = {}

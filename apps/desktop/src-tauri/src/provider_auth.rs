@@ -31,10 +31,13 @@ fn resolve(state: &AppState, request: AuthRequest) -> CmdResult<LaunchContext> {
             .ok_or("Unknown session")?;
         return Ok(LaunchContext {
             provider: request.provider,
-            command: record
-                .spec
-                .resume_command
-                .unwrap_or(record.metadata.command),
+            // As the resume itself will launch it.
+            command: patchbay_core::opencode::current_launch(
+                &record
+                    .spec
+                    .resume_command
+                    .unwrap_or(record.metadata.command),
+            ),
             cwd: record.spec.cwd,
             env: record
                 .spec
@@ -69,8 +72,9 @@ fn resolve(state: &AppState, request: AuthRequest) -> CmdResult<LaunchContext> {
                         Adapter::Codex => "codex".into(),
                         Adapter::Antigravity => "agy".into(),
                         Adapter::Muse => "muse".into(),
+                        Adapter::OpenCode => "opencode".into(),
                     },
-                    |t| t.command,
+                    |t| patchbay_core::local_models::current_command(&t.command),
                 ),
                 cwd: canonical,
                 env: Default::default(),
@@ -105,8 +109,9 @@ fn resolve(state: &AppState, request: AuthRequest) -> CmdResult<LaunchContext> {
             Adapter::Codex => "codex".into(),
             Adapter::Antigravity => "agy".into(),
             Adapter::Muse => "muse".into(),
+            Adapter::OpenCode => "opencode".into(),
         },
-        |t| t.command,
+        |t| patchbay_core::local_models::current_command(&t.command),
     );
     let command = if command.starts_with("PATCHBAY_AGENT_PROFILE=") && command.ends_with(" claude")
     {

@@ -910,7 +910,7 @@ pub fn initialize(
     );
     ensure!(
         supported(&preset),
-        "Chat teams support Claude, Codex, Antigravity and Muse presets with status integration"
+        "Chat teams support Claude, Codex, Antigravity and Muse presets with status integration, and OpenCode local models"
     );
     // One lead per project: it runs in the project folder and works in every worktree.
     ensure!(
@@ -2770,7 +2770,7 @@ pub fn control(
                     (1..=8).contains(&limit)
                         && !workers.is_empty()
                         && workers.iter().all(supported),
-                    "Choose supported Claude, Codex, Antigravity or Muse presets and 1–8 sub-builders"
+                    "Choose supported Claude, Codex, Antigravity or Muse presets, or OpenCode local models, and 1–8 sub-builders"
                 );
                 let ids: HashSet<_> = workers.iter().map(|w| &w.id).collect();
                 ensure!(
@@ -3113,8 +3113,8 @@ fn retained_briefing(text: &str) -> String {
 const ROLE_POINTER: &str = "Your lead role instructions are in your standing instructions under `## Lead role`; they still apply.";
 /// Whether the lead's standing instructions hold its role, so a handoff needn't repeat it: the
 /// launch injected the briefing's full text (a Claude system prompt, inline Codex developer
-/// instructions, inline Muse `run.system_prompt_append`, or an Antigravity SessionStart system
-/// message), never a file the agent read once or only found in its environment.
+/// instructions, inline Muse `run.system_prompt_append`, an Antigravity SessionStart system
+/// message, or `OpenCode`'s configured instructions), never a file the agent read once or only found in its environment.
 fn role_briefed(r: &Record) -> bool {
     r.spec.briefing_inlined && r.briefing_backup.as_deref().is_some_and(has_current_role)
 }

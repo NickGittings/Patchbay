@@ -68,6 +68,7 @@ export const USAGE_SOURCES: Record<
     empty: 'Antigravity reported no current windows. Install and sign in to the Antigravity CLI.',
   },
   muse: { read: false, note: "Muse doesn't report usage to Patchbay yet." },
+  opencode: { read: false, note: 'OpenCode runs your local models, which use no subscription.' },
 }
 export const USAGE_WINDOWS = ['fiveHour', 'weekly'] as const
 export const providerName = (provider: UsageProvider) => providerLabel(provider)

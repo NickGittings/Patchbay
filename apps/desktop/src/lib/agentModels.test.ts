@@ -201,3 +201,13 @@ test('a rejection’s remedy fits the lead and a hand-added agent', () => {
     "Mine can't use model ‘x’ (Claude): No. Change the model in this agent’s command or profile.",
   )
 })
+
+test('OpenCode keeps its local model, named as its server names it', () => {
+  const command =
+    'PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://h/v1 opencode --model pb-lan/qwen/coder'
+  expect(ownModel({ command })).toBe('qwen/coder')
+  expect(modelProvider({ id: 'lan', command, adapter: 'opencode' })).toBeNull()
+  expect(rejectionMessage('Builder', 'qwen/coder', 'opencode', 'model not found.')).toBe(
+    "Builder can't use model ‘qwen/coder’ (OpenCode): model not found. Start its server, or correct its model or Server URL in Settings → Local models and presets.",
+  )
+})

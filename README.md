@@ -106,7 +106,8 @@ npm run tauri build      # or build a local app bundle
 
 For agent terminals, install Claude Code, Codex, Antigravity CLI or Muse Code and make its `claude`,
 `codex`, `agy` or `muse` command available on your login-shell PATH. Sign in through **Settings → Agent providers** or an
-external terminal using the same provider configuration.
+external terminal using the same provider configuration. To run a local model through OpenCode,
+install [OpenCode](https://opencode.ai/docs/); see [Local models](#local-models).
 
 The CLI exercises the same core without the UI. After stopping the development app, return
 from `apps/desktop` to the repository root:
@@ -191,7 +192,8 @@ and `/compact` compacts a Claude agent's once its turn ends. **Interrupt** ends 
 agent's process available.
 
 Chat requires Claude, Codex, Antigravity or Muse status hooks installed through **Settings → Agent
-providers**. For Codex, review and trust the hook definitions through `/hooks`. Antigravity
+providers**; an OpenCode local model needs no installation. For Codex, review and trust the hook
+definitions through `/hooks`. Antigravity
 approval prompts appear only in its terminal. Configure worker presets and
 concurrency through **Settings → Agent roles**. The Chat menu offers **Pause work**,
 **Continue work** and **Stop work**, along with **Clear lead context** (also `/clear`) for a
@@ -205,19 +207,37 @@ fresh provider conversation with a concise work handoff. Clearing happens immedi
 - **Component**: a node with a name, kind, folder, notes and terminals. Its health shows which terminals are running, the last exit code (for example tests passing or failing), and uncommitted git changes in its folder.
 - **Component window**: click ⧉ on a node, use **Open in window** in the Inspector, or double-click its hierarchy item. Each native window shows all of the component’s terminals alongside a file tree. Sessions and output are shared with the main window; opening a window restores up to 512 KB of earlier output. Expand folders and double-click entries to open them in your preferred editor. **Open in editor** is also available in the Inspector, file tree, and review files; **Reveal in Finder/Explorer** remains a separate action. Closing the main window closes component windows while their terminals keep running; the arrangement restores next launch.
 - **Terminal**: a real PTY that opens in the component's folder. Kinds are `shell` (interactive, starts when first viewed), `task` (dev server, tests…) and `agent`.
-- **Link**: "depends on". Agent terminals get `PATCHBAY_CONTEXT_FILE`, a briefing with the component's notes and its related components. Claude and Codex additionally receive the briefing as native instructions and the related folders via `--add-dir`, on Unix and Windows. Muse receives the briefing through `-c run.system_prompt_append=…` (falling back to a file pointer above its 64 KiB cap). Antigravity gets `--add-dir` and its kickoff through `-i`; it has no instructions flag, so its briefing arrives through Patchbay's status hooks. Other agents show a notice that the briefing was not injected automatically.
+- **Link**: "depends on". Agent terminals get `PATCHBAY_CONTEXT_FILE`, a briefing with the component's notes and its related components. Claude and Codex additionally receive the briefing as native instructions and the related folders via `--add-dir`, on Unix and Windows. Muse receives the briefing through `-c run.system_prompt_append=…` (falling back to a file pointer above its 64 KiB cap). Antigravity gets `--add-dir` and its kickoff through `-i`; it has no instructions flag, so its briefing arrives through Patchbay's status hooks. An OpenCode local model receives the briefing as an instructions file and may read the related folders. Other agents show a notice that the briefing was not injected automatically.
 - **Device**: a terminal preset. Add your own in **Settings → Local models and presets…**, which saves them in `~/.patchbay/config.json`. Custom presets apply to new terminals; a terminal made from a local model or agent profile uses its current settings each time it starts.
 
 ### Local models
 
-**Settings → Local models and presets…** runs Claude Code or Codex against a model on your own
-server, such as LM Studio or Ollama. Enter the server URL (the server root for Claude, the `/v1`
-endpoint for Codex), the model id and, optionally, the context window. Patchbay builds the launch
+**Settings → Local models and presets…** runs Claude Code, Codex or OpenCode against a model on your
+own server, such as LM Studio or Ollama. Enter the server URL (the server root for Claude, the `/v1`
+endpoint for Codex and OpenCode), the model id and, optionally, the context window. Patchbay builds the launch
 command each time an agent starts, so changing the context window reaches every terminal made from
 that model when it next starts; running sessions keep their command until restarted. Codex models
 define their provider on the command line, so `~/.codex/config.toml` needs no entry. Load the model
 on the server with at least the context length you set. Local models need no provider sign-in and
 spend no subscription usage.
+
+OpenCode was tested with version 1.18.30. It works in terminals, every agent role, Auto and Chat:
+
+- Patchbay passes the provider, model and optional token when OpenCode starts, and leaves your
+  OpenCode configuration files alone. Your own instructions, plugins and permissions still apply,
+  but only the local model is available in that terminal. A `permission.external_directory` you set
+  to a single value is replaced by rules allowing the component's related folders.
+- Status comes from a plugin Patchbay loads itself, so there are no hooks to install. If you turn
+  OpenCode plugins off, Patchbay can't follow the agent and Auto can't advance.
+- Before starting, Patchbay checks that `opencode` is installed and the server answers. A failed
+  check leaves a running terminal alone.
+- The context meter and `/compact` aren't available, because OpenCode doesn't report them to
+  Patchbay. To use another model for a role, add another local model.
+- OpenCode's first ever start installs its own support files and can take most of a minute, which
+  may outlast Chat's 30-second readiness wait. Run `opencode` once beforehand to avoid it.
+
+A `config.json` or settings export with an OpenCode model can't be read by Patchbay versions from
+before OpenCode support.
 
 All of these settings live in `~/.patchbay/config.json` with editor preferences and agent profiles;
 **Show config.json** opens its folder. On first launch Patchbay builds it from the older
@@ -351,7 +371,7 @@ choose another stage before starting. Supply a task goal, an agent preset, and a
 branch. Auto creates a destination worktree at merge time if the branch needs one.
 
 Auto requires Claude, Codex, Antigravity or Muse status hooks installed through **Settings → Agent
-providers**.
+providers**; an OpenCode local model needs no installation.
 For Codex, review and trust the hook definitions through `/hooks`. Auto uses native agent status
 to advance between stages and waits when an agent needs input. See
 [agent status setup](docs/agent-status-validation.md).

@@ -20,7 +20,8 @@ pub struct AgentModel {
 }
 
 /// The models `adapter` offers for this machine's account. Claude has no list command, so its
-/// aliases stand for the current models; Muse's list is empty until its CLI can be checked.
+/// aliases stand for the current models; Muse's list is empty until its CLI can be checked, and
+/// `OpenCode`'s because each local model names its own.
 ///
 /// # Errors
 /// Fails if the provider's CLI isn't installed, doesn't answer in time or lists nothing.
@@ -34,7 +35,7 @@ pub fn list(adapter: Adapter) -> Result<Vec<AgentModel>> {
                 })
                 .into());
         }
-        Adapter::Muse => return Ok(Vec::new()),
+        Adapter::Muse | Adapter::OpenCode => return Ok(Vec::new()),
         Adapter::Codex => (&["codex"], &["debug", "models"]),
         Adapter::Antigravity => (&["agy", "antigravity"], &["models"]),
     };
@@ -185,6 +186,7 @@ mod tests {
             ["fable", "opus", "sonnet", "haiku"]
         );
         assert!(list(Adapter::Muse).unwrap().is_empty());
+        assert!(list(Adapter::OpenCode).unwrap().is_empty());
     }
 
     #[cfg(unix)]

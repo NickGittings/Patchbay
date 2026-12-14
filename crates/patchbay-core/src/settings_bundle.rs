@@ -439,6 +439,40 @@ mod tests {
     }
 
     #[test]
+    fn opencode_models_travel_without_their_token_and_never_ask_for_one() {
+        let dir = std::env::temp_dir().join(format!("patchbay-bundle-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _dirs = config::use_test_dirs(&dir, None);
+        let model: LocalModel = serde_json::from_value(serde_json::json!({
+            "id": "lan", "name": "LAN", "adapter": "opencode", "contextWindow": 32000,
+            "baseUrl": "http://localhost:1234/v1", "model": "m", "authToken": "secret"
+        }))
+        .unwrap();
+        config::update(|config| {
+            config.local_models = vec![model.clone()];
+            Ok(())
+        })
+        .unwrap();
+        let text = serde_json::to_string(&export(Map::new()).unwrap()).unwrap();
+        assert!(!text.contains("secret"));
+        let back = parse(text.as_bytes()).unwrap().local_models;
+        assert_eq!(
+            back,
+            vec![LocalModel {
+                auth_token: None,
+                ..model.clone()
+            }]
+        );
+        let mut local = vec![model.clone()];
+        assert!(merge_local_models(&mut local, back.clone()).is_empty());
+        assert_eq!(local, vec![model]);
+        let mut elsewhere = Vec::new();
+        assert!(merge_local_models(&mut elsewhere, back).is_empty());
+        assert_eq!(elsewhere.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn older_bundles_without_local_models_still_parse() {
         let old = parse(
             br#"{"format":"patchbay-settings","version":1,"exportedAt":"","agentProfiles":[]}"#,

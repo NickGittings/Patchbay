@@ -21,6 +21,8 @@ pub enum Adapter {
     Codex,
     Antigravity,
     Muse,
+    /// Only for local models ([`crate::opencode`]).
+    OpenCode,
 }
 /// Antigravity CLI's state folder; its tested environment variables don't move it.
 pub(crate) fn antigravity_home() -> Option<std::path::PathBuf> {
@@ -35,6 +37,7 @@ impl Adapter {
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
             Self::Muse => "muse",
+            Self::OpenCode => "opencode",
         }
     }
     /// The provider's name as the desktop shows it.
@@ -45,10 +48,17 @@ impl Adapter {
             Self::Codex => "Codex",
             Self::Antigravity => "Antigravity",
             Self::Muse => "Muse",
+            Self::OpenCode => "OpenCode",
         }
     }
     /// Every provider, in wire order.
-    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Antigravity, Self::Muse];
+    pub const ALL: [Self; 5] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Antigravity,
+        Self::Muse,
+        Self::OpenCode,
+    ];
     /// The provider named `name`, as [`Adapter::name`] spells it.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
@@ -60,8 +70,8 @@ impl Adapter {
         crate::context::command_provider(command)
     }
     /// The conversation id in the resume hint a provider prints as it exits.
-    /// Callers pass only the tail of a finished run's output, and only UUIDs (the
-    /// form both providers use) count, so ids quoted in files or docs earlier in
+    /// Callers pass only the tail of a finished run's output, and only UUIDs (or
+    /// `OpenCode`'s `ses_` form) count, so ids quoted in files or docs earlier in
     /// the run aren't mistaken for the session's own.
     #[must_use]
     pub fn capture(self, text: &str) -> Option<String> {
@@ -70,8 +80,15 @@ impl Adapter {
             Self::Codex => "codex resume ",
             Self::Antigravity => "agy --conversation=",
             Self::Muse => "muse resume ",
+            Self::OpenCode => "opencode -s ",
         };
         let (_, suffix) = text.rsplit_once(prefix)?;
+        if self == Self::OpenCode {
+            let id = suffix
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next()?;
+            return (id.starts_with("ses_") && valid_id(id)).then(|| id.to_owned());
+        }
         let id = suffix
             .split(|c: char| !c.is_ascii_hexdigit() && c != '-')
             .next()?;
@@ -107,6 +124,11 @@ impl Adapter {
                 .context("No home directory")?
                 .join("conversations"),
             Self::Muse => muse_sessions_dir(command, cwd, env)?,
+            Self::OpenCode => {
+                return self.resume_found(command, id, cwd, || {
+                    crate::opencode::has_session(command, id, cwd, env)
+                });
+            }
         };
         self.resume_with_history(command, id, cwd, &history)
     }
@@ -116,6 +138,23 @@ impl Adapter {
         id: &str,
         cwd: &Path,
         history: &Path,
+    ) -> Result<String> {
+        self.resume_found(command, id, cwd, || match self {
+            // Antigravity keeps one database per conversation, named by its id.
+            Self::Antigravity => Self::has_file(history, &format!("{id}.db")),
+            Self::Claude | Self::Codex => Self::has_history(history, id),
+            Self::Muse => Self::has_muse_history(history, id),
+            // Only OpenCode itself can read its database.
+            Self::OpenCode => bail!("OpenCode has no history folder"),
+        })
+    }
+    /// Resume once the options are known to allow it and `found` confirms the conversation.
+    fn resume_found(
+        self,
+        command: &str,
+        id: &str,
+        cwd: &Path,
+        found: impl FnOnce() -> Result<bool>,
     ) -> Result<String> {
         anyhow::ensure!(
             valid_id(id),
@@ -160,6 +199,12 @@ impl Adapter {
                 Self::Muse => ["-r", "-p"]
                     .iter()
                     .any(|short| flag.starts_with(short) && !flag.starts_with("--")),
+                Self::OpenCode => {
+                    ["--session", "--fork", "--prompt", "run"].contains(&flag)
+                        || ["-s", "-c", "-p"]
+                            .iter()
+                            .any(|short| flag.starts_with(short) && !flag.starts_with("--"))
+                }
                 Self::Claude | Self::Codex => false,
             };
             if resumes
@@ -170,13 +215,7 @@ impl Adapter {
                 bail!("Remove existing resume/continue/print options before resuming");
             }
         }
-        let found = match self {
-            // Antigravity keeps one database per conversation, named by its id.
-            Self::Antigravity => Self::has_file(history, &format!("{id}.db"))?,
-            Self::Claude | Self::Codex => Self::has_history(history, id)?,
-            Self::Muse => Self::has_muse_history(history, id)?,
-        };
-        if !found {
+        if !found()? {
             return Err(HistoryUnavailable(format!("Provider history for {id} is missing")).into());
         }
         let (program, options) = command.split_at(program_range.end);
@@ -186,6 +225,7 @@ impl Adapter {
             Self::Codex => " resume ",
             Self::Antigravity => " --conversation=",
             Self::Muse => " resume ",
+            Self::OpenCode => " --session ",
         });
         result.push_str(&crate::context::quote_argument(id));
         // Preserve the original shell syntax, including quoted environment variables.
@@ -397,6 +437,9 @@ pub fn require_executable(
     cwd: &Path,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<()> {
+    if crate::opencode::is_launch(command) {
+        return crate::opencode::check_program(command, cwd, env);
+    }
     let words = crate::context::launch_words(command).context("Invalid provider command")?;
     let (index, _range) =
         crate::context::launch_program(command).context("Missing provider executable")?;
@@ -488,6 +531,11 @@ pub fn with_model(command: &str, adapter: Adapter, model: &str) -> Result<String
              Choose Default in Settings → Agent roles, or simplify the command"
         )
     };
+    anyhow::ensure!(
+        adapter != Adapter::OpenCode,
+        "OpenCode runs the model its local model names. Add another local model in {} to use {model:?}",
+        crate::opencode::SETTINGS
+    );
     anyhow::ensure!(Adapter::default_for(command) == Some(adapter), unreadable());
     let words = crate::context::launch_words(command).with_context(unreadable)?;
     let raw = crate::context::launch_raw_words(command).with_context(unreadable)?;
@@ -514,7 +562,7 @@ pub fn with_model(command: &str, adapter: Adapter, model: &str) -> Result<String
         let takes_value = match adapter {
             Adapter::Codex => crate::context::codex_option_takes_value(&words[index]),
             Adapter::Muse => crate::context::muse_option_takes_value(&words[index]),
-            Adapter::Claude | Adapter::Antigravity => false,
+            Adapter::Claude | Adapter::Antigravity | Adapter::OpenCode => false,
         };
         for word in raw.iter().skip(index).take(1 + usize::from(takes_value)) {
             result.push(' ');
@@ -553,6 +601,12 @@ pub fn command_model(command: &str) -> Option<String> {
                     .unwrap_or_default()
                     .trim_start_matches('=')
             }
+        };
+        // The server's errors name the model without the provider Patchbay defines for it.
+        let model = if adapter == Some(Adapter::OpenCode) {
+            crate::opencode::model_name(model)
+        } else {
+            model
         };
         return (valid_model(model) && !model.contains('$')).then(|| model.to_owned());
     }
@@ -605,9 +659,15 @@ pub(crate) fn rejection_message(
 ) -> String {
     let provider = adapter.map_or_else(String::new, |a| format!(" ({})", a.label()));
     let message = message.trim_end_matches('.');
-    format!(
-        "{role} can't use model ‘{model}’{provider}: {message}. Choose another in Settings → Agent roles."
-    )
+    let remedy = if adapter == Some(Adapter::OpenCode) {
+        format!(
+            "Start its server, or correct its model or Server URL in {}",
+            crate::opencode::SETTINGS
+        )
+    } else {
+        "Choose another in Settings → Agent roles".into()
+    };
+    format!("{role} can't use model ‘{model}’{provider}: {message}. {remedy}.")
 }
 
 fn is_uuid(id: &str) -> bool {
@@ -622,7 +682,12 @@ fn is_uuid(id: &str) -> bool {
 /// Whether a user-supplied conversation id is safe to pass on a command line.
 #[must_use]
 pub fn valid_id(id: &str) -> bool {
-    id.len() >= 8 && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    id.len() >= 8
+        && id.len() <= 128
+        // `OpenCode` ids are `ses_…` and `msg_…`.
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 #[cfg(test)]
 mod tests {
@@ -706,6 +771,34 @@ mod tests {
         assert!(Adapter::Codex.capture(&output).is_none());
     }
 
+    #[test]
+    fn an_unusable_opencode_model_says_where_to_fix_it() {
+        // As `opencode.js` words it, with the model and its server.
+        let text = "qwen/coder at http://h:1234/v1 isn't answering: Unable to connect";
+        let message = model_rejection(text, "qwen/coder", true).unwrap();
+        assert_eq!(
+            rejection_message("Builder", "qwen/coder", Some(Adapter::OpenCode), &message),
+            "Builder can't use model ‘qwen/coder’ (OpenCode): qwen/coder at http://h:1234/v1 isn't \
+             answering: Unable to connect. Start its server, or correct its model or Server URL in \
+             Settings → Local models and presets."
+        );
+    }
+    #[test]
+    fn opencode_exit_hints_need_its_own_session_id() {
+        let hint =
+            "  Continue  \x1b[0m\x1b[1mopencode -s ses_d8f924059ffeCT2FBUD37Rk92z\x1b[0m\r\n";
+        assert_eq!(
+            Adapter::OpenCode.capture(hint).as_deref(),
+            Some("ses_d8f924059ffeCT2FBUD37Rk92z")
+        );
+        for other in [
+            "opencode -s <id>",
+            "opencode -s 12345678-aaaa-1234-bbbb-123456789abc",
+        ] {
+            assert_eq!(Adapter::OpenCode.capture(other), None, "{other}");
+        }
+        assert_eq!(Adapter::Codex.capture(hint), None);
+    }
     #[test]
     fn antigravity_resumes_by_conversation_with_its_database() {
         // Mirrors `adapterWireNames` in apps/desktop/src/types.test.ts.

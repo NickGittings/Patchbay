@@ -155,3 +155,14 @@ test('scheduled authentication reports setup requirements without opening a dial
   )
   expect(auth.useProviderSetup.getState().pending).toBeNull()
 })
+
+test('a launch that cannot work fails with its reason until it is fixed, without setup', async () => {
+  vi.mocked(ipc.agentProvider).mockResolvedValue('opencode')
+  const status: AuthStatus = { provider: 'opencode', state: 'notRequired', message: '' }
+  vi.mocked(ipc.providerAuthCheck).mockResolvedValue({ ...status, launchError: "Can't reach LAN" })
+  const launch = () => auth.requireProviderAuth({ terminal: { command: 'opencode' } })
+  await expect(launch()).rejects.toThrow("Can't reach LAN")
+  expect(auth.useProviderSetup.getState().pending).toBeNull()
+  vi.mocked(ipc.providerAuthCheck).mockResolvedValue(status)
+  await launch()
+})

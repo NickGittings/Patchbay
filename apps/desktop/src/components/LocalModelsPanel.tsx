@@ -4,6 +4,7 @@ import {
   listLocalModels,
   removeLocalModel,
   revealConfig,
+  savedLocalModel,
   saveLocalModel,
   slug,
   type LocalModel,
@@ -48,6 +49,7 @@ const emptyDevice = (): DeviceManifest => ({
 const URL_HINT: Record<LocalModel['adapter'], string> = {
   claude: 'The server root, without /v1, e.g. http://192.168.0.131:1234',
   codex: 'The OpenAI-compatible endpoint, ending in /v1, e.g. http://192.168.0.131:1234/v1',
+  opencode: 'The OpenAI-compatible endpoint, ending in /v1, e.g. http://192.168.0.131:1234/v1',
 }
 
 export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
@@ -119,7 +121,7 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
       if (!existingModel && !ID_PATTERN.test(id))
         throw new Error('Enter an id of lowercase letters, digits and dashes')
       if (!existingModel && taken(id)) throw new Error(`The id ${id} is already used`)
-      const saved = { ...model, id, wireApi: model.adapter === 'codex' ? model.wireApi : null }
+      const saved = savedLocalModel({ ...model, id })
       await saveLocalModel(saved)
       setModel(saved)
       setEditingModel(id)
@@ -177,8 +179,16 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
             >
               <option value="claude">Claude Code</option>
               <option value="codex">Codex</option>
+              <option value="opencode">OpenCode</option>
             </select>
           </label>
+          {model.adapter === 'opencode' && (
+            <p>
+              OpenCode works in terminals, every agent role, Auto and Chat. The context meter and
+              /compact aren’t available because OpenCode doesn’t report them to Patchbay. To use
+              another model for a role, add another local model.
+            </p>
+          )}
           <label className="settings-field">
             Display name
             <input value={model.name} onChange={(e) => update({ name: e.target.value })} />
@@ -242,11 +252,15 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
               onChange={(e) => update({ executable: e.target.value })}
             />
           </label>
-          {model.adapter === 'claude' && (
+          {model.adapter !== 'codex' && (
             <label className="settings-field">
               Token
               <input
-                placeholder="Any value; most local servers don't check it"
+                placeholder={
+                  model.adapter === 'opencode'
+                    ? "Optional; most local servers don't check it"
+                    : "Any value; most local servers don't check it"
+                }
                 value={model.authToken ?? ''}
                 onChange={(e) => update({ authToken: e.target.value || null })}
               />

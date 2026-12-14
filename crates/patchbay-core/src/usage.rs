@@ -81,6 +81,8 @@ pub struct Usage {
     pub codex: Option<ProviderUsage>,
     pub antigravity: Option<ProviderUsage>,
     pub muse: Option<ProviderUsage>,
+    /// Always none: OpenCode runs only local models, which spend no subscription.
+    pub opencode: Option<ProviderUsage>,
     /// Absent when Claude's settings can't be read; Claude's error says why.
     pub claude_capture: Option<StatusLine>,
     /// Each provider fails on its own, so one bad configuration never hides another.
@@ -96,6 +98,7 @@ impl Usage {
             Adapter::Codex => self.codex.as_ref(),
             Adapter::Antigravity => self.antigravity.as_ref(),
             Adapter::Muse => self.muse.as_ref(),
+            Adapter::OpenCode => self.opencode.as_ref(),
         }
     }
     fn slot(&mut self, provider: Adapter) -> &mut Option<ProviderUsage> {
@@ -104,6 +107,7 @@ impl Usage {
             Adapter::Codex => &mut self.codex,
             Adapter::Antigravity => &mut self.antigravity,
             Adapter::Muse => &mut self.muse,
+            Adapter::OpenCode => &mut self.opencode,
         }
     }
 
@@ -775,6 +779,8 @@ fn read_provider(provider: Adapter, now_ms: u64, force: bool) -> Reading {
         Adapter::Antigravity => read_antigravity(now_ms, force),
         // Parser pending a validated signed-in `muse usage --json` sample.
         Adapter::Muse => Ok(None),
+        // Local models spend no subscription.
+        Adapter::OpenCode => Ok(None),
     }
 }
 
@@ -790,6 +796,7 @@ pub fn provider_exhausted(provider: Adapter, now_ms: u64) -> bool {
         codex: None,
         antigravity: None,
         muse: None,
+        opencode: None,
         claude_capture: None,
         errors: BTreeMap::new(),
     };
@@ -819,6 +826,7 @@ fn read_with(now_ms: u64, force: bool) -> Usage {
         codex: None,
         antigravity: None,
         muse: None,
+        opencode: None,
         claude_capture: None,
         errors: BTreeMap::new(),
     };
@@ -1417,6 +1425,7 @@ mod tests {
             codex: None,
             antigravity: None,
             muse: None,
+            opencode: None,
             claude_capture: None,
             errors: BTreeMap::new(),
         }
@@ -1472,6 +1481,7 @@ mod tests {
         }
         // Muse's usage output hasn't been validated, so nothing is read for it yet.
         assert_eq!(read_provider(Adapter::Muse, 1, false), Ok(None));
+        assert_eq!(read_provider(Adapter::OpenCode, 1, false), Ok(None));
     }
 
     fn antigravity_fixture() -> Value {

@@ -562,7 +562,7 @@ pub(crate) fn unix_ms(time: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
-/// Readiness of this process's internal Codex chat bootstrap turn.
+/// Readiness of this process's internal chat bootstrap turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatStartup {
@@ -570,9 +570,54 @@ pub enum ChatStartup {
     Ready,
 }
 
+/// How long a resumed `OpenCode` conversation's start waits for its prompt to appear.
+const INPUT_WAIT_MS: u64 = 10_000;
+
+/// A resumed `OpenCode` conversation reports its start while its screen is still loading, and
+/// drops anything typed until then. Its first visible cursor is its prompt taking focus, so the
+/// start is held until that, or else [`INPUT_WAIT_MS`].
+#[derive(Default)]
+struct InputWait {
+    /// Output since the last chunk that may hold the start of a sequence.
+    tail: Vec<u8>,
+    /// `OpenCode` took over the screen; a shell's own cursor changes come before.
+    full_screen: bool,
+    held: Option<(crate::agent_hooks::HookEvent, u64)>,
+}
+
+impl InputWait {
+    /// Whether the prompt is ready once `data` was drawn.
+    fn feed(&mut self, data: &[u8]) -> bool {
+        const FULL_SCREEN: &[u8] = b"\x1b[?1049h";
+        const CURSOR: &[u8] = b"\x1b[?25h";
+        let mut text = std::mem::take(&mut self.tail);
+        text.extend(data);
+        let mut from = 0;
+        if !self.full_screen {
+            let Some(at) = find(&text, FULL_SCREEN) else {
+                self.tail = text.split_off(text.len().saturating_sub(FULL_SCREEN.len() - 1));
+                return false;
+            };
+            self.full_screen = true;
+            from = at;
+        }
+        if find(&text[from..], CURSOR).is_some() {
+            return true;
+        }
+        self.tail = text.split_off(text.len().saturating_sub(CURSOR.len() - 1).max(from));
+        false
+    }
+}
+
+fn find(text: &[u8], sequence: &[u8]) -> Option<usize> {
+    text.windows(sequence.len()).position(|w| w == sequence)
+}
+
 /// Status of one session incarnation.
 #[derive(Default)]
 pub struct Tracker {
+    /// Set until a resumed `OpenCode` conversation's prompt is ready.
+    input_wait: Option<InputWait>,
     chat_startup: Option<ChatStartup>,
     /// Look for a local URL or `ready_when` (task terminals only).
     service: bool,
@@ -633,6 +678,13 @@ impl Tracker {
     #[must_use]
     pub fn with_chat_startup(mut self, bootstrap: bool) -> Self {
         self.chat_startup = bootstrap.then_some(ChatStartup::Pending);
+        self
+    }
+
+    /// Hold the start this run reports until its prompt accepts input.
+    #[must_use]
+    pub fn with_input_wait(mut self, wait: bool) -> Self {
+        self.input_wait = wait.then(InputWait::default);
         self
     }
 
@@ -826,6 +878,25 @@ impl Tracker {
     /// Consume a native provider event. Unknown sessions, retired conversations/turns,
     /// late sequence numbers, and progress after completion cannot change status.
     pub fn on_hook(&mut self, event: crate::agent_hooks::HookEvent, now: u64) {
+        if let Some(wait) = &mut self.input_wait {
+            if wait.held.is_none() && event.event == hook_event::SESSION_START {
+                wait.held = Some((event, now));
+                return;
+            }
+            // A turn means the prompt works.
+            self.input_ready(now);
+        }
+        self.accept_hook(event, now);
+    }
+
+    /// The prompt accepts input: let go of the start held for it.
+    fn input_ready(&mut self, now: u64) {
+        if let Some((start, _)) = self.input_wait.take().and_then(|wait| wait.held) {
+            self.accept_hook(start, now);
+        }
+    }
+
+    fn accept_hook(&mut self, event: crate::agent_hooks::HookEvent, now: u64) {
         if self
             .session_identity
             .as_ref()
@@ -1061,7 +1132,7 @@ impl Tracker {
                 progress.failed = progress.failed.saturating_add(1);
             });
         }
-        // Only the accepted, successful end of a Codex or Antigravity turn releases startup. Earlier
+        // Only the accepted, successful end of a bootstrapped agent's turn releases startup. Earlier
         // guards reject stale generations, nested conversations and retired turns.
         // Keep this internal exchange in the terminal, out of chat reply history.
         let bootstrap = self.chat_startup == Some(ChatStartup::Pending);
@@ -1070,7 +1141,9 @@ impl Tracker {
             && state == AgentState::Review
             && matches!(
                 event.provider,
-                crate::adapters::Adapter::Codex | crate::adapters::Adapter::Antigravity
+                crate::adapters::Adapter::Codex
+                    | crate::adapters::Adapter::Antigravity
+                    | crate::adapters::Adapter::OpenCode
             )
             && event.turn.is_some()
         {
@@ -1350,6 +1423,9 @@ impl Tracker {
     }
 
     pub fn on_output(&mut self, data: &[u8], now: u64) {
+        if self.input_wait.as_mut().is_some_and(|wait| wait.feed(data)) {
+            self.input_ready(now);
+        }
         let mut lines = Vec::new();
         // Ordinary terminals need no parsing. Agent activity and service lines
         // share one parser, consuming whole chunks to retain split escapes.
@@ -1538,6 +1614,14 @@ impl Tracker {
 
     /// Recompute time-dependent fields.
     fn refresh(&mut self, now: u64) {
+        if self
+            .input_wait
+            .as_ref()
+            .and_then(|wait| wait.held.as_ref())
+            .is_some_and(|(_, at)| now.saturating_sub(*at) > INPUT_WAIT_MS)
+        {
+            self.input_ready(now);
+        }
         self.status.active = self
             .status
             .last_output_ms
@@ -2383,9 +2467,56 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_opencode_start_waits_until_its_prompt_accepts_input() {
+        let resumed = |now| {
+            let mut tracker = Tracker::new("", false)
+                .with_identity("session", 42)
+                .with_input_wait(true);
+            let mut start = hook("SessionStart", None, 1);
+            start.provider = crate::adapters::Adapter::OpenCode;
+            start.source = Some("resume".into());
+            tracker.on_hook(start, now);
+            tracker
+        };
+        let idle = |tracker: &mut Tracker, now| {
+            tracker
+                .status(now)
+                .agent
+                .is_some_and(|a| a.state == AgentState::Idle && a.authoritative)
+        };
+        // A cursor the shell showed doesn't count, and sequences can arrive split.
+        let mut tracker = resumed(100);
+        for part in ["\x1b[?25h\x1b[?10", "49h loading", "\x1b[?2"] {
+            tracker.on_output(part.as_bytes(), 200);
+            assert!(!idle(&mut tracker, 200), "{part:?}");
+        }
+        tracker.on_output(b"5h", 300);
+        assert!(idle(&mut tracker, 300));
+        // The prompt can also be ready before the report is read.
+        let mut tracker = Tracker::new("", false)
+            .with_identity("session", 42)
+            .with_input_wait(true);
+        tracker.on_output(b"\x1b[?1049h\x1b[?25h", 50);
+        tracker.on_hook(hook("SessionStart", None, 1), 100);
+        assert!(idle(&mut tracker, 100));
+        // A version that never shows its cursor is ready after a while.
+        let mut tracker = resumed(100);
+        assert!(!idle(&mut tracker, 100 + INPUT_WAIT_MS));
+        assert!(idle(&mut tracker, 101 + INPUT_WAIT_MS));
+        // A turn shows that the prompt works.
+        let mut tracker = resumed(100);
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn"), 2), 200);
+        assert_eq!(
+            tracker.status(200).agent.unwrap().state,
+            AgentState::Working
+        );
+    }
+
+    #[test]
     fn antigravity_chat_startup_ends_with_its_bootstrap_turn_but_claude_never_bootstraps() {
         for (provider, ready) in [
             (crate::adapters::Adapter::Antigravity, true),
+            (crate::adapters::Adapter::OpenCode, true),
             (crate::adapters::Adapter::Claude, false),
         ] {
             let mut tracker = Tracker::new("", false)

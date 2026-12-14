@@ -26,6 +26,7 @@ pub mod merges;
 pub mod model;
 pub mod navigation;
 pub mod net;
+pub mod opencode;
 pub mod orchestration;
 pub mod planning;
 pub mod plans;

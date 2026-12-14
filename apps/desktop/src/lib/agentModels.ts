@@ -111,7 +111,9 @@ export function ownModel(preset: Pick<ModelPreset, 'command'>): string | undefin
       ? /(?:^|\s)(?:--model(?:=|\s+)|-m(?:=|\s*))("[^"]*"|'[^']*'|\S+)/
       : /(?:^|\s)--model(?:=|\s+)("[^"]*"|'[^']*'|\S+)/
   const named = preset.command.match(flag)?.[1]
-  const model = named?.replace(/^["']|["']$/g, '')
+  const argument = named?.replace(/^["']|["']$/g, '')
+  // OpenCode's argument leads with the provider Patchbay defines for the local model.
+  const model = provider === 'opencode' ? argument?.replace(/^pb-[^/]*\//, '') : argument
   return model && validModel(model) && !model.includes('$') ? model : undefined
 }
 
@@ -207,13 +209,15 @@ export const namesRejection = (error: string | null | undefined) =>
   !!error?.includes(REJECTED_PHRASE)
 
 const CHOOSE = 'Choose another in Settings → Agent roles'
+const CORRECT =
+  'Start its server, or correct its model or Server URL in Settings → Local models and presets'
 /** Mirrors `adapters::rejection_message`, whose remedy is the default. */
 export const rejectionMessage = (
   role: string,
   model: string,
   provider: AgentProvider | null | undefined,
   message: string,
-  remedy = CHOOSE,
+  remedy = provider === 'opencode' ? CORRECT : CHOOSE,
 ) =>
   `${role} ${REJECTED_PHRASE}${model}’${provider ? ` (${providerLabel(provider)})` : ''}: ${message.replace(/\.+$/, '')}. ${remedy}.`
 
@@ -253,10 +257,13 @@ export function rejectionText(
   const lead = record.spec.purpose === 'chat'
   const own = !lead && !task && addedByHand(metadata)
   const name = lead ? 'Lead' : task ? 'Task' : own ? metadata.name : (REJECTED_ROLES[role] ?? role)
-  const remedy = lead
-    ? `${CHOOSE}, then pick the agent again in Chat’s lead picker`
-    : own
-      ? 'Change the model in this agent’s command or profile'
-      : CHOOSE
+  const remedy =
+    metadata.adapter === 'opencode'
+      ? CORRECT
+      : lead
+        ? `${CHOOSE}, then pick the agent again in Chat’s lead picker`
+        : own
+          ? 'Change the model in this agent’s command or profile'
+          : CHOOSE
   return rejectionMessage(name, metadata.model ?? 'default', metadata.adapter, message, remedy)
 }

@@ -509,3 +509,104 @@ fn secret_guarded_muse_launch_fails_closed_when_registry_cannot_be_prepared() {
         "expected guarded Muse launch to fail closed when launch registry is unavailable"
     );
 }
+
+/// A fake `opencode` that reports as Patchbay's plugin does, from the launch environment alone.
+#[cfg(unix)]
+#[test]
+fn opencode_local_model_reports_working_waiting_and_finished() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let script = fixture.0.join("opencode");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+report() { printf '{"session_id":"ses_d8f924059ffeCT2FBUD37Rk92z","turn_id":"msg_2706dbfad001qHdbouTBa6Z6wR",%s}' "$1" | "$PATCHBAY_OPENCODE_REPORTER" report-status opencode; }
+next() { while [ ! -e "$1" ]; do sleep 0.02; done; }
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > config.json
+report '"hook_event_name":"SessionStart","source":"startup"'
+report '"hook_event_name":"UserPromptSubmit","prompt":"Build it"'
+next ask
+report '"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"make"}'
+next answer
+report '"hook_event_name":"PermissionDecided"'
+next finish
+report '"hook_event_name":"Stop","last_assistant_message":"Built."'
+stty raw; : > raw
+dd bs=8 count=2 of=keys 2>/dev/null; : > interrupted
+sleep 60
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let manager = Arc::new(
+        PtyManager::new()
+            .with_opencode_reporter(
+                &fixture.0.join("reporters"),
+                PathBuf::from(env!("CARGO_BIN_EXE_patchbay-sessiond")),
+            )
+            .unwrap(),
+    );
+    manager
+        .spawn(
+            SessionSpec {
+                stop_command: String::new(),
+                purpose: patchbay_core::pty::LaunchPurpose::Ordinary,
+                resume_command: None,
+                rerun_on_resume: false,
+                owns_briefing: false,
+                briefing_inlined: false,
+                exclusive_cwd: false,
+                manual: false,
+                merge_source: None,
+                id: "origin-session".into(),
+                cwd: fixture.0.clone(),
+                command: format!(
+                    "PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://localhost:1/v1 '{}' --model pb-lan/m",
+                    script.display()
+                ),
+                env: BTreeMap::new(),
+                ready_when: String::new(),
+                service: false,
+                notice: None,
+                dirs: Vec::new(),
+            },
+            Arc::new(Sink::default()),
+        )
+        .unwrap();
+    let signal = |name: &str| std::fs::write(fixture.0.join(name), "").unwrap();
+    wait_for(&manager, AgentState::Working);
+    signal("ask");
+    wait_for(&manager, AgentState::NeedsInput);
+    signal("answer");
+    wait_for(&manager, AgentState::Working);
+    signal("finish");
+    wait_for(&manager, AgentState::Review);
+    let snapshot = manager.snapshot("origin-session").unwrap();
+    let agent = snapshot.status.agent.unwrap();
+    assert_eq!(agent.provider, Some(Adapter::OpenCode));
+    assert_eq!(agent.prompt.as_deref(), Some("Build it"));
+    assert_eq!(
+        agent.conversation_id.as_deref(),
+        Some("ses_d8f924059ffeCT2FBUD37Rk92z")
+    );
+    assert_eq!(snapshot.replies.last().unwrap().text, "Built.");
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.0.join("config.json")).unwrap()).unwrap();
+    let plugin = config["plugin"][0].as_str().unwrap();
+    assert!(Path::new(plugin.strip_prefix("file://").unwrap()).is_file());
+    // OpenCode needs two Escs and reads two in one write as another key, so `dd` must see each.
+    let exists = |name: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fixture.0.join(name).exists() {
+            assert!(Instant::now() < deadline, "{name} never appeared");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    exists("raw");
+    manager
+        .interrupt_generation("origin-session", snapshot.generation)
+        .unwrap();
+    exists("interrupted");
+    assert_eq!(std::fs::read(fixture.0.join("keys")).unwrap(), b"\x1b\x1b");
+    manager.stop("origin-session");
+}

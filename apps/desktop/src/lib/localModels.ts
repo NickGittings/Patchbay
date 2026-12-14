@@ -4,8 +4,8 @@ import { invoke } from '@tauri-apps/api/core'
 export interface LocalModel {
   id: string
   name: string
-  adapter: 'claude' | 'codex'
-  /** The server root for Claude (`http://host:1234`), `/v1` for Codex. */
+  adapter: 'claude' | 'codex' | 'opencode'
+  /** The server root for Claude (`http://host:1234`), `/v1` for Codex and OpenCode. */
   baseUrl: string
   model: string
   contextWindow?: number | null
@@ -23,6 +23,21 @@ export interface LocalModel {
 export const LOCAL_MODEL_MARKER = 'PATCHBAY_LOCAL_MODEL'
 /** `local_models::LOCAL_SOURCE`, a local model preset's `DeviceManifest::source`. */
 export const LOCAL_SOURCE = 'local'
+
+/** `opencode::URL_ENV`, the assignment that marks a command as OpenCode's. */
+export const OPENCODE_URL_ENV = 'PATCHBAY_OPENCODE_URL'
+
+/** Whether a command was generated for an OpenCode local model (`opencode::is_launch`). */
+export const isOpencodeLaunch = (command: string) =>
+  !!localModelId(command) &&
+  command.trim().split(/\s+/, 2)[1]?.startsWith(`${OPENCODE_URL_ENV}=`) === true
+
+/** `model` as it is saved: without the fields its agent doesn't use, which the form hides. */
+export const savedLocalModel = (model: LocalModel): LocalModel => ({
+  ...model,
+  wireApi: model.adapter === 'codex' ? model.wireApi : null,
+  authToken: model.adapter === 'codex' ? null : model.authToken,
+})
 
 /** The local model id a command was generated for (`local_models::marker`). */
 export function localModelId(command: string): string | undefined {

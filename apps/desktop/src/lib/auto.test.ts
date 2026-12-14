@@ -368,6 +368,7 @@ function load() {
     claudeCapture: { installed: false, source: '/settings.json', chained: null },
     antigravity: null,
     muse: null,
+    opencode: null,
     errors: {},
   })
   vi.mocked(ipc.terminalStop).mockResolvedValue(undefined)
@@ -3973,6 +3974,25 @@ test('Auto offers integration setup for a missing saved Codex hook source', asyn
   expect(ipc.agentHooksCheck).toHaveBeenCalledWith('codex', '/gone/hooks.json')
 })
 
+test('Auto accepts an OpenCode local model, whose status plugin needs no setup', async () => {
+  load()
+  const { checkAutoHooks } = await import('./auto')
+  vi.mocked(ipc.agentProvider).mockResolvedValueOnce('opencode')
+  // Core `agent_hooks::inspect` for OpenCode.
+  vi.mocked(ipc.agentHooksCheck).mockResolvedValueOnce({
+    provider: 'opencode',
+    source: '',
+    defaultSource: null,
+    reporter: '',
+    installed: true,
+    disabled: false,
+    reporterAvailable: true,
+    reportingSessions: 0,
+    guidance: [],
+  })
+  expect(await checkAutoHooks(useStore.getState().devices[0].id)).toBe('opencode')
+})
+
 test('plan marks remain compatible with paused runs saved before proposal timestamps', async () => {
   load()
   vi.mocked(ipc.gitReview).mockResolvedValue({ changes: {}, affected: [] })
@@ -4025,6 +4045,7 @@ test.each(['reset', 'threshold', 'disable'] as const)(
       claudeCapture: { installed: true, chained: null, source: '/settings.json' },
       antigravity: null,
       muse: null,
+      opencode: null,
       errors: {},
     }
     vi.mocked(ipc.usageRead).mockResolvedValue(data)
@@ -5127,6 +5148,7 @@ test.each([false, true])(
       claudeCapture: { installed: true, chained: null, source: '/settings.json' },
       antigravity: null,
       muse: null,
+      opencode: null,
       errors: {},
     }
     vi.mocked(ipc.usageRead).mockResolvedValue(data)
@@ -5189,6 +5211,7 @@ test.each([
       claudeCapture: { installed: false, chained: null, source: '/settings.json' },
       antigravity: null,
       muse: null,
+      opencode: null,
       errors: {},
     }
     vi.mocked(ipc.usageRead).mockResolvedValue(data)
@@ -6325,6 +6348,7 @@ const limitUsage = (resetsAtMs: number) => ({
   claudeCapture: { installed: true, chained: null, source: '/settings.json' },
   antigravity: null,
   muse: null,
+  opencode: null,
   errors: {},
 })
 function limitStoppedAgent(limitStoppedMs: number) {
