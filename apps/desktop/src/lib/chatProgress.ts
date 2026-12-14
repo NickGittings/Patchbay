@@ -32,14 +32,6 @@ export function workerStatus(job: ProviderJob, sessions: Record<string, SessionS
       return 'complete'
   }
 }
-export function workerCounts(jobs: ProviderJob[], sessions: Record<string, SessionState>) {
-  const counts = { queued: 0, starting: 0, working: 0, integrating: 0, 'awaiting input': 0 }
-  for (const job of jobs) {
-    const status = workerStatus(job, sessions)
-    if (status in counts) counts[status as keyof typeof counts]++
-  }
-  return counts
-}
 export function workerSession(job: ProviderJob, records: SessionRecord[], projectId: string) {
   return records.find(
     (record) => record.id === job.sessionId && record.metadata.projectId === projectId,

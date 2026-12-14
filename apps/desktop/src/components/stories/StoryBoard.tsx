@@ -4,6 +4,7 @@ import { SimpleChangesContext, SimpleWorktreeContext } from './simpleChanges'
 import { useChatAgents } from '../../lib/useChatAgents'
 import { showNavigationCanvas } from '../../lib/navigation'
 import { teamFlags } from '../../lib/useTeamWork'
+import { plural } from '../../lib/display'
 import type { ChangeRef } from '../../lib/changeNav'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../../store'
@@ -382,7 +383,7 @@ export default function StoryBoard() {
                       Lead
                     </span>
                   )}
-                  <span>{item.components.length} components</span>
+                  <span>{plural(item.components.length, 'component')}</span>
                   {item.source && (
                     <span
                       className="chip story-imported"

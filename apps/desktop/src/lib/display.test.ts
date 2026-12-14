@@ -5,9 +5,18 @@ import {
   foldedStatus,
   serviceBlock,
   paneAutoStarts,
+  plural,
   sessionRun,
   terminalStatus,
 } from './display'
+
+test('a count names one thing in the singular, and none or several in the plural', () => {
+  expect([0, 1, 2].map((n) => plural(n, 'component'))).toEqual([
+    '0 components',
+    '1 component',
+    '2 components',
+  ])
+})
 
 test('a service block follows the issue and survives a stop in progress', () => {
   const service = {

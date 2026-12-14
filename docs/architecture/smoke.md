@@ -1,7 +1,13 @@
 ### Testing and smoke
 
-README captures cover Navigation, Plan, Build, Review and Chat. The Chat shot reuses the demo's
-planner session and saved plan, with explicit sample prompt/reply entries. The stand-in answers
+README captures cover Navigation, Plan, Build, Review, Chat, and Navigation's Stories and Agents
+tabs. The Chat shot reuses the demo's planner session and saved plan, with explicit sample
+prompt/reply entries. Stories and Agents come last, so what they seed stays out of the other shots:
+`smoke/readme.js` creates the board through the story commands, in the demo repo's Git directory.
+For Agents the fixture's stand-in also plays a lead, two sub-builders, a reviewer and a builder in a
+second worktree; the lead runs real `agent team-*` commands, and each agent reports a fixed state
+through its status hooks and then waits. Every shot first dismisses notification cards, which only
+hide themselves in a focused window. The stand-in answers
 authentication checks locally and reports a ready prompt; its Claude hooks use a disposable
 configuration directory. So the shots never show the user's usage limits, Codex gets an empty
 `CODEX_HOME`, and a stand-in `SHELL` answers the login-PATH probe (`navigation.rs`) with only

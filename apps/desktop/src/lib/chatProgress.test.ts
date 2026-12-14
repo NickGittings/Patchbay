@@ -1,11 +1,11 @@
 import { expect, test } from 'vitest'
 import type { ProviderJob, ProviderRun } from './orchestration'
 import type { SessionRecord, SessionState } from '../types'
-import { teamJobs, workerCounts, workerSession, workerStatus } from './chatProgress'
+import { teamJobs, workerSession, workerStatus } from './chatProgress'
 const job = (state: ProviderJob['state'], extra = {}): ProviderJob =>
   ({ state, ...extra }) as ProviderJob
 
-test('counts team jobs by lifecycle and live input reports; retains code pending integration', () => {
+test('names team jobs by lifecycle and live input reports; retains code pending integration', () => {
   const jobs = [
     job('pending'),
     job('launching'),
@@ -21,13 +21,18 @@ test('counts team jobs by lifecycle and live input reports; retains code pending
   const sessions = {
     asking: { running: true, status: { agent: { state: 'needsInput' } } },
   } as unknown as Record<string, SessionState>
-  expect(workerCounts(jobs, sessions)).toEqual({
-    queued: 1,
-    starting: 1,
-    working: 1,
-    integrating: 2,
-    'awaiting input': 1,
-  })
+  expect(jobs.map((j) => workerStatus(j, sessions))).toEqual([
+    'queued',
+    'starting',
+    'working',
+    'integrating',
+    'awaiting input',
+    'integrating',
+    'complete',
+    'complete',
+    'complete',
+    'failed',
+  ])
   expect(workerStatus(job('integrated', { sessionId: 'asking' }), sessions)).toBe('complete')
   expect(
     teamJobs(

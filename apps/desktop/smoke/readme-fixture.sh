@@ -225,13 +225,110 @@ cat > "$work/apps/web/index.html" <<'HTML'
 <script type="module" src="./main.js"></script>
 HTML
 
-# A stand-in planner, named so Patchbay briefs it as Claude: prints a planning conversation, saves
-# the plan, and waits at a prompt.
+# What the stand-in lead hands out for the Agents shot.
+cat > "$dir/checkpoint.json" <<'JSON'
+{
+  "goal": "Ship product search and the saved cart",
+  "constraints": "Keep the catalog API stable",
+  "decisions": "Review search while the saved cart is built",
+  "remaining": "Review, API audit, saved cart",
+  "validation": "Catalog tests pass"
+}
+JSON
+cat > "$dir/assignments.json" <<'JSON'
+[
+  {
+    "id": "search-docs",
+    "instructions": "List the docs pages that need a search section.",
+    "components": ["docs"],
+    "dependencies": [],
+    "preset": "claude",
+    "resultKind": "report"
+  },
+  {
+    "id": "api-audit",
+    "instructions": "Check how the API handles empty and very long queries.",
+    "components": ["api"],
+    "dependencies": [],
+    "preset": "claude",
+    "resultKind": "report"
+  }
+]
+JSON
+
+# A stand-in for every agent, named so Patchbay briefs it as Claude. As the planner it prints a
+# planning conversation, saves the plan, and waits at a prompt. For the Agents shot it plays the
+# lead, its sub-builders, a reviewer and a builder: each reports a fixed state and then waits.
 cat > "$dir/claude" <<'SH'
 #!/bin/sh
 if [ "${1:-}" = auth ] && [ "${2:-}" = status ]; then
   printf '{"loggedIn":true}\n'
   exit 0
+fi
+# Reports hook event $2 of the agent $1, with the extra JSON fields $3, through the reporter the
+# app installed beside this run's Claude configuration: reviewers get no PATCHBAY_CLI to find it by.
+turn=1
+for reporter in "$CLAUDE_CONFIG_DIR"/../reporters/patchbay-status-v*; do :; done
+hook() {
+  printf '{"hook_event_name":"%s","session_id":"readme-%s","turn_id":"readme-%s-turn-%s"%s}' \
+    "$2" "$1" "$1" "$turn" "${3:+,$3}" | "$reporter" report-status claude >/dev/null
+}
+todo() { printf '{"content":"%s","status":"%s"}' "$1" "$2"; }
+plan() { hook "$1" PreToolUse "\"tool_name\":\"TodoWrite\",\"tool_input\":{\"todos\":[$2]}"; }
+tool() { hook "$1" PreToolUse "\"tool_name\":\"$2\",\"tool_input\":{\"$3\":\"$4\"}"; }
+wait_here() {
+  printf '%s\n' "$1"
+  exec cat >/dev/null
+}
+here="$(dirname "$0")"
+case "${PATCHBAY_ASSIGNMENT_ID:-}" in
+  search-docs)
+    hook docs UserPromptSubmit
+    "$PATCHBAY_CLI" agent team-report \
+      --summary 'Two pages need a search section: the README and the API guide.' >/dev/null
+    hook docs Stop '"last_assistant_message":"Report sent."'
+    wait_here 'Report sent.'
+    ;;
+  api-audit)
+    hook api UserPromptSubmit
+    plan api "$(todo 'Read the request handler' completed),$(todo 'Try empty and long queries' in_progress),$(todo 'Report findings' pending)"
+    tool api Read file_path "$PWD/apps/api/server.js"
+    wait_here 'Checking the API…'
+    ;;
+esac
+if [ -n "${PATCHBAY_REVIEW_FILE:-}" ]; then
+  hook review UserPromptSubmit
+  plan review "$(todo 'Read the branch diff' completed),$(todo 'Check the search edge cases' in_progress),$(todo 'Write findings' pending)"
+  tool review Read file_path "$PWD/packages/catalog/search.js"
+  wait_here 'Reviewing add-product-search…'
+fi
+# Leads get PATCHBAY_PLAN_FILE too; only the planner runs as the `plan` component.
+if [ "${PATCHBAY_COMPONENT:-}" != plan ]; then
+  if [ "$(git branch --show-current)" = saved-cart ]; then
+    hook build UserPromptSubmit
+    hook build Notification '"notification_type":"permission_prompt","message":"Should a saved cart expire after 30 days?"'
+    wait_here 'Should a saved cart expire after 30 days?'
+  fi
+  # The lead: ready for its first message, then hands out the work smoke/readme.js names
+  # (`start <search worktree id> <saved cart worktree id>`).
+  hook lead SessionStart
+  hook lead UserPromptSubmit
+  hook lead Stop '"last_assistant_message":"Ready"'
+  echo 'Ready'
+  while read -r word search cart; do
+    case "$word" in *start) break ;; esac
+  done
+  turn=2
+  hook lead UserPromptSubmit
+  printf '{"worktree":"%s"}' "$search" > "$here/review.json"
+  printf '{"worktree":"%s"}' "$cart" > "$here/build.json"
+  team() { "$PATCHBAY_CLI" agent "$@" || echo "lead failed: $1"; }
+  team team-checkpoint --file "$here/checkpoint.json" >/dev/null
+  team team-delegate-shared --id search-round --file "$here/assignments.json" >/dev/null
+  team team-request --id review-search --action startReview --file "$here/review.json" >/dev/null
+  team team-request --id build-cart --action startBuild --file "$here/build.json" >/dev/null
+  plan lead "$(todo 'Plan product search' completed),$(todo 'Build product search' completed),$(todo 'Review search and build the saved cart' in_progress),$(todo 'Merge both branches' pending)"
+  wait_here 'Work handed out.'
 fi
 printf '\033[1m> Plan product search for the storefront\033[0m\n\n'
 sleep 0.3
