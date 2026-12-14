@@ -1,0 +1,38 @@
+name: Windows tests
+
+# Starting agents on Windows depends on ConPTY and cmd.exe, which no other platform can test.
+on:
+  pull_request:
+    paths:
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/windows-tests.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Compiles every core test for Windows, then runs those that cover launching.
+      - run: >-
+          cargo test -p patchbay-core --lib --
+          windows
+          codex_briefing_and_large_file_pointer_reach_argv_through_the_pty
+          startup_cursor
+          launch_folders

@@ -243,7 +243,7 @@ fn configured_directories(
     let mut canonical = Vec::new();
     for dir in roots {
         let dir = cwd.join(dir);
-        let dir = dir.canonicalize().unwrap_or(dir);
+        let dir = crate::model::launch_dir(&dir.canonicalize().unwrap_or(dir));
         if !canonical.contains(&dir) {
             canonical.push(dir);
         }

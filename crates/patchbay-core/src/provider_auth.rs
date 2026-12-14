@@ -61,7 +61,7 @@ impl AuthStatus {
 // Deliberately no Debug: launch environments can contain credentials.
 struct Login {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
 }
@@ -281,13 +281,14 @@ impl LaunchContext {
         }
         #[cfg(windows)]
         {
+            let lookup = context::windows_lookup(program);
             let prefix = if context::patchbay_prefixed(&self.command) {
                 ""
             } else {
                 &self.command[..range.start]
             };
             Some(format!(
-                "{prefix}where {program} >nul 2>&1 || (echo {MISSING} & exit /b 127) & {invocation}"
+                "{prefix}{lookup} >nul 2>&1 || (echo {MISSING} & exit /b 127) & {invocation}"
             ))
         }
     }
@@ -443,7 +444,7 @@ impl AuthManager {
             pixel_height: 0,
         })?;
         let mut cmd = crate::pty::shell_command(command);
-        cmd.cwd(&context.cwd);
+        cmd.cwd(crate::model::launch_dir(&context.cwd));
         cmd.env("TERM", "xterm-256color");
         crate::profiles::from_command(&context.command)?;
         if cfg!(windows) && context::patchbay_prefixed(&context.command) {
@@ -473,8 +474,9 @@ impl AuthManager {
         }
         let mut child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let reader = pair.master.try_clone_reader()?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
+        let replier = Arc::downgrade(&writer);
         logins.insert(
             id.into(),
             Login {
@@ -489,6 +491,12 @@ impl AuthManager {
         let output_sink = sink.clone();
         let output_id = session_id.clone();
         let (done_tx, done_rx) = mpsc::channel();
+        let mut reader = crate::pty::StartupReader::new(reader, move |reply| {
+            if let Some(writer) = replier.upgrade() {
+                let mut writer = writer.lock().unwrap();
+                let _ = writer.write_all(reply).and_then(|()| writer.flush());
+            }
+        });
         std::thread::spawn(move || {
             let mut buf = [0; 8192];
             let mut seq = 0;
@@ -542,13 +550,17 @@ impl AuthManager {
         }
     }
     pub fn write(&self, id: &str, data: &[u8]) -> Result<()> {
-        self.logins
+        let writer = self
+            .logins
             .lock()
             .unwrap()
-            .get_mut(id)
+            .get(id)
             .ok_or_else(|| anyhow!("Login has ended"))?
             .writer
-            .write_all(data)?;
+            .clone();
+        let mut writer = writer.lock().unwrap();
+        writer.write_all(data)?;
+        writer.flush()?;
         Ok(())
     }
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<()> {
@@ -1365,5 +1377,85 @@ esac
         assert!(manager.logins.lock().unwrap().is_empty());
         assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
         assert!(manager.write("webview/login", b"secret").is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new(script: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("patchbay auth {}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("claude.cmd"), format!("@echo off\r\n{script}\r\n")).unwrap();
+            Self(dir)
+        }
+        fn check(command: &str, cwd: PathBuf) -> AuthStatus {
+            Arc::new(AuthManager::default()).check(
+                &LaunchContext {
+                    provider: Adapter::Claude,
+                    command: command.into(),
+                    cwd,
+                    env: BTreeMap::new(),
+                },
+                true,
+            )
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_check_finishes_without_a_terminal_to_answer_it() {
+        let fixture = Fixture::new(r#"echo {"loggedIn":true}"#);
+        // Found in the folder the check runs in, as `where` and cmd both look there first.
+        let status = Fixture::check("claude", fixture.0.clone());
+        assert_eq!(status.state, AuthState::SignedIn, "{}", status.message);
+        let fixture = Fixture::new("echo {\"loggedIn\":false}\r\nexit /b 1");
+        let status = Fixture::check("claude", fixture.0.clone());
+        assert_eq!(status.state, AuthState::SignedOut, "{}", status.message);
+    }
+
+    #[test]
+    fn a_check_runs_in_a_canonical_project_folder() {
+        let fixture = Fixture::new(r#"echo {"loggedIn":true}"#);
+        let status = Fixture::check("claude", fixture.0.canonicalize().unwrap());
+        assert_eq!(status.state, AuthState::SignedIn, "{}", status.message);
+    }
+
+    #[test]
+    fn an_agent_may_be_a_path_with_or_without_its_extension() {
+        let fixture = Fixture::new(r#"echo {"loggedIn":true}"#);
+        // A directory matching the path must not count as an executable, even when non-empty,
+        // and a directory beside `claude.cmd` must not hide `claude.cmd`.
+        std::fs::create_dir_all(fixture.0.join("claude")).unwrap();
+        std::fs::write(fixture.0.join("claude").join("readme.txt"), "not a binary").unwrap();
+        std::fs::create_dir_all(fixture.0.join("folder-only")).unwrap();
+        std::fs::write(
+            fixture.0.join("folder-only").join("file.txt"),
+            "not a binary",
+        )
+        .unwrap();
+        for (name, expected) in [
+            ("claude.cmd", AuthState::SignedIn),
+            ("claude", AuthState::SignedIn),
+            ("folder-only", AuthState::CliMissing),
+            ("missing\\claude.cmd", AuthState::CliMissing),
+        ] {
+            let program = context::quote_argument(fixture.0.join(name).to_str().unwrap());
+            let status = Fixture::check(&program, std::env::temp_dir());
+            assert_eq!(status.state, expected, "{name}: {}", status.message);
+            let found = crate::adapters::require_executable(
+                &program,
+                &std::env::temp_dir(),
+                &BTreeMap::new(),
+            );
+            assert_eq!(found.is_ok(), expected == AuthState::SignedIn, "{name}");
+        }
     }
 }

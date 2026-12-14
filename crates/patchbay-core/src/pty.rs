@@ -516,6 +516,7 @@ impl Default for StatusDir {
                 "patchbay-status-{}-{n}-{nanos:x}",
                 std::process::id()
             ));
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -592,7 +593,7 @@ fn run_stop_command(spec: &SessionSpec, grace: Duration) -> Vec<u8> {
         Err(error) => return failed(shown, &error),
     };
     let mut cmd = shell_command(command);
-    cmd.cwd(&spec.cwd);
+    cmd.cwd(crate::model::launch_dir(&spec.cwd));
     cmd.env("TERM", "xterm-256color");
     // Cleared like the terminal's own command, so it can't report as another session.
     for key in crate::agent_bridge::BRIDGE_ENV {
@@ -613,7 +614,22 @@ fn run_stop_command(spec: &SessionSpec, grace: Duration) -> Vec<u8> {
     drop(pair.slave);
     let pid = child.process_id();
     let (tx, rx) = mpsc::channel();
-    if let Ok(mut reader) = pair.master.try_clone_reader() {
+    // Only needed for the startup reply. Kept until the command ends: closing a terminal's
+    // input can end its programs, and on Unix dropping the writer types an end-of-file.
+    let writer = Arc::new(Mutex::new(
+        cfg!(windows)
+            .then(|| pair.master.take_writer().ok())
+            .flatten(),
+    ));
+    if let Ok(reader) = pair.master.try_clone_reader() {
+        let replier = Arc::downgrade(&writer);
+        let mut reader = StartupReader::new(reader, move |reply| {
+            if let Some(writer) = replier.upgrade()
+                && let Some(writer) = writer.lock().unwrap().as_mut()
+            {
+                let _ = writer.write_all(reply).and_then(|()| writer.flush());
+            }
+        });
         // Sent as read, so a descendant holding the terminal open keeps what came before.
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
@@ -648,6 +664,7 @@ fn run_stop_command(spec: &SessionSpec, grace: Duration) -> Vec<u8> {
     while let Ok(data) = rx.recv_timeout(drain.saturating_duration_since(Instant::now())) {
         shown.extend(data);
     }
+    drop(writer);
     drop(pair.master);
     if !shown.ends_with(b"\n") {
         shown.extend(b"\r\n");
@@ -670,6 +687,103 @@ fn run_stop_command(spec: &SessionSpec, grace: Duration) -> Vec<u8> {
         ),
     }
     shown
+}
+
+/// `ConPTY`'s query for the cursor position, and the answer for a new, empty terminal.
+const CURSOR_QUERY: &[u8] = b"\x1b[6n";
+const CURSOR_REPLY: &[u8] = b"\x1b[1;1R";
+/// How much output may precede the query. Later ones come from the program, not `ConPTY`.
+const CURSOR_QUERY_WINDOW: usize = 256;
+
+type Reply = Box<dyn FnMut(&[u8]) + Send>;
+
+/// Reads a terminal's output, answering the cursor query `ConPTY` starts with on Windows.
+/// `portable-pty` asks it to inherit the cursor, so it can hold the program back until something
+/// answers, and a terminal no window shows has nothing else to. The query is dropped from
+/// the output: a second answer, from xterm, would reach the program as a key press.
+pub(crate) struct StartupReader<R> {
+    reader: R,
+    /// Answers the query; `None` once it was answered or isn't expected any more.
+    reply: Option<Reply>,
+    seen: usize,
+    /// Output to hand out, then the start of a possible query cut off by the end of a read.
+    ready: VecDeque<u8>,
+    held: Vec<u8>,
+}
+
+impl<R: Read> StartupReader<R> {
+    pub(crate) fn new(reader: R, reply: impl FnMut(&[u8]) + Send + 'static) -> Self {
+        Self::expecting(cfg!(windows), reader, reply)
+    }
+
+    fn expecting(query: bool, reader: R, reply: impl FnMut(&[u8]) + Send + 'static) -> Self {
+        Self {
+            reader,
+            reply: query.then(|| Box::new(reply) as _),
+            seen: 0,
+            ready: VecDeque::new(),
+            held: Vec::new(),
+        }
+    }
+
+    fn scan(&mut self, data: &[u8]) {
+        let base = self.seen.saturating_sub(self.held.len());
+        self.seen = self.seen.saturating_add(data.len());
+        self.held.extend_from_slice(data);
+        let search_limit = CURSOR_QUERY_WINDOW
+            .saturating_sub(base)
+            .saturating_add(CURSOR_QUERY.len() - 1)
+            .min(self.held.len());
+        if let Some(at) = self.held[..search_limit]
+            .windows(CURSOR_QUERY.len())
+            .position(|bytes| bytes == CURSOR_QUERY)
+        {
+            self.held.drain(at..at + CURSOR_QUERY.len());
+            if let Some(mut reply) = self.reply.take() {
+                reply(CURSOR_REPLY);
+            }
+        }
+        let keep = if self.reply.is_some() {
+            (1..CURSOR_QUERY.len())
+                .rev()
+                .find(|&n| {
+                    self.seen >= n
+                        && self.seen - n < CURSOR_QUERY_WINDOW
+                        && self.held.ends_with(&CURSOR_QUERY[..n])
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if self.reply.is_some() && self.seen >= CURSOR_QUERY_WINDOW && keep == 0 {
+            self.reply = None;
+        }
+        let out = self.held.len() - keep;
+        self.ready.extend(self.held.drain(..out));
+    }
+}
+
+impl<R: Read> Read for StartupReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.ready.is_empty() && self.reply.is_some() && !buf.is_empty() {
+            match self.reader.read(buf) {
+                Ok(n) if n > 0 => self.scan(&buf[..n]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                ended => {
+                    self.reply = None;
+                    self.ready.extend(self.held.drain(..));
+                    if self.ready.is_empty() {
+                        return ended;
+                    }
+                }
+            }
+        }
+        if self.ready.is_empty() {
+            self.reader.read(buf)
+        } else {
+            self.ready.read(buf)
+        }
+    }
 }
 
 /// Run through the user's login shell so PATH matches their terminal, even when
@@ -828,7 +942,15 @@ impl PtyManager {
             }
             ours
         };
-        let (master, mut child, mut reader, writer, muse_launch) = started?;
+        let (master, mut child, reader, writer, muse_launch) = started?;
+        let writer = Arc::new(Mutex::new(writer));
+        let replier = Arc::downgrade(&writer);
+        let mut reader = StartupReader::new(reader, move |reply| {
+            if let Some(writer) = replier.upgrade() {
+                let mut writer = writer.lock().unwrap();
+                let _ = writer.write_all(reply).and_then(|()| writer.flush());
+            }
+        });
         let mut process = Process {
             pid: child.process_id(),
             killer: child.clone_killer(),
@@ -875,7 +997,7 @@ impl PtyManager {
                 Session {
                     generation,
                     master,
-                    writer: Arc::new(Mutex::new(writer)),
+                    writer,
                     process,
                 },
             );
@@ -1253,7 +1375,7 @@ impl PtyManager {
                 cmd.env(key, value);
             }
         }
-        cmd.cwd(&spec.cwd);
+        cmd.cwd(crate::model::launch_dir(&spec.cwd));
         cmd.env_remove("PATCHBAY_PROFILE_TOKEN");
         if let Some(token) = crate::profiles::launch_token(&spec.command)? {
             cmd.env("ANTHROPIC_AUTH_TOKEN", &token);
@@ -3239,6 +3361,125 @@ printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence
 #[cfg(test)]
 mod backlog_tests {
     use super::*;
+
+    /// Reads `chunks` through a [`StartupReader`]: the output, and the replies sent.
+    fn startup_output(chunks: &[&[u8]]) -> (Vec<u8>, Vec<u8>) {
+        struct Chunks(VecDeque<Vec<u8>>);
+        impl Read for Chunks {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Some(chunk) = self.0.pop_front() else {
+                    return Ok(0);
+                };
+                buf[..chunk.len()].copy_from_slice(&chunk);
+                Ok(chunk.len())
+            }
+        }
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let sent = replies.clone();
+        let chunks = Chunks(chunks.iter().map(|c| c.to_vec()).collect());
+        let mut reader = StartupReader::expecting(true, chunks, move |reply| {
+            sent.lock().unwrap().extend_from_slice(reply);
+        });
+        let mut output = Vec::new();
+        let mut buf = [0; 512];
+        loop {
+            match reader.read(&mut buf).unwrap() {
+                0 => break,
+                n => output.extend_from_slice(&buf[..n]),
+            }
+        }
+        let replies = replies.lock().unwrap().clone();
+        (output, replies)
+    }
+
+    #[test]
+    fn the_startup_cursor_query_is_answered_once_and_hidden() {
+        let reply = CURSOR_REPLY.to_vec();
+        let edge_prefix = [&[b'x'; CURSOR_QUERY_WINDOW - 1][..], b"\x1b"].concat();
+        let edge_expected = [&[b'x'; CURSOR_QUERY_WINDOW - 1][..], b"ok"].concat();
+        let cases: [(&[&[u8]], Vec<u8>); 5] = [
+            (&[b"\x1b[6nhello"], b"hello".to_vec()),
+            (
+                &[b"\x1b[?9001h\x1b", b"[6", b"nhello"],
+                b"\x1b[?9001hhello".to_vec(),
+            ),
+            (&[b"\x1b[6n", b"a\x1b[6nb"], b"a\x1b[6nb".to_vec()),
+            (&[b"\x1b\x1b[6n"], b"\x1b".to_vec()),
+            (&[&edge_prefix, b"[6nok"], edge_expected),
+        ];
+        for (chunks, expected) in cases {
+            assert_eq!(startup_output(chunks), (expected, reply.clone()));
+        }
+    }
+
+    #[test]
+    fn output_without_a_startup_cursor_query_passes_unchanged() {
+        let long = [b'x'; CURSOR_QUERY_WINDOW];
+        let single_past_window = [&long[..], CURSOR_QUERY].concat();
+        let cases: [(&[&[u8]], Vec<u8>); 4] = [
+            (&[b"\x1b[1mhi", b"\x1b[6"], b"\x1b[1mhi\x1b[6".to_vec()),
+            (&[], Vec::new()),
+            (&[&long, CURSOR_QUERY], single_past_window.clone()),
+            (&[&single_past_window], single_past_window.clone()),
+        ];
+        for (chunks, expected) in cases {
+            assert_eq!(startup_output(chunks), (expected, Vec::new()));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_commands_run_in_their_folder_with_no_terminal_attached() {
+        struct Sink(mpsc::Sender<TerminalEvent>);
+        impl EventSink for Sink {
+            fn emit(&self, event: TerminalEvent) {
+                let _ = self.0.send(event);
+            }
+        }
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(std::env::temp_dir().join(format!("pb-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let canonical = dir.0.canonicalize().unwrap();
+        let expected = crate::model::launch_dir(&canonical);
+        let expected_prefix = format!(
+            "DIR:{}",
+            expected.to_str().unwrap().get(..2).unwrap_or_default()
+        );
+        // The quoted form goes through the PowerShell bootstrap.
+        for command in ["echo DIR:%CD%", "echo \"DIR:%CD%\""] {
+            let spec: SessionSpec = serde_json::from_value(serde_json::json!({
+                "id": "web/agent", "command": command, "cwd": &canonical,
+                "env": {}, "ready_when": "", "service": false, "dirs": []
+            }))
+            .unwrap();
+            let (tx, rx) = mpsc::channel();
+            Arc::new(PtyManager::new())
+                .spawn(spec, Arc::new(Sink(tx)))
+                .unwrap();
+            let mut output = Vec::new();
+            loop {
+                match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+                    TerminalEvent::Output { data, .. } => output.extend(data),
+                    TerminalEvent::Exited { exit_code, .. } => {
+                        assert_eq!(exit_code, 0);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let raw = String::from_utf8_lossy(&output);
+            let output = crate::provider_auth::strip_terminal_escapes(&raw);
+            let name = dir.0.file_name().unwrap().to_str().unwrap();
+            assert!(output.contains(&expected_prefix), "{raw:?}");
+            assert!(output.contains(name), "{raw:?}");
+            assert!(!output.contains("UNC"), "{raw:?}");
+        }
+    }
 
     #[test]
     fn windows_command_syntax_bypasses_msvc_argument_requoting() {

@@ -326,7 +326,10 @@ impl Server {
     ) {
         env.insert(ENDPOINT_ENV.into(), self.endpoint.display().to_string());
         env.insert(TOKEN_ENV.into(), new_id());
-        env.insert(CLI_ENV.into(), cli.display().to_string());
+        env.insert(
+            CLI_ENV.into(),
+            crate::model::launch_dir(cli).display().to_string(),
+        );
         env.insert(PROJECT_ENV.into(), project_id.into());
         env.insert(TASK_ENV.into(), task.unwrap_or_default().into());
     }

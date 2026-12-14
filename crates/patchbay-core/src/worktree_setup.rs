@@ -317,8 +317,14 @@ fn act(
         cwd: task.worktree.clone().into(),
         env: {
             let mut env = tasks::instance_env(Path::new(&task.worktree), Some(id));
-            env.insert(tasks::PROJECT_ROOT_ENV.into(), project.root.clone());
-            env.insert(tasks::WORKTREE_ROOT_ENV.into(), task.worktree.clone());
+            env.insert(
+                tasks::PROJECT_ROOT_ENV.into(),
+                tasks::launch_root(&project.root),
+            );
+            env.insert(
+                tasks::WORKTREE_ROOT_ENV.into(),
+                tasks::launch_root(&task.worktree),
+            );
             env
         },
         purpose: crate::pty::LaunchPurpose::Ordinary,

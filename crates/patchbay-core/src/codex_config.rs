@@ -43,6 +43,7 @@ fn probe_command(command: &str) -> Result<String> {
 
 pub(crate) fn inspect(command: &str, cwd: &Path) -> Result<Value> {
     let probe = probe_command(command)?;
+    let cwd = crate::model::launch_dir(cwd);
     #[cfg(unix)]
     let mut process = {
         let mut process = crate::process::background_command(
@@ -64,7 +65,7 @@ pub(crate) fn inspect(command: &str, cwd: &Path) -> Result<Value> {
         process
     };
     let mut child = process
-        .current_dir(cwd)
+        .current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
