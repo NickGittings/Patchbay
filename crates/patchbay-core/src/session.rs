@@ -6516,7 +6516,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     fn restart_fixture(dir: &Path, command: &str) -> (Metadata, SessionSpec) {
         let metadata = serde_json::from_value(serde_json::json!({
             "projectId": "p", "projectName": "P", "projectRoot": dir,

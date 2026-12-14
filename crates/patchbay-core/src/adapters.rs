@@ -441,7 +441,7 @@ pub fn require_executable(
         return crate::opencode::check_program(command, cwd, env);
     }
     let words = crate::context::launch_words(command).context("Invalid provider command")?;
-    let (index, _range) =
+    let (index, range) =
         crate::context::launch_program(command).context("Missing provider executable")?;
     let program = &words[index];
     #[cfg(unix)]
@@ -449,12 +449,12 @@ pub fn require_executable(
         let mut shell =
             std::process::Command::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()));
         // Keep assignments active for executable paths containing shell variables, too.
-        let probe = format!("command -v {}", &command[_range.clone()]);
+        let probe = format!("command -v {}", &command[range.clone()]);
         shell.args([
             "-ilc",
             &format!(
                 "{} /bin/sh -c {}",
-                &command[.._range.start],
+                &command[..range.start],
                 crate::context::quote_argument(&probe)
             ),
         ]);
@@ -462,12 +462,14 @@ pub fn require_executable(
     };
     #[cfg(windows)]
     let mut probe = {
-        let mut probe = crate::process::background_command("where.exe");
-        probe.arg(program);
+        use std::os::windows::process::CommandExt as _;
+        let lookup = crate::context::windows_lookup(&command[range.clone()]);
+        let mut probe = crate::process::background_command("cmd.exe");
+        probe.raw_arg(format!("/V:OFF /S /C \"{lookup}\""));
         probe
     };
     let status = probe
-        .current_dir(cwd)
+        .current_dir(crate::model::launch_dir(cwd))
         .envs(env)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

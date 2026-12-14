@@ -549,6 +549,37 @@ pub fn plain_path(path: &str) -> String {
     path.replace('\\', "/")
 }
 
+/// Longest folder Windows accepts as a process's working directory, without its prefix.
+const WINDOWS_DIR_LIMIT: usize = 258;
+
+/// `path` as a process should receive it: without the Windows verbatim prefix that
+/// `canonicalize` adds. `cmd.exe` takes `\\?\C:\x` for a network path and starts in the
+/// Windows folder instead. Paths that need the prefix keep it. Only for launching: paths that
+/// are compared, stored or hashed stay canonical.
+#[must_use]
+pub fn launch_dir(path: &Path) -> PathBuf {
+    let plain = path.to_str().and_then(|text| {
+        let rest = text.strip_prefix(r"\\?\")?;
+        if let Some(unc) = rest.strip_prefix(r"UNC\") {
+            return Some(format!(r"\\{unc}"));
+        }
+        let drive = rest.as_bytes();
+        (drive.len() > 2 && drive[0].is_ascii_alphabetic() && &drive[1..3] == br":\")
+            .then(|| rest.to_owned())
+    });
+    match plain {
+        Some(plain)
+            if plain.encode_utf16().count() <= WINDOWS_DIR_LIMIT
+                && !plain
+                    .split(['\\', '/'])
+                    .any(|segment| segment.ends_with([' ', '.'])) =>
+        {
+            plain.into()
+        }
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Separates a task id from the terminal id it runs for. Task ids are ASCII
 /// letters and digits, so the last occurrence marks it.
 pub const TASK_SEPARATOR: &str = "@task-";
@@ -772,6 +803,25 @@ mod tests {
         assert_eq!(plain_path(r"\\?\D:\billing\api"), "D:/billing/api");
         assert_eq!(plain_path(r"\\?\UNC\host\share\x"), "//host/share/x");
         assert_eq!(plain_path("/elsewhere"), "/elsewhere");
+    }
+
+    #[test]
+    fn launch_folders_drop_the_verbatim_prefix_only_where_it_is_safe() {
+        let long = format!(r"\\?\C:\{}", "x".repeat(300));
+        for (path, expected) in [
+            (r"\\?\C:\code\my shop", r"C:\code\my shop"),
+            (r"\\?\C:\", r"C:\"),
+            (r"\\?\C:\code\.git", r"C:\code\.git"),
+            (r"\\?\C:\code\trailing.", r"\\?\C:\code\trailing."),
+            (r"\\?\C:\code\trailing ", r"\\?\C:\code\trailing "),
+            (r"\\?\UNC\host\share\x", r"\\host\share\x"),
+            (r"\\?\Volume{1234}\x", r"\\?\Volume{1234}\x"),
+            (r"C:\code", r"C:\code"),
+            ("/code/shop", "/code/shop"),
+            (&long, &long),
+        ] {
+            assert_eq!(launch_dir(Path::new(path)), PathBuf::from(expected));
+        }
     }
 
     #[test]

@@ -174,6 +174,7 @@ fn config(launch: &Launch, spec: &SessionSpec, plugin: &Path, token: Option<&str
             .into_iter()
             .flatten()
         {
+            let dir = crate::model::launch_dir(&dir);
             folders.insert(format!("{}/**", dir.display()), "allow".into());
         }
     }
@@ -303,7 +304,7 @@ fn run(
         process
     };
     let mut child = process
-        .current_dir(cwd)
+        .current_dir(crate::model::launch_dir(cwd))
         .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -395,7 +396,7 @@ pub(crate) fn check_program(
         ))
     );
     #[cfg(windows)]
-    let probe = format!("where {program}");
+    let probe = crate::context::windows_lookup(program);
     let output = run(&probe, cwd, &env, PROGRAM_WAIT)
         .context("Can't look for OpenCode in your login shell")?;
     ensure!(

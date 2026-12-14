@@ -351,11 +351,12 @@ pub fn open(prefs: &EditorPreferences, roots: &[PathBuf], target: &EditorTarget)
     let path = login_path();
     let program = if prefs.editor == EditorKind::Custom { find_program(&prefs.executable, &path) } else { built_in(&prefs.editor, &path) }
         .context("Editor unavailable: Install its command-line launcher or set a custom executable in Preferred editor")?;
+    let resolved = crate::model::launch_dir(&resolved);
     let args = arguments(prefs, target, &resolved)?;
     let mut child = Command::new(program)
         .args(args)
         .env("PATH", &path)
-        .current_dir(&roots[0])
+        .current_dir(crate::model::launch_dir(&roots[0]))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

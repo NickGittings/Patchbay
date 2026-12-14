@@ -1355,7 +1355,8 @@ fn decorate_agent(
     // neighbor paths are named in the briefing text. OpenCode gets its folders at spawn.
     if !matches!(agent, Agent::Muse | Agent::OpenCode) {
         for dir in briefing.dirs {
-            let _ = write!(command, " --add-dir {}", quote_path(shell, dir, env));
+            let dir = crate::model::launch_dir(dir);
+            let _ = write!(command, " --add-dir {}", quote_path(shell, &dir, env));
         }
     }
     // The prompt goes last, but counts against the budget alongside the instructions.
@@ -2889,12 +2890,59 @@ pub(crate) fn prefix_env(command: &str) -> Vec<(String, String)> {
         .filter(|(key, _)| !key.starts_with("PATCHBAY_"))
         .collect()
 }
+/// A `cmd.exe` command that succeeds when `program`, as spelled in a launch command, exists.
+/// `where` only searches for names: it rejects a path to the program.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn windows_lookup(program: &str) -> String {
+    let name = program.replace('"', "");
+    if name.is_empty() || name.ends_with(['\\', '/', ':']) || name.contains(['*', '?']) {
+        return "(verify other 2>nul)".into();
+    }
+    if !name.contains(['\\', '/', ':']) {
+        return format!("where {program}");
+    }
+    // Like the launch itself, a path may leave the extension out. Reject directories first,
+    // because `dir` lists a directory's contents and succeeds when it is non-empty.
+    let path = name.replace('/', "\\");
+    let candidates: Vec<_> = ["", ".exe", ".cmd", ".bat"]
+        .iter()
+        .map(|ext| {
+            format!(
+                r#"(if exist "{path}{ext}\" (verify other 2>nul) else (dir /b /a-d "{path}{ext}"))"#
+            )
+        })
+        .collect();
+    format!("({})", candidates.join(" || "))
+}
 pub(crate) fn quote_argument(value: &str) -> String {
     Shell::current().quote(value)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_programs_are_looked_up_by_name_or_path() {
+        assert_eq!(windows_lookup("claude"), "where claude");
+        assert_eq!(
+            windows_lookup(r#""C:/my tools/claude""#),
+            concat!(
+                r#"((if exist "C:\my tools\claude\" (verify other 2>nul) else (dir /b /a-d "C:\my tools\claude")) || "#,
+                r#"(if exist "C:\my tools\claude.exe\" (verify other 2>nul) else (dir /b /a-d "C:\my tools\claude.exe")) || "#,
+                r#"(if exist "C:\my tools\claude.cmd\" (verify other 2>nul) else (dir /b /a-d "C:\my tools\claude.cmd")) || "#,
+                r#"(if exist "C:\my tools\claude.bat\" (verify other 2>nul) else (dir /b /a-d "C:\my tools\claude.bat")))"#
+            )
+        );
+        for invalid in [
+            "",
+            r#""""#,
+            r#""C:\my tools\""#,
+            r#""C:\my tools\clau*""#,
+            "clau?",
+        ] {
+            assert_eq!(windows_lookup(invalid), "(verify other 2>nul)", "{invalid}");
+        }
+    }
+
     #[test]
     fn briefing_recovery_preserves_existing_files_and_rejects_custom_paths() {
         let mut spec: SessionSpec = serde_json::from_value(serde_json::json!({
@@ -5603,6 +5651,9 @@ mod tests {
                 exclusive_cwd: false,
                 manual: false,
                 merge_source: None,
+                stop_command: String::new(),
+                ready_when: String::new(),
+                service: false,
                 id: "claude/argv".into(),
                 command,
                 cwd: fixture.0.clone(),

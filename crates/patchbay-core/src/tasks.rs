@@ -205,7 +205,7 @@ pub(crate) fn modify<T>(
 pub fn instance_env(root: &Path, task: Option<&str>) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     let Some(id) = task else {
-        let root = root.display().to_string();
+        let root = crate::model::launch_dir(root).display().to_string();
         env.insert(INSTANCE_ENV.into(), "0".into());
         env.insert(INSTANCE_ID_ENV.into(), "main".into());
         env.insert(PROJECT_ROOT_ENV.into(), root.clone());
@@ -236,10 +236,17 @@ pub fn instance_env(root: &Path, task: Option<&str>) -> BTreeMap<String, String>
         env.insert(INSTANCE_ENV.into(), instance.to_string());
     }
     if let Some(main) = main {
-        env.insert(PROJECT_ROOT_ENV.into(), main);
+        env.insert(PROJECT_ROOT_ENV.into(), launch_root(&main));
     }
-    env.insert(WORKTREE_ROOT_ENV.into(), task.worktree);
+    env.insert(WORKTREE_ROOT_ENV.into(), launch_root(&task.worktree));
     env
+}
+
+/// A root as [`PROJECT_ROOT_ENV`] and [`WORKTREE_ROOT_ENV`] give it to commands.
+pub(crate) fn launch_root(root: &str) -> String {
+    crate::model::launch_dir(Path::new(root))
+        .display()
+        .to_string()
 }
 
 /// The tasks of the repo containing `root` (canonical), oldest first.
