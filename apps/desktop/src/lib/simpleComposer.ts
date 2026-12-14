@@ -373,7 +373,7 @@ export const COMPOSER_STATUS = {
   working: 'Agent is working',
   interruptToSend: 'Not confirmed ready: Interrupt to send',
   waitingForAgent: 'Waiting for the agent',
-  pauseAuto: 'Pause work from the ••• menu to resume manual coding',
+  pauseAuto: 'Pause Auto in the Auto mode panel to resume manual coding',
   sendToReconnect: 'Send to reconnect',
   readyToStart: 'Ready to start chat',
   chooseAgent: 'Choose an available Chat agent in Settings',

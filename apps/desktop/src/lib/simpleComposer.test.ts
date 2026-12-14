@@ -843,7 +843,7 @@ test('normalStatus hides resting and working states while exposing startup and p
     'Not confirmed ready: Interrupt to send',
     'Chat needs agent status integration',
     'Chat can’t message this agent',
-    'Pause work from the ••• menu to resume manual coding',
+    'Pause Auto in the Auto mode panel to resume manual coding',
     'Choose an available Chat agent in Settings',
   ]) {
     expect(normalStatus(label)).toBe(false)

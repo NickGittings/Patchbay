@@ -29,25 +29,24 @@ vi.mock('./simpleComposer', () => ({ interruptSession: vi.fn() }))
 import { useStore } from '../store'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { useChatModeWorkflow } from './useChatModeWorkflow'
-import { controlTeam, readChatTeams, resetLead } from './chatTeams'
-import { stopAuto } from './auto'
-import type { AutoRun, Task } from '../types'
+import { controlTeam, readChatTeams, resetLead, type ChatTeam } from './chatTeams'
+import type { Task } from '../types'
 import { thread } from './simple'
 type Context = Parameters<typeof useChatModeWorkflow>[0]
 let context: Context
 const other = { key: simpleKey('p', 'other'), task: 'other' }
-const makeTeam = (task: Context['task']): NonNullable<Context['team']> =>
+const makeTeam = (task: Context['task']): ChatTeam =>
   ({
     id: task ?? 'main',
     projectId: 'p',
     task,
     state: 'running',
     lead: { sessionId: task ?? 'main' },
-  }) as NonNullable<Context['team']>
-function render(overrides: Partial<Context> = {}) {
+  }) as ChatTeam
+function render({ team, ...overrides }: Partial<Context> & { team?: ChatTeam } = {}) {
   hooks.cursor = 0
   // The project's lead is the conversation's team wherever the focus is.
-  const chat = { ...context.chat, team: overrides.team ?? context.chat.team }
+  const chat = { ...context.chat, team: team ?? context.chat.team }
   return Workflow({ ...context, chat, ...overrides })
 }
 function Workflow(props: Context) {
@@ -82,10 +81,8 @@ beforeEach(() => {
       ),
     },
     source: undefined,
-    auto: null,
     simple: null,
     changed: [],
-    team: undefined,
     focusComposer: vi.fn(),
   }
 })
@@ -112,21 +109,15 @@ test('a pending reset blocks another reset in the same worktree and releases the
 
 test('a stale Stop confirmation leaves both worktrees untouched after switching', async () => {
   const team = makeTeam(null)
-  const auto = { runId: 'run', status: 'running' } as AutoRun
-  const workflow = render({ team, auto })
-  const selection = workflow.selected('stop')
+  const workflow = render({ team })
   useStore.setState({ activeTask: other.task })
 
-  await workflow.work('stop', selection, workflow.tree)
+  await workflow.work('stop', team, workflow.tree)
 
-  expect(stopAuto).not.toHaveBeenCalled()
   expect(readChatTeams).not.toHaveBeenCalled()
   expect(controlTeam).not.toHaveBeenCalled()
   const changed = expect.objectContaining({ message: expect.stringContaining('worktree changed') })
-  expect(render({ team, auto }).workOutcomes).toEqual([
-    { target: 'Auto', result: changed },
-    { target: 'Chat coordination', result: changed },
-  ])
+  expect(render({ team }).workOutcomes).toEqual([{ target: 'Chat coordination', result: changed }])
   expect(render(other).workOutcomes).toEqual([])
 })
 

@@ -356,23 +356,29 @@ export default function AutoPanel({
               Merge now
             </button>
           )}
-          {run.status === 'running' ? (
-            <button disabled={blocked('pauseAuto')} onClick={() => act('pauseAuto', pauseAuto)}>
+          {['running', 'waitingOnYou'].includes(run.status) && (
+            <button
+              disabled={blocked('pauseAuto')}
+              onClick={() =>
+                act('pauseAuto', (id, task) =>
+                  pauseAuto(id, task, undefined, undefined, { reportFailure: true }),
+                )
+              }
+            >
               Pause
             </button>
-          ) : (
-            // The one rule for Continue, as in Chat's Continue work and the stage strip.
-            canContinueAuto(run) && (
-              <button
-                className={
-                  run.stage === 'mergeGate' && run.status === 'waitingOnYou' ? undefined : 'primary'
-                }
-                disabled={blocked('resumeAuto') || stopping}
-                onClick={() => act('resumeAuto', (id, task) => resumeAuto(id, task))}
-              >
-                {run.resumeTrigger ? 'Resume now' : 'Resume'}
-              </button>
-            )
+          )}
+          {/* The one rule for Continue, as in the stage strip. */}
+          {canContinueAuto(run) && (
+            <button
+              className={
+                run.stage === 'mergeGate' && run.status === 'waitingOnYou' ? undefined : 'primary'
+              }
+              disabled={blocked('resumeAuto') || stopping}
+              onClick={() => act('resumeAuto', (id, task) => resumeAuto(id, task))}
+            >
+              {run.resumeTrigger ? 'Resume now' : 'Resume'}
+            </button>
           )}
           {finished && (
             <button

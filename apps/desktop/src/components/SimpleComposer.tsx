@@ -130,7 +130,7 @@ export default function SimpleComposer({
   clearLead?: () => string | undefined
   /** Lets ChatStatusTray retry a failed send without lifting composer submission state. */
   actionsRef?: RefObject<ComposerRetryHandle | null>
-  /** Capsule controls placed between Workflow and Terminal (Auto and Team toggles). */
+  /** Capsule controls placed between Workflow and Terminal (the Team toggle). */
   controls?: ReactNode
 }) {
   const s = useStore(

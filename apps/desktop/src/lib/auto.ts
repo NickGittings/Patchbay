@@ -1103,7 +1103,7 @@ export async function startAuto(projectId: string, task: string | null, settings
     if (controller.phase === 'idle') release(controller)
   }
 }
-/** Who controls a run: the user from the Auto panel or Chat's work controls, or the lead. */
+/** Who controls a run: the user from the Auto panel, or the lead. */
 export type AutoActor = 'user' | 'lead'
 export const PAUSED_BY_LEAD = 'Paused by the lead'
 export const STOPPED_BY_LEAD = 'Stopped by the lead'

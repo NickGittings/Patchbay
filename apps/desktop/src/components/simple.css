@@ -70,7 +70,7 @@
   flex-shrink: 0;
   gap: 0.25rem;
 }
-/* Power switches for the agent team and Auto: capsule pills in the composer bar. */
+/* The agent team's power switch: a capsule pill in the composer bar. */
 .coordination-toggle {
   --toggle-divider: var(--border);
   display: inline-flex;
