@@ -30,6 +30,27 @@ terminals.
 
 ![Navigation view showing the Northstar component map, the Web app inspector, and its running development server](docs/screenshots/navigation.png)
 
+Tabs at the top of Navigation switch its canvas between **Map**, **Stories** and **Agents**.
+
+### Stories
+
+Open the **Stories** tab in Navigation to plan work as epics, features and stories with
+acceptance criteria. Each card shows its status, from Backlog to Done. Choose an epic or feature to
+narrow the board to its work, filter a column by status, or search every column. Drag cards to set
+their priority. Open a story to edit it, send it to a planner or start Auto on it.
+
+![Stories board for Northstar with a Faster shopping epic, its Product search and Saved cart features, and stories in Backlog, Planned, Building, Review and Done](docs/screenshots/stories.png)
+
+### Agents
+
+Open the **Agents** tab in Navigation to see the project's running agents and the work the lead
+has handed out. The lead is at the top, with each worktree's agents in a lane below it, and lines
+run from the lead to the agents it started. Each card shows what the agent is doing and whether it
+is working, finished or waiting for you. Select a card for details, or use its **Terminal** button
+to open the agent's session.
+
+![Agents view with a lead connected to two sub-builders in the project folder, a reviewer in the Add product search worktree, and a builder waiting for an answer in the Saved cart worktree](docs/screenshots/agents.png)
+
 ### Plan
 
 Highlight the components in scope, choose a planner from the dropdown above its terminal, and
@@ -57,7 +78,7 @@ click the commit again to close it.
 
 To retake these screenshots on macOS, stop `tauri dev` and run `npm run screenshots` in
 `apps/desktop`; it stages the Northstar demo with stand-in agents and a sample Chat conversation,
-then refreshes all five images in `docs/screenshots/`.
+then refreshes all seven images in `docs/screenshots/`.
 
 ## Layout
 

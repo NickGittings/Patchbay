@@ -409,7 +409,8 @@ opens the session in Chat's drawer. Outside Chat, it opens in its role's
 view (Build, Review or Plan). Chat shows no other terminals: its dock holds only extension views, as in Navigation, and launches started
 from Chat tile in Build with a **View in Build** toast (`announceLaunch`). Selecting a card opens details: steps or
 the last reply, and for assignments the instructions, summary, report, retry and settings actions.
-Under the tabs, the team's status line offers Open Sessions. Dismissing a failed or completed
+Under the tabs, the team's status line counts the cards showing each state in progress, the lead and
+agents without an assignment included (`chatAgents.ts` `agentCounts`), and offers Open Sessions. Dismissing a failed or completed
 assignment, from its card or details, hides its current result from the canvas, count and alerts, offers Undo (which takes
 focus), and lists it under Dismissed with Restore. The worktree's chat UI persists dismissals locally,
 pruned to the team's current results. Retried work appears again, and coordination retains its results.

@@ -3,8 +3,10 @@ import { isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notif
 import { projectStateOf, useStore } from '../store'
 import {
   PLAN_SCOPE,
+  PROJECT_DRAFT,
   TASK_ROOT_SCOPE,
   isReviewAgentScope,
+  plannerChatTask,
   sessionMetadata,
   type AutoPauseTarget,
   type AutoRun,
@@ -18,6 +20,7 @@ import { finished } from './autoSettings'
 import { terminalStatus } from './display'
 import { distinctLabels } from './sessionList'
 import { shortTitle } from './shortTitle'
+import { worktreeName } from './worktreeLabel'
 import {
   agentProviderLabel,
   chatIdentity,
@@ -243,7 +246,12 @@ export function describe(
   const projectRuns = teams.runs[projectId ?? '']
   const { role, roleKey } = chatIdentity(record, projectTeams, projectRuns)
   const owner = namedBuilder(record, roleKey) ? role : sessionOwner(componentId, state?.nodes ?? [])
-  const worktree = taskTitle ? shortTitle(taskTitle) : task || 'Project folder'
+  // Planners record a planning scope, which names the main checkout and the draft by internal ids.
+  const worktree = taskTitle
+    ? shortTitle(taskTitle)
+    : task === PROJECT_DRAFT
+      ? 'Project draft'
+      : plannerChatTask(task) || worktreeName(undefined)
   const session = s.sessions[sid]
   const provider = agentProviderLabel(record) ?? providerLabel(session?.status?.agent?.provider)
   // Role, then name, then provider, each once: a preset named "Claude" adds nothing to Claude.

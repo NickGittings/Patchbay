@@ -41,10 +41,16 @@
       throw new Error(`${what}: exited\n${textOf(sid)}`)
     })
   // WebKit stops painting terminals in a window something else covers, so raise it first, and
-  // hold the view until the launcher has captured it.
+  // hold the view until the launcher has captured it. Notification cards would cover the view, and
+  // only hide themselves while the window has focus.
   const shot = async (name) => {
     await smoke.focusWindow()
     await sleep(1500)
+    await until('notification cards cleared', async () => {
+      for (const card of state().toastCards) state().dismissToastCard(card.id)
+      await sleep(200)
+      return !query('.toast')
+    })
     const answer = await smoke.reportAndWait(`SHOT ${name}`)
     if (answer !== 'ok') throw new Error(`capturing ${name}: ${answer}`)
   }
@@ -55,7 +61,7 @@
     state().loadProject(opened.project)
     await smoke.syncCurrentRoots()
     const root = opened.project.root
-    // The Claude preset, played by the fixture's stand-in planner (a preset readme-shots.mjs
+    // The Claude preset, played by the fixture's stand-in agent (a preset readme-shots.mjs
     // writes into the run's state folder).
     const standIn = await until('stand-in Claude preset', () =>
       state().devices.find((d) => d.id === 'claude' && d.command.endsWith('/claude"')),
@@ -234,6 +240,149 @@
     await fit()
     query('.simple-thread').scrollTop = 0
     await shot('chat')
+
+    // Stories: a board seeded through the app's own commands, in this demo repo's Git folder.
+    // Its tab, like Agents, is Navigation's.
+    const canvasTab = (name) =>
+      until(`${name} tab`, () =>
+        Array.from(document.querySelectorAll('[aria-label="Navigation canvas"] button')).find((b) =>
+          b.textContent.trim().startsWith(name),
+        ),
+      )
+    const projectId = state().project.id
+    const { planWrite, storyCreate, storyUpdate } = await import('/src/lib/ipc.ts')
+    const { refreshStories } = await import('/src/lib/stories.ts')
+    const addStory = async ({ status, ...draft }) => {
+      const item = await storyCreate(projectId, draft)
+      if (status) await storyUpdate(projectId, item.id, { status })
+      return item.id
+    }
+    const addFeature = async (parent, title, components, stories) => {
+      const feature = await addStory({ kind: 'feature', parent, title, components })
+      for (const story of stories) await addStory({ kind: 'story', parent: feature, ...story })
+    }
+    const shopping = await addStory({
+      kind: 'epic',
+      title: 'Faster shopping',
+      description: 'Shoppers find a product and buy it in fewer steps.',
+      components: ['web', 'api', 'catalog'],
+    })
+    await addFeature(
+      shopping,
+      'Product search',
+      ['web', 'api', 'catalog'],
+      [
+        {
+          title: 'Match names in any letter case',
+          description: 'As a shopper, I can type a product name without minding capitals.',
+          acceptance: ['“trail” finds Trail runner 2', 'Surrounding spaces are ignored'],
+          components: ['catalog'],
+          status: 'done',
+        },
+        {
+          title: 'Search from the storefront',
+          description: 'As a shopper, I can search above the product list.',
+          acceptance: ['The field has focus on load', 'An empty search lists every product'],
+          components: ['web', 'catalog'],
+          status: 'reviewing',
+        },
+        {
+          title: 'Suggest products while typing',
+          description: 'As a shopper, I see matches before I finish typing.',
+          acceptance: ['Suggestions appear after two letters', 'Arrow keys move through them'],
+          components: ['web', 'api'],
+          status: 'planned',
+        },
+      ],
+    )
+    await addFeature(
+      shopping,
+      'Saved cart',
+      ['web', 'api'],
+      [
+        {
+          title: 'Keep the cart between visits',
+          description: 'As a shopper, I find my cart as I left it.',
+          acceptance: ['The cart survives closing the browser', 'Sold-out items are marked'],
+          components: ['web', 'api'],
+          status: 'building',
+        },
+        {
+          title: 'Share a cart by link',
+          description: 'As a shopper, I can send my cart to someone else.',
+          acceptance: ['The link opens a copy of the cart', 'Links stop working after 30 days'],
+          components: ['web', 'api'],
+        },
+      ],
+    )
+    await addStory({
+      kind: 'story',
+      title: 'Document the catalog API',
+      description: 'As a developer, I can look up every catalog request.',
+      acceptance: ['Each request has an example'],
+      components: ['docs'],
+    })
+    await refreshStories(projectId)
+    click(viewButton('Navigation'))
+    click(await canvasTab('Stories'))
+    await until('story cards', () => document.querySelectorAll('.story-card').length === 9)
+    await shot('stories')
+
+    // Agents: a lead and the agents it started in three checkouts, all played by the stand-in. The
+    // lead runs real team commands, so the cards, lanes and lines come from the app.
+    await smoke.stopTerminal(planner)
+    await until('planner stopped', () => !state().sessions[planner]?.running)
+    const { createBackgroundTask } = await import('/src/lib/tasks.ts')
+    const { startChatAgent } = await import('/src/lib/chatAgent.ts')
+    const cart = await createBackgroundTask(projectId, {
+      title: 'Saved cart',
+      branch: 'saved-cart',
+      components: ['web', 'api'],
+    })
+    await planWrite(projectId, cart.id, '# Saved cart\n\nKeep the cart between visits.\n', null)
+    state().setAgentRoles({ ...state().agentRoles, worker: ['claude'] })
+    smoke.store.setState({
+      workspaceSettings: { ...state().workspaceSettings, chatAgent: 'claude' },
+    })
+    const lead = (await startChatAgent(projectId, null)).id
+    await printed(lead, 'lead ready', 'Ready')
+    await until(
+      'lead at its prompt',
+      () => state().sessions[lead]?.status?.agent?.state === 'review',
+    )
+    // The team takes up the lead's conversation while it is idle; until then a requested reviewer
+    // stays queued.
+    await until('lead team ready', () => {
+      const team = smoke.chatTeams
+        .getState()
+        .teams[projectId]?.find((t) => t.lead.sessionId === lead)
+      return team?.lead.conversation && !team.recovery
+    })
+    await smoke.terminalWrite(lead, `start ${task.id} ${cart.id}\r`)
+    await printed(lead, 'work handed out', 'Work handed out.')
+    if (textOf(lead).includes('lead failed')) throw new Error(`lead commands:\n${textOf(lead)}`)
+    click(await canvasTab('Agents'))
+    const cardTexts = () =>
+      Array.from(document.querySelectorAll('.agent-card')).map((card) => card.textContent)
+    const expected = [
+      'Review search and build the saved cart',
+      'Two pages need a search section',
+      'Try empty and long queries',
+      'Check the search edge cases',
+      'Should a saved cart expire',
+    ]
+    await until(
+      'agent cards',
+      () =>
+        cardTexts().length === expected.length &&
+        expected.every((text) => cardTexts().some((card) => card.includes(text))),
+      60000,
+    ).catch((e) => {
+      throw new Error(`${e.message}: ${JSON.stringify(cardTexts())}`)
+    })
+    // The map stays mounted behind, with a fit button of its own.
+    click(query('.agent-canvas .react-flow__controls-fitview'))
+    await shot('agents')
     smoke.report('PASS readme screenshots')
   } catch (e) {
     smoke.report(`FAIL ${e?.message ?? e}`)

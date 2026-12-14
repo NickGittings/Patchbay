@@ -25,6 +25,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
 import type { SessionRecord, SessionState } from '../types'
 import { turnProgress, turnSteps } from '../lib/activity'
@@ -33,15 +34,17 @@ import {
   AGENT_CARD_HEIGHT,
   AGENT_CARD_WIDTH,
   AGENT_LANE_LABEL_HEIGHT,
+  agentCounts,
   agentDismissible,
   agentLayout,
   agentReveal,
   agentSnippet,
   agentViewport,
+  assignmentStatus,
   type AgentCard,
   type AgentEdgeData,
 } from '../lib/chatAgents'
-import { failedJob, workerCounts, workerStatus } from '../lib/chatProgress'
+import { failedJob, workerStatus } from '../lib/chatProgress'
 import { RESTART_NOTICE, type ChatTeam } from '../lib/chatTeams'
 import type { Health } from '../lib/display'
 import type { ProviderJob } from '../lib/orchestration'
@@ -97,8 +100,7 @@ function minimapColor(node: Node) {
 
 function AgentStatus({ card, session }: { card: AgentCard; session: SessionState | undefined }) {
   if (!card.job) return <SimpleStatus sessions={[session]} />
-  const sessions = card.sessionId && session ? { [card.sessionId]: session } : {}
-  const status = failedJob(card.job) ? 'failed' : workerStatus(card.job, sessions)
+  const status = assignmentStatus({ job: card.job, sessionId: card.sessionId }, session)
   return (
     <span className={`status-label health-${(status && JOB_HEALTH[status]) ?? 'waiting'}`}>
       {status && status[0].toUpperCase() + status.slice(1)}
@@ -210,11 +212,13 @@ const edgeTypes = { agentTree: AgentTreeEdgeView }
 /** The team's overall state and its dismissed results, under the tabs. */
 function TeamStatus({
   team,
+  cards,
   work,
   undo,
   restore,
 }: {
   team: ChatTeam
+  cards: readonly AgentCard[]
   work: TeamWork
   undo: ProviderJob | undefined
   restore: (job: ProviderJob) => void
@@ -225,16 +229,17 @@ function TeamStatus({
   useEffect(() => {
     if (undo) undoButton.current?.focus()
   }, [undo])
-  const active = jobs.some((job) => workerStatus(job, sessions) !== 'complete')
+  // Read live, like each card's own status: `work.sessions` skips some of what that depends on.
+  const counts = Object.entries(useStore(useShallow((s) => agentCounts(cards, s.sessions)))).filter(
+    ([, count]) => count > 0,
+  )
+  const active = counts.length > 0 || jobs.some((job) => workerStatus(job, sessions) !== 'complete')
   return (
     <div className="agent-team-status">
       <p role="status">
         {team.state === 'running'
           ? active
-            ? Object.entries(workerCounts(jobs, sessions))
-                .filter(([, count]) => count > 0)
-                .map(([status, count]) => `${count} ${status}`)
-                .join(' · ')
+            ? counts.map(([status, count]) => `${count} ${status}`).join(' · ')
             : 'Ready'
           : team.state === 'paused'
             ? work.restartNotice
@@ -665,6 +670,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           {team && (
             <TeamStatus
               team={team}
+              cards={cards}
               work={work}
               undo={undo}
               restore={(job) => {

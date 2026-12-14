@@ -4,7 +4,9 @@ import type { TaskWorkspace } from '../store'
 import { mergeNotificationToast, removeNotificationSession } from './notificationToast'
 import {
   DEFAULT_NOTIFICATIONS,
+  MAIN_PLANNING_TASK,
   PLAN_SCOPE,
+  PROJECT_DRAFT,
   TASK_ROOT_SCOPE,
   COORDINATOR_SCOPE,
   WORKER_SCOPE,
@@ -312,6 +314,19 @@ test('descriptions label special scopes and project folders without an active pr
       toastBody: 'Claude · Project folder',
     })
   }
+})
+test.each([
+  ['main checkout', MAIN_PLANNING_TASK, 'Project folder'],
+  ['project draft', PROJECT_DRAFT, 'Project draft'],
+])('a planner of the %s names it in words, never by its internal id', (_, task, name) => {
+  mock.state.sessionRecords = [record('one', { componentId: PLAN_SCOPE, task, taskTitle: null })]
+  for (const kind of ['finished', 'needsInput', 'failed'] as const)
+    expect(describe(mock.state, 'one', kind)).toMatchObject({
+      label: `Planner · Claude · ${name}`,
+      body: `Claude · ${name} · Patchbay`,
+      toastBody: `Claude · ${name}`,
+    })
+  expect(sessionIdentity(mock.state, 'one').task).toBe(task)
 })
 test('a Fix agent outside a team keeps its own label, as its terminal tile does', () => {
   mock.state.sessionRecords = [

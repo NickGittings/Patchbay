@@ -3,6 +3,7 @@ import type { SessionRecord, SessionState } from '../types'
 import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
 import { failedJob, workerSession, workerStatus } from './chatProgress'
 import { chatIdentity, ROLE_LABELS, type ChatRoleKey } from './chatIdentity'
+import { terminalStatus } from './display'
 import type { ChatTeam } from './chatTeams'
 import { leadLaunches } from './leadStageRun'
 import type { ProviderJob, ProviderRun } from './orchestration'
@@ -156,6 +157,40 @@ export function chatAgentCards({
 /** Finished or failed work the user can clear from the canvas; coordination keeps the record. */
 export const agentDismissible = ({ job, row }: Pick<AgentCard, 'job' | 'row'>) =>
   !!job && (row === 'finished' || failedJob(job))
+
+/** What an assignment's card says its state is. */
+export function assignmentStatus(
+  { job, sessionId }: { job: ProviderJob; sessionId?: string },
+  session: SessionState | undefined,
+) {
+  return failedJob(job)
+    ? 'failed'
+    : workerStatus(job, sessionId && session ? { [sessionId]: session } : {})
+}
+
+/**
+ * How many cards show each state still in progress, the lead and agents without an assignment
+ * included, so the team's summary agrees with the canvas. An agent without hooks counts as working
+ * while it is active.
+ */
+export function agentCounts(
+  cards: readonly Pick<AgentCard, 'job' | 'sessionId'>[],
+  sessions: Record<string, SessionState>,
+) {
+  const counts = { queued: 0, starting: 0, working: 0, integrating: 0, 'awaiting input': 0 }
+  for (const { job, sessionId } of cards) {
+    const session = sessionId ? sessions[sessionId] : undefined
+    if (job) {
+      const status = assignmentStatus({ job, sessionId }, session)
+      if (status in counts) counts[status as keyof typeof counts]++
+    } else {
+      const { health } = terminalStatus('agent', session)
+      if (health === 'working') counts.working++
+      else if (health === 'input') counts['awaiting input']++
+    }
+  }
+  return counts
+}
 
 const SNIPPET_LENGTH = 180
 

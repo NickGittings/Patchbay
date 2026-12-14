@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { deferSignals, launchApp, prebuilt, root, stopService } from './smoke-lib.mjs'
 
-const EXPECTED = ['navigation', 'plan', 'build', 'review', 'chat']
+const EXPECTED = ['navigation', 'plan', 'build', 'review', 'chat', 'stories', 'agents']
 // The window size smoke/readme.js sets, in points.
 const WIDTH = 1440
 const HEIGHT = 900
@@ -56,7 +56,7 @@ const state = mkdtempSync(join(tmpdir(), 'patchbay-smoke-state-'))
 const shots = join(state, 'shots')
 mkdirSync(shots)
 // Nothing from the user's own setup in the pictures: no extensions, and the Claude preset played
-// by the fixture's stand-in planner (presets load from the state folder).
+// by the fixture's stand-in agent (presets load from the state folder).
 const extensions = join(state, 'extensions')
 mkdirSync(extensions)
 mkdirSync(join(state, 'devices'))
