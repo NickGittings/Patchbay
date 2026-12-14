@@ -28,6 +28,8 @@ pub trait Host {
     fn proposal_submitted(&self, launch: &LaunchContext);
     fn links_proposed(&self, launch: &LaunchContext);
     fn stack_proposed(&self, launch: &LaunchContext);
+    /// An agent added a worktree to the launch's project, so windows re-read the list.
+    fn worktrees_changed(&self, launch: &LaunchContext);
     /// Whether agents may set up run & test for the project themselves (`auto_setup`).
     fn auto_setup_enabled(&self, _project_id: &str) -> bool {
         false
@@ -426,7 +428,13 @@ fn edit_story_board(
         edit()?
     } else {
         let records: Vec<Record> = call(app, Request::List)?;
-        crate::orchestration::chat::with_lead(root, launch, &records, edit)?
+        crate::orchestration::chat::with_lead(
+            root,
+            launch,
+            &records,
+            "Only the lead or a planner can edit the story board",
+            edit,
+        )?
     };
     Ok(serde_json::to_value(saved)?)
 }
@@ -524,11 +532,19 @@ pub fn dispatch(app: &impl Host, launch: &LaunchContext, action: Action) -> Resu
             let worktrees = if team.task.is_none() {
                 crate::orchestration::chat::lead_worktrees(root)
             } else {
-                vec![]
+                crate::orchestration::chat::LeadWorktrees::default()
             };
-            Ok(
-                json!({"team": team, "rounds": rounds, "worktrees": worktrees, "sessions": sessions}),
-            )
+            let mut view = json!({
+                "team": team,
+                "rounds": rounds,
+                "worktrees": worktrees.open,
+                "worktreesNotAdded": worktrees.not_added,
+                "sessions": sessions,
+            });
+            if let Some(error) = worktrees.error {
+                view["worktreesError"] = json!(error);
+            }
+            Ok(view)
         }
         Action::ProviderRun { command } => {
             let project = scoped.project()?;
@@ -575,6 +591,19 @@ pub fn dispatch(app: &impl Host, launch: &LaunchContext, action: Action) -> Resu
             let project = scoped.project()?;
             let root = Path::new(&project.root);
             edit_story_board(app, root, launch, || edit_story(root, &id, edit))
+        }
+        Action::WorktreeAdd { path, title } => {
+            let project = scoped.project()?;
+            let records: Vec<Record> = call(app, Request::List)?;
+            let added = crate::orchestration::chat::add_lead_worktree(
+                Path::new(&project.root),
+                launch,
+                &records,
+                &path,
+                title,
+            )?;
+            app.worktrees_changed(launch);
+            Ok(serde_json::to_value(added)?)
         }
         Action::Status {} => {
             let sessions = records(state, launch)?;
@@ -844,6 +873,7 @@ impl TryFrom<Action> for ActionRequest {
             | Action::Stories { .. }
             | Action::StoryCreate { .. }
             | Action::StoryUpdate { .. }
+            | Action::WorktreeAdd { .. }
             | Action::Status {}
             | Action::Logs { .. }
             | Action::EnvironmentStop { .. }
@@ -969,6 +999,9 @@ mod tests {
             *self.saves.lock().unwrap() += 1;
         }
         fn stack_proposed(&self, _: &LaunchContext) {}
+        fn worktrees_changed(&self, _: &LaunchContext) {
+            *self.saves.lock().unwrap() += 1;
+        }
         fn links_proposed(&self, _: &LaunchContext) {
             *self.saves.lock().unwrap() += 1;
         }
@@ -1040,6 +1073,7 @@ mod tests {
         fn proposal_submitted(&self, _: &LaunchContext) {}
         fn stack_proposed(&self, _: &LaunchContext) {}
         fn links_proposed(&self, _: &LaunchContext) {}
+        fn worktrees_changed(&self, _: &LaunchContext) {}
         fn ask_user(
             &self,
             launch: &LaunchContext,
@@ -1455,8 +1489,8 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn lead_and_planner_can_create_edit_close_and_reopen_board_items() {
+    /// A new repo whose project lead is session `one`.
+    fn lead_host() -> (PathBuf, Fixture, LaunchContext) {
         use crate::orchestration::chat::{self, Checkpoint, Initialize};
         let root =
             std::env::temp_dir().join(format!("patchbay-story-commands-{}", uuid::Uuid::new_v4()));
@@ -1505,6 +1539,110 @@ mod tests {
             task: None,
             ..launch()
         };
+        (root, host, lead)
+    }
+
+    #[test]
+    fn the_lead_sees_hand_made_worktrees_and_adds_the_one_the_user_asks_for() {
+        let (root, host, lead) = lead_host();
+        let git = |args: &[&str]| crate::git::run(crate::git::git(&root).args(args)).unwrap();
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "Initial"]);
+        let folder = |name: &str| {
+            let path = root.with_file_name(format!(
+                "{}-{name}",
+                root.file_name().unwrap().to_str().unwrap()
+            ));
+            tasks::launch_root(path.to_str().unwrap())
+        };
+        let (side, detached, gone) = (folder("side"), folder("detached"), folder("gone"));
+        git(&["worktree", "add", "-q", "-b", "side", &side]);
+        git(&["worktree", "add", "-q", "--detach", &detached]);
+        git(&["worktree", "add", "-q", "-b", "gone", &gone]);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let inspect = || {
+            let command = crate::orchestration::chat::Command::Inspect;
+            dispatch(&host, &lead, Action::ChatTeam { command }).unwrap()
+        };
+        let add = |launch: &LaunchContext, path: &str| {
+            let action = Action::WorktreeAdd {
+                path: path.into(),
+                title: None,
+            };
+            dispatch(&host, launch, action)
+        };
+        // Neither the main checkout nor a missing worktree is offered, and nothing is added yet.
+        let before = inspect();
+        assert_eq!(before["worktrees"], json!([]));
+        let offered = before["worktreesNotAdded"].as_array().unwrap();
+        assert_eq!(offered.len(), 2, "{offered:?}");
+        assert!(offered.contains(&json!({"path": side, "branch": "side"})));
+        assert!(offered.contains(&json!({"path": detached, "branch": null})));
+        assert!(before.get("worktreesError").is_none());
+
+        let worker = LaunchContext {
+            agent_session: "worker".into(),
+            ..lead.clone()
+        };
+        let in_worktree = LaunchContext {
+            task: Some("task".into()),
+            ..lead.clone()
+        };
+        assert!(add(&worker, &side).is_err());
+        assert!(add(&in_worktree, &side).is_err());
+        for (path, error) in [
+            (root.to_str().unwrap(), "project folder"),
+            (std::env::temp_dir().to_str().unwrap(), "isn't a worktree"),
+            ("side", "full path"),
+            (&gone, "Can't open"),
+        ] {
+            let refused = add(&lead, path).unwrap_err().to_string();
+            assert!(refused.contains(error), "{path}: {refused}");
+        }
+        assert!(tasks::list(&root).unwrap().is_empty());
+        assert_eq!(*host.saves.lock().unwrap(), 0);
+
+        let added = add(&lead, &side).unwrap();
+        assert_eq!(added["title"], "side");
+        assert_eq!(*host.saves.lock().unwrap(), 1);
+        assert_eq!(add(&lead, &side).unwrap()["id"], added["id"]);
+        let after = inspect();
+        assert_eq!(after["worktrees"][0]["id"], added["id"]);
+        assert_eq!(
+            after["worktreesNotAdded"],
+            json!([{"path": detached, "branch": null}])
+        );
+        // Its id works in stage requests like any other worktree's.
+        let request = crate::orchestration::chat::Command::Request {
+            id: "build".into(),
+            action: "startBuild".into(),
+            settings: json!({"worktree": added["id"]}),
+        };
+        dispatch(&host, &lead, Action::ChatTeam { command: request }).unwrap();
+
+        for path in [side, detached] {
+            std::fs::remove_dir_all(path).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_worktree_listing_reaches_the_lead_as_an_error() {
+        let (root, host, lead) = lead_host();
+        let store = tasks::store_dir(&root).unwrap().join("tasks.json");
+        std::fs::write(store, "not json").unwrap();
+        let command = crate::orchestration::chat::Command::Inspect;
+        let view = dispatch(&host, &lead, Action::ChatTeam { command }).unwrap();
+        assert_eq!(view["worktrees"], json!([]));
+        let error = view["worktreesError"].as_str().unwrap();
+        assert!(error.contains("tasks.json"), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lead_and_planner_can_create_edit_close_and_reopen_board_items() {
+        let (root, host, lead) = lead_host();
         let planner = LaunchContext {
             role: Role::Planner,
             ..launch()

@@ -135,6 +135,12 @@ pub enum Action {
         id: String,
         edit: StoryEdit,
     },
+    /// Add one of the repo's existing worktrees, so the lead can run work there.
+    WorktreeAdd {
+        path: String,
+        #[serde(default)]
+        title: Option<String>,
+    },
     Status {},
     Logs {
         #[serde(rename = "sessionId")]

@@ -443,6 +443,7 @@ mod tests {
         fn proposal_submitted(&self, _: &LaunchContext) {}
         fn links_proposed(&self, _: &LaunchContext) {}
         fn stack_proposed(&self, _: &LaunchContext) {}
+        fn worktrees_changed(&self, _: &LaunchContext) {}
         fn request_setup(&self, launch: &LaunchContext) -> Result<()> {
             *self.launched.lock().unwrap() += 1;
             let Some(outcome) = self.outcome.clone() else {

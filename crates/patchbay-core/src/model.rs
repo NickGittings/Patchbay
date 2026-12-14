@@ -549,13 +549,16 @@ pub fn plain_path(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-/// Longest folder Windows accepts as a process's working directory, without its prefix.
+/// Longest folder Windows accepts as a process's working directory, without its prefix. Also
+/// applied to paths given to Git, which has the same limit unless `core.longpaths` is set.
 const WINDOWS_DIR_LIMIT: usize = 258;
 
-/// `path` as a process should receive it: without the Windows verbatim prefix that
-/// `canonicalize` adds. `cmd.exe` takes `\\?\C:\x` for a network path and starts in the
-/// Windows folder instead. Paths that need the prefix keep it. Only for launching: paths that
-/// are compared, stored or hashed stay canonical.
+/// `path` as another program should receive it, as its working directory or an argument:
+/// without the Windows verbatim prefix that `canonicalize` adds. `cmd.exe` takes `\\?\C:\x`
+/// for a network path and starts in the Windows folder instead; Git rewrites it as `//?/C:/x`
+/// and can't create a worktree there. Paths that need the prefix keep it, and paths without one
+/// (every macOS and Linux path) are unchanged. Only for handing a path over: paths that are
+/// compared, stored or hashed stay canonical.
 #[must_use]
 pub fn launch_dir(path: &Path) -> PathBuf {
     let plain = path.to_str().and_then(|text| {

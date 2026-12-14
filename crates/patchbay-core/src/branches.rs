@@ -156,7 +156,7 @@ pub(crate) fn ensure_no_operation(repo: &Path) -> Result<()> {
     ] {
         let path = git::run(git::git(repo).args(["rev-parse", "--git-path", marker]))?;
         ensure!(
-            !repo.join(path).exists(),
+            !repo.join(git::printed_path(&path)).exists(),
             "Finish or abort the active Git operation first"
         );
     }

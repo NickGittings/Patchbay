@@ -67,6 +67,12 @@ impl Host for Desktop {
             serde_json::json!({"projectId":launch.project_id}),
         );
     }
+    /// The main window re-reads the task list on this event, as after a branch change.
+    fn worktrees_changed(&self, launch: &LaunchContext) {
+        let _ = self
+            .0
+            .emit_to("main", crate::BRANCHES_CHANGED_EVENT, &launch.project_id);
+    }
     fn auto_setup_enabled(&self, project_id: &str) -> bool {
         self.0
             .state::<AppState>()
