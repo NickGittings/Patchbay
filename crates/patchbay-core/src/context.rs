@@ -5680,10 +5680,13 @@ mod tests {
                 notice: None,
                 dirs: Vec::new(),
             });
+            // ConPTY sets up the screen on the first line, which holds the first argument.
+            let output = crate::provider_auth::strip_terminal_escapes(&output);
             assert!(
                 output
                     .lines()
-                    .any(|line| line == "ARG:--append-system-prompt-file")
+                    .any(|line| line == "ARG:--append-system-prompt-file"),
+                "{output:?}"
             );
             assert!(
                 output
