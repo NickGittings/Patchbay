@@ -17,7 +17,7 @@ export const finished = (status: AutoRun['status'] | undefined) =>
 export const continuable = (run: Pick<AutoRun, 'status' | 'waitingFor'>) =>
   run.status === 'paused' || (run.status === 'waitingOnYou' && run.waitingFor !== 'agentInput')
 /**
- * Whether Continue moves the run on, the one rule for Chat's Continue work, the Auto panel's Resume,
+ * Whether Continue moves the run on, the one rule for the Auto panel's Resume,
  * the stage strip's Continue Auto and the lead's resumeAuto: `continuable`, or a failed run the user
  * retries after fixing its cause. Only the user may resume a run whose Stop hasn't finished, or one
  * that failed; the lead never does.

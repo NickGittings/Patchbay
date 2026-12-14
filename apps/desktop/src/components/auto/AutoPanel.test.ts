@@ -116,6 +116,21 @@ test('a scheduled paused run exposes its deadline and schedule controls in Simpl
   expect(html).toContain('Requires Patchbay open')
 })
 
+test.each([
+  ['running', undefined, true, false],
+  ['waitingOnYou', 'agentInput', true, false],
+  ['waitingOnYou', 'fixBudget', true, true],
+  ['paused', undefined, false, true],
+] as const)(
+  'a %s run waiting for %s offers Pause: %s, Resume: %s',
+  (status, waitingFor, pause, resume) => {
+    mock.state.auto = { ...mock.state.auto!, status, waitingFor }
+    const html = renderToStaticMarkup(createElement(AutoPanel, { onIntegrations: () => {} }))
+    expect(html.includes('>Pause</button>')).toBe(pause)
+    expect(html.includes('>Resume</button>')).toBe(resume)
+  },
+)
+
 test('an attention pause cannot schedule around the issue', () => {
   mock.state.auto = { ...mock.state.auto!, status: 'paused', pauseKind: 'needsUser' }
   const html = renderToStaticMarkup(createElement(AutoPanel, { onIntegrations: () => {} }))
