@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { useStore } from '../store'
 import type { SessionState } from '../types'
 import { controlTeam, RESTART_NOTICE, useChatTeams, type ChatTeam } from './chatTeams'
-import { failedJob, teamJobs, workerStatus } from './chatProgress'
+import { abandonedJobs, failedJob, teamJobs, workerStatus } from './chatProgress'
 import type { ProviderJob } from './orchestration'
 import { simpleKey, useSimpleUi } from './simpleUi'
 
@@ -25,7 +25,10 @@ export function useWorkSessions() {
   return useMemo(() => useStore.getState().sessions, [key])
 }
 
-/** The team's assignments, split by whether the user dismissed their current result. */
+/**
+ * The team's assignments, split by whether the user dismissed their current result. Failed ones
+ * given up on (discarded, closed or ended by Stop work) appear only in `allJobs`.
+ */
 export function useTeamWork(team: ChatTeam | undefined) {
   const runs = useChatTeams((s) => (team ? s.runs[team.projectId] : undefined))
   const sessions = useWorkSessions()
@@ -33,8 +36,13 @@ export function useTeamWork(team: ChatTeam | undefined) {
   const dismissedKeys = useSimpleUi((s) => s.worktrees[key]?.dismissedAssignments)
   const teamId = team?.id
   const allJobs = useMemo(() => (teamId ? teamJobs(runs ?? [], teamId) : []), [runs, teamId])
+  const abandoned = useMemo(
+    () => (teamId ? abandonedJobs(runs ?? [], teamId) : new Set<ProviderJob>()),
+    [runs, teamId],
+  )
+  const current = allJobs.filter((job) => !abandoned.has(job))
   const isDismissed = (job: ProviderJob) => !!dismissedKeys?.includes(dismissalKey(job))
-  const jobs = allJobs.filter((job) => !isDismissed(job))
+  const jobs = current.filter((job) => !isDismissed(job))
   const restartNotice = team?.error === RESTART_NOTICE
   const issues = {
     teamError: !!team?.error && !restartNotice,
@@ -61,7 +69,7 @@ export function useTeamWork(team: ChatTeam | undefined) {
     sessions,
     allJobs,
     jobs,
-    dismissed: allJobs.filter(isDismissed),
+    dismissed: current.filter(isDismissed),
     failures: jobs.filter(failedJob),
     asking: jobs.filter((job) => workerStatus(job, sessions) === 'awaiting input'),
     restartNotice,

@@ -7,7 +7,8 @@ import { presetExhausted, useUsage } from '../lib/usage'
 import type { ProviderJob, ScanReport } from '../lib/orchestration'
 import { selectPanel, useRail } from '../lib/rail'
 import type { SessionRecord } from '../types'
-import { workerSession } from '../lib/chatProgress'
+import { DISCARD_JOB_HINT, workerSession } from '../lib/chatProgress'
+import { discardJob } from '../lib/discardJob'
 import { useTeamAction, useTeamWork } from '../lib/useTeamWork'
 import { MenuItem } from './Menu'
 
@@ -150,6 +151,15 @@ export function useCoordinationTrayRows(
       overflow: (
         <>
           <RetryOnAgentMenuItems team={team} job={job} busy={busy} run={run} />
+          {job.state === 'failed' && (
+            <MenuItem
+              disabled={busy}
+              title={DISCARD_JOB_HINT}
+              onClick={() => void run(() => discardJob(team, job.id))}
+            >
+              Discard job
+            </MenuItem>
+          )}
           <MenuItem onClick={showSettings}>Agent settings</MenuItem>
         </>
       ),

@@ -50,14 +50,17 @@ export function teamResumeBlocker(team: ChatTeam, runs: ProviderRun[], session?:
   const failed = runs
     .filter((r) => r.chatTeam === team.id && r.state === 'paused')
     .flatMap((r) => r.jobs)
-    .find((j) => j.state === 'failed')
+    .find((j) => j.state === 'failed' && !j.discarded)
   if (failed)
-    return new WorkBlocker(`Retry ${failed.terminal.name} before continuing Chat coordination.`, {
-      kind: 'failedWorker',
-      assignment: failed.id,
-      name: failed.terminal.name,
-      target: { projectId: team.projectId, task: team.task },
-    })
+    return new WorkBlocker(
+      `Helper job ${failed.id} (${failed.terminal.name}) failed. Retry or discard it before continuing Chat coordination.`,
+      {
+        kind: 'failedWorker',
+        assignment: failed.id,
+        name: failed.terminal.name,
+        target: { projectId: team.projectId, task: team.task },
+      },
+    )
 }
 
 export function sameTeam(expected: ChatTeam, current?: ChatTeam) {

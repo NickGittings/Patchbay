@@ -7,6 +7,21 @@ export function teamJobs(runs: ProviderRun[], teamId: string): ProviderJob[] {
 /** A job that needs a retry, including a launch that could not be confirmed. */
 export const failedJob = (job: ProviderJob) =>
   job.state === 'failed' || (job.state === 'launching' && !!job.error)
+/** What Discard job does, wherever a failed assignment offers it. */
+export const DISCARD_JOB_HINT =
+  'Give up on this job so it no longer blocks the team. Its files and commits are kept.'
+/**
+ * Failed jobs that were discarded or closed, or whose round stopped: given up on, so there is
+ * nothing left to retry or discard.
+ */
+export const abandonedJobs = (runs: readonly ProviderRun[], teamId: string) =>
+  new Set(
+    runs
+      .filter((run) => run.chatTeam === teamId)
+      .flatMap((run) =>
+        run.jobs.filter((job) => failedJob(job) && (job.discarded || run.state === 'stopped')),
+      ),
+  )
 export function workerStatus(job: ProviderJob, sessions: Record<string, SessionState>) {
   if (
     ['pending', 'launching', 'running', 'integrating'].includes(job.state) &&

@@ -44,7 +44,8 @@ import {
   type AgentCard,
   type AgentEdgeData,
 } from '../lib/chatAgents'
-import { failedJob, workerStatus } from '../lib/chatProgress'
+import { DISCARD_JOB_HINT, failedJob, workerStatus } from '../lib/chatProgress'
+import { discardJob } from '../lib/discardJob'
 import { RESTART_NOTICE, type ChatTeam } from '../lib/chatTeams'
 import type { Health } from '../lib/display'
 import type { ProviderJob } from '../lib/orchestration'
@@ -303,6 +304,15 @@ function JobDetails({
               Retry work
             </button>
             <RetryOnAgent team={team} job={job} busy={busy} run={run} />
+            {job.state === 'failed' && (
+              <button
+                disabled={busy}
+                title={DISCARD_JOB_HINT}
+                onClick={() => void run(() => discardJob(team, job.id))}
+              >
+                Discard job
+              </button>
+            )}
             <button onClick={showSettings}>Agent settings</button>
           </>
         )}
