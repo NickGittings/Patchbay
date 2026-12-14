@@ -1389,13 +1389,18 @@ mod windows_tests {
         fn new(script: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("patchbay auth {}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("claude.cmd"), format!("@echo off\r\n{script}\r\n")).unwrap();
+            for program in ["claude.cmd", "agy.cmd"] {
+                std::fs::write(dir.join(program), format!("@echo off\r\n{script}\r\n")).unwrap();
+            }
             Self(dir)
         }
         fn check(command: &str, cwd: PathBuf) -> AuthStatus {
+            Self::check_provider(Adapter::Claude, command, cwd)
+        }
+        fn check_provider(provider: Adapter, command: &str, cwd: PathBuf) -> AuthStatus {
             Arc::new(AuthManager::default()).check(
                 &LaunchContext {
-                    provider: Adapter::Claude,
+                    provider,
                     command: command.into(),
                     cwd,
                     env: BTreeMap::new(),
@@ -1421,6 +1426,20 @@ mod windows_tests {
         assert_eq!(status.state, AuthState::SignedOut, "{}", status.message);
     }
 
+    /// `agy usage --json` prints one line longer than a screen, which `ConPTY` would wrap.
+    #[test]
+    fn a_long_json_line_is_read_as_the_cli_printed_it() {
+        let fixture = Fixture::new("type \"%~dp0usage.json\"");
+        let mut usage: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/usage/antigravity.json")).unwrap();
+        usage["command"]["data"]["description"] = "Models share a weekly limit. ".repeat(40).into();
+        let line = usage.to_string();
+        assert!(line.len() > 2000);
+        std::fs::write(fixture.0.join("usage.json"), line).unwrap();
+        let status = Fixture::check_provider(Adapter::Antigravity, "agy", fixture.0.clone());
+        assert_eq!(status.state, AuthState::SignedIn, "{}", status.message);
+    }
+
     #[test]
     fn a_check_runs_in_a_canonical_project_folder() {
         let fixture = Fixture::new(r#"echo {"loggedIn":true}"#);
@@ -1435,16 +1454,13 @@ mod windows_tests {
         // and a directory beside `claude.cmd` must not hide `claude.cmd`.
         std::fs::create_dir_all(fixture.0.join("claude")).unwrap();
         std::fs::write(fixture.0.join("claude").join("readme.txt"), "not a binary").unwrap();
-        std::fs::create_dir_all(fixture.0.join("folder-only")).unwrap();
-        std::fs::write(
-            fixture.0.join("folder-only").join("file.txt"),
-            "not a binary",
-        )
-        .unwrap();
+        let folder_only = fixture.0.join("folder-only").join("claude");
+        std::fs::create_dir_all(&folder_only).unwrap();
+        std::fs::write(folder_only.join("file.txt"), "not a binary").unwrap();
         for (name, expected) in [
             ("claude.cmd", AuthState::SignedIn),
             ("claude", AuthState::SignedIn),
-            ("folder-only", AuthState::CliMissing),
+            ("folder-only\\claude", AuthState::CliMissing),
             ("missing\\claude.cmd", AuthState::CliMissing),
         ] {
             let program = context::quote_argument(fixture.0.join(name).to_str().unwrap());
