@@ -5588,12 +5588,12 @@ mod tests {
         }];
         let mut spec = session_spec(&p, "api", "agent", &AllowAll, &sections).unwrap();
         spec.env.insert("PB_MODEL".into(), "test".into());
-        // Encoded for cmd.exe, the briefing can leave no room for Codex's network settings.
-        // Patchbay then keeps the briefing and passes the folders as plain options.
-        let limited = spec.notice.clone();
-        if let Some(notice) = &limited {
+        // `%PB_MODEL%` could expand to more options, so on Windows Patchbay leaves Codex's
+        // networking alone. The briefing still goes inline and the folders as plain options.
+        let unconfigured = spec.notice.clone();
+        if let Some(notice) = &unconfigured {
             assert!(
-                cfg!(windows) && notice.contains("briefing exceed the command launch limit"),
+                cfg!(windows) && notice.contains("Cannot resolve cmd variable expansion safely"),
                 "{notice}"
             );
         }
@@ -5602,8 +5602,8 @@ mod tests {
         assert_eq!(instructions(&output), expected);
         let shared = p.component_dir(&p.components[1]);
         let shared = shared.to_str().unwrap();
-        assert_eq!(output.contains("ARG:--add-dir"), limited.is_some());
-        if limited.is_some() {
+        assert_eq!(output.contains("ARG:--add-dir"), unconfigured.is_some());
+        if unconfigured.is_some() {
             assert!(output.lines().any(|line| line == format!("ARG:{shared}")));
         } else {
             assert!(
