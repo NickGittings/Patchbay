@@ -463,8 +463,9 @@ pub async fn chat_continue(
             &id,
             &saved_context,
             |mut request| {
-                if let Request::ChatResume { id, .. } | Request::ResetConversation { id, .. } =
-                    &request
+                if let Request::ChatResume { id, .. }
+                | Request::ResetConversation { id, .. }
+                | Request::ResumeConversation { id, .. } = &request
                 {
                     let records = bridge
                         .list()

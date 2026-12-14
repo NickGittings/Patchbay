@@ -222,6 +222,16 @@ export const useSimpleUi = create<{
     },
   ),
 )
+/** Return any queued prompt to the composer draft without dropping existing draft text or mentions. */
+export function returnQueuedToDraft(key: string) {
+  const ui = useSimpleUi.getState().worktrees[key]
+  if (!ui?.queued) return false
+  useSimpleUi.getState().patch(key, {
+    queued: undefined,
+    ...appendDraft(ui, ui.queued),
+  })
+  return true
+}
 /** Clear drafts and transient Chat state for removed worktrees. */
 export function forgetSimpleUi(
   projectId: string,

@@ -15,7 +15,13 @@ import {
   promptReady,
   sendToSession,
 } from './simpleComposer'
-import { appendDraft, EMPTY_SIMPLE_UI, useSimpleUi, type QueuedPrompt } from './simpleUi'
+import {
+  appendDraft,
+  EMPTY_SIMPLE_UI,
+  returnQueuedToDraft,
+  useSimpleUi,
+  type QueuedPrompt,
+} from './simpleUi'
 
 function restore(key: string, queued: QueuedPrompt, error?: string) {
   const ui = useSimpleUi.getState().worktrees[key] ?? EMPTY_SIMPLE_UI
@@ -49,10 +55,7 @@ export function enqueuePrompt(key: string, incoming: QueuedPrompt) {
 }
 
 export function cancelQueued(key: string) {
-  const queued = useSimpleUi.getState().worktrees[key]?.queued
-  if (!queued) return
-  useSimpleUi.getState().patch(key, { queued: undefined })
-  restore(key, queued)
+  returnQueuedToDraft(key)
 }
 
 // A forced message steered into its turn leaves no later hook to follow: look again once

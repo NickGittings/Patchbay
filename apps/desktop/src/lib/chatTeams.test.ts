@@ -279,6 +279,45 @@ test('a rejected reset releases the composer', async () => {
   await expect(resetLead(team())).rejects.toThrow('another owner')
   expect(useSimpleUi.getState().worktrees[simpleKey('p', null)].coordinationReset).toBe(false)
 })
+test('resetLead and openSavedChat return any queued message to the composer draft', async () => {
+  const key = simpleKey('p', null)
+  const queued = {
+    sessionId: 'lead',
+    generation: 1,
+    text: 'queued text',
+    draft: 'queued text',
+    mentions: [],
+    stage: 'build' as const,
+    atMs: 1,
+  }
+  const reset = team({
+    state: 'paused',
+    reset: { id: 'reset', nextSession: 'lead', phase: 'queued', clearHistory: true, error: null },
+  })
+  useSimpleUi.getState().patch(key, { draft: 'new draft', mentions: [], queued })
+  vi.mocked(invoke).mockResolvedValueOnce(reset)
+  await resetLead(team({ state: 'paused' }))
+  expect(useSimpleUi.getState().worktrees[key].queued).toBeUndefined()
+  expect(useSimpleUi.getState().worktrees[key].draft).toBe('new draft\n\nqueued text')
+
+  useSimpleUi.getState().patch(key, { draft: '', mentions: [], queued })
+  vi.mocked(invoke).mockResolvedValueOnce(reset)
+  await openSavedChat(team({ state: 'paused' }), {
+    id: 'saved-1',
+    createdMs: 1,
+    updatedMs: 2,
+    entries: [],
+    archivedFor: [],
+  })
+  expect(useSimpleUi.getState().worktrees[key].queued).toBeUndefined()
+  expect(useSimpleUi.getState().worktrees[key].draft).toBe('queued text')
+
+  // A rejected change keeps the queued message intact.
+  useSimpleUi.getState().patch(key, { draft: '', mentions: [], queued })
+  vi.mocked(invoke).mockRejectedValueOnce(new Error('replacement pending'))
+  await expect(resetLead(team({ state: 'paused' }))).rejects.toThrow('replacement pending')
+  expect(useSimpleUi.getState().worktrees[key].queued).toEqual(queued)
+})
 test('a completed task hands off without repeating the finished work', async () => {
   useChatTeams.setState({ teams: { p: [] }, runs: {} })
   vi.mocked(invoke).mockResolvedValue(team())

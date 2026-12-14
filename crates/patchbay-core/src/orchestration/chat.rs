@@ -3936,7 +3936,8 @@ fn finish_task(t: &mut Team, runs: &[Run], records: &[Record]) {
 }
 /// Work a restart may have cut off: rounds, questions or requests under way, a message mid-delivery
 /// or of uncertain delivery, one that would start a turn (a passive note waits for the next one
-/// anyway), or a lead replacement. With none, the team was idle:
+/// anyway), or a lead replacement mid-launch. A replacement still queued cut nothing off: it runs
+/// after the restart. With none, the team was idle:
 /// it can keep running even if its lead exited, since the user's next message brings the lead
 /// back (`continue_lead`) and nothing else would reach it first.
 fn interrupted(s: &Store, t: &Team) -> bool {
@@ -3948,7 +3949,7 @@ fn interrupted(s: &Store, t: &Team) -> bool {
         })
         || t.reset
             .as_ref()
-            .is_some_and(|r| matches!(r.phase, ResetPhase::Queued | ResetPhase::Launching))
+            .is_some_and(|r| r.phase == ResetPhase::Launching)
 }
 /// Whether a restart pauses this running team: always with `pause_all`, otherwise only when it
 /// interrupted the team's work.
@@ -4198,10 +4199,24 @@ pub fn reconcile(
                             }
                         }
                     }
-                } else if restoring && reset.phase == ResetPhase::Launching {
-                    let reset = t.reset.as_mut().unwrap();
-                    reset.phase = ResetPhase::Failed;
-                    reset.error = Some("Replacement not confirmed. Resume retries the same launch identity; history is preserved.".into());
+                } else {
+                    if restoring && reset.phase == ResetPhase::Launching {
+                        let reset = t.reset.as_mut().unwrap();
+                        reset.phase = ResetPhase::Failed;
+                        reset.error = Some("Replacement not confirmed. Resume retries the same launch identity; history is preserved.".into());
+                    }
+                    if matches!(
+                        t.reset.as_ref().map(|r| r.phase),
+                        Some(ResetPhase::Queued | ResetPhase::Failed)
+                    ) && let Ok(current) = record(records, project, &t.lead.session_id)
+                        && let Ok(generation) = generation(current)
+                        && generation > t.lead.generation
+                    {
+                        // The lead was resumed by hand while its replacement waited or after it
+                        // failed. The replacement is for that run now, or it would never match
+                        // the lead again.
+                        t.lead.generation = generation;
+                    }
                 }
             } else if let Ok(r) = record(records, project, &t.lead.session_id) {
                 if let Ok(generation) = generation(r)
@@ -4704,11 +4719,21 @@ pub fn continue_lead(
             let t = team(s, project_id, id)?;
             // Retries a picked agent too: the forgotten lead it replaces can't take the message.
             let retry = forgotten_lead_launch_failed(t, project_id, &fresh);
+            let lead_ready = record(&fresh, project_id, &t.lead.session_id).is_ok_and(replaceable);
+            let state = t.state;
             if let Some(reset) = &mut t.reset {
+                // Paused work holds the change, but the user's message needs a lead now.
+                let target_ready = reset.launch.is_some()
+                    || record(&fresh, project_id, &reset.next_session).is_ok_and(replaceable);
+                let held = state != State::Running
+                    && reset.phase != ResetPhase::Launching
+                    && (reset.launch.is_none() || reset.phase == ResetPhase::Failed)
+                    && lead_ready
+                    && target_ready;
                 // A rebuilt lead is what this message is waiting for, whatever replacement
                 // asked for it.
                 ensure!(
-                    !reset.clear_history || rebuilt_lead(reset) || retry,
+                    !reset.clear_history || rebuilt_lead(reset) || retry || held,
                     "An explicit conversation change is pending. Wait for it to finish."
                 );
                 reset.phase = ResetPhase::Queued;
@@ -4716,7 +4741,7 @@ pub fn continue_lead(
             }
             Ok(())
         })?;
-        replace_lead(root, project_id, id, &fresh, &mut call)?;
+        replace_lead_for(root, project_id, id, &fresh, true, &mut call)?;
     }
     let records: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
     reconcile(root, project_id, &records, false)?;
@@ -4756,6 +4781,18 @@ pub fn replace_lead(
     project: &str,
     id: &str,
     records: &[Record],
+    call: impl FnMut(Request) -> Result<serde_json::Value>,
+) -> Result<()> {
+    replace_lead_for(root, project, id, records, false, call)
+}
+/// As [`replace_lead`]; `by_message` also runs a change that paused work holds, since the user's
+/// message is waiting for the lead.
+fn replace_lead_for(
+    root: &Path,
+    project: &str,
+    id: &str,
+    records: &[Record],
+    by_message: bool,
     mut call: impl FnMut(Request) -> Result<serde_json::Value>,
 ) -> Result<()> {
     modify(root, |s| {
@@ -4767,7 +4804,7 @@ pub fn replace_lead(
         // Pausing holds a queued change, not the user's own choice: only picking an agent, or
         // sending a forgotten lead a message, prepares a launch.
         let chosen = reset.launch.is_some();
-        if (t.state != State::Running && reset.clear_history && !chosen)
+        if (t.state != State::Running && reset.clear_history && !chosen && !by_message)
             || reset.phase != ResetPhase::Queued
         {
             return Ok(());
@@ -9217,6 +9254,284 @@ mod tests {
             let handoff = result.team.handoff.unwrap();
             assert_eq!(handoff.clear_history, clear_history);
             assert!(!handoff.resumed);
+        }
+    }
+
+    #[test]
+    fn a_message_runs_the_replacement_paused_work_holds_for_a_stopped_or_idle_lead() {
+        // (lead running, reopening a saved chat, the first attempt failed)
+        for (running, open_chat, failed) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let f = Fixture::new();
+            let mut lead = f.lead.clone();
+            lead.snapshot.as_mut().unwrap().running = running;
+            control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
+            let change = if open_chat {
+                Control::OpenChat {
+                    id: "held".into(),
+                    session: lead.id.clone(),
+                    chat: "stories".into(),
+                    conversation: Some("saved-conversation".into()),
+                    saved_context: None,
+                }
+            } else {
+                Control::Reset {
+                    id: "held".into(),
+                    session: lead.id.clone(),
+                    clear_history: true,
+                }
+            };
+            let records = std::slice::from_ref(&lead);
+            control(&f.dir, "p", &f.team.id, change, records).unwrap();
+            if failed {
+                modify(&f.dir, |s| {
+                    let reset = team(s, "p", &f.team.id)?.reset.as_mut().unwrap();
+                    reset.phase = ResetPhase::Failed;
+                    reset.error = Some("connection lost".into());
+                    Ok(())
+                })
+                .unwrap();
+            }
+            // Without a message, paused work still holds it.
+            replace_lead(&f.dir, "p", &f.team.id, records, |_| panic!("launched")).unwrap();
+            let mut launches = 0;
+            let result = continue_lead(&f.dir, &f.project, "p", &f.team.id, "", |request| {
+                let (request_id, reply) = match request {
+                    Request::List => return Ok(serde_json::to_value([&lead]).unwrap()),
+                    Request::ResetConversation { request_id, .. } if !open_chat => {
+                        (request_id, serde_json::Value::Null)
+                    }
+                    Request::ResumeConversation {
+                        request_id,
+                        conversation_id,
+                        ..
+                    } if open_chat => {
+                        assert_eq!(conversation_id, "saved-conversation");
+                        let resumed = crate::session::ChatResume::Resumed;
+                        (request_id, serde_json::to_value(resumed).unwrap())
+                    }
+                    _ => panic!("Unexpected request"),
+                };
+                assert_eq!(request_id, "held");
+                launches += 1;
+                lead.request_ids.push(request_id);
+                let snapshot = lead.snapshot.as_mut().unwrap();
+                snapshot.running = true;
+                snapshot.generation += 1;
+                Ok(reply)
+            })
+            .unwrap();
+            assert_eq!(launches, 1);
+            assert!(result.team.reset.is_none());
+            assert_eq!(result.team.state, State::Paused);
+            assert_eq!(result.generation, 2);
+            assert!(result.team.handoff.unwrap().clear_history);
+        }
+    }
+
+    #[test]
+    fn a_message_never_interrupts_a_busy_lead_for_a_held_replacement() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        let agent = &mut lead.snapshot.as_mut().unwrap().status.agent;
+        agent.as_mut().unwrap().state = AgentState::Working;
+        control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Reset {
+                id: "held".into(),
+                session: lead.id.clone(),
+                clear_history: true,
+            },
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+        let refused = continue_lead(&f.dir, &f.project, "p", &f.team.id, "", |r| match r {
+            Request::List => Ok(serde_json::to_value([&lead]).unwrap()),
+            _ => panic!("interrupted a busy lead"),
+        });
+        assert!(refused.is_err());
+        assert_eq!(f.state().reset.unwrap().phase, ResetPhase::Queued);
+    }
+
+    #[test]
+    fn a_queued_replacement_follows_a_lead_resumed_by_hand() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Reset {
+                id: "queued".into(),
+                session: lead.id.clone(),
+                clear_history: true,
+            },
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+        lead.snapshot.as_mut().unwrap().generation = 2;
+        lead.request_ids.push("by-hand".into());
+        let records = [lead];
+        reconcile(&f.dir, "p", &records, false).unwrap();
+        assert_eq!(f.state().lead.generation, 2);
+        control(&f.dir, "p", &f.team.id, Control::Resume, &records).unwrap();
+        let mut launches = 0;
+        replace_lead(&f.dir, "p", &f.team.id, &records, |request| {
+            assert!(matches!(
+                request,
+                Request::ResetConversation { generation: 2, .. }
+            ));
+            launches += 1;
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        assert_eq!(launches, 1);
+    }
+
+    #[test]
+    fn a_failed_held_replacement_follows_a_lead_resumed_by_hand_on_the_first_message() {
+        let f = Fixture::new();
+        let mut lead = f.lead.clone();
+        control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Reset {
+                id: "held".into(),
+                session: lead.id.clone(),
+                clear_history: true,
+            },
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+        modify(&f.dir, |s| {
+            let reset = team(s, "p", &f.team.id)?.reset.as_mut().unwrap();
+            reset.phase = ResetPhase::Failed;
+            reset.error = Some("connection lost".into());
+            Ok(())
+        })
+        .unwrap();
+        // User resumes the lead manually while the failed replacement is still pending.
+        lead.snapshot.as_mut().unwrap().generation = 2;
+        lead.request_ids.push("by-hand".into());
+        let mut launches = 0;
+        let result = continue_lead(
+            &f.dir,
+            &f.project,
+            "p",
+            &f.team.id,
+            "",
+            |request| match request {
+                Request::List => Ok(serde_json::to_value([&lead]).unwrap()),
+                Request::ResetConversation {
+                    request_id,
+                    generation,
+                    ..
+                } => {
+                    assert_eq!(request_id, "held");
+                    assert_eq!(generation, 2);
+                    launches += 1;
+                    lead.request_ids.push(request_id);
+                    let snapshot = lead.snapshot.as_mut().unwrap();
+                    snapshot.running = true;
+                    snapshot.generation = 3;
+                    Ok(serde_json::Value::Null)
+                }
+                _ => panic!("Unexpected request"),
+            },
+        )
+        .unwrap();
+        assert_eq!(launches, 1);
+        assert!(result.team.reset.is_none());
+        assert_eq!(result.team.state, State::Paused);
+        assert_eq!(result.generation, 3);
+        assert!(result.team.handoff.unwrap().clear_history);
+    }
+
+    #[test]
+    fn a_message_waits_when_an_open_chat_target_session_is_busy() {
+        let f = Fixture::new();
+        let lead = f.lead.clone();
+        let mut other = f.lead.clone();
+        other.id = "other-lead".into();
+        other
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .state = AgentState::Working;
+        let records = [lead, other];
+        control(&f.dir, "p", &f.team.id, Control::Pause, &[]).unwrap();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::OpenChat {
+                id: "held".into(),
+                session: "other-lead".into(),
+                chat: "stories".into(),
+                conversation: Some("saved-conversation".into()),
+                saved_context: None,
+            },
+            &records,
+        )
+        .unwrap();
+        let refused = continue_lead(&f.dir, &f.project, "p", &f.team.id, "", |r| match r {
+            Request::List => Ok(serde_json::to_value(&records).unwrap()),
+            _ => panic!("interrupted a busy target session"),
+        });
+        assert!(refused.is_err());
+        assert_eq!(f.state().reset.unwrap().phase, ResetPhase::Queued);
+    }
+
+    #[test]
+    fn a_restart_finishes_a_queued_replacement_but_pauses_one_mid_launch() {
+        for (phase, state) in [
+            (ResetPhase::Queued, State::Running),
+            (ResetPhase::Launching, State::Paused),
+        ] {
+            let f = Fixture::new();
+            let mut lead = f.lead.clone();
+            lead.snapshot.as_mut().unwrap().running = false;
+            let records = [lead];
+            control(
+                &f.dir,
+                "p",
+                &f.team.id,
+                Control::Reset {
+                    id: "queued".into(),
+                    session: f.lead.id.clone(),
+                    clear_history: true,
+                },
+                &records,
+            )
+            .unwrap();
+            modify(&f.dir, |s| {
+                team(s, "p", &f.team.id)?.reset.as_mut().unwrap().phase = phase;
+                Ok(())
+            })
+            .unwrap();
+            super::super::reconcile(&f.dir, "p", &records, true).unwrap();
+            reconcile(&f.dir, "p", &records, true).unwrap();
+            assert_eq!(f.state().state, state);
+            let mut launches = 0;
+            replace_lead(&f.dir, "p", &f.team.id, &records, |_| {
+                launches += 1;
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            assert_eq!(launches, usize::from(state == State::Running));
         }
     }
 

@@ -21,13 +21,13 @@ export function chatAutoHandoff(
   handoff: { id: string; name: string; session?: SessionState } | undefined,
   connected: boolean,
   elsewhere = false,
-  /** The pending replacement only settles once a message restores a forgotten lead. */
-  forgottenLead = false,
+  /** The pending replacement only settles with the next message (`awaitsMessage`). */
+  awaitsMessage = false,
 ) {
   const agent = elsewhere ? undefined : handoff
   if (ui.connection) return { message: ui.connection }
   if (ui.coordinationReset)
-    return forgottenLead
+    return awaitsMessage
       ? {
           message: 'Send a message to restore the lead before handing off to Auto.',
           composer: true,
