@@ -2,7 +2,7 @@
 //! of repos, or repos added from elsewhere), so components are grouped by the
 //! repo that contains them and each repo is queried once.
 
-use crate::model::{PROJECT_SCOPE, Project, normalize, relative_path};
+use crate::model::{PROJECT_SCOPE, Project, launch_dir, normalize, relative_path};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1044,7 +1044,7 @@ pub fn try_worktrees(root: &Path) -> Result<Vec<Worktree>> {
         .enumerate()
         .filter(|(_, w)| !w.bare)
         .filter_map(|(i, w)| {
-            let path = Path::new(&w.path).canonicalize().ok()?;
+            let path = printed_path(&w.path).canonicalize().ok()?;
             Some(Worktree {
                 current: path == repo,
                 path: path.to_string_lossy().into_owned(),
@@ -1263,18 +1263,45 @@ fn run_capped_matching(
     })
 }
 
-/// `git -C repo` with fsmonitor off, so refreshes and review never start a
+/// `git -C repo`. Every Git command starts here, so Git never sees the verbatim form of a
+/// canonical Windows path. Any other path among its arguments needs [`launch_dir`] too.
+pub(crate) fn command(repo: &Path) -> Command {
+    let mut cmd = crate::process::background_command("git");
+    cmd.arg("-C").arg(launch_dir(repo));
+    cmd
+}
+
+/// An absolute path Git printed. Git writes a Windows verbatim path with forward slashes
+/// (`//?/C:/x`), which Rust reads as a share named `C:` on a host named `?`.
+/// Canonicalize the result before comparing or storing it.
+pub(crate) fn printed_path(path: &str) -> PathBuf {
+    if path.starts_with("//?/") {
+        launch_dir(Path::new(&path.replace('/', "\\")))
+    } else {
+        path.into()
+    }
+}
+
+/// [`command`] with fsmonitor off, so refreshes and review never start a
 /// hook or daemon, and without optional locks, so they never rewrite the
 /// index (which would wake the watcher again). Pathspecs are literal, so
 /// folder and file names like `[id]` match only themselves.
 pub(crate) fn git(repo: &Path) -> Command {
-    let mut cmd = crate::process::background_command("git");
-    cmd.arg("-C").arg(repo).args([
+    let mut cmd = command(repo);
+    cmd.args([
         "-c",
         "core.fsmonitor=false",
         "--no-optional-locks",
         "--literal-pathspecs",
     ]);
+    cmd
+}
+
+/// `git worktree <options> <path>` in `repo`, with `path` in a form Git can use on Windows
+/// ([`launch_dir`]).
+pub(crate) fn worktree_command(repo: &Path, options: &[&str], path: &Path) -> Command {
+    let mut cmd = git(repo);
+    cmd.arg("worktree").args(options).arg(launch_dir(path));
     cmd
 }
 
@@ -1458,7 +1485,7 @@ pub(crate) fn run(cmd: &mut Command) -> Result<String> {
 
 /// The object/ref store shared by all linked worktrees.
 pub(crate) fn common_dir(root: &Path) -> Result<PathBuf> {
-    Ok(PathBuf::from(run(git(root).args([
+    Ok(printed_path(&run(git(root).args([
         "rev-parse",
         "--path-format=absolute",
         "--git-common-dir",
@@ -1471,6 +1498,75 @@ mod tests {
     use crate::model::normalize;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::{env, fs, process};
+
+    #[test]
+    fn git_receives_canonical_windows_paths_without_the_verbatim_prefix() {
+        let args = |cmd: &Command| -> Vec<String> {
+            cmd.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let repo = Path::new(r"\\?\C:\code\my shop");
+        for cmd in [command(repo), git(repo)] {
+            assert_eq!(args(&cmd)[..2], ["-C", r"C:\code\my shop"]);
+        }
+        let add = worktree_command(
+            repo,
+            &["add", "-b", "fix/login"],
+            Path::new(r"\\?\C:\code\my shop-fix-login"),
+        );
+        let add = args(&add);
+        assert_eq!(
+            add[add.len() - 5..],
+            [
+                "worktree",
+                "add",
+                "-b",
+                "fix/login",
+                r"C:\code\my shop-fix-login"
+            ]
+        );
+        // Other platforms' paths pass through.
+        assert_eq!(
+            args(&command(Path::new("/code/shop"))),
+            ["-C", "/code/shop"]
+        );
+    }
+
+    #[test]
+    fn verbatim_paths_git_prints_read_as_windows_paths() {
+        for (printed, expected) in [
+            ("//?/C:/code/shop/.git", r"C:\code\shop\.git"),
+            ("//?/UNC/host/share/shop", r"\\host\share\shop"),
+            // Needs its prefix, so it keeps the form Windows reads.
+            ("//?/C:/code/trailing.", r"\\?\C:\code\trailing."),
+            ("C:/code/shop/.git", "C:/code/shop/.git"),
+            ("//host/share/shop", "//host/share/shop"),
+            ("/code/shop/.git", "/code/shop/.git"),
+            (".git/MERGE_HEAD", ".git/MERGE_HEAD"),
+        ] {
+            assert_eq!(printed_path(printed), PathBuf::from(expected), "{printed}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_git_paths_canonicalize_to_the_repo_they_came_from() {
+        let f = Fixture::new();
+        assert!(f.repo("shop"), "git is needed");
+        let root = f.0.join("shop");
+        assert!(root.to_str().unwrap().starts_with(r"\\?\"));
+        let common = common_dir(&root).unwrap();
+        assert!(!common.to_str().unwrap().contains('?'), "{common:?}");
+        assert_eq!(
+            common.canonicalize().unwrap(),
+            root.join(".git").canonicalize().unwrap()
+        );
+        let trees = try_worktrees(&root).unwrap();
+        assert_eq!(trees.len(), 1);
+        assert_eq!(Path::new(&trees[0].path), root);
+        assert!(trees[0].main && trees[0].current);
+    }
 
     struct Fixture(PathBuf);
 
@@ -1499,9 +1595,7 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             self.write(&format!("{rel}/README"), "hi");
             let git = |args: &[&str]| {
-                Command::new("git")
-                    .arg("-C")
-                    .arg(&dir)
+                command(&dir)
                     .args([
                         "-c",
                         "user.name=t",

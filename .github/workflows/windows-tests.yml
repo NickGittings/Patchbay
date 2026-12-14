@@ -1,6 +1,7 @@
 name: Windows tests
 
-# Starting agents on Windows depends on ConPTY and cmd.exe, which no other platform can test.
+# Starting agents on Windows depends on ConPTY and cmd.exe, and worktrees on how Git for Windows
+# reads canonical paths. No other platform can test either.
 on:
   pull_request:
     paths:
@@ -29,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      # Compiles every core test for Windows, then runs those that cover launching.
+      # Compiles every core test for Windows, then runs those that cover launching and worktrees.
       - run: >-
           cargo test -p patchbay-core --lib --
           windows

@@ -10,7 +10,7 @@
 use crate::context::ContextSection;
 use crate::detect::slug;
 use crate::git::{self, git, nearest_repo, run};
-use crate::model::Project;
+use crate::model::{Project, launch_dir};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -205,7 +205,7 @@ pub(crate) fn modify<T>(
 pub fn instance_env(root: &Path, task: Option<&str>) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     let Some(id) = task else {
-        let root = crate::model::launch_dir(root).display().to_string();
+        let root = launch_dir(root).display().to_string();
         env.insert(INSTANCE_ENV.into(), "0".into());
         env.insert(INSTANCE_ID_ENV.into(), "main".into());
         env.insert(PROJECT_ROOT_ENV.into(), root.clone());
@@ -244,9 +244,7 @@ pub fn instance_env(root: &Path, task: Option<&str>) -> BTreeMap<String, String>
 
 /// A root as [`PROJECT_ROOT_ENV`] and [`WORKTREE_ROOT_ENV`] give it to commands.
 pub(crate) fn launch_root(root: &str) -> String {
-    crate::model::launch_dir(Path::new(root))
-        .display()
-        .to_string()
+    launch_dir(Path::new(root)).display().to_string()
 }
 
 /// The tasks of the repo containing `root` (canonical), oldest first.
@@ -464,21 +462,21 @@ fn create_inner(root: &Path, draft: TaskDraft, require_existing: bool) -> Result
     if require_existing && !existing {
         bail!("Destination branch {branch} no longer exists; refresh and choose a local branch");
     }
-    let mut cmd = git(&repo);
-    cmd.args(["worktree", "add"]);
-    if require_existing {
-        cmd.arg("--no-guess");
+    if existing && base.is_some() {
+        bail!("Branch {branch} already exists; leave the base empty to use it");
     }
-    if !existing && base.is_none() && on_one_remote(&repo, branch) {
-        // git checks out a local branch tracking the remote one.
-        cmd.arg(&path).arg(branch);
-    } else if existing {
-        if base.is_some() {
-            bail!("Branch {branch} already exists; leave the base empty to use it");
-        }
-        cmd.arg(&path).arg(branch);
+    // For a branch on one remote, git checks out a local branch tracking it.
+    let checks_out = existing || (base.is_none() && on_one_remote(&repo, branch));
+    let mut cmd = if require_existing {
+        git::worktree_command(&repo, &["add", "--no-guess"], &path)
+    } else if checks_out {
+        git::worktree_command(&repo, &["add"], &path)
     } else {
-        cmd.arg("-b").arg(branch).arg(&path);
+        git::worktree_command(&repo, &["add", "-b", branch], &path)
+    };
+    if checks_out {
+        cmd.arg(branch);
+    } else {
         cmd.args(base);
     }
     run(&mut cmd)?;
@@ -503,7 +501,11 @@ fn create_inner(root: &Path, draft: TaskDraft, require_existing: bool) -> Result
     });
     if let Err(e) = saved {
         // Don't leave a worktree (and branch) behind that no task knows about.
-        let _ = run(git(&repo).args(["worktree", "remove", "--force", &task.worktree]));
+        let _ = run(&mut git::worktree_command(
+            &repo,
+            &["remove", "--force"],
+            &path,
+        ));
         if !existing {
             let _ = run(git(&repo).args(["branch", "-D", branch]));
         }
@@ -525,7 +527,7 @@ pub fn attach(
     components: Vec<String>,
 ) -> Result<Task> {
     let canonical = Path::new(worktree).canonicalize()?;
-    let tree = git::worktrees(root)
+    let tree = git::try_worktrees(root)?
         .into_iter()
         .find(|w| Path::new(&w.path) == canonical)
         .ok_or_else(|| anyhow!("{worktree} isn't a worktree of this repo"))?;
@@ -636,7 +638,11 @@ pub fn remove(root: &Path, id: &str, delete_worktree: bool) -> Result<()> {
             .ok_or_else(|| anyhow!("There is no task {id}"))?
     };
     if delete_worktree && !task.missing {
-        run(git(&repo_of(root)?).args(["worktree", "remove", &task.worktree]))?;
+        run(&mut git::worktree_command(
+            &repo_of(root)?,
+            &["remove"],
+            Path::new(&task.worktree),
+        ))?;
     }
     modify(root, |tasks| {
         tasks.retain(|t| t.id != id);
@@ -818,7 +824,7 @@ mod tests {
         fn git(&self, rel: &str, args: &[&str]) -> bool {
             Command::new("git")
                 .arg("-C")
-                .arg(self.0.join(rel))
+                .arg(launch_dir(&self.0.join(rel)))
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])
                 .args(["-c", "commit.gpgsign=false"])
                 .args(args)
@@ -1527,6 +1533,61 @@ mod tests {
         assert!(find(&root, &task.id).is_err());
         remove(&root, &task.id, true).unwrap();
         assert!(list(&root).unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_worktrees_are_created_listed_and_removed_from_a_canonical_root() {
+        let f = Fixture::new();
+        let root = f.repo().expect("git is needed");
+        assert!(root.to_str().unwrap().starts_with(r"\\?\"));
+        let draft = |branch: &str, base: Option<&str>| TaskDraft {
+            title: branch.into(),
+            branch: branch.into(),
+            base: base.map(Into::into),
+            components: vec![],
+        };
+        assert!(f.git("shop", &["branch", "existing"]));
+        for draft in [
+            draft("fix/login", None),
+            draft("from-main", Some("main")),
+            draft("existing", None),
+        ] {
+            let task = create(&root, draft).unwrap();
+            // Stored paths keep the canonical form that session ids are derived from.
+            let folder = Path::new(&task.worktree);
+            assert_eq!(folder, folder.canonicalize().unwrap());
+            assert!(folder.join("apps/web/a.ts").exists());
+            let listed = list(&root).unwrap();
+            assert!(listed.iter().any(|t| t.id == task.id && !t.missing));
+            // The worktree resolves to the same store as the main checkout.
+            assert_eq!(list(folder).unwrap().len(), listed.len());
+            project_in(&project(&root), &task, &["web".into()]).unwrap();
+            remove(&root, &task.id, true).unwrap();
+            assert!(!folder.exists());
+            assert!(list(&root).unwrap().is_empty());
+        }
+        let kept = create_existing(&root, "existing").unwrap();
+        remove(&root, &kept.id, true).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_worktrees_made_by_hand_attach_once_in_either_path_form() {
+        let f = Fixture::new();
+        let root = f.repo().expect("git is needed");
+        let plain = launch_dir(&f.0.join("by-hand"));
+        let plain = plain.to_str().unwrap();
+        assert!(f.git("shop", &["worktree", "add", "-q", "-b", "side", plain]));
+        let task = attach(&root, plain, None, vec![]).unwrap();
+        assert_eq!(task.branch.as_deref(), Some("side"));
+        assert_eq!(
+            attach(&root, &task.worktree, None, vec![]).unwrap().id,
+            task.id
+        );
+        assert!(!list(&root).unwrap()[0].missing);
+        remove(&root, &task.id, true).unwrap();
+        assert!(!Path::new(plain).exists());
     }
 
     #[derive(Default)]

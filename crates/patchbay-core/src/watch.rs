@@ -357,9 +357,7 @@ impl Ignores {
 /// Ignored paths in `repo`: `-o` lists untracked files and collapsed
 /// directories (only those without tracked content), `-c` tracked files.
 fn ls_ignored(repo: &Path, which: &str) -> Option<Vec<PathBuf>> {
-    let out = crate::process::background_command("git")
-        .arg("-C")
-        .arg(repo)
+    let out = crate::git::command(repo)
         .args(["ls-files", "-z", "-i", "--exclude-standard", "--directory"])
         .arg(which)
         .stderr(Stdio::null())
@@ -377,9 +375,7 @@ fn ls_ignored(repo: &Path, which: &str) -> Option<Vec<PathBuf>> {
 /// Tracked files and directories holding them are never reported. Failure
 /// reports nothing, which keeps every path.
 fn check_ignore(repo: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
-    let Ok(mut child) = crate::process::background_command("git")
-        .arg("-C")
-        .arg(repo)
+    let Ok(mut child) = crate::git::command(repo)
         .args(["check-ignore", "--stdin", "-z"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -388,9 +384,17 @@ fn check_ignore(repo: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
     else {
         return HashSet::new();
     };
+    // Git answers with each path as it was given, so map those back to the caller's paths.
+    let asked: HashMap<String, &PathBuf> = paths
+        .iter()
+        .map(|path| {
+            let given = crate::model::launch_dir(path);
+            (given.to_string_lossy().into_owned(), path)
+        })
+        .collect();
     let mut input = Vec::new();
-    for path in paths {
-        input.extend_from_slice(path.to_string_lossy().as_bytes());
+    for given in asked.keys() {
+        input.extend_from_slice(given.as_bytes());
         input.push(0);
     }
     // Write from another thread so a large reply can't fill the pipe first.
@@ -407,7 +411,11 @@ fn check_ignore(repo: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
     output
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| nul_separated(&o.stdout).map(PathBuf::from).collect())
+        .map(|o| {
+            nul_separated(&o.stdout)
+                .filter_map(|given| asked.get(&given).map(|path| (*path).clone()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -420,9 +428,7 @@ fn nul_separated(bytes: &[u8]) -> impl Iterator<Item = String> + '_ {
 
 /// `core.excludesFile`, or Git's default `$XDG_CONFIG_HOME/git/ignore`.
 fn excludes_file(repo: &Path) -> Option<PathBuf> {
-    let configured = crate::process::background_command("git")
-        .arg("-C")
-        .arg(repo)
+    let configured = crate::git::command(repo)
         .args(["config", "--path", "--get", "core.excludesFile"])
         .stderr(Stdio::null())
         .output()
@@ -855,7 +861,6 @@ mod tests {
     use super::*;
     use notify::event::{AccessKind, DataChange, Flag, MetadataKind, RenameMode};
     use std::fs;
-    use std::process::Command;
     use std::sync::atomic::AtomicU64;
 
     struct Fixture(PathBuf);
@@ -877,9 +882,7 @@ mod tests {
         }
         fn git(&self, args: &[&str]) {
             assert!(
-                Command::new("git")
-                    .arg("-C")
-                    .arg(&self.0)
+                crate::git::command(&self.0)
                     .args(args)
                     .output()
                     .unwrap()
@@ -1264,6 +1267,30 @@ mod tests {
         let rules = &ignores.repos[&f.0];
         assert!(rules.ignored.contains(&f.0.join("target")));
         assert_eq!(rules.lookup(&f.0, &f.0.join("target/debug/b")), Some(true));
+    }
+
+    #[test]
+    fn check_ignore_answers_with_the_paths_it_was_asked_about() {
+        let f = Fixture::new();
+        f.write(".gitignore", "target/\n");
+        f.write("target/artifact", "");
+        f.write("src/file", "");
+        let asked = [f.0.join("target"), f.0.join("src")];
+        assert_eq!(
+            check_ignore(&f.0, &asked),
+            HashSet::from([f.0.join("target")])
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ignored_folders_are_found_below_a_canonical_root() {
+        let f = Fixture::new();
+        assert!(f.0.to_str().unwrap().starts_with(r"\\?\"));
+        f.write(".gitignore", "target/\n");
+        f.write("target/artifact", "");
+        assert!(ignored(&f.0.join("target")));
+        assert!(!ignored(&f.0.join(".gitignore")));
     }
 
     #[test]

@@ -388,7 +388,11 @@ fn restore_original(project: &Project, request: &MergeRequest) -> Result<()> {
         .iter()
         .any(|t| t.path == request.destination)
     {
-        git::run(git::git(root).args(["worktree", "remove", "--", &request.destination]))?;
+        git::run(&mut git::worktree_command(
+            root,
+            &["remove", "--"],
+            Path::new(&request.destination),
+        ))?;
     }
     git::run(git::git(Path::new(&request.source)).args(["switch", "--", &request.destination_branch]))
         .context("Destination worktree removed; retry cleanup to return the original folder to the destination branch")?;
@@ -603,12 +607,11 @@ pub fn cleanup(project: &Project, request: &MergeRequest) -> Result<()> {
         return restore_original(project, request);
     }
     check_cleanup(project, request)?;
-    git::run(git::git(Path::new(&request.destination)).args([
-        "worktree",
-        "remove",
-        "--",
-        &request.source,
-    ]))?;
+    git::run(&mut git::worktree_command(
+        Path::new(&request.destination),
+        &["remove", "--"],
+        Path::new(&request.source),
+    ))?;
     git::run(git::git(Path::new(&request.destination)).args([
         "branch",
         "-d",
@@ -699,7 +702,7 @@ fn git_dirs(root: &Path) -> Result<Vec<PathBuf>> {
         "--git-common-dir",
     ]))?
     .lines()
-    .map(|path| Path::new(path).canonicalize().map_err(Into::into))
+    .map(|path| git::printed_path(path).canonicalize().map_err(Into::into))
     .collect()
 }
 
@@ -743,7 +746,11 @@ fn read_tree(tree: &mut Worktree, common: &Path) -> Result<(Vec<PathBuf>, bool)>
     let dirs = lines
         .by_ref()
         .take(2)
-        .map(|path| Path::new(path).canonicalize().map_err(anyhow::Error::from))
+        .map(|path| {
+            git::printed_path(path)
+                .canonicalize()
+                .map_err(anyhow::Error::from)
+        })
         .collect::<Result<Vec<_>>>()?;
     check_owned_dirs(&dirs, root, common)?;
     let head = lines.next().context("Missing worktree HEAD")?;
@@ -752,7 +759,7 @@ fn read_tree(tree: &mut Worktree, common: &Path) -> Result<(Vec<PathBuf>, bool)>
         .and_then(|line| line.strip_prefix("refs/heads/"));
     tree.head = head.into();
     tree.branch = branch.map(str::to_owned);
-    let busy = lines.any(|path| Path::new(path).exists());
+    let busy = lines.any(|path| git::printed_path(path).exists());
     Ok((dirs, busy))
 }
 

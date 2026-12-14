@@ -6,7 +6,7 @@
 //! command that would ask for them fails with a message saying so.
 
 use crate::branches::ensure_no_operation;
-use crate::git::{git, run};
+use crate::git::{git, printed_path, run};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -344,7 +344,12 @@ fn counts(repo: &Path, other: &str) -> Result<(u32, u32)> {
 /// Git writes `FETCH_HEAD` per worktree, so a linked worktree has its own.
 fn last_fetch(repo: &Path) -> Option<u64> {
     let path = run(git(repo).args(["rev-parse", "--git-path", "FETCH_HEAD"])).ok()?;
-    let modified = repo.join(path).metadata().ok()?.modified().ok()?;
+    let modified = repo
+        .join(printed_path(&path))
+        .metadata()
+        .ok()?
+        .modified()
+        .ok()?;
     u64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 

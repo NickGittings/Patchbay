@@ -1039,13 +1039,44 @@ pub fn retire_task(root: &Path, project: &str, task: Option<&str>) -> Result<Vec
         Ok(sessions.into_iter().collect())
     })
 }
-/// The project's open worktrees as the lead names them in `worktree` settings, with the story
-/// linked to each. A project without Git, or whose task store can't be read, lists none.
+/// The repo's worktrees as `agent team` reports them to the project's lead.
+#[derive(Debug, Default)]
+pub struct LeadWorktrees {
+    /// Those added to Patchbay, as the lead names them in `worktree` settings, with the story
+    /// linked to each.
+    pub open: Vec<serde_json::Value>,
+    /// `path` and `branch` of those nobody added, such as ones made with `git worktree add`.
+    /// They have no id until [`add_lead_worktree`].
+    pub not_added: Vec<serde_json::Value>,
+    /// Why the lists are empty although the repo may have worktrees.
+    pub error: Option<String>,
+}
+
+/// The project's worktrees for its lead. A project without Git has none; a failed listing is
+/// reported, so the lead doesn't tell the user their worktrees don't exist.
 #[must_use]
-pub fn lead_worktrees(root: &Path) -> Vec<serde_json::Value> {
+pub fn lead_worktrees(root: &Path) -> LeadWorktrees {
+    if crate::git::repo_root(root).is_none() {
+        return LeadWorktrees::default();
+    }
+    read_lead_worktrees(root).unwrap_or_else(|error| LeadWorktrees {
+        error: Some(format!("Couldn't list the worktrees: {error:#}")),
+        ..LeadWorktrees::default()
+    })
+}
+
+fn read_lead_worktrees(root: &Path) -> Result<LeadWorktrees> {
+    let tasks = crate::tasks::list(root)?;
+    let not_added = crate::git::try_worktrees(root)?
+        .into_iter()
+        // The lead already works in the open checkout, as the project folder.
+        .filter(|w| !w.main && !w.current && !tasks.iter().any(|t| t.worktree == w.path))
+        .map(
+            |w| serde_json::json!({"path": crate::tasks::launch_root(&w.path), "branch": w.branch}),
+        )
+        .collect();
     let stories = crate::stories::load(root).unwrap_or_default();
-    crate::tasks::list(root)
-        .unwrap_or_default()
+    let open = tasks
         .into_iter()
         .filter(|t| !t.missing)
         .map(|t| {
@@ -1061,7 +1092,52 @@ pub fn lead_worktrees(root: &Path) -> Vec<serde_json::Value> {
                 "story": story,
             })
         })
-        .collect()
+        .collect();
+    Ok(LeadWorktrees {
+        open,
+        not_added,
+        error: None,
+    })
+}
+
+/// Add an existing worktree of the repo for the project's lead, giving it an id. One that was
+/// already added keeps its id and title.
+///
+/// # Errors
+/// Fails for a worktree's own lead, a relative path, the project folder, or a path that isn't
+/// one of the repo's worktrees.
+pub(crate) fn add_lead_worktree(
+    root: &Path,
+    launch: &LaunchContext,
+    records: &[Record],
+    path: &str,
+    title: Option<String>,
+) -> Result<crate::tasks::Task> {
+    ensure!(
+        launch.task.is_none(),
+        "Only the project's lead adds worktrees"
+    );
+    with_lead(
+        root,
+        launch,
+        records,
+        "Only the project's lead adds worktrees",
+        || {
+            // The desktop runs this, so a relative path would resolve against its own folder.
+            ensure!(
+                Path::new(path).is_absolute(),
+                "Use the worktree's full path from `agent team` (worktreesNotAdded)"
+            );
+            let folder = Path::new(path)
+                .canonicalize()
+                .with_context(|| format!("Can't open {path}"))?;
+            ensure!(
+                crate::git::repo_root(root).as_ref() != Some(&folder),
+                "That is the project folder; leave `worktree` out to work there"
+            );
+            crate::tasks::attach(root, path, title, vec![])
+        },
+    )
 }
 pub fn list(root: &Path, project: &str) -> Result<Vec<Team>> {
     modify(root, |s| {
@@ -1240,21 +1316,20 @@ fn actor(s: &Store, launch: &LaunchContext, records: &[Record]) -> Result<(usize
     Err(anyhow!("Session is not a current member of a chat team"))
 }
 
-/// Authorize a board edit with the same live lead ownership as workflow requests.
+/// Authorize an edit with the same live lead ownership as workflow requests, failing with
+/// `refusal` for anyone but the lead.
 pub(crate) fn with_lead<T>(
     root: &Path,
     launch: &LaunchContext,
     records: &[Record],
+    refusal: &'static str,
     edit: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let _guard = super::LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (_, who) = actor(&load(root)?, launch, records)?;
-    ensure!(
-        who == LEAD_RECIPIENT,
-        "Only the lead or a planner can edit the story board"
-    );
+    ensure!(who == LEAD_RECIPIENT, refusal);
     edit()
 }
 
@@ -3044,6 +3119,8 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
 ### Worktrees
 
 - `agent team` lists the project's open `worktrees` (`id`, `title`, `branch`, `worktree` path, the `story` linked to it) and every agent session in them. The project folder is the worktree you run in; it has no id.
+- `worktreesNotAdded` in the same output lists the repo's other worktrees (`path`, `branch`), such as ones the user made with `git worktree add`. They have no id, so stages can't use them yet. When the user asks to work in one, run `agent worktree-add --path <path>` and use the `id` it returns. Add only the one they asked for: others may be temporary worktrees of agents or test runs, and every added one appears in the user's worktree picker.
+- When the user asks about a worktree or branch you can't find in `worktrees`, check `worktreesNotAdded` before saying it doesn't exist, tell them which ones aren't added yet, and offer to add the one they mean. If `worktreesError` is present, the lists couldn't be read: tell the user that error instead of saying there are no worktrees.
 - Stages and Auto take `worktree: <id>` to work in that worktree instead of the project folder. Choose it from what the user said ("the login branch", a story, the worktree on screen). When it is unclear which worktree they mean, ask. Use `newWorktree` to start a story in a fresh worktree.
 
 ### Commands
@@ -3074,6 +3151,7 @@ Run each command below as {cli}.
 - `agent stories [--id <story-id>]`: the story board in priority order (each epic, its features and their stories, then unassigned stories), with `next`, the top Backlog story without linked work. Stories show their saved stage and epics and features show Active or Closed. `--id` adds that item's full briefing as `section`.
 - `agent story-create --kind <epic|feature|story> --title <title> [--parent <id>] [--description <text>] [--acceptance <criterion>]... [--component <id>]...`: create an item and get its saved record. A feature needs an epic. A story may belong to a feature or be unassigned.
 - `agent story-update <id> [--title <title>] [--description <text>] [--acceptance <criterion>]... [--parent <id>] [--order <number>] [--status <backlog|planned|building|reviewing|merging|done> | --close | --reopen]`: edit an item and get its saved record. Use `--close` or `--reopen` for a parent's status. Lower order values come first among siblings. Pass an empty parent to unassign a story, or an empty criterion to clear the list.
+- `agent worktree-add --path <path> [--title <title>]`: add one of `worktreesNotAdded`, when the user asks for it. It returns the worktree with its `id`.
 - `agent team-coordinate --session <session-id> --file <json-array-of-component-ids> [--paths <relative-path> ...]`: record an existing agent's agreed components.
 - `agent team-ask --id <request-id> --to <assignment-id-or-session-id> --text <question>`: gather progress, blockers, findings and validation from EXISTING agents before launching more work. Requests and responses are durable in `team.informationRequests`. Busy agents receive questions at their next ready prompt and respond with `agent team-reply --id <request-id> --text <response>`.
 - `agent team-send --id <unique-id> --to <assignment-id> --text <message>`: route dependencies and messages. Workers contact only you.
@@ -6022,9 +6100,12 @@ mod tests {
         let instructions = lead_instructions();
         assert!(instructions.contains("`worktree: <id>`"));
         assert!(instructions.contains("name its worktree and branch"));
+        assert!(instructions.contains("`worktreesNotAdded`"));
+        assert!(instructions.contains("agent worktree-add --path <path>"));
         let listed = lead_worktrees(&f.dir);
         assert!(
             listed
+                .open
                 .iter()
                 .any(|w| w["id"] == task.id && w["branch"] == "feat/login")
         );

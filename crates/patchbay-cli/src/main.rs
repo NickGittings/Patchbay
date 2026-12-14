@@ -245,6 +245,10 @@ mod tests {
         assert!(matches!(created.cmd, Cmd::Agent {
             command: AgentCmd::StoryCreate { kind: StoryKind::Story, acceptance, components, .. },
         } if acceptance == ["Filter epics", "Filter stories"] && components == ["ui"]));
+        let added = parse(&["worktree-add", "--path", "/repo-side"]).unwrap();
+        assert!(matches!(added.cmd, Cmd::Agent {
+            command: AgentCmd::WorktreeAdd { path, title: None },
+        } if path == "/repo-side"));
         let updated = parse(&[
             "story-update",
             "s1",
@@ -683,6 +687,15 @@ enum AgentCmd {
         #[arg(long)]
         order: Option<u32>,
     },
+    /// Add an existing worktree of the repo to Patchbay, so work can run in it.
+    WorktreeAdd {
+        /// The worktree's folder, from `worktreesNotAdded` in `agent team`.
+        #[arg(long)]
+        path: String,
+        /// Its name in Patchbay. Defaults to its branch.
+        #[arg(long)]
+        title: Option<String>,
+    },
     Environment {
         #[command(subcommand)]
         command: EnvironmentCmd,
@@ -873,6 +886,7 @@ fn agent(command: AgentCmd) -> Result<bool> {
                     order,
                 },
             },
+            AgentCmd::WorktreeAdd { path, title } => Action::WorktreeAdd { path, title },
             AgentCmd::Status => Action::Status {},
             AgentCmd::Logs { session_id } => Action::Logs { session_id },
             AgentCmd::ValidateSelected { component_ids } => {
