@@ -162,6 +162,34 @@ mod tests {
     }
 
     #[test]
+    fn json_files_are_read_in_every_encoding_powershell_writes() {
+        let text = r#"{"goal":"café 🦀"}"#;
+        let utf16 = |unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            format!("\u{feff}{text}")
+                .encode_utf16()
+                .flat_map(unit)
+                .collect()
+        };
+        let file = std::env::temp_dir().join(format!("patchbay-cli-json-{}", std::process::id()));
+        for bytes in [
+            text.as_bytes().to_vec(),
+            format!("\u{feff}{text}").into_bytes(),
+            utf16(u16::to_le_bytes),
+            utf16(u16::to_be_bytes),
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            let value: serde_json::Value = read_proposal(&file).unwrap();
+            assert_eq!(value["goal"], "café 🦀");
+        }
+        for broken in [b"{oops".as_slice(), b"\xff\xfe{", b"\xc3"] {
+            std::fs::write(&file, broken).unwrap();
+            let error = read_proposal::<serde_json::Value>(&file).unwrap_err();
+            assert!(format!("{error:#}").contains(&file.display().to_string()));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
     fn agent_commands_accept_configured_ids_and_require_proposal_files() {
         for args in [
             vec!["patchbay-cli", "agent", "context"],
@@ -738,6 +766,23 @@ enum EnvironmentCmd {
     Start { group_id: String },
     Stop { group_id: String },
 }
+/// JSON text as written by Windows PowerShell too, whose `Out-File` and `>` write UTF-16 and
+/// whose UTF-8 starts with a byte order mark.
+fn json_text(bytes: &[u8]) -> Result<String> {
+    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+        let (pairs, rest) = bytes.as_chunks::<2>();
+        anyhow::ensure!(rest.is_empty(), "Incomplete UTF-16 text");
+        let units: Vec<_> = pairs.iter().map(|pair| unit(*pair)).collect();
+        Ok(String::from_utf16(&units)?)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => Ok(std::str::from_utf8(rest)?.to_owned()),
+        _ => Ok(std::str::from_utf8(bytes)?.to_owned()),
+    }
+}
+
 /// A proposal's JSON from `file`, or stdin for `-`, up to 1 MiB.
 fn read_proposal<T: serde::de::DeserializeOwned>(file: &std::path::Path) -> Result<T> {
     use std::io::Read;
@@ -751,7 +796,15 @@ fn read_proposal<T: serde::de::DeserializeOwned>(file: &std::path::Path) -> Resu
             .read_to_end(&mut bytes)?;
     }
     anyhow::ensure!(bytes.len() as u64 <= LIMIT, "Proposal file is too large");
-    Ok(serde_json::from_slice(&bytes)?)
+    json_text(&bytes)
+        .and_then(|text| Ok(serde_json::from_str(&text)?))
+        .with_context(|| {
+            if file.as_os_str() == "-" {
+                "Couldn't read the JSON from stdin".into()
+            } else {
+                format!("Couldn't read the JSON in {}", file.display())
+            }
+        })
 }
 
 fn agent(command: AgentCmd) -> Result<bool> {

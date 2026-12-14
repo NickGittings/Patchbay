@@ -5516,6 +5516,8 @@ mod tests {
         fn launch(spec: SessionSpec) -> String {
             let pty = Arc::new(PtyManager::new());
             let (tx, rx) = mpsc::channel();
+            // ConPTY splits lines wider than the terminal.
+            pty.resize(&spec.id, 8192, 30).unwrap();
             pty.spawn(spec, Arc::new(Sink(tx))).unwrap();
             let mut output = Vec::new();
             loop {
@@ -5586,8 +5588,15 @@ mod tests {
         }];
         let mut spec = session_spec(&p, "api", "agent", &AllowAll, &sections).unwrap();
         spec.env.insert("PB_MODEL".into(), "test".into());
-        assert!(spec.notice.is_none());
-        let expected = component_context(&p, "api", &sections);
+        // Encoded for cmd.exe, even a small briefing can exceed its limit and go by file instead.
+        assert!(spec.notice.is_none() || cfg!(windows));
+        let expected = match &spec.notice {
+            None => component_context(&p, "api", &sections),
+            Some(_) => format!(
+                "Your Patchbay briefing is in {}; read it before starting.",
+                spec.env[CONTEXT_ENV]
+            ),
+        };
         let output = launch(spec);
         assert_eq!(instructions(&output), expected);
         assert!(!output.contains("ARG:--add-dir"));

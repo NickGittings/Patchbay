@@ -4102,6 +4102,12 @@ pub fn run() {
             patchbay_core::usage::set_change_notifier(move || {
                 let _ = usage_app.emit_to("main", USAGE_CHANGED_EVENT, ());
             });
+            #[cfg(target_os = "windows")]
+            std::thread::spawn(|| {
+                if let Err(e) = patchbay_core::usage::refresh_status_line(&service::helper()) {
+                    eprintln!("Claude usage capture could not be updated: {e:#}");
+                }
+            });
             *app.state::<AppState>().agent_commands.lock().unwrap() =
                 agent_commands::start(app.handle().clone())
                     .map_err(|e| eprintln!("Patchbay agent commands are unavailable: {e}"))
