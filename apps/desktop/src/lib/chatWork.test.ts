@@ -2,12 +2,9 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
 import type { AutoRun, Task } from '../types'
 import { canContinueAuto } from './autoSettings'
-import { autoRun, pauseAuto, resumeAuto, stopAuto } from './auto'
+import { pauseAuto, resumeAuto, stopAuto } from './auto'
 import { controlTeam, readChatTeams, teamFor, type ChatTeam } from './chatTeams'
 import {
-  applyWorkSelection,
-  autoSelection,
-  autoToggle,
   controlWork,
   coordinationToggle,
   heldRequests,
@@ -15,7 +12,7 @@ import {
   releasableHeld,
   resumeHeld,
   teamResumeBlocker,
-  workSelection,
+  teamSelection,
 } from './chatWork'
 import type { ProviderRun } from './orchestration'
 import { worktreeIdentity } from './workBlocker'
@@ -64,94 +61,69 @@ beforeEach(() => {
   })
 })
 
-test('Continue applies to paused Auto even while Chat coordination is running', () => {
-  const paused = auto('paused')
-  expect(workSelection('continue', team('running'), paused)).toEqual({
-    team: undefined,
-    auto: paused,
-  })
-  const starting = auto('waitingOnYou')
-  expect(workSelection('pause', team('paused'), starting)).toEqual({
-    team: undefined,
-    auto: starting,
-  })
+test('a team command applies only in the states it can change', () => {
+  const states = ['running', 'paused', 'stopped', 'complete'] as const
+  const applies = (command: 'pause' | 'continue' | 'stop') =>
+    states.filter((state) => teamSelection(command, team(state)))
+  expect(applies('pause')).toEqual(['running'])
+  expect(applies('continue')).toEqual(['paused', 'stopped'])
+  expect(applies('stop')).toEqual(['running', 'paused'])
 })
 
-test('Stop only includes eligible work in the confirmation', () => {
-  const paused = auto('paused')
-  expect(workSelection('stop', team('stopped'), paused)).toEqual({ team: undefined, auto: paused })
+test('team controls leave the worktree’s Auto run alone', async () => {
   const running = team('running')
-  expect(workSelection('stop', running, auto('done'))).toEqual({ team: running, auto: undefined })
+  useStore.setState({ auto: auto('running') })
+  vi.mocked(readChatTeams).mockResolvedValue([running])
+  vi.mocked(teamFor).mockReturnValue(running)
+  for (const command of ['pause', 'stop'] as const)
+    expect((await controlWork(command, target, worktreeIdentity(target), running)).result).toBe(
+      command === 'pause' ? 'paused' : 'stopped',
+    )
+  expect(vi.mocked(controlTeam).mock.calls).toEqual([
+    [running, { kind: 'pause' }],
+    [running, { kind: 'stop' }],
+  ])
+  expect(pauseAuto).not.toHaveBeenCalled()
+  expect(stopAuto).not.toHaveBeenCalled()
 })
 
-test('a refused Chat continuation retains its recovery action when Auto succeeds', async () => {
+test('a refused continuation names the failed worker to retry', async () => {
   const coordination = team('paused')
-  const run = auto('paused')
-  const failedWorker = teamResumeBlocker(coordination, [
+  const blocker = teamResumeBlocker(coordination, [
     {
       chatTeam: coordination.id,
       state: 'paused',
       jobs: [{ id: 'job', state: 'failed', terminal: { name: 'Sub-builder A' } }],
     } as ProviderRun,
   ])
-  const operations = {
-    team: vi.fn(async () => {
-      throw failedWorker
-    }),
-    auto: vi.fn(async () => {}),
-  }
-  expect(
-    await applyWorkSelection('continue', workSelection('continue', coordination, run), operations),
-  ).toEqual([
-    { target: 'Chat coordination', result: failedWorker },
-    { target: 'Auto', result: 'continued' },
-  ])
-  expect(failedWorker?.recovery).toEqual({
+  expect(blocker?.recovery).toEqual({
     kind: 'failedWorker',
     assignment: 'job',
     name: 'Sub-builder A',
     target,
   })
-  expect(operations.auto).toHaveBeenCalledWith(run)
 })
 
-test('an outdated team confirmation leaves the new lead running while the selected Auto run stops', async () => {
+test('an outdated team confirmation leaves the new lead running', async () => {
   const coordination = team('running')
-  const run = auto('paused')
   const newTeam = { ...coordination, lead: { ...coordination.lead, generation: 2 } }
-  useStore.setState({ auto: run })
   vi.mocked(readChatTeams).mockResolvedValue([newTeam])
   vi.mocked(teamFor).mockReturnValue(newTeam)
-  const selected = workSelection('stop', coordination, run)
-  expect(await controlWork('stop', target, worktreeIdentity(target), selected)).toEqual([
-    { target: 'Auto', result: 'stopped' },
-    {
-      target: 'Chat coordination',
-      result: expect.objectContaining({ recovery: { kind: 'refreshLead', projectId: 'p' } }),
-    },
-  ])
-  expect(stopAuto).toHaveBeenCalledWith('p', 'feature', run)
+  expect(await controlWork('stop', target, worktreeIdentity(target), coordination)).toEqual({
+    target: 'Chat coordination',
+    result: expect.objectContaining({ recovery: { kind: 'refreshLead', projectId: 'p' } }),
+  })
   expect(controlTeam).not.toHaveBeenCalled()
 })
 
-test('Stop refuses a changed checkout or replacement run', async () => {
+test('Stop refuses a changed checkout', async () => {
   const tree = worktreeIdentity(target)
-  const run = auto('paused')
-  const selected = workSelection('stop', undefined, run)
-  useStore.setState({ auto: { ...run, runId: 'replacement' } })
-  expect(await controlWork('stop', target, tree, selected)).toEqual([
-    { target: 'Auto', result: expect.objectContaining({ recovery: { kind: 'auto', target } }) },
-  ])
-  useStore.setState({ auto: run })
   useStore.setState((s) => ({ tasks: s.tasks.map((task) => ({ ...task, branch: 'moved' })) }))
-  expect(await controlWork('stop', target, tree, selected)).toEqual([
-    {
-      target: 'Auto',
-      result: expect.objectContaining({ message: expect.stringContaining('worktree changed') }),
-    },
-  ])
-  expect(stopAuto).not.toHaveBeenCalled()
-  expect(autoRun('p', 'feature')).toBe(run)
+  expect(await controlWork('stop', target, tree, team('running'))).toEqual({
+    target: 'Chat coordination',
+    result: expect.objectContaining({ message: expect.stringContaining('worktree changed') }),
+  })
+  expect(controlTeam).not.toHaveBeenCalled()
 })
 
 test('the lead controls Auto through the same guards as the user, credited to the lead', async () => {
@@ -173,16 +145,11 @@ test('the lead controls Auto through the same guards as the user, credited to th
 })
 
 test('Continue moves on any run continuable names, never one waiting on an agent', () => {
-  expect(workSelection('continue', undefined, auto('paused')).auto).toBeDefined()
-  expect(
-    workSelection('continue', undefined, { ...auto('waitingOnYou'), waitingFor: 'fixBudget' }).auto,
-  ).toBeDefined()
-  expect(
-    workSelection('continue', undefined, { ...auto('waitingOnYou'), waitingFor: 'agentInput' })
-      .auto,
-  ).toBeUndefined()
+  expect(canContinueAuto(auto('paused'))).toBe(true)
+  expect(canContinueAuto({ ...auto('waitingOnYou'), waitingFor: 'fixBudget' })).toBe(true)
+  expect(canContinueAuto({ ...auto('waitingOnYou'), waitingFor: 'agentInput' })).toBe(false)
   // The user may retry a failed run, as the Auto panel's Resume does; the lead may not.
-  expect(workSelection('continue', undefined, auto('failed')).auto).toBeDefined()
+  expect(canContinueAuto(auto('failed'))).toBe(true)
   expect(canContinueAuto(auto('failed'), 'lead')).toBe(false)
 })
 
@@ -293,14 +260,4 @@ test('Resume on running work says nothing continued when the release is refused'
   expect(vi.mocked(controlTeam).mock.calls).toEqual([
     [running, { kind: 'releaseHeld', ids: ['plan'] }],
   ])
-})
-
-test('the Auto toggle pauses a working run, continues a paused one and hands off with none', () => {
-  expect(autoToggle(undefined)).toMatchObject({ on: false, command: 'handoff' })
-  expect(autoToggle(auto('done'))).toMatchObject({ on: false, command: 'handoff' })
-  expect(autoToggle(auto('running'))).toMatchObject({ on: true, command: 'pause' })
-  expect(autoToggle(auto('waitingOnYou'))).toMatchObject({ on: true, text: 'Auto waiting' })
-  expect(autoToggle(auto('paused'))).toMatchObject({ on: false, command: 'continue' })
-  expect(autoToggle(auto('failed'))).toMatchObject({ text: 'Auto failed', command: 'continue' })
-  expect(autoSelection('stop', auto('running'))).toEqual({ team: undefined, auto: auto('running') })
 })

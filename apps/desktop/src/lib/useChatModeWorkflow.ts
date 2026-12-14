@@ -4,13 +4,7 @@ import type { thread } from './simple'
 import { chatAutoHandoff } from './chatAutoHandoff'
 import { cancelQueued } from './simpleQueue'
 import { interruptSession } from './simpleComposer'
-import {
-  controlWork,
-  unavailableWork,
-  workSelection,
-  type WorkCommand,
-  type WorkOutcome,
-} from './chatWork'
+import { controlWork, unavailableWork, type WorkCommand, type WorkOutcome } from './chatWork'
 import { openWorktreeAuto, workError, worktreeIdentity } from './workBlocker'
 import type { useSimpleData } from './useSimpleData'
 import { simpleKey, useSimpleUi } from './simpleUi'
@@ -29,11 +23,8 @@ interface WorkflowContext {
   projectId: string
   task: Store['activeTask']
   source: Reader['source']
-  auto: Store['auto']
   simple: Store['simple']
   changed: Reader['files']
-  /** The focused worktree's team, whose work Pause, Continue and Stop control. */
-  team: ChatTeam | undefined
   /**
    * The conversation: Chat's lead lives in the project folder whichever worktree is in focus.
    * Clear lead context and the Auto handoff's composer checks act on it.
@@ -78,10 +69,8 @@ export function useChatModeWorkflow({
   projectId,
   task,
   source,
-  auto,
   simple,
   changed,
-  team,
   chat,
   focusComposer,
 }: WorkflowContext) {
@@ -98,7 +87,6 @@ export function useChatModeWorkflow({
   const [autoPrompt, setAutoPrompt] = useState<string>()
   const targetWorktree = { projectId, task }
   const tree = worktreeIdentity(targetWorktree)
-  const selected = (command: WorkCommand) => workSelection(command, team, auto)
   const currentScope = () => {
     const state = useStore.getState()
     return (
@@ -123,9 +111,10 @@ export function useChatModeWorkflow({
       setPendingResult((current) => (current.key === scope ? { key: scope, action: '' } : current))
     }
   }
-  const work = (command: WorkCommand, selection = selected(command), confirmedTree = tree) =>
+  /** Run the agent team's Pause, Continue or Stop, for the team as the user saw it. */
+  const work = (command: WorkCommand, team: ChatTeam | undefined, confirmedTree = tree) =>
     run(command, async () => {
-      if (!selection.team && !selection.auto) {
+      if (!team) {
         setWorkResult({
           key,
           outcomes: [{ target: '', result: unavailableWork(command, targetWorktree) }],
@@ -133,10 +122,10 @@ export function useChatModeWorkflow({
         return
       }
       setWorkResult({ key, outcomes: [] })
-      const outcomes = await controlWork(command, targetWorktree, confirmedTree, selection)
+      const outcomes = [await controlWork(command, targetWorktree, confirmedTree, team)]
       setWorkResult({ key, outcomes })
-      // A command that succeeded everywhere confirms itself briefly; failures stay until dismissed.
-      if (outcomes.length && outcomes.every(workSucceeded))
+      // A command that succeeded confirms itself briefly; a failure stays until dismissed.
+      if (outcomes.every(workSucceeded))
         setTimeout(
           () => setWorkResult((current) => (current?.outcomes === outcomes ? undefined : current)),
           WORK_OUTCOME_MS,
@@ -275,7 +264,6 @@ export function useChatModeWorkflow({
     pending,
     failure,
     work,
-    selected,
     tree,
     workOutcomes: workResult?.key === key ? workResult.outcomes : [],
     clearWorkOutcomes: () => setWorkResult(undefined),

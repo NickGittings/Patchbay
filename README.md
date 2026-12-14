@@ -17,11 +17,11 @@ Usage panels.
 
 Talk to a lead agent beside the component map and follow its replies. Alerts, queued messages
 and undo actions appear in one status tray above the composer. The composer holds the lead
-picker, the **Workflow** toggle, the **Auto** switch, a **Terminal** button and a single
+picker, the **Workflow** toggle, a **Terminal** button and a single
 Send/Queue/Stop button.
 Use the Changes tab to inspect the lead's work without leaving Chat.
 
-![Chat mode showing the Northstar component map beside a product-search conversation and the composer with its lead picker, Workflow toggle and Auto switch](docs/screenshots/chat.png)
+![Chat mode showing the Northstar component map beside a product-search conversation and the composer with its lead picker and Workflow toggle](docs/screenshots/chat.png)
 
 ### Navigation
 

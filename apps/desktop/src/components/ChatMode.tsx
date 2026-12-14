@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
 import type { SessionRecord } from '../types'
-import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
+import { LEAD_HOME_TASK, useChatTeams, type ChatTeam } from '../lib/chatTeams'
 import { autoOf, simpleOf } from '../lib/chatHome'
 import { leadThread } from '../lib/leadThread'
 import { recordWorktree } from '../lib/attention'
@@ -33,7 +33,6 @@ import {
 } from '../lib/chat'
 import { listenAgentQuestions, useAgentQuestions, watchQuestions } from '../lib/agentQuestions'
 import { teamJobs, workerSession, workerStatus } from '../lib/chatProgress'
-import { workSelection } from '../lib/chatWork'
 import { worktreeLabel } from '../lib/workBlocker'
 import WorkFeedback from './WorkFeedback'
 import { useChatModeWorkflow } from '../lib/useChatModeWorkflow'
@@ -44,7 +43,7 @@ import { focusTerminal } from '../lib/terminals'
 import { TILES_TRANSITIONING, transitionPanels } from '../lib/panelTransition'
 import { useRail } from '../lib/rail'
 import ChatModeTimeline from './ChatModeTimeline'
-import CoordinationToggle, { AutoToggle } from './CoordinationToggle'
+import CoordinationToggle from './CoordinationToggle'
 import ChatStatusTray, { type ComposerRetryHandle, type TrayRow } from './ChatStatusTray'
 import SimpleComposer from './SimpleComposer'
 import ChatTerminalPanel from './ChatTerminalPanel'
@@ -80,7 +79,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const [confirm, setConfirm] = useState<{
     kind: 'stop'
     key: string
-    selection: ReturnType<typeof workSelection>
+    team: ChatTeam
     tree?: string
     branch?: string | null
   }>()
@@ -132,19 +131,17 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const closeConfirm = () => setConfirm(undefined)
   const chatRef = useRef<HTMLDivElement>(null)
   const composerActionsRef = useRef<ComposerRetryHandle | null>(null)
-  // Pause, Continue and Stop work control the lead's team only in the project folder; in another
-  // worktree they control its Auto run, never the lead's other work. A worktree's own lead from
-  // before one lead per project stays controllable there until it retires.
+  // The Team toggle controls the lead's team only in the project folder, never from another
+  // worktree. A worktree's own lead from before one lead per project stays controllable there until
+  // it retires.
   const workTeam = !focused || team?.task === task ? team : undefined
   const workflow = useChatModeWorkflow({
     key,
     projectId,
     task,
     source,
-    auto: s.auto,
     simple: s.simple,
     changed,
-    team: workTeam,
     chat: { key: chatKey, task: chatTask, team: chatTeam, model: chatModel, simple: chatSimple },
     focusComposer: () =>
       chatRef.current?.querySelector<HTMLTextAreaElement>('.simple-composer textarea')?.focus(),
@@ -152,10 +149,8 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const { pending, failure } = workflow
   const blockedHandoff = workflow.handoffBlock
   const workTarget = { projectId, task }
-  const askStop = (selection: ReturnType<typeof workSelection>) =>
-    setConfirm({ kind: 'stop', key, selection, tree: workflow.tree, branch: source?.branch })
-  // What the stop confirmation stops, in its title, button and question.
-  const stopName = !confirm?.selection.team ? 'Stop Auto' : 'Stop work'
+  const askStop = (team: ChatTeam) =>
+    setConfirm({ kind: 'stop', key, team, tree: workflow.tree, branch: source?.branch })
   const workBlocked = !!pending || !!ui.pendingWorkflow || !!ui.pendingAction
   const recipient = chatRecipient(chatModel.records, chatSimple?.selectedAgent)
   const identity = useChatIdentity(recipient)
@@ -601,7 +596,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       </header>
       {confirm?.kind === 'stop' && (
         <Dialog
-          title={stopName}
+          title="Stop work"
           className="centered confirm-dialog"
           onClose={closeConfirm}
           footer={
@@ -614,26 +609,21 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
                 disabled={workBlocked || source?.branch !== confirm.branch}
                 onClick={() => {
                   closeConfirm()
-                  void workflow.work('stop', confirm.selection, confirm.tree)
+                  void workflow.work('stop', confirm.team, confirm.tree)
                 }}
               >
-                {stopName}
+                Stop work
               </button>
             </>
           }
         >
-          <p>
-            {stopName} in {worktreeLabel(workTarget)}?
-          </p>
+          <p>Stop work in {worktreeLabel(workTarget)}?</p>
           <ul>
-            {confirm.selection.team && <li>Chat coordination and its Sub-builder sessions</li>}
-            {confirm.selection.auto && (
-              <li>Auto run “{confirm.selection.auto.goal}” and agents it launched</li>
-            )}
+            <li>Chat coordination and its Sub-builder sessions</li>
           </ul>
           {source?.branch !== confirm.branch && (
             <p role="alert">
-              The branch changed. Close this confirmation and choose {stopName} again.
+              The branch changed. Close this confirmation and choose Stop work again.
             </p>
           )}
         </Dialog>
@@ -819,23 +809,14 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         actionsRef={composerActionsRef}
         clearLead={chatTeam ? clearLeadNow : undefined}
         controls={
-          <>
-            <AutoToggle
-              auto={s.auto}
+          workTeam && (
+            <CoordinationToggle
+              team={workTeam}
               disabled={workBlocked}
-              onCommand={(command, selection) => void workflow.work(command, selection)}
+              onCommand={(command, team) => void workflow.work(command, team)}
               onStop={askStop}
-              onHandoff={workflow.openAuto}
             />
-            {workTeam && (
-              <CoordinationToggle
-                team={workTeam}
-                disabled={workBlocked}
-                onCommand={(command, selection) => void workflow.work(command, selection)}
-                onStop={askStop}
-              />
-            )}
-          </>
+          )
         }
         openTerminal={(record: SessionRecord) => {
           // A drawer whose session is gone shows nothing, so the toggle opens it in one click.
