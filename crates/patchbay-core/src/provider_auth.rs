@@ -94,6 +94,12 @@ pub struct AuthManager {
 }
 const MISSING: &str = "PATCHBAY_AUTH_CLI_MISSING";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// `agy usage --json` also asks the network before it answers.
+const ANTIGRAVITY_CHECK_TIMEOUT: Duration = crate::usage::ANTIGRAVITY_DEADLINE;
+/// Terminal columns for a status check. `ConPTY` redraws lines wider than the terminal as several,
+/// which breaks JSON printed on one line.
+const CHECK_COLS: u16 = 4096;
+const LOGIN_COLS: u16 = 100;
 
 impl LaunchContext {
     /// Only a parsed provider invocation can opt out of the provider's account login.
@@ -297,7 +303,12 @@ impl LaunchContext {
 impl AuthManager {
     /// Returns only safe classifications; never returns a CLI's raw authentication output.
     pub fn check(self: &Arc<Self>, context: &LaunchContext, force: bool) -> AuthStatus {
-        self.check_with_timeout(context, force, CHECK_TIMEOUT)
+        let timeout = if context.provider == Adapter::Antigravity {
+            ANTIGRAVITY_CHECK_TIMEOUT
+        } else {
+            CHECK_TIMEOUT
+        };
+        self.check_with_timeout(context, force, timeout)
     }
     fn check_with_timeout(
         self: &Arc<Self>,
@@ -326,7 +337,8 @@ impl AuthManager {
         {
             return result.clone();
         }
-        let unknown = |message| AuthStatus::new(context.provider, AuthState::Unknown, message);
+        let unknown =
+            |message: &str| AuthStatus::new(context.provider, AuthState::Unknown, message);
         let result = if let Some(command) = context.auth_command(false) {
             let id = uuid::Uuid::new_v4().to_string();
             let (tx, rx) = mpsc::channel();
@@ -358,7 +370,10 @@ impl AuthManager {
             let worker_id = id.clone();
             let launch = context.clone();
             std::thread::spawn(move || {
-                if worker.spawn(&worker_id, &launch, &command, sink).is_err() {
+                if worker
+                    .spawn(&worker_id, &launch, &command, CHECK_COLS, sink)
+                    .is_err()
+                {
                     let _ = failed.send(Err(Failure::Start));
                 }
                 if worker_canceled.load(Ordering::Acquire) {
@@ -375,9 +390,10 @@ impl AuthManager {
                     AuthState::SignedOut,
                     "Sign in before starting this provider.",
                 ),
-                Err(_) => unknown(
-                    "The authentication check timed out after 10 seconds. Retry or continue anyway.",
-                ),
+                Err(_) => unknown(&format!(
+                    "The authentication check timed out after {} seconds. Retry or continue anyway.",
+                    timeout.as_secs()
+                )),
             };
             canceled.store(true, Ordering::Release);
             let manager = self.clone();
@@ -419,6 +435,7 @@ impl AuthManager {
             id,
             context,
             &command,
+            LOGIN_COLS,
             Arc::new(move |event| {
                 if matches!(event, TerminalEvent::Exited { .. }) {
                     manager.invalidate();
@@ -432,6 +449,7 @@ impl AuthManager {
         id: &str,
         context: &LaunchContext,
         command: &str,
+        cols: u16,
         sink: Arc<dyn Fn(TerminalEvent) + Send + Sync>,
     ) -> Result<()> {
         let profile_token = crate::profiles::launch_token(&context.command)?;
@@ -439,7 +457,7 @@ impl AuthManager {
         anyhow::ensure!(!logins.contains_key(id), "A login is already active");
         let pair = native_pty_system().openpty(PtySize {
             rows: 18,
-            cols: 100,
+            cols,
             pixel_width: 0,
             pixel_height: 0,
         })?;
@@ -1389,13 +1407,18 @@ mod windows_tests {
         fn new(script: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("patchbay auth {}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("claude.cmd"), format!("@echo off\r\n{script}\r\n")).unwrap();
+            for program in ["claude.cmd", "agy.cmd"] {
+                std::fs::write(dir.join(program), format!("@echo off\r\n{script}\r\n")).unwrap();
+            }
             Self(dir)
         }
         fn check(command: &str, cwd: PathBuf) -> AuthStatus {
+            Self::check_provider(Adapter::Claude, command, cwd)
+        }
+        fn check_provider(provider: Adapter, command: &str, cwd: PathBuf) -> AuthStatus {
             Arc::new(AuthManager::default()).check(
                 &LaunchContext {
-                    provider: Adapter::Claude,
+                    provider,
                     command: command.into(),
                     cwd,
                     env: BTreeMap::new(),
@@ -1421,6 +1444,20 @@ mod windows_tests {
         assert_eq!(status.state, AuthState::SignedOut, "{}", status.message);
     }
 
+    /// `agy usage --json` prints one line longer than a screen, which `ConPTY` would wrap.
+    #[test]
+    fn a_long_json_line_is_read_as_the_cli_printed_it() {
+        let fixture = Fixture::new("type \"%~dp0usage.json\"");
+        let mut usage: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/usage/antigravity.json")).unwrap();
+        usage["command"]["data"]["description"] = "Models share a weekly limit. ".repeat(40).into();
+        let line = usage.to_string();
+        assert!(line.len() > 2000);
+        std::fs::write(fixture.0.join("usage.json"), line).unwrap();
+        let status = Fixture::check_provider(Adapter::Antigravity, "agy", fixture.0.clone());
+        assert_eq!(status.state, AuthState::SignedIn, "{}", status.message);
+    }
+
     #[test]
     fn a_check_runs_in_a_canonical_project_folder() {
         let fixture = Fixture::new(r#"echo {"loggedIn":true}"#);
@@ -1435,16 +1472,13 @@ mod windows_tests {
         // and a directory beside `claude.cmd` must not hide `claude.cmd`.
         std::fs::create_dir_all(fixture.0.join("claude")).unwrap();
         std::fs::write(fixture.0.join("claude").join("readme.txt"), "not a binary").unwrap();
-        std::fs::create_dir_all(fixture.0.join("folder-only")).unwrap();
-        std::fs::write(
-            fixture.0.join("folder-only").join("file.txt"),
-            "not a binary",
-        )
-        .unwrap();
+        let folder_only = fixture.0.join("folder-only").join("claude");
+        std::fs::create_dir_all(&folder_only).unwrap();
+        std::fs::write(folder_only.join("file.txt"), "not a binary").unwrap();
         for (name, expected) in [
             ("claude.cmd", AuthState::SignedIn),
             ("claude", AuthState::SignedIn),
-            ("folder-only", AuthState::CliMissing),
+            ("folder-only\\claude", AuthState::CliMissing),
             ("missing\\claude.cmd", AuthState::CliMissing),
         ] {
             let program = context::quote_argument(fixture.0.join(name).to_str().unwrap());

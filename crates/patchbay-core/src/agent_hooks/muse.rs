@@ -541,8 +541,8 @@ fn command_for_shell(reporter: &Path, launches_dir: &Path) -> Result<String> {
     if cfg!(windows) {
         let quoted = format!(
             "& '{}' report-status muse '{}'",
-            reporter.replace('\'', "''"),
-            launches.replace('\'', "''")
+            crate::context::powershell_escape(reporter),
+            crate::context::powershell_escape(launches)
         );
         use base64::Engine;
         let bytes: Vec<_> = quoted.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -604,7 +604,7 @@ fn owned(handler_value: &Value, reporter: &Path, launches_dir: &Path) -> bool {
         };
         let prefix = format!(
             "& '{}' report-status muse ",
-            reporter_str.replace('\'', "''")
+            crate::context::powershell_escape(reporter_str)
         );
         decoded.starts_with(&prefix)
     } else {

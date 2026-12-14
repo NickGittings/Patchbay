@@ -264,6 +264,23 @@ pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// The inside of a single-quoted PowerShell string. PowerShell ends one at a curly single quote
+/// too, as in `O’Neil`; doubling any of them keeps it.
+pub(crate) fn powershell_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        out.push(c);
+        if is_powershell_quote(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub(crate) fn is_powershell_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}'..='\u{201b}')
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Agent {
     Claude,
@@ -5516,6 +5533,8 @@ mod tests {
         fn launch(spec: SessionSpec) -> String {
             let pty = Arc::new(PtyManager::new());
             let (tx, rx) = mpsc::channel();
+            // ConPTY splits lines wider than the terminal.
+            pty.resize(&spec.id, 8192, 30).unwrap();
             pty.spawn(spec, Arc::new(Sink(tx))).unwrap();
             let mut output = Vec::new();
             loop {
@@ -5586,24 +5605,41 @@ mod tests {
         }];
         let mut spec = session_spec(&p, "api", "agent", &AllowAll, &sections).unwrap();
         spec.env.insert("PB_MODEL".into(), "test".into());
-        assert!(spec.notice.is_none());
+        // `%PB_MODEL%` could expand to more options, so on Windows Patchbay leaves Codex's
+        // networking alone. The briefing still goes inline and the folders as plain options.
+        let unconfigured = spec.notice.clone();
+        if let Some(notice) = &unconfigured {
+            assert!(
+                cfg!(windows) && notice.contains("Cannot resolve cmd variable expansion safely"),
+                "{notice}"
+            );
+        }
         let expected = component_context(&p, "api", &sections);
         let output = launch(spec);
         assert_eq!(instructions(&output), expected);
-        assert!(!output.contains("ARG:--add-dir"));
-        assert!(
-            output
-                .lines()
-                .filter_map(|line| line.strip_prefix("ARG:sandbox_workspace_write.writable_roots="))
-                .any(|value| {
-                    let parsed: toml::Table = toml::from_str(&format!("roots={value}")).unwrap();
-                    parsed["roots"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|root| root.as_str() == p.component_dir(&p.components[1]).to_str())
-                })
-        );
+        let shared = p.component_dir(&p.components[1]);
+        let shared = shared.to_str().unwrap();
+        assert_eq!(output.contains("ARG:--add-dir"), unconfigured.is_some());
+        if unconfigured.is_some() {
+            assert!(output.lines().any(|line| line == format!("ARG:{shared}")));
+        } else {
+            assert!(
+                output
+                    .lines()
+                    .filter_map(
+                        |line| line.strip_prefix("ARG:sandbox_workspace_write.writable_roots=")
+                    )
+                    .any(|value| {
+                        let parsed: toml::Table =
+                            toml::from_str(&format!("roots={value}")).unwrap();
+                        parsed["roots"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|root| root.as_str() == Some(shared))
+                    })
+            );
+        }
         assert!(output.lines().any(|line| line == "ARG:test"));
 
         let sections = [ContextSection {
@@ -5661,10 +5697,13 @@ mod tests {
                 notice: None,
                 dirs: Vec::new(),
             });
+            // ConPTY sets up the screen on the first line, which holds the first argument.
+            let output = crate::provider_auth::strip_terminal_escapes(&output);
             assert!(
                 output
                     .lines()
-                    .any(|line| line == "ARG:--append-system-prompt-file")
+                    .any(|line| line == "ARG:--append-system-prompt-file"),
+                "{output:?}"
             );
             assert!(
                 output

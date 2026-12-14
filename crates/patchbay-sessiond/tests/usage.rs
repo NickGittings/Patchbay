@@ -210,3 +210,46 @@ fn context_capture_without_account_limits_preserves_chained_output() {
     assert_eq!(observation.context.used_tokens, None);
     assert!(!fixture.0.join("usage/claude.json").exists());
 }
+
+/// Claude runs the installed command in Git Bash, or in PowerShell without it.
+#[cfg(windows)]
+#[test]
+fn the_installed_windows_command_captures_from_git_bash_and_powershell() {
+    let bash = r"C:\Program Files\Git\bin\bash.exe";
+    for name in ["plain", "with spaces & it's", "O’Neil"] {
+        for (shell, flags) in [
+            (bash, &["-c"][..]),
+            ("powershell.exe", &["-NoProfile", "-Command"][..]),
+        ] {
+            let fixture = Fixture::new();
+            let home = fixture.0.join(name);
+            let usage = home.join("usage");
+            std::fs::create_dir_all(&usage).unwrap();
+            let reporter = home.join("patchbay-status-v1.exe");
+            std::fs::copy(env!("CARGO_BIN_EXE_patchbay-sessiond"), &reporter).unwrap();
+            let command = patchbay_core::usage::status_line_command(&reporter, &usage).unwrap();
+            let mut child = Command::new(shell)
+                .args(flags)
+                .arg(&command)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let reset = patchbay_core::pty::now_ms() / 1000 + 3600;
+            let payload = json!({"rate_limits":{
+                "five_hour":{"used_percentage":23,"resets_at":reset},
+                "seven_day":{"used_percentage":41,"resets_at":reset}
+            }});
+            write!(child.stdin.take().unwrap(), "{payload}").unwrap();
+            let output = child.wait_with_output().unwrap();
+            let line = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{shell} {command}: {output:?}");
+            assert!(
+                line.contains("5h 23%") && line.contains("7d 41%"),
+                "{shell} {command}: {output:?}"
+            );
+            assert!(usage.join("claude.json").is_file(), "{shell} {command}");
+        }
+    }
+}

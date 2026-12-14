@@ -34,6 +34,10 @@ const REPORTER_NAMES: [&str; 4] = [
     "patchbay-sessiond",
     "patchbay-sessiond.exe",
 ];
+/// Marks a usage folder already restricted to this user, on Windows.
+const SECURED_FILE: &str = ".secured";
+/// Starts a Windows status line whose paths need quoting.
+const ENCODED_PREFIX: &str = "powershell.exe -NoProfile -NonInteractive -EncodedCommand ";
 /// Set on a chained status line, so a Patchbay reporter it runs never chains again.
 const CHAINED_ENV: &str = "PATCHBAY_STATUS_LINE_CHAINED";
 
@@ -386,7 +390,7 @@ const ANTIGRAVITY_TTL_MS: u64 = 3 * 60_000;
 /// Retry failed Antigravity reads sooner (e.g. after signing in or a transient error).
 const ANTIGRAVITY_ERROR_TTL_MS: u64 = 30_000;
 /// Includes login-shell PATH lookup and Antigravity's own startup and network request.
-const ANTIGRAVITY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const ANTIGRAVITY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 const ANTIGRAVITY_OUTPUT_LIMIT: usize = 256 * 1024;
 
 type Reading = Result<Option<ProviderUsage>, String>;
@@ -857,7 +861,7 @@ fn read_with(now_ms: u64, force: bool) -> Usage {
 
 fn quoted(path: &Path) -> Result<String> {
     let path = path.to_str().context("Status-line paths must be UTF-8")?;
-    // Claude uses a POSIX shell on every platform, including Git Bash on Windows.
+    // Earlier Windows installs wrote these for Git Bash, so they are still recognized.
     let path = if cfg!(windows) {
         path.replace('\\', "/")
     } else {
@@ -866,14 +870,88 @@ fn quoted(path: &Path) -> Result<String> {
     Ok(crate::context::sh_quote(&path))
 }
 
+/// The status-line command for Windows, where Claude runs it in Git Bash or, without Git Bash,
+/// in PowerShell. Plain words mean the same to both; PowerShell takes a quoted program for a
+/// string, so any other path goes through an encoded PowerShell command.
+fn windows_status_line(reporter: &str, dir: &str) -> String {
+    use base64::Engine as _;
+    let (reporter, dir) = (reporter.replace('\\', "/"), dir.replace('\\', "/"));
+    let plain = |path: &str| {
+        path.starts_with(|c: char| c.is_ascii_alphabetic())
+            && path
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/:._-~".contains(c))
+    };
+    if plain(&reporter) && plain(&dir) {
+        return format!("{reporter} status-line {dir}");
+    }
+    let quote = |path: &str| format!("'{}'", crate::context::powershell_escape(path));
+    let script = format!("& {} status-line {}", quote(&reporter), quote(&dir));
+    let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!(
+        "{ENCODED_PREFIX}{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// The words of a status-line command, read inside the form [`windows_status_line`] encodes.
+fn status_line_words(command: &str) -> Option<Vec<String>> {
+    use base64::Engine as _;
+    let Some(encoded) = command.strip_prefix(ENCODED_PREFIX) else {
+        // Claude runs status lines in a POSIX shell, Git Bash included.
+        return crate::context::sh_words(command);
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    let units: Vec<_> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    let script = String::from_utf16(&units).ok()?;
+    // Doubled quotes are all that differs between PowerShell's single quotes and a POSIX shell's.
+    let mut posix = String::with_capacity(script.len());
+    let mut chars = script.strip_prefix("& ")?.chars().peekable();
+    while let Some(c) = chars.next() {
+        if crate::context::is_powershell_quote(c) && chars.next_if_eq(&c).is_some() && c == '\'' {
+            posix.push_str(r"'\''");
+        } else {
+            posix.push(c);
+        }
+    }
+    crate::context::sh_words(&posix)
+}
+
+/// The command Claude's settings run to capture usage into `dir`.
+///
+/// # Errors
+/// Fails if a path isn't UTF-8.
+pub fn status_line_command(reporter: &Path, dir: &Path) -> Result<String> {
+    if cfg!(windows) {
+        let text = |path: &Path| {
+            path.to_str()
+                .map(str::to_owned)
+                .context("Status-line paths must be UTF-8")
+        };
+        return Ok(windows_status_line(&text(reporter)?, &text(dir)?));
+    }
+    Ok(format!(
+        "{} status-line {}",
+        quoted(reporter)?,
+        quoted(dir)?
+    ))
+}
+
 /// The installed command names its usage folder, so the reporter finds the capture and chain
 /// that install saved whatever Claude's environment says (`PATCHBAY_STATE_DIR`, config folder).
 /// `dir: None` is the form installed before it did.
 fn status_command(reporter: &Path, dir: Option<&Path>) -> Result<Value> {
-    let mut command = format!("{} status-line", quoted(reporter)?);
-    if let Some(dir) = dir {
-        command = format!("{command} {}", quoted(dir)?);
-    }
+    let command = match dir {
+        Some(dir) => status_line_command(reporter, dir)?,
+        None => format!("{} status-line", quoted(reporter)?),
+    };
     Ok(json!({"type":"command", "command":command}))
 }
 
@@ -885,14 +963,14 @@ fn owned(value: Option<&Value>, reporter: &Path, dir: &Path) -> bool {
                     && (v.get("command") == expected.get("command")
                         || v.get("command")
                             .and_then(Value::as_str)
-                            .and_then(crate::context::sh_words)
+                            .and_then(status_line_words)
                             .is_some_and(|words| {
-                                // Recognize earlier Windows installs that used double quotes.
+                                // Recognize earlier Windows installs, quoted for Git Bash.
                                 Some(words)
                                     == expected
                                         .get("command")
                                         .and_then(Value::as_str)
-                                        .and_then(crate::context::sh_words)
+                                        .and_then(status_line_words)
                             }))
             })
         })
@@ -902,8 +980,7 @@ fn owned(value: Option<&Value>, reporter: &Path, dir: &Path) -> bool {
 /// Whether a status-line command runs a Patchbay reporter, from any state directory.
 /// Chaining to one would make it call itself.
 fn is_reporter(command: &str) -> bool {
-    // Claude runs status lines in a POSIX shell, Git Bash included.
-    let Some(tokens) = crate::context::sh_words(command) else {
+    let Some(tokens) = status_line_words(command) else {
         return false;
     };
     let [program, mode, ..] = tokens.as_slice() else {
@@ -956,7 +1033,7 @@ fn replaced_chain(value: &Value, source: &Path) -> Option<Value> {
     if !is_reporter(command) {
         return Some(value.clone());
     }
-    let tokens = crate::context::sh_words(command)?;
+    let tokens = status_line_words(command)?;
     let dir = tokens.get(2).map(PathBuf::from).or_else(|| {
         // Legacy reporter commands did not name their usage folder.
         Some(Path::new(tokens.first()?).parent()?.parent()?.join("usage"))
@@ -1043,7 +1120,7 @@ fn configure_at(
         "Provider configuration changed during setup; check capture and retry"
     );
     if install && !ours {
-        crate::workspace::private_dir(dir)?;
+        secure_usage_dir(dir)?;
         agent_hooks::atomic_replace(
             &dir.join("statusline-chain.json"),
             &serde_json::to_vec(
@@ -1089,6 +1166,70 @@ pub fn configure_status_line(
     )
 }
 
+/// Bring an installed capture up to date on Windows: respell a command earlier versions wrote for
+/// Git Bash only, replace an older reporter and secure the usage folder. Any status line Patchbay doesn't own, and every other platform, is left alone.
+///
+/// # Errors
+/// Fails for malformed or inaccessible settings, a missing helper, or filesystem errors. The
+/// command is respelled even when a running reporter can't be replaced yet.
+pub fn refresh_status_line(helper: &Path) -> Result<()> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let source = agent_hooks::user_source(Adapter::Claude)?;
+    let _lock = agent_hooks::setup_lock()?;
+    refresh_at(
+        &source,
+        helper,
+        &agent_hooks::stable_reporter()?,
+        &usage_dir()?,
+    )
+}
+
+fn refresh_at(source: &Path, helper: &Path, reporter: &Path, dir: &Path) -> Result<()> {
+    // Replace the settings a link names, never the link.
+    let resolved = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_owned());
+    let source = resolved.as_path();
+    let before = agent_hooks::read_optional(source)?;
+    let mut value = agent_hooks::read_json(source, Adapter::Claude)?;
+    if !owned(value.get("statusLine"), reporter, dir) {
+        return Ok(());
+    }
+    // Only the command is Patchbay's: the user may have added options such as `padding`.
+    let command = status_command(reporter, Some(dir))?["command"].take();
+    if value["statusLine"]["command"] != command {
+        value["statusLine"]["command"] = command;
+        let bytes = serde_json::to_vec_pretty(&value)?;
+        anyhow::ensure!(
+            agent_hooks::read_optional(source)? == before,
+            "Provider configuration changed while updating usage capture"
+        );
+        agent_hooks::atomic_replace(source, &bytes, false)?;
+    }
+    secure_usage_dir(dir)?;
+    // Windows can't replace a reporter that is running, so this comes last and is retried at
+    // the next start.
+    if std::fs::read(reporter).ok() != Some(std::fs::read(helper)?) {
+        agent_hooks::deploy_helper(helper, reporter)?;
+    }
+    Ok(())
+}
+
+/// Restrict the usage folder to this user. On Windows that starts two programs, and Claude stops
+/// a status line still running at its next update, so a marker written afterwards lets later
+/// captures skip it.
+fn secure_usage_dir(dir: &Path) -> Result<()> {
+    let marker = dir.join(SECURED_FILE);
+    if cfg!(windows) && marker.is_file() {
+        return Ok(());
+    }
+    crate::workspace::private_dir(dir)?;
+    if cfg!(windows) {
+        std::fs::write(marker, "")?;
+    }
+    Ok(())
+}
+
 /// The raw windows a Claude session last sent, so its idle redraws can be told from new readings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1126,7 +1267,7 @@ fn save_capture(dir: &Path, input: &Value, now_ms: u64) -> Result<Option<Provide
     let Some(mut usage) = claude_input(input, now_ms) else {
         return Ok(None);
     };
-    crate::workspace::private_dir(dir)?;
+    secure_usage_dir(dir)?;
     let lock = crate::workspace::lock(&dir.join("capture.lock"))?;
     // A capture holds the lock for a few small reads and writes. Waiting briefly keeps a
     // contended reading from going unrecorded, which would make its later redraws look new;
@@ -1221,8 +1362,8 @@ fn save_capture(dir: &Path, input: &Value, now_ms: u64) -> Result<Option<Provide
 
 /// The shell that runs a chained status line, and its command flag.
 #[cfg(windows)]
-fn chain_shell() -> (std::ffi::OsString, &'static str) {
-    // Claude runs status lines in Git Bash on Windows, and a POSIX `$SHELL` path such as
+fn chain_shell() -> (std::ffi::OsString, &'static [&'static str]) {
+    // Claude runs status lines in Git Bash on Windows, else PowerShell, and a POSIX `$SHELL` path such as
     // `/usr/bin/bash` can't be spawned natively. System32's bash would start WSL instead.
     let system = |p: &Path| {
         p.to_string_lossy()
@@ -1238,15 +1379,18 @@ fn chain_shell() -> (std::ffi::OsString, &'static str) {
         })
         .filter(|p| !system(p));
     match bash {
-        Some(bash) => (bash.into(), "-c"),
-        None => ("cmd.exe".into(), "/C"),
+        Some(bash) => (bash.into(), &["-c"]),
+        None => (
+            "powershell.exe".into(),
+            &["-NoProfile", "-NonInteractive", "-Command"],
+        ),
     }
 }
 
 /// Claude runs status lines with `/bin/sh` (Node's `shell: true`), whatever the login shell.
 #[cfg(not(windows))]
-fn chain_shell() -> (std::ffi::OsString, &'static str) {
-    ("/bin/sh".into(), "-c")
+fn chain_shell() -> (std::ffi::OsString, &'static [&'static str]) {
+    ("/bin/sh".into(), &["-c"])
 }
 
 /// Ends the shell and everything it started, since descendants may outlive it.
@@ -1275,21 +1419,9 @@ pub(crate) fn kill_tree(child: &mut std::process::Child) {
 /// Runs the wrapped status line with Claude's input; true once it printed something.
 fn chained_output(command: &str, bytes: &[u8]) -> Result<bool> {
     use std::process::Stdio;
-    let (shell, flag) = chain_shell();
+    let (shell, flags) = chain_shell();
     let mut process = crate::process::background_command(shell);
-    process.arg(flag);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        if flag == "/C" {
-            // cmd doesn't parse the MSVC quoting Rust applies; `/S` strips the outer quotes.
-            process.arg("/S").raw_arg(format!("\"{command}\""));
-        } else {
-            process.arg(command);
-        }
-    }
-    #[cfg(not(windows))]
-    process.arg(command);
+    process.args(flags).arg(command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -2179,12 +2311,75 @@ mod tests {
     }
 
     #[test]
+    fn windows_status_lines_suit_git_bash_and_powershell() {
+        let reporter = r"C:\Users\me\.patchbay\reporters\patchbay-status-v1.exe";
+        assert_eq!(
+            windows_status_line(reporter, r"C:\Users\me\.patchbay\usage"),
+            "C:/Users/me/.patchbay/reporters/patchbay-status-v1.exe status-line C:/Users/me/.patchbay/usage"
+        );
+        for home in [
+            "C:/Users/Jo O'Neil",
+            "C:/Users/Zoë",
+            "C:/Users/a$b",
+            "C:/Users/Jo O’Neil",
+            "//host/me",
+        ] {
+            let reporter = format!("{home}/reporters/patchbay-status-v1.exe");
+            let dir = format!("{home}/usage");
+            let command = windows_status_line(&reporter, &dir);
+            assert!(command.starts_with(ENCODED_PREFIX), "{command}");
+            assert_eq!(
+                status_line_words(&command).unwrap(),
+                [reporter.as_str(), "status-line", dir.as_str()]
+            );
+            assert!(is_reporter(&command), "{home}");
+        }
+        assert!(!is_reporter(&format!("{ENCODED_PREFIX}bm90IG91cnM=")));
+        assert!(!is_reporter(&format!("{ENCODED_PREFIX}???")));
+    }
+
+    #[test]
+    fn refresh_respells_only_an_owned_status_line_and_keeps_its_chain() {
+        let fixture = Fixture::new();
+        let source = fixture.0.join("settings.json");
+        let helper = fixture.0.join("helper");
+        let reporter = fixture.0.join("patchbay-status-v1");
+        let dir = fixture.0.join("usage");
+        let line =
+            || agent_hooks::read_json(&source, Adapter::Claude).unwrap()["statusLine"].clone();
+        std::fs::write(&helper, b"helper").unwrap();
+        let theirs = json!({"statusLine":{"type":"command","command":"cat"}});
+        std::fs::write(&source, theirs.to_string()).unwrap();
+        refresh_at(&source, &helper, &reporter, &dir).unwrap();
+        assert_eq!(line(), theirs["statusLine"]);
+        configure_at(&source, &helper, &reporter, &dir, true).unwrap();
+        let mut legacy = status_command(&reporter, None).unwrap();
+        legacy["padding"] = json!(0);
+        std::fs::write(&source, json!({ "statusLine": legacy }).to_string()).unwrap();
+        std::fs::write(&helper, b"newer helper").unwrap();
+        refresh_at(&source, &helper, &reporter, &dir).unwrap();
+        let mut expected = status_command(&reporter, Some(&dir)).unwrap();
+        expected["padding"] = json!(0);
+        assert_eq!(line(), expected);
+        assert_eq!(std::fs::read(&reporter).unwrap(), b"newer helper");
+        // A reporter that can't be replaced yet doesn't hold back the command.
+        std::fs::write(&source, json!({ "statusLine": legacy }).to_string()).unwrap();
+        std::fs::remove_file(&reporter).unwrap();
+        std::fs::create_dir(&reporter).unwrap();
+        assert!(refresh_at(&source, &helper, &reporter, &dir).is_err());
+        assert_eq!(line(), expected);
+        std::fs::remove_dir(&reporter).unwrap();
+        configure_at(&source, &helper, &reporter, &dir, false).unwrap();
+        assert_eq!(line(), theirs["statusLine"]);
+    }
+
+    #[test]
     fn status_command_quotes_shell_metacharacters_literally() {
         let reporter = Path::new("/tools/$cash `echo bad`/it's/patchbay-status-v1");
         let dir = Path::new("/state/$HOME/it's usage");
         let command = status_command(reporter, Some(dir)).unwrap();
         assert_eq!(
-            crate::context::sh_words(command["command"].as_str().unwrap()).unwrap(),
+            status_line_words(command["command"].as_str().unwrap()).unwrap(),
             [
                 reporter.to_str().unwrap(),
                 "status-line",
