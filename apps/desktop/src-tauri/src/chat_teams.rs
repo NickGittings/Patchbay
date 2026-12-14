@@ -141,116 +141,143 @@ pub async fn chat_team_control(
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
-        let records = bridge.list()?;
-        let before = chat::list(&root, &project_id)
-            .map_err(err)?
-            .into_iter()
-            .find(|t| t.id == id)
-            .ok_or("Unknown chat team")?;
-        // Every stop is tried; the failures are collected so one doesn't leave the rest running.
-        let stop_workers = |only: Option<&str>, failures: &mut Vec<String>| -> CmdResult<()> {
-            let runs = orchestration::list(&root, &project_id).map_err(err)?;
-            let records = bridge.list()?;
-            for job in runs
-                .iter()
-                .filter(|r| r.chat_team.as_deref() == Some(&before.id))
-                .flat_map(|r| &r.jobs)
-                .filter(|j| {
-                    only.is_none_or(|id| j.id == id && j.state == orchestration::JobState::Failed)
-                })
-            {
-                if let Some(record) = records.iter().find(|r| {
-                    job.session_id.as_deref() == Some(&r.id)
-                        && r.request_ids.last() == Some(&job.request_id)
-                }) && let Err(error) = bridge.call::<()>(Request::Stop {
-                    id: record.id.clone(),
-                }) {
-                    failures.push(error);
-                }
-            }
-            Ok(())
-        };
-        if let Control::Retry { assignment, .. } = &control {
-            let mut failures = Vec::new();
-            stop_workers(Some(assignment), &mut failures)?;
-            if let Some(error) = failures.into_iter().next() {
-                return Err(error);
-            }
-        }
-        let stopping = matches!(control, Control::Stop);
-        let result = chat::control(&root, &project_id, &id, control, &records).map_err(err)?;
-        if !stopping {
-            return Ok(result);
-        }
-        // Stop work ends the lead's running stages too: each request with the agents it runs.
-        // Read after the Stop, so a stage that saved its launch meanwhile is included.
-        let stages: Vec<(String, StageAgents)> = result
-            .requests
-            .iter()
-            .filter(|r| r.state == chat::WorkflowState::Running)
-            .filter_map(|r| Some((r.id.clone(), stage_sessions(r)?)))
-            .collect();
-        let mut failures = Vec::new();
-        stop_workers(None, &mut failures)?;
-        // Listed again, so an agent launched since the first listing is seen running.
-        let records: Vec<Record> = bridge.list()?;
-        let mut stopped_any = false;
-        for (request, agents) in stages {
-            // A review with reviewers still to launch is cut short whether or not one runs.
-            let mut stopped = agents.unlaunched;
-            for (session, started_ms) in agents.sessions {
-                // Agents stay at their prompt once done: one whose turn ended has finished its
-                // stage, which settles from its real outcome.
-                if !records.iter().any(|r| {
-                    r.id == session
-                        && r.snapshot.as_ref().is_some_and(|s| s.running)
-                        && !started_ms.is_some_and(|ms| chat::turn_ended_since(r, ms))
-                }) {
-                    continue;
-                }
-                match bridge.call::<()>(Request::Stop { id: session }) {
-                    Ok(()) => stopped = true,
-                    Err(error) => failures.push(error),
-                }
-            }
-            // A stage whose agents had already finished keeps running until it settles from its
-            // real outcome; only one whose work this Stop cut short fails.
-            if stopped {
-                stopped_any = true;
-                // It may have settled meanwhile, which is its outcome then.
-                let _ = chat::control(
-                    &root,
-                    &project_id,
-                    &id,
-                    Control::RequestState {
-                        id: request,
-                        state: chat::WorkflowState::Failed,
-                        result: Some(chat::STOPPED_BY_USER.into()),
-                        passive: true,
-                        follow: None,
-                        chat_id: None,
-                        chat_title: None,
-                    },
-                    &records,
-                );
-            }
-        }
-        if !failures.is_empty() {
-            return Err(format!(
-                "Work stopped, but some agents could not be stopped: {}",
-                failures.join("; ")
-            ));
-        }
-        if !stopped_any {
-            return Ok(result);
-        }
-        Ok(chat::list(&root, &project_id)
-            .map_err(err)?
-            .into_iter()
-            .find(|t| t.id == id)
-            .unwrap_or(result))
+        apply_control(&root, &project_id, &id, control, &|| bridge.list(), &|id| {
+            bridge.call(Request::Stop { id })
+        })
     })
     .await
+}
+/// Save `control`, and stop the agents whose work it ends. `list` and `stop` reach the session
+/// service.
+fn apply_control(
+    root: &Path,
+    project_id: &str,
+    id: &str,
+    control: Control,
+    list: &dyn Fn() -> CmdResult<Vec<Record>>,
+    stop: &dyn Fn(String) -> CmdResult<()>,
+) -> CmdResult<Team> {
+    let records = list()?;
+    let before = chat::list(root, project_id)
+        .map_err(err)?
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or("Unknown chat team")?;
+    // Every stop is tried; the failures are collected so one doesn't leave the rest running.
+    let stop_workers = |only: Option<&str>, failures: &mut Vec<String>| -> CmdResult<()> {
+        let runs = orchestration::list(root, project_id).map_err(err)?;
+        let records = list()?;
+        for job in runs
+            .iter()
+            .filter(|r| r.chat_team.as_deref() == Some(&before.id))
+            .flat_map(|r| &r.jobs)
+            .filter(|j| {
+                only.is_none_or(|id| j.id == id && j.state == orchestration::JobState::Failed)
+            })
+        {
+            if let Some(record) = records.iter().find(|r| {
+                job.session_id.as_deref() == Some(&r.id)
+                    && r.request_ids.last() == Some(&job.request_id)
+            }) && let Err(error) = stop(record.id.clone())
+            {
+                failures.push(error);
+            }
+        }
+        Ok(())
+    };
+    if let Control::Retry { assignment, .. } = &control {
+        let mut failures = Vec::new();
+        stop_workers(Some(assignment), &mut failures)?;
+        if let Some(error) = failures.into_iter().next() {
+            return Err(error);
+        }
+    }
+    let stopping = matches!(control, Control::Stop);
+    let discarding = match &control {
+        Control::Discard { assignment } => Some(assignment.clone()),
+        _ => None,
+    };
+    let result = chat::control(root, project_id, id, control, &records).map_err(err)?;
+    // Only once the discard is saved: a refused one leaves the agent at work.
+    if let Some(assignment) = discarding {
+        let mut failures = Vec::new();
+        stop_workers(Some(&assignment), &mut failures)?;
+        if let Some(error) = failures.into_iter().next() {
+            return Err(format!(
+                "Job discarded, but its agent could not be stopped: {error}"
+            ));
+        }
+    }
+    if !stopping {
+        return Ok(result);
+    }
+    // Stop work ends the lead's running stages too: each request with the agents it runs.
+    // Read after the Stop, so a stage that saved its launch meanwhile is included.
+    let stages: Vec<(String, StageAgents)> = result
+        .requests
+        .iter()
+        .filter(|r| r.state == chat::WorkflowState::Running)
+        .filter_map(|r| Some((r.id.clone(), stage_sessions(r)?)))
+        .collect();
+    let mut failures = Vec::new();
+    stop_workers(None, &mut failures)?;
+    // Listed again, so an agent launched since the first listing is seen running.
+    let records: Vec<Record> = list()?;
+    let mut stopped_any = false;
+    for (request, agents) in stages {
+        // A review with reviewers still to launch is cut short whether or not one runs.
+        let mut stopped = agents.unlaunched;
+        for (session, started_ms) in agents.sessions {
+            // Agents stay at their prompt once done: one whose turn ended has finished its
+            // stage, which settles from its real outcome.
+            if !records.iter().any(|r| {
+                r.id == session
+                    && r.snapshot.as_ref().is_some_and(|s| s.running)
+                    && !started_ms.is_some_and(|ms| chat::turn_ended_since(r, ms))
+            }) {
+                continue;
+            }
+            match stop(session) {
+                Ok(()) => stopped = true,
+                Err(error) => failures.push(error),
+            }
+        }
+        // A stage whose agents had already finished keeps running until it settles from its
+        // real outcome; only one whose work this Stop cut short fails.
+        if stopped {
+            stopped_any = true;
+            // It may have settled meanwhile, which is its outcome then.
+            let _ = chat::control(
+                root,
+                project_id,
+                id,
+                Control::RequestState {
+                    id: request,
+                    state: chat::WorkflowState::Failed,
+                    result: Some(chat::STOPPED_BY_USER.into()),
+                    passive: true,
+                    follow: None,
+                    chat_id: None,
+                    chat_title: None,
+                },
+                &records,
+            );
+        }
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "Work stopped, but some agents could not be stopped: {}",
+            failures.join("; ")
+        ));
+    }
+    if !stopped_any {
+        return Ok(result);
+    }
+    Ok(chat::list(root, project_id)
+        .map_err(err)?
+        .into_iter()
+        .find(|t| t.id == id)
+        .unwrap_or(result))
 }
 /// The agents a running lead stage works with.
 struct StageAgents {
@@ -513,4 +540,157 @@ pub async fn chat_continue(
     .await
     .map_err(|e| ContinuationFailure::new(FailureKind::Uncertain, e.to_string()))?
     .map_err(ContinuationFailure::from_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use patchbay_core::orchestration::JobState;
+    use std::cell::RefCell;
+    use std::process::Command;
+
+    struct Repo(PathBuf);
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn record(root: &Path, id: &str, request: &str) -> Record {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "metadata": {
+                "projectId": "p", "projectName": "P", "projectRoot": root, "componentId": "@task",
+                "terminalId": id, "name": "Codex", "kind": "agent", "adapter": "codex"
+            },
+            "spec": {"id": id, "command": "codex", "cwd": root, "env": {}, "ready_when": "", "service": false},
+            "snapshot": {
+                "data": "", "end": 0, "truncated": false, "generation": 1, "running": true,
+                "exitCode": null, "startedMs": 1, "exitedMs": null,
+                "status": patchbay_core::status::SessionStatus::default()
+            },
+            "history": [],
+            "interrupted": false,
+            "requestIds": [request]
+        }))
+        .unwrap()
+    }
+
+    /// A team with one round, whose failed assignment `a` still has a live agent.
+    fn team_with_failed_job(sibling: JobState) -> (Repo, String, Vec<Record>) {
+        let dir = std::env::temp_dir().join(format!(
+            "patchbay-control-{}-{sibling:?}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = Repo(dir.canonicalize().unwrap());
+        let root = repo.0.as_path();
+        for args in [
+            &["init", "-b", "main"][..],
+            &[
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Initial",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        let preset = serde_json::json!({
+            "id": "codex", "name": "Codex", "kind": "agent", "command": "codex", "adapter": "codex"
+        });
+        let records = vec![
+            record(root, "lead", "lead-request"),
+            record(root, "worker", "request-a"),
+        ];
+        let seed = serde_json::from_value(serde_json::json!({
+            "task": null, "sessionId": "lead", "preset": preset, "paused": false,
+            "checkpoint": {
+                "goal": "Build", "constraints": "", "decisions": "", "remaining": "",
+                "validation": ""
+            }
+        }))
+        .unwrap();
+        let team = chat::initialize(root, "p", root, seed, &records).unwrap();
+        let job = |id: &str, state: JobState, session: Option<&str>| {
+            serde_json::json!({
+                "id": id, "preset": "codex", "terminal": preset, "state": state,
+                "requestId": format!("request-{id}"), "sessionId": session, "error": null,
+                "report": null, "instructions": "Do it", "components": [], "dependencies": [],
+                "task": null, "base": null, "commit": null, "summary": null,
+                "integrationBase": null, "integratedHead": null, "resultKind": "report"
+            })
+        };
+        let file = patchbay_core::tasks::store_dir(root)
+            .unwrap()
+            .join("orchestration.json");
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        store["runs"] = serde_json::json!([{
+            "chatTeam": team.id, "id": "round", "projectId": "p", "task": null,
+            "kind": "implementation", "state": "paused", "goal": "Build", "components": [],
+            "target": root, "branch": "main", "sourceRevision": "", "sourceRoots": [],
+            "integratedHead": "", "coordinator": null, "workers": [], "sealed": true,
+            "acceptedPartial": false, "error": null,
+            "jobs": [job("a", JobState::Failed, Some("worker")), job("b", sibling, None)]
+        }]);
+        std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+        (repo, team.id, records)
+    }
+
+    fn discard(
+        repo: &Repo,
+        team: &str,
+        records: &[Record],
+        stop: &dyn Fn(String) -> CmdResult<()>,
+    ) -> CmdResult<Team> {
+        apply_control(
+            &repo.0,
+            "p",
+            team,
+            Control::Discard {
+                assignment: "a".into(),
+            },
+            &|| Ok(records.to_vec()),
+            stop,
+        )
+    }
+
+    #[test]
+    fn a_refused_discard_leaves_the_agent_running() {
+        let (repo, team, records) = team_with_failed_job(JobState::Pending);
+        let stopped = RefCell::new(vec![]);
+        let refused = discard(&repo, &team, &records, &|id| {
+            stopped.borrow_mut().push(id);
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(refused.contains("unfinished"), "{refused}");
+        assert!(stopped.borrow().is_empty(), "{stopped:?}");
+    }
+
+    #[test]
+    fn a_discard_stops_only_the_discarded_jobs_agent() {
+        let (repo, team, records) = team_with_failed_job(JobState::Failed);
+        let stopped = RefCell::new(vec![]);
+        discard(&repo, &team, &records, &|id| {
+            stopped.borrow_mut().push(id);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*stopped.borrow(), ["worker"]);
+    }
 }

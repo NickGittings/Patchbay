@@ -195,6 +195,8 @@ export type TeamControl =
   | { kind: 'pause' | 'resume' | 'stop' }
   | { kind: 'block'; reason: string }
   | { kind: 'retry'; assignment: string; terminal?: TerminalSpec }
+  /** Give up on a failed assignment: its round stops, so it no longer holds work back. */
+  | { kind: 'discard'; assignment: string }
   | { kind: 'settings'; workers: TerminalSpec[]; limit: number }
   | { kind: 'reset'; id: string; session: string; clearHistory: boolean }
   /** Save the conversation and open saved chat `chat`, resuming `conversation` in `session`. */

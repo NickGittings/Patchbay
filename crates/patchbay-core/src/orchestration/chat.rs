@@ -1,7 +1,7 @@
 //! Durable chat ownership and inbox. Visible history is deliberately not a source of truth.
 use super::*;
 use crate::session::Request;
-use anyhow::Context;
+use anyhow::{Context, bail};
 
 /// Transport confirmed that a team prompt was refused before any text was pasted.
 #[derive(Debug)]
@@ -620,6 +620,11 @@ pub enum Control {
         /// Run the assignment on this agent instead of the one that failed.
         #[serde(default)]
         terminal: Option<TerminalSpec>,
+    },
+    /// The user gave up on a failed assignment, so it no longer holds work back. Its round stops
+    /// once every failed assignment in it is settled. Its sessions, worktrees and commits stay.
+    Discard {
+        assignment: String,
     },
     Settings {
         workers: Vec<TerminalSpec>,
@@ -1886,6 +1891,10 @@ pub fn command(
                             && record(records, &t.project_id, &to).is_ok_and(|r| reaches(&t, r))),
                     "Recipient belongs to another team or does not exist"
                 );
+                ensure!(
+                    member(s, &t, &to).is_none_or(|j| !j.discarded),
+                    "Assignment {to} was discarded or closed, so it can't receive messages"
+                );
                 if lead && to != LEAD_RECIPIENT && member(s, &t, &to).is_none() {
                     let recipient = record(records, &t.project_id, &to)?;
                     ensure!(
@@ -1963,8 +1972,12 @@ pub fn command(
                 j.summary = Some(summary.clone());
                 j.outputs = validated_outputs.clone();
                 j.reported_ms.get_or_insert_with(crate::pty::now_ms);
-                j.state = JobState::Complete;
-                j.error = None;
+                // Given up on already: the report is kept, without reopening the assignment.
+                let discarded = j.discarded;
+                if !discarded {
+                    j.state = JobState::Complete;
+                    j.error = None;
+                }
                 let text = if is_task {
                     let origin = t
                         .requests
@@ -2003,18 +2016,23 @@ pub fn command(
                         summary
                     )
                 };
+                let id = format!("report-{}", j.request_id);
                 append(
                     &mut t,
-                    format!("report-{}", j.request_id),
+                    id.clone(),
                     &who,
                     LEAD_RECIPIENT,
                     Some(who.clone()),
                     text,
                 )?;
+                if discarded && let Some(m) = t.messages.iter_mut().find(|m| m.id == id) {
+                    m.passive = true;
+                }
                 if j.shared_worktree && j.result_kind == ResultKind::Code {
                     t.checkpoint_required = true;
                 }
                 resume_after_submission(r);
+                settle_round(r);
             }
             Command::Result { summary, commit } => {
                 ensure!(
@@ -2054,22 +2072,36 @@ pub fn command(
                         && ancestor(tree, j.base.as_deref().unwrap_or(""), &commit)?,
                     "Submit committed HEAD based on the assigned revision"
                 );
-                if !matches!(j.state, JobState::Integrated | JobState::Integrating) {
-                    j.state = JobState::Complete;
+                if !j.discarded {
+                    if !matches!(j.state, JobState::Integrated | JobState::Integrating) {
+                        j.state = JobState::Complete;
+                    }
+                    j.error = None;
                 }
                 j.commit = Some(commit.clone());
                 j.summary = Some(summary.clone());
-                j.error = None;
-                append(
-                    &mut t,
-                    format!("result-{}", j.request_id),
-                    &who,
-                    LEAD_RECIPIENT,
-                    Some(who.clone()),
-                    format!(
-                        "Code result from {who}: {commit}\n{summary}\nIntegrate serially, verify, then checkpoint."
-                    ),
-                )?;
+                let id = format!("result-{}", j.request_id);
+                // `Integrate` refuses these, so the result is kept without asking for one.
+                let late = j.discarded || r.state == State::Stopped;
+                // A result sent again keeps the message its first submission queued.
+                if !t.messages.iter().any(|m| m.id == id) {
+                    let next = if late {
+                        "Its assignment was discarded or stopped, so it can't be integrated. The commit is kept in its worktree; tell the user if it matters."
+                    } else {
+                        "Integrate serially, verify, then checkpoint."
+                    };
+                    append(
+                        &mut t,
+                        id.clone(),
+                        &who,
+                        LEAD_RECIPIENT,
+                        Some(who.clone()),
+                        format!("Code result from {who}: {commit}\n{summary}\n{next}"),
+                    )?;
+                    if late && let Some(m) = t.messages.iter_mut().find(|m| m.id == id) {
+                        m.passive = true;
+                    }
+                }
                 resume_after_submission(r);
             }
             Command::Integrate { assignment } => {
@@ -2102,6 +2134,7 @@ pub fn command(
                     s.teams[index] = t;
                     return Err(e);
                 }
+                settle_round(r);
                 t.checkpoint_required = true;
             }
             Command::Finish { validation } => {
@@ -2142,12 +2175,122 @@ pub fn command(
         Ok(t)
     })
 }
+/// A failed assignment that still waits for a Retry or Discard.
+fn undecided(j: &Job) -> bool {
+    j.state == JobState::Failed && !j.discarded
+}
+/// Give up on the failed job at `index`: it no longer holds its round back, and neither its failure
+/// nor the messages still queued for it need a turn.
+fn discard_job(r: &mut Run, t: &mut Team, index: usize) {
+    let j = &mut r.jobs[index];
+    j.discarded = true;
+    let notice = failure_notice(&j.request_id);
+    for m in t
+        .messages
+        .iter_mut()
+        .filter(|m| m.state == DeliveryState::Pending && (m.id == notice || m.recipient == j.id))
+    {
+        m.passive = true;
+    }
+}
+/// Stop a round with discarded jobs once nothing else in it is under way or waits for a decision. A
+/// stopped round holds back neither Resume nor Auto.
+fn settle_round(r: &mut Run) {
+    if !matches!(r.state, State::Complete | State::Stopped)
+        && r.jobs.iter().any(|j| j.discarded)
+        && !r.jobs.iter().any(undecided)
+        && !round_active(r)
+    {
+        r.state = State::Stopped;
+        clear_restart_notice(&mut r.error);
+    }
+}
+/// The message that tells the lead a launch failed, by its request.
+fn failure_notice(request: &str) -> String {
+    format!("failed-{request}")
+}
+/// The lead closed `session`: the assignment it ran can no longer report, so it fails if it hadn't
+/// already and is given up on, with those that needed its result. The rest of its round goes on. A
+/// session that has since been launched for something else is left alone.
+fn settle_closed_assignment(
+    s: &mut Store,
+    t: &mut Team,
+    records: &[Record],
+    session: &str,
+    reason: &str,
+) -> Result<()> {
+    let Some(request) = record(records, &t.project_id, session)
+        .ok()
+        .and_then(|r| r.request_ids.last())
+    else {
+        return Ok(());
+    };
+    let Some((r, index)) = s
+        .runs
+        .iter_mut()
+        .filter(|r| {
+            r.chat_team.as_deref() == Some(&t.id)
+                && !matches!(r.state, State::Complete | State::Stopped)
+        })
+        .find_map(|r| {
+            let index = r.jobs.iter().position(|j| {
+                j.session_id.as_deref() == Some(session) && &j.request_id == request
+            })?;
+            Some((r, index))
+        })
+    else {
+        return Ok(());
+    };
+    let j = &mut r.jobs[index];
+    if matches!(j.state, JobState::Launching | JobState::Running) {
+        j.state = JobState::Failed;
+        j.error = Some(format!("Closed by the lead: {reason}"));
+        // An error the round paused with before is kept.
+        if r.state == State::Running {
+            r.error.clone_from(&j.error);
+        }
+    } else if j.state != JobState::Failed {
+        return Ok(());
+    }
+    discard_job(r, t, index);
+    // Work that needs a discarded result can never start.
+    while let Some((index, needed)) = r.jobs.iter().enumerate().find_map(|(i, j)| {
+        let needed = j.dependencies.iter().find(|id| {
+            r.jobs
+                .iter()
+                .any(|dependency| &dependency.id == *id && dependency.discarded)
+        })?;
+        (j.state == JobState::Pending).then(|| (i, needed.clone()))
+    }) {
+        let j = &mut r.jobs[index];
+        j.state = JobState::Failed;
+        j.error = Some(format!("Needs {needed}, which was closed"));
+        let (id, request) = (j.id.clone(), j.request_id.clone());
+        discard_job(r, t, index);
+        append_passive(
+            t,
+            format!("discarded-{request}"),
+            format!("Assignment {id}: can't start, because it needs {needed}, which was closed."),
+        )?;
+    }
+    // An unconfirmed launch still needs the user before the round goes on.
+    if t.state == State::Running
+        && !r
+            .jobs
+            .iter()
+            .any(|j| j.state == JobState::Launching && j.error.is_some())
+    {
+        resume_after_submission(r);
+    }
+    settle_round(r);
+    Ok(())
+}
 fn resume_after_submission(r: &mut Run) {
     if r.state == State::Paused
         && !r
             .jobs
             .iter()
-            .any(|j| matches!(j.state, JobState::Failed | JobState::Integrating))
+            .any(|j| undecided(j) || j.state == JobState::Integrating)
     {
         r.state = State::Running;
         r.error = None;
@@ -2600,6 +2743,9 @@ pub fn control(
                 if follow.is_some() {
                     request.follow = follow;
                 }
+                let closed = (request.action == WorkflowAction::CloseAgent
+                    && state == WorkflowState::Completed)
+                    .then(|| request.settings.clone());
                 if request.action == WorkflowAction::StartTask {
                     if let Some(cid) = chat_id.filter(|s| !s.is_empty()) {
                         if request.chat_id.is_none() {
@@ -2621,6 +2767,15 @@ pub fn control(
                     } else {
                         append(&mut t, message, "patchbay", LEAD_RECIPIENT, None, text)?;
                     }
+                }
+                if let Some(settings) = closed {
+                    settle_closed_assignment(
+                        s,
+                        &mut t,
+                        records,
+                        settings["session"].as_str().unwrap_or_default(),
+                        settings["reason"].as_str().unwrap_or_default().trim(),
+                    )?;
                 }
             }
             Control::Note { id, text, sessions } => {
@@ -2725,10 +2880,13 @@ pub fn control(
                     .iter_mut()
                     .filter(|r| r.chat_team.as_deref() == Some(&t.id) && r.state == State::Paused)
                 {
-                    ensure!(
-                        !r.jobs.iter().any(|j| j.state == JobState::Failed),
-                        "Retry failed sub-builders before resuming"
-                    );
+                    if let Some(j) = r.jobs.iter().find(|j| undecided(j)) {
+                        bail!(
+                            "Assignment {} ({}) failed. Retry or discard it before resuming",
+                            j.id,
+                            j.terminal.name
+                        );
+                    }
                     if r.error.as_deref() == Some(RESTART_NOTICE)
                         || r.jobs
                             .iter()
@@ -2836,9 +2994,42 @@ pub fn control(
                 j.state = JobState::Pending;
                 j.observed_working = false;
                 j.error = None;
+                j.discarded = false;
                 r.state = State::Running;
                 r.error = None;
                 t.error = None;
+            }
+            Control::Discard { assignment } => {
+                let (r, index) = s
+                    .runs
+                    .iter_mut()
+                    .filter(|r| {
+                        r.chat_team.as_deref() == Some(&t.id)
+                            && !matches!(r.state, State::Complete | State::Stopped)
+                    })
+                    .find_map(|r| {
+                        let index = r.jobs.iter().position(|j| j.id == assignment)?;
+                        Some((r, index))
+                    })
+                    .ok_or_else(|| anyhow!("Unknown assignment"))?;
+                ensure!(
+                    undecided(&r.jobs[index]),
+                    "Only a failed assignment can be discarded"
+                );
+                ensure!(
+                    !round_active(r),
+                    "Other assignments in this round are unfinished. Retry this one, or use Stop work to end them all"
+                );
+                let request = r.jobs[index].request_id.clone();
+                discard_job(r, &mut t, index);
+                settle_round(r);
+                append_passive(
+                    &mut t,
+                    format!("discarded-{request}"),
+                    format!(
+                        "Assignment {assignment}: failed. The user discarded it; don't start it again unless they ask."
+                    ),
+                )?;
             }
             Control::Settings { workers, limit } => {
                 ensure!(
@@ -4349,12 +4540,13 @@ pub fn reconcile(
             let notices: Vec<_> = s
                 .runs
                 .iter()
-                .filter(|r| r.chat_team.as_deref() == Some(&t.id))
+                // A stopped round was ended on purpose: nothing in it waits for a decision.
+                .filter(|r| r.chat_team.as_deref() == Some(&t.id) && r.state != State::Stopped)
                 .flat_map(|r| &r.jobs)
-                .filter(|j| j.state == JobState::Failed)
+                .filter(|j| undecided(j))
                 .map(|j| {
                     (
-                        format!("failed-{}", j.request_id),
+                        failure_notice(&j.request_id),
                         j.id.clone(),
                         j.error.clone().unwrap_or_else(|| {
                             "Sub-builder exited without an explicit result".into()
@@ -10273,6 +10465,361 @@ mod tests {
         assert_eq!(request_state(&f, "auto"), WorkflowState::Held);
         ctl(&f, Control::Resume).unwrap();
         assert_eq!(request_state(&f, "auto"), WorkflowState::Held);
+    }
+
+    fn fail(f: &Fixture, id: &str) {
+        modify(&f.dir, |s| {
+            let r = &mut s.runs[0];
+            r.state = State::Paused;
+            let j = r.jobs.iter_mut().find(|j| j.id == id).unwrap();
+            j.state = JobState::Failed;
+            j.error = Some("Agent finished without the required submission".into());
+            Ok(())
+        })
+        .unwrap();
+    }
+    fn round(f: &Fixture) -> Run {
+        super::super::read(&f.dir, "p", "round1").unwrap()
+    }
+    fn close(f: &Fixture, worker: &Record) -> Team {
+        f.cmd(Command::Request {
+            id: "close".into(),
+            action: "closeAgent".into(),
+            settings: serde_json::json!({"session": worker.id, "reason": "Stalled"}),
+        })
+        .unwrap();
+        claim(f, "close", WorkflowState::Starting, None).unwrap();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            serde_json::from_value(serde_json::json!({
+                "kind": "requestState", "id": "close", "state": "completed", "result": "Closed"
+            }))
+            .unwrap(),
+            &[f.lead.clone(), worker.clone()],
+        )
+        .unwrap()
+    }
+    fn discard(f: &Fixture, id: &str) -> Result<Team> {
+        ctl(
+            f,
+            Control::Discard {
+                assignment: id.into(),
+            },
+        )
+    }
+
+    #[test]
+    fn discarding_a_failed_assignment_lets_work_resume_and_auto_start() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Task, &[])]);
+        f.launch("a");
+        fail(&f, "a");
+        ctl(&f, Control::Pause).unwrap();
+        let refused = ctl(&f, Control::Resume).unwrap_err().to_string();
+        assert!(refused.contains("Assignment a (Codex) failed"), "{refused}");
+        assert!(auto_ownership(&f.dir, "p", &f.dir, "auto", true).is_err());
+
+        let team = discard(&f, "a").unwrap();
+        assert_eq!(team.state, State::Paused);
+        let note = team.messages.last().unwrap();
+        assert!(note.passive && note.text.contains("The user discarded it"));
+        assert_eq!(round(&f).state, State::Stopped);
+        assert_eq!(round(&f).jobs[0].state, JobState::Failed);
+        auto_ownership(&f.dir, "p", &f.dir, "auto", true).unwrap();
+        auto_ownership(&f.dir, "p", &f.dir, "auto", false).unwrap();
+        assert_eq!(ctl(&f, Control::Resume).unwrap().state, State::Running);
+        assert_eq!(round(&f).state, State::Stopped);
+    }
+
+    #[test]
+    fn only_a_failed_assignment_in_a_settled_round_can_be_discarded() {
+        let f = Fixture::new();
+        f.delegate(vec![
+            assignment("a", ResultKind::Task, &[]),
+            assignment("b", ResultKind::Task, &[]),
+        ]);
+        f.launch("a");
+        assert!(
+            discard(&f, "a")
+                .unwrap_err()
+                .to_string()
+                .contains("Only a failed assignment")
+        );
+        fail(&f, "a");
+        assert!(
+            discard(&f, "a")
+                .unwrap_err()
+                .to_string()
+                .contains("Other assignments in this round are unfinished")
+        );
+        assert_eq!(round(&f).state, State::Paused);
+        assert!(discard(&f, "missing").is_err());
+    }
+
+    #[test]
+    fn closing_an_agent_settles_the_assignment_it_left_unreported() {
+        for (failed, paused) in [(true, false), (true, true), (false, false)] {
+            let f = Fixture::new();
+            f.delegate(vec![assignment("a", ResultKind::Task, &[])]);
+            let (_, worker) = f.launch("a");
+            if failed {
+                fail(&f, "a");
+            }
+            if paused {
+                ctl(&f, Control::Pause).unwrap();
+            }
+            close(&f, &worker);
+            let r = round(&f);
+            assert_eq!(r.state, State::Stopped);
+            assert_eq!(r.jobs[0].state, JobState::Failed);
+            assert_eq!(
+                r.jobs[0].error.as_deref() == Some("Closed by the lead: Stalled"),
+                !failed
+            );
+            ctl(&f, Control::Resume).unwrap();
+        }
+    }
+
+    #[test]
+    fn closing_an_agent_keeps_other_work_in_its_round() {
+        let f = Fixture::new();
+        f.delegate(vec![
+            assignment("a", ResultKind::Task, &[]),
+            assignment("b", ResultKind::Task, &[]),
+        ]);
+        let (_, worker) = f.launch("a");
+        close(&f, &worker);
+        // The rest can start without the user, who sees nothing left to retry.
+        assert_eq!(round(&f).state, State::Running);
+        assert_eq!(round(&f).jobs[0].state, JobState::Failed);
+        assert_eq!(round(&f).jobs[1].state, JobState::Pending);
+    }
+
+    #[test]
+    fn closing_an_agent_leaves_reported_work_and_reused_sessions_alone() {
+        for reused in [false, true] {
+            let f = Fixture::new();
+            f.delegate(vec![assignment("a", ResultKind::Task, &[])]);
+            let (_, mut worker) = f.launch("a");
+            if reused {
+                worker.request_ids.push("started-by-the-user".into());
+            } else {
+                modify(&f.dir, |s| {
+                    s.runs[0].jobs[0].state = JobState::Complete;
+                    s.runs[0].jobs[0].summary = Some("Done".into());
+                    Ok(())
+                })
+                .unwrap();
+            }
+            let before = serde_json::to_value(round(&f)).unwrap();
+            close(&f, &worker);
+            assert_eq!(serde_json::to_value(round(&f)).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn a_discarded_failure_does_not_wake_the_lead() {
+        for noticed in [false, true] {
+            let f = Fixture::new();
+            f.delegate(vec![assignment("a", ResultKind::Task, &[])]);
+            f.launch("a");
+            fail(&f, "a");
+            let pass = || reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+            if noticed {
+                pass();
+            }
+            discard(&f, "a").unwrap();
+            pass();
+            let notices: Vec<_> = f
+                .state()
+                .messages
+                .into_iter()
+                .filter(|m| m.id.starts_with("failed-"))
+                .collect();
+            assert_eq!(notices.len(), usize::from(noticed));
+            assert!(notices.iter().all(|m| m.passive));
+        }
+    }
+
+    fn report(f: &Fixture, worker: &Record) -> Team {
+        f.worker_cmd(
+            worker,
+            Command::Report {
+                summary: "Done".into(),
+                outputs: vec![],
+            },
+        )
+        .unwrap()
+    }
+    fn retry(f: &Fixture, id: &str) -> Result<Team> {
+        ctl(
+            f,
+            Control::Retry {
+                assignment: id.into(),
+                terminal: None,
+            },
+        )
+    }
+
+    #[test]
+    fn a_closed_assignment_never_blocks_work_while_or_after_its_round_finishes() {
+        let f = Fixture::new();
+        f.delegate(vec![
+            assignment("a", ResultKind::Report, &[]),
+            assignment("b", ResultKind::Report, &[]),
+        ]);
+        let (_, closed) = f.launch("a");
+        let (_, other) = f.launch("b");
+        close(&f, &closed);
+        ctl(&f, Control::Pause).unwrap();
+        ctl(&f, Control::Resume).unwrap();
+        report(&f, &other);
+        assert_eq!(round(&f).state, State::Stopped);
+        f.cmd(Command::Delegate {
+            id: "round2".into(),
+            assignments: vec![assignment("c", ResultKind::Report, &[])],
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn closing_an_agent_gives_up_on_the_assignments_that_needed_it() {
+        let f = Fixture::new();
+        f.delegate(vec![
+            assignment("a", ResultKind::Report, &[]),
+            assignment("b", ResultKind::Report, &["a"]),
+            assignment("c", ResultKind::Report, &["b"]),
+        ]);
+        let (_, worker) = f.launch("a");
+        let team = close(&f, &worker);
+        assert_eq!(round(&f).state, State::Stopped);
+        for id in ["b", "c"] {
+            assert!(
+                team.messages
+                    .iter()
+                    .any(|m| m.passive && m.text.contains(&format!("Assignment {id}: can't start"))),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn discarding_one_failed_assignment_keeps_the_others_to_decide() {
+        for closed in [false, true] {
+            let f = Fixture::new();
+            f.delegate(vec![
+                assignment("a", ResultKind::Report, &[]),
+                assignment("c", ResultKind::Report, &[]),
+            ]);
+            let (_, worker) = f.launch("a");
+            f.launch("c");
+            fail(&f, "a");
+            fail(&f, "c");
+            if closed {
+                close(&f, &worker);
+            } else {
+                discard(&f, "a").unwrap();
+            }
+            assert_eq!(round(&f).state, State::Paused);
+            let refused = ctl(&f, Control::Resume).unwrap_err().to_string();
+            assert!(refused.contains("Assignment c (Codex) failed"), "{refused}");
+            let teams = reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+            let failures: Vec<_> = teams[0]
+                .messages
+                .iter()
+                .filter(|m| m.id.starts_with("failed-"))
+                .map(|m| m.sender.as_str())
+                .collect();
+            assert_eq!(failures, ["c"]);
+
+            retry(&f, "c").unwrap();
+            let (_, again) = f.launch("c");
+            report(&f, &again);
+            assert_eq!(round(&f).state, State::Stopped);
+        }
+    }
+
+    #[test]
+    fn discarding_every_failed_assignment_stops_the_round() {
+        let f = Fixture::new();
+        f.delegate(vec![
+            assignment("a", ResultKind::Report, &[]),
+            assignment("c", ResultKind::Report, &[]),
+        ]);
+        f.launch("a");
+        f.launch("c");
+        fail(&f, "a");
+        fail(&f, "c");
+        discard(&f, "a").unwrap();
+        assert_eq!(round(&f).state, State::Paused);
+        discard(&f, "c").unwrap();
+        assert_eq!(round(&f).state, State::Stopped);
+        ctl(&f, Control::Resume).unwrap();
+    }
+
+    #[test]
+    fn a_late_result_for_a_stopped_round_does_not_ask_the_lead_to_integrate() {
+        for stop in [false, true] {
+            let f = Fixture::new();
+            f.delegate(vec![assignment("a", ResultKind::Code, &[])]);
+            let (_, worker) = f.launch("a");
+            if stop {
+                ctl(&f, Control::Stop).unwrap();
+            } else {
+                fail(&f, "a");
+                discard(&f, "a").unwrap();
+            }
+            std::fs::write(worker.spec.cwd.join("feature"), "feature").unwrap();
+            run(git(&worker.spec.cwd).args(["add", "."])).unwrap();
+            run(git(&worker.spec.cwd).args(["commit", "-m", "Feature"])).unwrap();
+            let commit = head(&worker.spec.cwd).unwrap();
+            let submit = || {
+                f.worker_cmd(
+                    &worker,
+                    Command::Result {
+                        summary: "Late".into(),
+                        commit: commit.clone(),
+                    },
+                )
+                .unwrap()
+            };
+            submit();
+            let team = submit();
+            let m = team
+                .messages
+                .iter()
+                .find(|m| m.id.starts_with("result-"))
+                .unwrap();
+            assert!(m.passive, "{}", m.text);
+            assert!(m.text.contains(&commit) && !m.text.contains("Integrate serially"));
+            assert_eq!(round(&f).state, State::Stopped);
+            assert_eq!(round(&f).jobs[0].commit.as_deref(), Some(commit.as_str()));
+        }
+    }
+
+    #[test]
+    fn a_message_for_a_discarded_assignment_does_not_pause_the_team_on_restart() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Report, &[])]);
+        f.launch("a");
+        let send = |id: &str| {
+            f.cmd(Command::Send {
+                id: id.into(),
+                to: "a".into(),
+                text: "Check the edge case".into(),
+            })
+        };
+        send("queued").unwrap();
+        fail(&f, "a");
+        discard(&f, "a").unwrap();
+        ctl(&f, Control::Resume).unwrap();
+        super::super::reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        let teams = reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        assert_eq!(teams[0].state, State::Running);
+        let refused = send("late").unwrap_err().to_string();
+        assert!(refused.contains("discarded"), "{refused}");
     }
 
     #[test]

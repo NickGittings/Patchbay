@@ -1,7 +1,7 @@
 import { getViewportForBounds, type Viewport } from '@xyflow/react'
 import type { SessionRecord, SessionState } from '../types'
 import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
-import { failedJob, workerSession, workerStatus } from './chatProgress'
+import { abandonedJobs, failedJob, workerSession, workerStatus } from './chatProgress'
 import { chatIdentity, ROLE_LABELS, type ChatRoleKey } from './chatIdentity'
 import { terminalStatus } from './display'
 import type { ChatTeam } from './chatTeams'
@@ -38,7 +38,7 @@ export interface AgentCard {
 /**
  * Who the Agents tab shows: the team's lead, even once its session ends while the team goes on,
  * its undismissed assignments, whatever their state, and every other running agent in scope. A
- * job's session appears only through its job. Only the team's own lead takes the lead row; another
+ * job's session appears only through its job, unless the job was given up on. Only the team's own lead takes the lead row; another
  * team's lead sits with the other agents.
  */
 export function chatAgentCards({
@@ -110,7 +110,11 @@ export function chatAgentCards({
   }
   const started = (record: SessionRecord) =>
     (sessions[record.id] ?? record.snapshot)?.startedMs ?? 0
-  const jobSessions = new Set(allJobs.flatMap((job) => job.sessionId ?? []))
+  // A job given up on has no card, so an agent still running from it stands on its own.
+  const abandoned = team ? abandonedJobs(runs ?? [], team.id) : undefined
+  const jobSessions = new Set(
+    allJobs.filter((job) => !abandoned?.has(job)).flatMap((job) => job.sessionId ?? []),
+  )
   const sessionCards = records
     .filter(
       (record) =>

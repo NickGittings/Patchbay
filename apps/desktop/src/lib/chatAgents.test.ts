@@ -126,6 +126,35 @@ test('shows running agents of this chat and every undismissed assignment', () =>
   expect(result[2].detail).toBe('Preset queued')
 })
 
+test('a running agent whose job was given up on appears as an ordinary agent', () => {
+  for (const [runState, discarded] of [
+    ['stopped', false],
+    ['paused', true],
+  ] as const) {
+    const jobs = [
+      job('gone', 'failed', { sessionId: 'worker', ...(discarded && { discarded }) }),
+      job('dismissed', 'failed', { sessionId: 'hidden' }),
+    ].slice(0, runState === 'stopped' ? 1 : 2)
+    const result = chatAgentCards({
+      worktreeOf,
+      records: [record('lead'), record('worker'), record('hidden')],
+      sessions: {
+        lead: running(),
+        worker: running(),
+        ...(runState === 'paused' && { hidden: running() }),
+      },
+      simple: null,
+      worktree,
+      team,
+      teams: [team],
+      runs: [{ chatTeam: 'team', state: runState, jobs } as ProviderRun],
+      jobs: [],
+      allJobs: jobs,
+    })
+    expect(result.map((c) => c.id)).toEqual(['session:lead', 'session:worker'])
+  }
+})
+
 test("the team's lead stays after its session ends, and cards say who is working", () => {
   const busy = running({ status: { agent: { state: 'working' } } as SessionState['status'] })
   const result = cards(

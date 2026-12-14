@@ -342,8 +342,18 @@ Auto, chat and manual provider runs share exclusive target ownership; stopping a
 target without deleting results or worktrees.
 The Agents tab shows the team's work status; pause, continue and stop use the Team toggle in Chat's composer, and retry uses the failed assignment's inline action. Manual plan handoffs cannot
 adopt chat-owned coordinators.
-If a failed assignment blocks Continue work, **Open retry** focuses its retry button or opens
-Agents while that assignment's worktree is active.
+If a failed assignment blocks Continue work, the refusal names it, **Open retry** focuses its retry
+button or opens Agents while that assignment's worktree is active, and **Discard job** gives up on it
+(`Control::Discard`, also in the alert's menu and the assignment's details). Discarding marks
+only that assignment (`Job.discarded`), stops its agent once the discard is saved, keeps its session,
+worktree and commits, and tells the lead passively. Other failed assignments in the round still need a
+Retry or Discard; once none does and nothing is under way, the round stops (`settle_round`) and holds
+back neither Continue work nor Auto. It is refused, with the agent left running, while other
+assignments in the round are unfinished: retry, or use Stop work. Messages still queued for a discarded
+assignment are no longer delivered, new ones are refused, and a result it submits late is kept and told
+to the lead passively, since it can't be integrated. Assignments given up on (discarded, closed, or failed
+in a stopped round) are no longer shown or counted (`useTeamWork`); one whose session still runs shows as
+an ordinary agent. Dismiss only hides a card and never unblocks work.
 A Build, Review, Fix or Merge the user starts from Navigation's stage buttons is told to the lead once
 (`chatTeams.ts` `noteLead` → `Control::Note`, a `patchbay` inbox message keyed by the launch's
 request), so the lead neither repeats that work nor ignores its result. The note and the finish
@@ -629,8 +639,11 @@ Otherwise `settleLeadStage` takes the reason once the process has exited: a buil
 while a plan or merge still completes if it was saved or landed. That result is passive, since the
 close's own result wakes the lead. While the close is `starting`, `driveLeadRequests` leaves the
 stage to it. A failed stop fails the close and leaves the stage running, so a replacement never
-overlaps a live agent. A closed reviewer fails as an early exit while the others go on, and a closed
-sub-builder fails its assignment. An “Agent closed” notice names the agent, its worktree and the
+overlaps a live agent. A closed reviewer fails as an early exit while the others go on. When the close
+completes, core fails the assignment the session still ran, if it hadn't reported, and discards it with any that
+needed its result (`settle_closed_assignment`). The rest of the round goes on, and the round stops when
+they finish, so closed work never blocks Continue work; this also settles one whose agent had already
+ended. A session launched again since is left alone. An “Agent closed” notice names the agent, its worktree and the
 reason. The regular views have no lead; the user has Stop in Sessions there.
 
 Paused or stopped work starts nothing by itself. Whenever a team leaves Running (Pause, Stop, a

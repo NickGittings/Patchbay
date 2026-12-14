@@ -7,7 +7,11 @@ import { simpleKey } from '../lib/simpleUi'
 import { teamFlags, useTeamWork } from '../lib/useTeamWork'
 import { useCoordinationTrayRows } from './ChatCoordination'
 
-const state = vi.hoisted(() => ({ jobs: [] as ProviderJob[], dismissed: [] as string[] }))
+const state = vi.hoisted(() => ({
+  jobs: [] as ProviderJob[],
+  dismissed: [] as string[],
+  runState: 'running',
+}))
 vi.mock('../store', () => {
   const store = { sessions: {}, sessionRecords: [], devices: [] }
   return {
@@ -20,10 +24,11 @@ vi.mock('../lib/chatTeams', () => ({
   RESTART_NOTICE: 'Paused after restart',
   controlTeam: vi.fn(),
   useChatTeams: (select: (s: unknown) => unknown) =>
-    select({ runs: { p: [{ chatTeam: 'team', jobs: state.jobs }] } }),
+    select({ runs: { p: [{ chatTeam: 'team', state: state.runState, jobs: state.jobs }] } }),
 }))
 vi.mock('../lib/rail', () => ({ selectPanel: vi.fn(), useRail: { setState: vi.fn() } }))
 vi.mock('../lib/clock', () => ({ useClockNow: () => 0 }))
+vi.mock('../lib/discardJob', () => ({ discardJob: vi.fn() }))
 
 /** What the Agents tab's label reports for a team. */
 function Flags({ team }: { team: ChatTeam; openTerminal?: unknown }) {
@@ -180,6 +185,30 @@ test('a dismissed failure clears the badge while a fresh attempt still flags it'
   expect(renderToStaticMarkup(createElement(Alerts, { team, openTerminal: vi.fn() }))).toBe('')
   state.jobs = [{ ...failed, requestId: 'attempt-2' }]
   expect(render()).toContain('1 failed')
+})
+
+test('a failed job can be discarded, and one in a stopped round is no longer raised', () => {
+  state.dismissed = []
+  state.jobs = [
+    { id: 'reader', state: 'failed', error: 'Exited', terminal: { name: 'Codex' } } as ProviderJob,
+  ]
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    task: null,
+    state: 'paused',
+    messages: [],
+  } as unknown as ChatTeam
+  const render = (component: typeof Alerts) =>
+    renderToStaticMarkup(createElement(component, { team, openTerminal: vi.fn() }))
+  expect(render(Alerts)).toContain('Discard job')
+  state.runState = 'stopped'
+  try {
+    expect(render(Flags)).toContain('0, 0')
+    expect(render(Alerts)).toBe('')
+  } finally {
+    state.runState = 'running'
+  }
 })
 
 test('each unconfirmed team delivery renders its own row instead of resolving in bulk', () => {

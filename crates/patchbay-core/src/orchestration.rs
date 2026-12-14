@@ -134,6 +134,9 @@ pub struct Job {
     pub observed_working: bool,
     #[serde(default)]
     pub launched_ms: u64,
+    /// A failed chat assignment the user discarded or the lead closed. It holds nothing back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discarded: bool,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,6 +175,7 @@ impl Job {
             integrated_head: None,
             observed_working: false,
             launched_ms: 0,
+            discarded: false,
         }
     }
 }

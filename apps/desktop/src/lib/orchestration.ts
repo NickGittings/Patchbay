@@ -45,6 +45,8 @@ export interface ProviderJob {
   summary: string | null
   outputs?: string[]
   reportedMs?: number | null
+  /** A failed chat assignment the user discarded or the lead closed. */
+  discarded?: boolean
   integratedHead: string | null
 }
 export interface ProviderRun {

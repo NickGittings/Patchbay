@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useStore } from '../store'
 import { REVEAL_TRAY_ROW_EVENT, simpleKey, useSimpleUi } from '../lib/simpleUi'
-import { refreshChatTeams } from '../lib/chatTeams'
+import { refreshChatTeams, teamFor } from '../lib/chatTeams'
+import { DISCARD_JOB_HINT } from '../lib/chatProgress'
+import { discardJob } from '../lib/discardJob'
 import { openWorktreeAuto, WorkBlocker, workError } from '../lib/workBlocker'
 
 export default function WorkFeedback({
@@ -16,6 +18,7 @@ export default function WorkFeedback({
   const recovery = error instanceof WorkBlocker ? error.recovery : undefined
   const [failure, setFailure] = useState('')
   const [refreshing, setRefreshing] = useState(false)
+  const [discarding, setDiscarding] = useState(false)
   // A recovery result belongs to the error it answered; a different error clears it.
   const [shown, setShown] = useState(error.message)
   if (shown !== error.message) {
@@ -68,6 +71,29 @@ export default function WorkFeedback({
           }}
         >
           Open {recovery.name} retry
+        </button>
+      )}
+      {recovery?.kind === 'failedWorker' && (
+        <button
+          type="button"
+          title={DISCARD_JOB_HINT}
+          disabled={discarding}
+          onClick={async () => {
+            setDiscarding(true)
+            setFailure('')
+            try {
+              const team = teamFor(recovery.target.projectId, recovery.target.task)
+              if (!team) throw new Error('Chat coordination changed. Try the work command again.')
+              await discardJob(team, recovery.assignment)
+              setFailure('Job discarded. Turn the agent team on again to continue.')
+            } catch (e) {
+              setFailure(workError(e).message)
+            } finally {
+              setDiscarding(false)
+            }
+          }}
+        >
+          Discard job
         </button>
       )}
       {recovery?.kind === 'refreshLead' && (

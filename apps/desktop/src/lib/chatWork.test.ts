@@ -96,12 +96,31 @@ test('a refused continuation names the failed worker to retry', async () => {
       jobs: [{ id: 'job', state: 'failed', terminal: { name: 'Sub-builder A' } }],
     } as ProviderRun,
   ])
+  expect(blocker?.message).toBe(
+    'Helper job job (Sub-builder A) failed. Retry or discard it before continuing Chat coordination.',
+  )
   expect(blocker?.recovery).toEqual({
     kind: 'failedWorker',
     assignment: 'job',
     name: 'Sub-builder A',
     target,
   })
+})
+
+test('a discarded job does not block continuing while its round goes on', () => {
+  const coordination = team('paused')
+  const job = { id: 'job', state: 'failed', terminal: { name: 'Sub-builder A' } }
+  const blocker = (jobs: object[]) =>
+    teamResumeBlocker(coordination, [
+      { chatTeam: coordination.id, state: 'paused', jobs } as ProviderRun,
+    ])
+  expect(blocker([{ ...job, discarded: true }])).toBeUndefined()
+  expect(
+    blocker([
+      { ...job, discarded: true },
+      { ...job, id: 'other' },
+    ])?.message,
+  ).toContain('Helper job other')
 })
 
 test('an outdated team confirmation leaves the new lead running', async () => {
