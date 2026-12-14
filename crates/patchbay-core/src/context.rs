@@ -5588,31 +5588,41 @@ mod tests {
         }];
         let mut spec = session_spec(&p, "api", "agent", &AllowAll, &sections).unwrap();
         spec.env.insert("PB_MODEL".into(), "test".into());
-        // Encoded for cmd.exe, even a small briefing can exceed its limit and go by file instead.
-        assert!(spec.notice.is_none() || cfg!(windows));
-        let expected = match &spec.notice {
-            None => component_context(&p, "api", &sections),
-            Some(_) => format!(
-                "Your Patchbay briefing is in {}; read it before starting.",
-                spec.env[CONTEXT_ENV]
-            ),
-        };
+        // Encoded for cmd.exe, the briefing can leave no room for Codex's network settings.
+        // Patchbay then keeps the briefing and passes the folders as plain options.
+        let limited = spec.notice.clone();
+        if let Some(notice) = &limited {
+            assert!(
+                cfg!(windows) && notice.contains("briefing exceed the command launch limit"),
+                "{notice}"
+            );
+        }
+        let expected = component_context(&p, "api", &sections);
         let output = launch(spec);
         assert_eq!(instructions(&output), expected);
-        assert!(!output.contains("ARG:--add-dir"));
-        assert!(
-            output
-                .lines()
-                .filter_map(|line| line.strip_prefix("ARG:sandbox_workspace_write.writable_roots="))
-                .any(|value| {
-                    let parsed: toml::Table = toml::from_str(&format!("roots={value}")).unwrap();
-                    parsed["roots"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|root| root.as_str() == p.component_dir(&p.components[1]).to_str())
-                })
-        );
+        let shared = p.component_dir(&p.components[1]);
+        let shared = shared.to_str().unwrap();
+        assert_eq!(output.contains("ARG:--add-dir"), limited.is_some());
+        if limited.is_some() {
+            assert!(output.lines().any(|line| line == format!("ARG:{shared}")));
+        } else {
+            assert!(
+                output
+                    .lines()
+                    .filter_map(
+                        |line| line.strip_prefix("ARG:sandbox_workspace_write.writable_roots=")
+                    )
+                    .any(|value| {
+                        let parsed: toml::Table =
+                            toml::from_str(&format!("roots={value}")).unwrap();
+                        parsed["roots"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|root| root.as_str() == Some(shared))
+                    })
+            );
+        }
         assert!(output.lines().any(|line| line == "ARG:test"));
 
         let sections = [ContextSection {

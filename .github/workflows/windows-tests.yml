@@ -37,6 +37,8 @@ jobs:
           codex_briefing_and_large_file_pointer_reach_argv_through_the_pty
           startup_cursor
           launch_folders
-      - run: cargo test -p patchbay-cli
+      - if: ${{ !cancelled() }}
+        run: cargo test -p patchbay-cli
       # The status line Claude runs, from both shells it uses.
-      - run: cargo test -p patchbay-sessiond --test usage
+      - if: ${{ !cancelled() }}
+        run: cargo test -p patchbay-sessiond --test usage
