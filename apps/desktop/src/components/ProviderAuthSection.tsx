@@ -39,6 +39,7 @@ export default function ProviderAuthSection({
   const [busy, setBusy] = useState(false)
   const [login, setLogin] = useState(false)
   const serial = useRef(0)
+  const inFlight = useRef(false)
   const readyRef = useRef(onReady)
   readyRef.current = onReady
   const requestKey = JSON.stringify(request)
@@ -46,34 +47,51 @@ export default function ProviderAuthSection({
     let disposed = false
     const check = async () => {
       const token = ++serial.current
+      inFlight.current = true
       setBusy(true)
-      const value = await checkProviderAuth(request, true)
-      if (disposed || token !== serial.current) return
-      setResult(value)
-      setBusy(false)
-      if (value.state === 'signedIn' || value.state === 'notRequired') readyRef.current?.()
+      try {
+        const value = await checkProviderAuth(request, true)
+        if (disposed || token !== serial.current) return
+        setResult(value)
+        setBusy(false)
+        if (value.state === 'signedIn' || value.state === 'notRequired') readyRef.current?.()
+      } finally {
+        if (token === serial.current) inFlight.current = false
+      }
+    }
+    const onFocus = () => {
+      // Focus returning while a check is already running (e.g. a console briefly taking focus)
+      // must not restart the check in a loop.
+      if (inFlight.current) return
+      void check()
     }
     const invalidate = () => {
       serial.current++
+      inFlight.current = false
     }
     void check()
-    window.addEventListener('focus', check)
+    window.addEventListener('focus', onFocus)
     return () => {
       disposed = true
       invalidate()
-      window.removeEventListener('focus', check)
+      window.removeEventListener('focus', onFocus)
     }
     // The serialized request identifies a launch context across parent renders.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [requestKey])
   const check = async () => {
     const token = ++serial.current
+    inFlight.current = true
     setBusy(true)
-    const value = await checkProviderAuth(request, true)
-    if (token !== serial.current) return
-    setResult(value)
-    setBusy(false)
-    if (value.state === 'signedIn' || value.state === 'notRequired') readyRef.current?.()
+    try {
+      const value = await checkProviderAuth(request, true)
+      if (token !== serial.current) return
+      setResult(value)
+      setBusy(false)
+      if (value.state === 'signedIn' || value.state === 'notRequired') readyRef.current?.()
+    } finally {
+      if (token === serial.current) inFlight.current = false
+    }
   }
   return (
     <section aria-label="Provider authentication">

@@ -1422,7 +1422,10 @@ pub fn command(
                         &to,
                         Some(to.clone()),
                         format!(
-                            "Information request {id}: {text}\nReply through $PATCHBAY_CLI agent team-reply --id {id} --text <findings-progress-blockers-and-validation>. Keep working within your agreed scope."
+                            "Information request {id}: {text}\nReply through {}. Keep working within your agreed scope.",
+                            crate::context::agent_command(&format!(
+                                "team-reply --id {id} --text <findings-progress-blockers-and-validation>"
+                            ))
                         ),
                     )?;
                 }
@@ -2306,12 +2309,20 @@ pub(super) fn validate_paths(paths: &[String]) -> Result<()> {
     );
     Ok(())
 }
+fn path_parts(path: &str) -> Vec<String> {
+    path.split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+fn paths_overlap(a: &str, b: &str) -> bool {
+    let a = path_parts(a);
+    let b = path_parts(b);
+    !a.is_empty() && !b.is_empty() && (a.starts_with(&b) || b.starts_with(&a))
+}
 fn overlaps(a: &[String], ap: &[String], b: &[String], bp: &[String]) -> bool {
     if !ap.is_empty() && !bp.is_empty() {
-        return ap.iter().any(|a| {
-            bp.iter()
-                .any(|b| Path::new(a).starts_with(b) || Path::new(b).starts_with(a))
-        });
+        return ap.iter().any(|a| bp.iter().any(|b| paths_overlap(a, b)));
     }
     a.is_empty() || b.is_empty() || a.iter().any(|c| b.contains(c))
 }
@@ -3279,7 +3290,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
 - You work in one of two modes, set by the user's Patchbay workflow setting: `team.workflow` in `agent team` is `false` for Chat mode and `true` for Workflow mode. Chat mode applies until `agent team`, a handoff's `Mode:` line or a Patchbay note says otherwise; the newest of those wins.
 - Quick tasks, in both modes: screenshots, clips, documents, exports and other one-off jobs that aren't feature work go to `startTask`, whether or not sub-builders are on. Don't plan, review or stage them. When the result arrives, relay its summary in a sentence or two, because Chat shows its files under your reply. If the result came from another chat, mention it in one line (for example "Task from 'Promo' finished: 1 video").
 - Stage requests, in both modes:
-  - Plan: when the user asks for a plan, request `startPlan` with their request as `goal`. When it completes, read the plan file its result names (`$PATCHBAY_PLAN_FILE` for the project folder; each worktree's plan sits beside it as `<task id>.md`) and summarize the plan. Do not build it unless asked. When you start it, tell the user which worktree and branch the planner runs in, since their Plan view may show another one.
+  - Plan: when the user asks for a plan, request `startPlan` with their request as `goal`. When it completes, read the plan file its result names ({plan_file} for the project folder; each worktree's plan sits beside it as `<task id>.md`) and summarize the plan. Do not build it unless asked. When you start it, tell the user which worktree and branch the planner runs in, since their Plan view may show another one.
   - Build: build a saved plan with `startBuild`.
   - Review: review this branch's changes with `startReview`, or `startCouncilReview` for several independent reviewers, never with a `report` worker.
   - Fix: fix review findings with `startFix`, only when the user asks.
@@ -3361,7 +3372,12 @@ If authentication, status hooks, the repository layout or local changes prevent 
 
 /// The lead's coordination instructions, with commands spelled for this platform's shells.
 pub(crate) fn lead_instructions() -> String {
-    INSTRUCTIONS.replace("{cli}", &crate::context::agent_command("<command>"))
+    INSTRUCTIONS
+        .replace("{cli}", &crate::context::agent_command("<command>"))
+        .replace(
+            "{plan_file}",
+            &crate::context::env_var(crate::plans::PLAN_FILE_ENV),
+        )
 }
 fn excerpt(text: &str, limit: usize) -> String {
     if text.len() <= limit {
@@ -3606,7 +3622,10 @@ fn short_recovery_text(s: &Store, t: &Team) -> Result<String> {
     compact_parts.push(format!("Scheduling: {:?}.", t.state));
     compact_parts.push(RESUME_RULE.to_string());
     let compact = compact_parts.join("\n");
-    let notice = "This handoff is abbreviated. The complete checkpoint, assignment instructions, results and older rounds remain in durable storage. Run $PATCHBAY_CLI agent team to inspect the complete state before continuing.";
+    let notice = format!(
+        "This handoff is abbreviated. The complete checkpoint, assignment instructions, results and older rounds remain in durable storage. Run {} to inspect the complete state before continuing.",
+        crate::context::agent_command("team")
+    );
     Ok(format!(
         "{}\n\n{notice}",
         excerpt(&compact, MESSAGE_LIMIT - notice.len() - 2)
@@ -3768,7 +3787,10 @@ fn recovery_text(s: &Store, t: &Team, role_briefed: bool) -> Result<String> {
     ));
     compact_parts.push(RESUME_RULE.to_string());
     let compact = compact_parts.join("\n");
-    let notice = "This handoff is abbreviated. The complete checkpoint, assignment instructions, results and older rounds remain in durable storage. Run $PATCHBAY_CLI agent team to inspect the complete state before continuing.";
+    let notice = format!(
+        "This handoff is abbreviated. The complete checkpoint, assignment instructions, results and older rounds remain in durable storage. Run {} to inspect the complete state before continuing.",
+        crate::context::agent_command("team")
+    );
     Ok(format!(
         "{}\n\n{notice}",
         excerpt(&compact, MESSAGE_LIMIT - notice.len() - 2)
@@ -5716,6 +5738,19 @@ mod tests {
             &["src/b.rs".into()]
         ));
         assert!(overlaps(&[], &["src".into()], &[], &["src/a.rs".into()]));
+        assert!(overlaps(&[], &["src/App".into()], &[], &["src/app".into()]));
+        assert!(overlaps(
+            &[],
+            &["src/App".into()],
+            &[],
+            &["src\\app\\index.ts".into()]
+        ));
+        assert!(!overlaps(
+            &[],
+            &["src/App".into()],
+            &[],
+            &["src/App2".into()]
+        ));
         assert!(overlaps(&[], &[], &[], &["src/a.rs".into()]));
         assert!(validate_paths(&["../outside".into()]).is_err());
         assert!(validate_paths(&["/outside".into()]).is_err());
@@ -11679,7 +11714,9 @@ mod tests {
         let out1 = launched_envs[0].as_deref().unwrap();
         assert!(Path::new(out1).is_dir());
         assert!(out1.ends_with("qt-1"));
+        assert!(!out1.starts_with(r"\\?\"));
         assert!(launched_briefings[0].contains("$PATCHBAY_OUTPUTS"));
+        assert!(!launched_briefings[0].contains(" $PATCHBAY_CLI "));
         assert!(launched_briefings[0].contains("xcrun simctl io booted"));
     }
 

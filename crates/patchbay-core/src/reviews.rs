@@ -874,17 +874,20 @@ pub fn prepare(
     } else {
         "Report findings only. Do not edit source files, stage, commit, stash, reset or check out anything. Do not change Git state or run checks that modify the tree. Fixes belong in Implementation. Read-only behavior relies on these instructions; Patchbay does not rewrite the user's agent command to enforce it."
     };
+    let display_findings = crate::model::launch_dir(&findings);
     let report = if style == context::ReviewStyle::Claude {
         format!(
-            "After /code-review reports, write its findings with file:line references to $PATCHBAY_REVIEW_FILE ({}), replacing previous findings, in this format.",
-            findings.display()
+            "After /code-review reports, write its findings with file:line references to {} ({}), replacing previous findings, in this format.",
+            context::env_var(REVIEW_FILE_ENV),
+            display_findings.display()
         )
     } else if style == context::ReviewStyle::Codex {
         "Return findings ranked by severity with file:line references in your final message. The CLI saves it to PATCHBAY_REVIEW_FILE; do not write the file yourself. Explain the impact and evidence for each finding.".into()
     } else {
         format!(
-            "Write findings ranked by severity with file:line references to $PATCHBAY_REVIEW_FILE ({}), replacing previous findings. Explain the impact and evidence for each finding.",
-            findings.display()
+            "Write findings ranked by severity with file:line references to {} ({}), replacing previous findings. Explain the impact and evidence for each finding.",
+            context::env_var(REVIEW_FILE_ENV),
+            display_findings.display()
         )
     };
     let file_rule = if style == context::ReviewStyle::Codex {
@@ -3147,8 +3150,7 @@ mod tests {
             assert_eq!(job.spec.env[context::COMPONENT_ENV], REVIEW_SCOPE);
             assert_eq!(
                 job.spec.env[REVIEW_FILE_ENV],
-                file(&f.dir, &f.request.branch)
-                    .unwrap()
+                crate::model::launch_dir(&file(&f.dir, &f.request.branch).unwrap())
                     .display()
                     .to_string()
             );
@@ -3684,7 +3686,7 @@ mod tests {
         assert_eq!(claude.terminal.name, "Review · feature/a · claude");
         assert_eq!(
             claude.spec.env.get(REVIEW_FILE_ENV).map(String::as_str),
-            Some(claude_file.to_str().unwrap())
+            Some(crate::model::launch_dir(&claude_file).to_str().unwrap())
         );
         cleanup([claude, odd]);
     }

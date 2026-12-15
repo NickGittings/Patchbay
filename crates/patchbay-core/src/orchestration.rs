@@ -1340,24 +1340,49 @@ pub fn launch(
         let mut terminal = j.terminal.clone();
         terminal.id = j.request_id.clone();
         let body = if j.result_kind == ResultKind::Task {
-            "Do only this task in this folder. You may run tools and create files. Don't edit tracked source or Git state unless the task asks you to. Save files you create under $PATCHBAY_OUTPUTS unless the task names a place. Finish with $PATCHBAY_CLI agent team-report --summary <what you did> --output <path> (repeat --output for each file the user should see; omit --output when there are no files). For iOS simulator work, you can use `xcrun simctl io booted screenshot <path>` or `xcrun simctl io booted recordVideo <path>`. Contact the lead using agent team-send --id <id> --to lead --text <question>. A final reply or process exit is not completion. Do not use provider-native subagents."
+            format!(
+                "Do only this task in this folder. You may run tools and create files. Don't edit tracked source or Git state unless the task asks you to. Save files you create under {} unless the task names a place. Finish with {} (repeat --output for each file the user should see; omit --output when there are no files). For iOS simulator work, you can use `xcrun simctl io booted screenshot <path>` or `xcrun simctl io booted recordVideo <path>`. Contact the lead using {}. A final reply or process exit is not completion. Do not use provider-native subagents.",
+                context::env_var(OUTPUTS_ENV),
+                context::agent_command("team-report --summary <what you did> --output <path>"),
+                context::agent_command("team-send --id <id> --to lead --text <question>"),
+            )
         } else if j.shared_worktree && j.result_kind == ResultKind::Report {
-            "Inspect the live shared worktree without editing code or Git state. Other agents may be working; state what you observed and any validation limits. Submit agent team-report --summary <report>. Contact the lead using agent team-send --id <id> --to lead --text <question>. Do not use provider-native subagents."
+            format!(
+                "Inspect the live shared worktree without editing code or Git state. Other agents may be working; state what you observed and any validation limits. Submit {}. Contact the lead using {}. Do not use provider-native subagents.",
+                context::agent_command("team-report --summary <report>"),
+                context::agent_command("team-send --id <id> --to lead --text <question>"),
+            )
         } else if j.shared_worktree {
-            "Work ONLY on your assigned scope in this shared worktree. Other agents may be editing independent files. Ask the lead with agent team-send before expanding scope or changing overlapping files. Never commit, stash, reset, merge, or alter other agents' changes. Report changed files and validation explicitly using agent team-report --summary <report>. A final reply or process exit is not completion. Do not use provider-native subagents."
+            format!(
+                "Work ONLY on your assigned scope in this shared worktree. Other agents may be editing independent files. Ask the lead with {} before expanding scope or changing overlapping files. Never commit, stash, reset, merge, or alter other agents' changes. Report changed files and validation explicitly using {}. A final reply or process exit is not completion. Do not use provider-native subagents.",
+                context::agent_command("team-send --id <id> --to lead --text <question>"),
+                context::agent_command("team-report --summary <report>"),
+            )
         } else if j.result_kind == ResultKind::Report && scope == WORKER_SCOPE {
-            "Investigate ONLY your assignment in this isolated committed baseline. Do not edit source or Git state. Submit an explicit report using $PATCHBAY_CLI agent team-report --summary <report>. Include the baseline revision and validation limitations. A final reply or process exit does not complete your assignment. Ask your lead questions with agent team-send --id <unique-id> --to lead --text <question>. Never use provider-native subagents."
+            format!(
+                "Investigate ONLY your assignment in this isolated committed baseline. Do not edit source or Git state. Submit an explicit report using {}. Include the baseline revision and validation limitations. A final reply or process exit does not complete your assignment. Ask your lead questions with {}. Never use provider-native subagents.",
+                context::agent_command("team-report --summary <report>"),
+                context::agent_command("team-send --id <unique-id> --to lead --text <question>"),
+            )
         } else {
             match scope {
-                SCAN_SCOPE => {
-                    "Investigate the goal and selected component scope without changing code or Git state. Submit an explicit report using: $PATCHBAY_CLI agent scan-report --file report.json. JSON fields: references (array of file:line strings), findings, uncertainties, suggestedWork (strings). A final reply alone does not complete a scan. Write temporary report JSON outside the source tree."
-                }
-                COORDINATOR_SCOPE => {
-                    "Coordinate implementation of the approved shared plan using only the selected workers. On restart inspect the existing assignments first; preserve and continue them rather than creating duplicates. Do not use provider-native subagents. Create assignments with $PATCHBAY_CLI agent assignments-create --file assignments.json (array of {id,instructions,components,dependencies,preset}). IDs must be unique ASCII letters/digits/hyphens; dependencies refer to assignment IDs. Independent jobs launch concurrently; dependencies launch only after integration. Seal the list using agent assignments-seal. Poll agent assignments to inspect progress. Workers use isolated worktrees. Integrate completed assignments SERIALly with agent assignment-integrate <id>. Resolve any conflicts in this target checkout, commit, then repeat integration. Do not finish until all assignments are integrated. Never delete worker worktrees or branches. Validation and review run only afterward."
-                }
-                _ => {
-                    "Implement ONLY your assignment in this isolated task worktree. Do not use provider-native subagents. Run relevant checks, commit your changes, leave the worktree clean, then submit $PATCHBAY_CLI agent worker-result --commit <HEAD-sha> --summary <completion-summary>. Do not merge into the target, modify other worker checkouts, or delete worktrees. A final reply alone does not complete this assignment."
-                }
+                SCAN_SCOPE => format!(
+                    "Investigate the goal and selected component scope without changing code or Git state. Submit an explicit report using: {}. JSON fields: references (array of file:line strings), findings, uncertainties, suggestedWork (strings). A final reply alone does not complete a scan. Write temporary report JSON outside the source tree.",
+                    context::agent_command("scan-report --file report.json"),
+                ),
+                COORDINATOR_SCOPE => format!(
+                    "Coordinate implementation of the approved shared plan using only the selected workers. On restart inspect the existing assignments first; preserve and continue them rather than creating duplicates. Do not use provider-native subagents. Create assignments with {} (array of {{id,instructions,components,dependencies,preset}}). IDs must be unique ASCII letters/digits/hyphens; dependencies refer to assignment IDs. Independent jobs launch concurrently; dependencies launch only after integration. Seal the list using {}. Poll {} to inspect progress. Workers use isolated worktrees. Integrate completed assignments SERIALly with {}. Resolve any conflicts in this target checkout, commit, then repeat integration. Do not finish until all assignments are integrated. Never delete worker worktrees or branches. Validation and review run only afterward.",
+                    context::agent_command("assignments-create --file assignments.json"),
+                    context::agent_command("assignments-seal"),
+                    context::agent_command("assignments"),
+                    context::agent_command("assignment-integrate <id>"),
+                ),
+                _ => format!(
+                    "Implement ONLY your assignment in this isolated task worktree. Do not use provider-native subagents. Run relevant checks, commit your changes, leave the worktree clean, then submit {}. Do not merge into the target, modify other worker checkouts, or delete worktrees. A final reply alone does not complete this assignment.",
+                    context::agent_command(
+                        "worker-result --commit <HEAD-sha> --summary <completion-summary>"
+                    ),
+                ),
             }
         };
         let scope_ids = if scope == WORKER_SCOPE {
@@ -1407,7 +1432,13 @@ pub fn launch(
             }));
         }
         if r.chat_team.is_some() && !j.shared_worktree {
-            text.push_str("\nThis is a coordinated chat assignment. Use agent team-result --commit <HEAD-sha> --summary <summary> for code results, agent team-report --summary <report> for report assignments, agent team to inspect, and agent team-send --id <unique-id> --to lead --text <question> to contact the lead. Only your lead routes dependencies.\n");
+            text.push_str(&format!(
+                "\nThis is a coordinated chat assignment. Use {} for code results, {} for report assignments, {} to inspect, and {} to contact the lead. Only your lead routes dependencies.\n",
+                context::agent_command("team-result --commit <HEAD-sha> --summary <summary>"),
+                context::agent_command("team-report --summary <report>"),
+                context::agent_command("team"),
+                context::agent_command("team-send --id <unique-id> --to lead --text <question>"),
+            ));
         }
         let mut extra_dirs = vec![];
         let mut extra_env = BTreeMap::from([
@@ -1416,7 +1447,10 @@ pub fn launch(
         ]);
         if j.result_kind == ResultKind::Task {
             let out_dir = outputs_dir(root, &j.id)?;
-            extra_env.insert(OUTPUTS_ENV.into(), out_dir.display().to_string());
+            extra_env.insert(
+                OUTPUTS_ENV.into(),
+                crate::model::launch_dir(&out_dir).display().to_string(),
+            );
             extra_dirs.push(out_dir);
         }
         let spec = context::job_agent_spec(
