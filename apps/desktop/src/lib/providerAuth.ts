@@ -55,6 +55,8 @@ const checks = new Map<string, { promise: Promise<AuthStatus>; generation: numbe
 const cached = new Map<string, { at: number; result: AuthStatus }>()
 const allowances = new Map<string, number>()
 let generation = 0
+/** Fresh checks a launch makes when focus invalidated the one before. */
+const STALE_CHECK_RETRIES = 2
 const keyOf = (request: AuthRequest) =>
   JSON.stringify([
     request.provider,
@@ -119,9 +121,15 @@ export async function requireProviderAuth(target: AuthTarget, interactive = true
   }
   const key = keyOf(request)
   if ((allowances.get(key) ?? 0) > Date.now()) return
-  const token = generation
-  const result = await checkProviderAuth(request)
-  if (token !== generation) throw new ProviderSetupRequired()
+  // Window focus invalidates a check in flight, and on Windows the check's own console can
+  // take focus away and back. Check again rather than failing without a dialog; if focus
+  // keeps changing, use the last check, which started after this launch was asked for.
+  let token = generation
+  let result = await checkProviderAuth(request)
+  for (let retry = 0; token !== generation && retry < STALE_CHECK_RETRIES; retry++) {
+    token = generation
+    result = await checkProviderAuth(request)
+  }
   if (result.launchError) throw new Error(result.launchError)
   if (result.state === 'signedIn' || result.state === 'notRequired') return
   // Concurrent launches retain the first blocked provider, rather than switching the dialog.
