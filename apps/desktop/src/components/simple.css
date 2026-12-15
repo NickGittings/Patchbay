@@ -1782,19 +1782,43 @@ p.simple-turn-time,
   color: var(--danger);
   font-size: var(--text-sm);
 }
+/* Dialog's className lands on the full-window overlay, so sizing targets the card: a width on the
+   overlay itself would pin the scrim to the window's left edge. The card hugs the image and grows
+   with the window, centered by `.centered`. */
 .chat-file-lightbox {
-  width: min(90vw, 960px);
+  /* Header, footer and body padding around the media. */
+  --lightbox-chrome: 130px;
+}
+.chat-file-lightbox .dialog-shell {
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  min-width: min(420px, 92vw);
+  max-width: 92vw;
+  max-height: 92vh;
+  overflow: hidden;
+}
+.chat-file-lightbox .dialog-shell:has(.chat-file-lightbox-pdf) {
+  width: min(92vw, 1100px);
+}
+.chat-file-lightbox .dialog-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
 }
 .chat-file-lightbox-image {
   display: block;
   max-width: 100%;
-  max-height: 75vh;
+  max-height: calc(92vh - var(--lightbox-chrome));
   margin: 0 auto;
   object-fit: contain;
 }
 .chat-file-lightbox-pdf {
   width: 100%;
-  height: 75vh;
+  height: calc(92vh - var(--lightbox-chrome));
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: #fff;
