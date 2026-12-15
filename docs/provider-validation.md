@@ -175,9 +175,12 @@ on these results.
   <reason>` to the model. With an API key, `auto` mode is unavailable and the CLI
   falls back to the default mode, which confirmed a write inside the workspace
   too, and its tools have no `BypassSandbox` argument.
-  Patchbay predicts the `BypassSandbox` confirmation only off Windows, where it
-  was seen, and not for a command that a `command(<prefix>)` rule in the
-  settings' `permissions.allow` or `deny` settles, unless an `ask` rule matches.
+  Patchbay predicts the `BypassSandbox` confirmation only off Windows, since the
+  1.5.22 changelog says `auto` mode is available on Linux and macOS only. It
+  skips a command that a `command(<prefix>)` rule in the CLI settings'
+  `permissions.deny` matches, unless an `allow` or `ask` rule there, or any rule
+  in `~/.gemini/config/config.json` or `~/.gemini/config/projects/*.json`, also
+  names it. Project rules take precedence over the CLI settings (changelog).
 - **Folder trust.** A new workspace first asks "Do you trust the contents of
   this project?". The first prompt waits until it's answered.
 - **Sign-in.** `agy usage --json` exits 0 with `"status":"SUCCESS"` and the
@@ -195,6 +198,8 @@ on these results.
 - Antigravity `auto_approve` for a `BypassSandbox` command, whose argument the
   API-key stub run doesn't offer. The prediction relies on the signed-in log.
   Whether Antigravity on Windows confirms such a command at all is unchecked.
+  Whether a `command(<prefix>)` allow rule skips the confirmation is unchecked,
+  so Patchbay still predicts it; how project files map to a workspace is too.
 - A nested `agy -p` run started from an Antigravity terminal looks like
   `/clear` and takes over that terminal's status.
 - Muse still needs an authenticated interactive session with a prompt,

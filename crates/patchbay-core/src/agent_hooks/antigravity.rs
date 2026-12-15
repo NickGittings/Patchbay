@@ -253,18 +253,15 @@ const PATH_FIELDS: &[&str] = &["Path", "TargetFile", "AbsolutePath"];
 /// write outside every workspace folder. It sends no hook for either confirmation, so the
 /// reporter asks in Chat first. Stricter modes confirm more, which this can't see.
 pub(super) fn confirmation(raw: &Value) -> Option<String> {
-    predict(raw, cfg!(windows), settings_permissions)
+    predict(raw, cfg!(windows), Rules::read)
 }
 
-/// [`confirmation`] with the platform and Antigravity's `permissions` settings given.
-/// The sandbox-bypass confirmation was only seen on macOS. On Windows the model marks
+/// [`confirmation`] with the platform and Antigravity's permission rules given. The
+/// prediction models `auto` mode, which Antigravity offers only on macOS and Linux
+/// (its 1.5.22 changelog: "Windows support coming later"). On Windows the model marks
 /// nearly every command `BypassSandbox`, so predicting there would raise a card for
-/// each one; a real terminal wait still shows as the session's input wait.
-fn predict(
-    raw: &Value,
-    windows: bool,
-    permissions: impl FnOnce() -> Option<Value>,
-) -> Option<String> {
+/// each one; a confirmation from the mode it does run in shows as the input wait.
+fn predict(raw: &Value, windows: bool, rules: impl FnOnce() -> Rules) -> Option<String> {
     if raw.get("hookEventName")?.as_str()? != hook_event::PRE_TOOL_USE {
         return None;
     }
@@ -279,8 +276,8 @@ fn predict(
         if command.is_empty() {
             return None;
         }
-        // A command the user's own rules allow or deny is never confirmed.
-        if permissions().is_some_and(|rules| settled_by_rules(&rules, command)) {
+        // A command the user's own rules deny never runs, so it is never confirmed.
+        if rules().denies(command) {
             return None;
         }
         return Some(format!("Run outside the sandbox: {command}"));
@@ -329,50 +326,110 @@ fn predict(
     Some(format!("Write outside the workspace: {}", target.display()))
 }
 
-/// The `permissions` object of Antigravity's user settings, if it can be read.
-fn settings_permissions() -> Option<Value> {
-    let path = crate::adapters::antigravity_home()?.join("settings.json");
+/// Antigravity's `command(<prefix>)` rules that bear on a sandbox-bypass confirmation.
+#[derive(Default)]
+struct Rules {
+    /// The `permissions` object of its CLI settings (`settings.json`).
+    cli: Option<Value>,
+    /// Every project configuration (`~/.gemini/config/projects/*.json`) and the shared
+    /// one (`~/.gemini/config/config.json`). Project rules take precedence over the CLI
+    /// settings, and which project a session uses can't be told, so any rule in them
+    /// that names the command keeps the confirmation.
+    others: Vec<Value>,
+}
+
+/// Characters that chain, redirect, group or expand in a shell. A prefix rule covers
+/// only a command's first part, so a command holding any of them is never settled.
+const SHELL_SYNTAX: &[char] = &[
+    '&', '|', ';', '<', '>', '(', ')', '{', '}', '$', '`', '\n', '\r',
+];
+
+/// Files read at most, and bytes read from each, so a large folder can't stall a hook.
+const RULE_FILES: usize = 64;
+const RULE_FILE_BYTES: u64 = 1024 * 1024;
+
+impl Rules {
+    /// The rules on disk; any file that can't be read adds none.
+    fn read() -> Self {
+        dirs::home_dir().map_or_else(Self::default, |home| Self::read_from(&home))
+    }
+
+    /// [`Rules::read`] under the home folder `home`.
+    fn read_from(home: &Path) -> Self {
+        let gemini = home.join(".gemini");
+        let cli = read_json(&gemini.join("antigravity-cli").join("settings.json"))
+            .and_then(|settings| settings.get("permissions").cloned());
+        let config = gemini.join("config");
+        let mut others: Vec<Value> = read_json(&config.join("config.json")).into_iter().collect();
+        if let Ok(entries) = std::fs::read_dir(config.join("projects")) {
+            others.extend(
+                entries
+                    .filter_map(|entry| Some(entry.ok()?.path()))
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+                    .take(RULE_FILES)
+                    .filter_map(|path| read_json(&path)),
+            );
+        }
+        Self { cli, others }
+    }
+
+    /// Whether the CLI settings' `deny` has a rule for `command`, with no `allow` or
+    /// `ask` rule there and no rule anywhere in the other configurations naming it.
+    /// Only a denial settles it: whether an `allow` rule skips the confirmation is
+    /// unchecked.
+    fn denies(&self, command: &str) -> bool {
+        if command.contains(SHELL_SYNTAX) {
+            return false;
+        }
+        let Some(cli) = &self.cli else {
+            return false;
+        };
+        let listed = |list: &str| {
+            cli.get(list)
+                .and_then(Value::as_array)
+                .is_some_and(|entries| entries.iter().any(|entry| rule_matches(entry, command)))
+        };
+        listed("deny")
+            && !listed("allow")
+            && !listed("ask")
+            && !self.others.iter().any(|config| names(config, command))
+    }
+}
+
+/// Whether any string anywhere in `config` is a rule matching `command`.
+fn names(config: &Value, command: &str) -> bool {
+    match config {
+        Value::Array(items) => items.iter().any(|item| names(item, command)),
+        Value::Object(fields) => fields.values().any(|field| names(field, command)),
+        entry => rule_matches(entry, command),
+    }
+}
+
+/// Whether `entry` is a `command(<prefix>)` rule whose prefix is the whole command or
+/// its start up to a space.
+fn rule_matches(entry: &Value, command: &str) -> bool {
+    entry
+        .as_str()
+        .and_then(|entry| entry.trim().strip_prefix("command("))
+        .and_then(|rest| rest.strip_suffix(')'))
+        .map(str::trim)
+        .filter(|prefix| !prefix.is_empty())
+        .is_some_and(|prefix| {
+            command
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        })
+}
+
+/// The JSON in the first [`RULE_FILE_BYTES`] of `path`, if it parses.
+fn read_json(path: &Path) -> Option<Value> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
-        .take(1024 * 1024)
+        .take(RULE_FILE_BYTES)
         .read_to_end(&mut bytes)
         .ok()?;
-    let settings: Value = serde_json::from_slice(&bytes).ok()?;
-    settings.get("permissions").cloned()
-}
-
-/// Whether `command` matches a `command(<prefix>)` rule in `allow` or `deny`, and none
-/// in `ask`. A prefix matches the whole command or its start up to a space. A command
-/// with shell operators is never settled: a prefix covers only its first part.
-fn settled_by_rules(rules: &Value, command: &str) -> bool {
-    if ["&", "|", ";", "`", "$(", "<(", ">(", "\n", "\r"]
-        .iter()
-        .any(|op| command.contains(op))
-    {
-        return false;
-    }
-    let matches = |list: &str| {
-        rules
-            .get(list)
-            .and_then(Value::as_array)
-            .is_some_and(|entries| {
-                entries.iter().filter_map(Value::as_str).any(|entry| {
-                    entry
-                        .trim()
-                        .strip_prefix("command(")
-                        .and_then(|rest| rest.strip_suffix(')'))
-                        .map(str::trim)
-                        .filter(|prefix| !prefix.is_empty())
-                        .is_some_and(|prefix| {
-                            command.strip_prefix(prefix).is_some_and(|rest| {
-                                rest.is_empty() || rest.starts_with(char::is_whitespace)
-                            })
-                        })
-                })
-            })
-    };
-    !matches("ask") && (matches("allow") || matches("deny"))
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// `path` with `.` and `..` resolved by name, never by reading the file system.
@@ -685,7 +742,7 @@ mod tests {
         let command = |args: Value| {
             let mut call = outside.clone();
             call["toolCall"] = json!({"name": "run_command", "args": args});
-            predict(&call, false, || None)
+            predict(&call, false, Rules::default)
         };
         assert_eq!(
             command(json!({"CommandLine": "git worktree remove ../x", "BypassSandbox": true}))
@@ -724,49 +781,67 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_bypass_is_not_predicted_on_windows_or_when_rules_settle_it() {
+    fn sandbox_bypass_is_not_predicted_on_windows_or_for_a_denied_command() {
         let mut call = capture("pre-tool-use-outside-write");
         let command = "/opt/bin/patchbay-cli agent status";
         call["toolCall"] = json!({"name": "run_command",
             "args": {"CommandLine": command, "BypassSandbox": true}});
         let card = Some(format!("Run outside the sandbox: {command}"));
-        assert_eq!(predict(&call, false, || None), card);
-        // Windows never predicts it, and needs no settings to say so.
+        assert_eq!(predict(&call, false, Rules::default), card);
+        // Windows has no `auto` mode to predict, and needs no settings to say so.
         assert_eq!(predict(&call, true, || panic!("settings read")), None);
         // Writes outside the workspace are still predicted on Windows.
-        assert!(predict(&capture("pre-tool-use-outside-write"), true, || None).is_some());
-        let rules = |rules: Value| predict(&call, false, || Some(rules));
+        assert!(predict(&capture("pre-tool-use-outside-write"), true, Rules::default).is_some());
+        let with = |cli: Value, others: Vec<Value>| {
+            predict(&call, false, || Rules {
+                cli: Some(cli),
+                others,
+            })
+        };
+        let cli = |cli: Value| with(cli, Vec::new());
         assert_eq!(
-            rules(json!({"allow": ["command(/opt/bin/patchbay-cli)"]})),
+            cli(json!({"deny": ["command(/opt/bin/patchbay-cli)"]})),
             None
         );
+        assert_eq!(cli(json!({"deny": [format!("command({command})")]})), None);
+        // An allow rule may not skip the confirmation, so it keeps the card.
         assert_eq!(
-            rules(json!({"allow": [format!("command({command})")]})),
+            cli(json!({"allow": ["command(/opt/bin/patchbay-cli)"]})),
+            card
+        );
+        // An `ask` or `allow` rule beside the denial keeps it, and a prefix must end
+        // at a word.
+        for other in ["ask", "allow"] {
+            assert_eq!(
+                cli(json!({"deny": ["command(/opt/bin/patchbay-cli)"],
+                    other: ["command(/opt/bin/patchbay-cli agent)"]})),
+                card,
+                "{other}"
+            );
+        }
+        assert_eq!(cli(json!({"deny": ["command(/opt/bin/patchbay)"]})), card);
+        assert_eq!(cli(json!({"deny": ["command()", "read(/opt)", 3]})), card);
+        assert_eq!(cli(json!({"deny": "command(/opt/bin/patchbay-cli)"})), card);
+        // Any project rule naming the command keeps it, wherever the file holds it;
+        // unrelated project rules don't.
+        let deny = json!({"deny": ["command(/opt/bin/patchbay-cli)"]});
+        assert_eq!(
+            with(
+                deny.clone(),
+                vec![
+                    json!({"x": {"permissions": {"allow": ["command(/opt/bin/patchbay-cli agent)"]}}})
+                ]
+            ),
+            card
+        );
+        assert_eq!(
+            with(
+                deny.clone(),
+                vec![json!({"permissions": {"ask": ["command(npm)"]}})]
+            ),
             None
         );
-        assert_eq!(
-            rules(json!({"deny": ["command(/opt/bin/patchbay-cli)"]})),
-            None
-        );
-        // An `ask` rule wins, and a prefix must end at a word.
-        assert_eq!(
-            rules(json!({"allow": ["command(/opt/bin/patchbay-cli)"],
-                "ask": ["command(/opt/bin/patchbay-cli agent)"]})),
-            card
-        );
-        assert_eq!(
-            rules(json!({"allow": ["command(/opt/bin/patchbay)"]})),
-            card
-        );
-        assert_eq!(
-            rules(json!({"allow": ["command()", "read(/opt)", 3]})),
-            card
-        );
-        assert_eq!(
-            rules(json!({"allow": "command(/opt/bin/patchbay-cli)"})),
-            card
-        );
-        // A prefix never covers what a shell operator chains after it.
+        // A prefix never covers what shell syntax chains, redirects or expands.
         for chained in [
             "&& rm -rf x",
             "; rm x",
@@ -776,17 +851,49 @@ mod tests {
             "$(rm x)",
             "& rm x",
             "\nrm x",
+            "> ~/.ssh/authorized_keys",
+            ">> x",
+            "< x",
+            "$HOME",
+            "(rm x)",
+            "{ rm x; }",
         ] {
             let mut call = call.clone();
             call["toolCall"]["args"]["CommandLine"] = json!(format!("{command} {chained}"));
             assert!(
-                predict(&call, false, || Some(
-                    json!({"allow": ["command(/opt/bin/patchbay-cli)"]})
-                ))
+                predict(&call, false, || Rules {
+                    cli: Some(deny.clone()),
+                    others: Vec::new(),
+                })
                 .is_some(),
                 "{chained}"
             );
         }
+    }
+
+    #[test]
+    fn rules_are_read_from_the_cli_settings_and_every_project() {
+        let home = temp_dir();
+        let config = home.join(".gemini/config");
+        let cli = home.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(config.join("projects")).unwrap();
+        std::fs::create_dir_all(&cli).unwrap();
+        std::fs::write(
+            cli.join("settings.json"),
+            r#"{"permissions":{"deny":["command(rm)"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            config.join("projects/a.json"),
+            r#"{"permissions":{"allow":["command(rm -i)"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(config.join("projects/notes.txt"), "command(rm x)").unwrap();
+        let rules = Rules::read_from(&home);
+        assert!(rules.denies("rm x"));
+        assert!(!rules.denies("rm -i x"));
+        assert!(!rules.denies("ls"));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
