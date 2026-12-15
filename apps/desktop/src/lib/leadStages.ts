@@ -264,11 +264,13 @@ export async function startLeadStage(team: ChatTeam, request: Workflow) {
 type Finish = (state: 'completed' | 'failed', result: string, passive?: boolean) => Promise<unknown>
 
 /**
- * Where the lead reads a worktree's plan. Its `$PATCHBAY_PLAN_FILE` names the project folder's
+ * Where the lead reads a worktree's plan. Its `PATCHBAY_PLAN_FILE` names the project folder's
  * plan; each worktree's plan sits beside it, named after its task id.
  */
 export function leadPlanFile(task: string | null) {
-  return task ? `"$(dirname "$PATCHBAY_PLAN_FILE")/${task}.md"` : '$PATCHBAY_PLAN_FILE'
+  return task
+    ? `${task}.md beside the file named by PATCHBAY_PLAN_FILE`
+    : 'the file named by PATCHBAY_PLAN_FILE'
 }
 
 /** `pending`: the agent still has background work, so only a saved plan settles the stage. */

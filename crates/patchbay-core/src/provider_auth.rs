@@ -96,10 +96,24 @@ const MISSING: &str = "PATCHBAY_AUTH_CLI_MISSING";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// `agy usage --json` also asks the network before it answers.
 const ANTIGRAVITY_CHECK_TIMEOUT: Duration = crate::usage::ANTIGRAVITY_DEADLINE;
-/// Terminal columns for a status check. `ConPTY` redraws lines wider than the terminal as several,
-/// which breaks JSON printed on one line.
+/// How long to let output readers drain after the child exits; matches `pty.rs`.
+const OUTPUT_DRAIN_GRACE: Duration = Duration::from_millis(500);
+/// Terminal columns for a status check.
+#[cfg(not(windows))]
 const CHECK_COLS: u16 = 4096;
 const LOGIN_COLS: u16 = 100;
+
+fn removed_env() -> impl Iterator<Item = &'static str> {
+    crate::agent_bridge::BRIDGE_ENV.iter().copied().chain([
+        crate::status::STATUS_ENV,
+        crate::agent_hooks::SESSION_ENV,
+        crate::agent_hooks::GENERATION_ENV,
+        crate::agent_hooks::PROVIDER_ENV,
+        crate::agent_hooks::JOURNAL_ENV,
+        crate::context::CONTEXT_ENV,
+        "PATCHBAY_PROFILE_TOKEN",
+    ])
+}
 
 impl LaunchContext {
     /// Only a parsed provider invocation can opt out of the provider's account login.
@@ -340,65 +354,25 @@ impl AuthManager {
         let unknown =
             |message: &str| AuthStatus::new(context.provider, AuthState::Unknown, message);
         let result = if let Some(command) = context.auth_command(false) {
-            let id = uuid::Uuid::new_v4().to_string();
-            let (tx, rx) = mpsc::channel();
-            let failed = tx.clone();
-            let output = Arc::new(Mutex::new(Vec::<u8>::new()));
-            let buffer = output.clone();
-            let provider = context.provider;
-            let sink = Arc::new(move |event| match event {
-                TerminalEvent::Output { data, .. } => {
-                    let mut buffer = buffer.lock().unwrap();
-                    let remaining = 65536_usize.saturating_sub(buffer.len());
-                    buffer.extend(data.into_iter().take(remaining));
-                    // Signed out, Antigravity waits for sign-in instead of exiting: answer
-                    // now rather than at the deadline.
-                    if waiting_for_sign_in(provider, &buffer) {
-                        let _ = tx.send(Err(Failure::SignInRequired));
-                    }
-                }
-                TerminalEvent::Exited { exit_code, .. } => {
-                    let _ = tx.send(Ok(exit_code));
-                }
-                _ => {}
-            });
-            // The deadline includes shell startup and profile credential resolution. If either
-            // finishes after cancellation, the worker immediately reaps the temporary process.
-            let canceled = Arc::new(AtomicBool::new(false));
-            let worker_canceled = canceled.clone();
-            let worker = self.clone();
-            let worker_id = id.clone();
-            let launch = context.clone();
-            std::thread::spawn(move || {
-                if worker
-                    .spawn(&worker_id, &launch, &command, CHECK_COLS, sink)
-                    .is_err()
-                {
-                    let _ = failed.send(Err(Failure::Start));
-                }
-                if worker_canceled.load(Ordering::Acquire) {
-                    worker.cancel(&worker_id);
-                }
-            });
-            let result = match rx.recv_timeout(timeout) {
-                Ok(Ok(code)) => classify(context.provider, code, &output.lock().unwrap()),
-                Ok(Err(Failure::Start)) => unknown(
+            #[cfg(windows)]
+            let checked = run_windows_check(context, &command, timeout);
+            #[cfg(not(windows))]
+            let checked = self.run_pty_check(context, &command, timeout);
+            match checked {
+                Ok((code, bytes)) => classify(context.provider, code, &bytes),
+                Err(Failure::Start) => unknown(
                     "The authentication check could not start. Retry or check the CLI in a terminal.",
                 ),
-                Ok(Err(Failure::SignInRequired)) => AuthStatus::new(
+                Err(Failure::SignInRequired) => AuthStatus::new(
                     context.provider,
                     AuthState::SignedOut,
                     "Sign in before starting this provider.",
                 ),
-                Err(_) => unknown(&format!(
+                Err(Failure::Timeout) => unknown(&format!(
                     "The authentication check timed out after {} seconds. Retry or continue anyway.",
                     timeout.as_secs()
                 )),
-            };
-            canceled.store(true, Ordering::Release);
-            let manager = self.clone();
-            std::thread::spawn(move || manager.cancel(&id));
-            result
+            }
         } else {
             let mut result = unknown(
                 "This custom command cannot be verified. Sign in through its provider or wrapper, then choose Continue anyway.",
@@ -411,6 +385,64 @@ impl AuthManager {
             cache.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(30));
             cache.insert(key, (Instant::now(), result.clone()));
         }
+        result
+    }
+    #[cfg(not(windows))]
+    fn run_pty_check(
+        self: &Arc<Self>,
+        context: &LaunchContext,
+        command: &str,
+        timeout: Duration,
+    ) -> std::result::Result<(i32, Vec<u8>), Failure> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = mpsc::channel();
+        let failed = tx.clone();
+        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let buffer = output.clone();
+        let provider = context.provider;
+        let sink = Arc::new(move |event| match event {
+            TerminalEvent::Output { data, .. } => {
+                let mut buffer = buffer.lock().unwrap();
+                let remaining = 65536_usize.saturating_sub(buffer.len());
+                buffer.extend(data.into_iter().take(remaining));
+                // Signed out, Antigravity waits for sign-in instead of exiting: answer
+                // now rather than at the deadline.
+                if waiting_for_sign_in(provider, &buffer) {
+                    let _ = tx.send(Err(Failure::SignInRequired));
+                }
+            }
+            TerminalEvent::Exited { exit_code, .. } => {
+                let _ = tx.send(Ok(exit_code));
+            }
+            _ => {}
+        });
+        // The deadline includes shell startup and profile credential resolution. If either
+        // finishes after cancellation, the worker immediately reaps the temporary process.
+        let canceled = Arc::new(AtomicBool::new(false));
+        let worker_canceled = canceled.clone();
+        let worker = self.clone();
+        let worker_id = id.clone();
+        let launch = context.clone();
+        let command = command.to_owned();
+        std::thread::spawn(move || {
+            if worker
+                .spawn(&worker_id, &launch, &command, CHECK_COLS, sink)
+                .is_err()
+            {
+                let _ = failed.send(Err(Failure::Start));
+            }
+            if worker_canceled.load(Ordering::Acquire) {
+                worker.cancel(&worker_id);
+            }
+        });
+        let result = match rx.recv_timeout(timeout) {
+            Ok(Ok(code)) => Ok((code, output.lock().unwrap().clone())),
+            Ok(Err(failure)) => Err(failure),
+            Err(_) => Err(Failure::Timeout),
+        };
+        canceled.store(true, Ordering::Release);
+        let manager = self.clone();
+        std::thread::spawn(move || manager.cancel(&id));
         result
     }
     pub fn invalidate(&self) {
@@ -475,15 +507,7 @@ impl AuthManager {
                 cmd.env(key, value);
             }
         }
-        for key in crate::agent_bridge::BRIDGE_ENV.iter().copied().chain([
-            crate::status::STATUS_ENV,
-            crate::agent_hooks::SESSION_ENV,
-            crate::agent_hooks::GENERATION_ENV,
-            crate::agent_hooks::PROVIDER_ENV,
-            crate::agent_hooks::JOURNAL_ENV,
-            crate::context::CONTEXT_ENV,
-            "PATCHBAY_PROFILE_TOKEN",
-        ]) {
+        for key in removed_env() {
             cmd.env_remove(key);
         }
         if let Some(token) = profile_token {
@@ -538,7 +562,7 @@ impl AuthManager {
                 .wait()
                 .map_or(-1, |s| i32::try_from(s.exit_code()).unwrap_or(-1));
             // Readers normally drain before exit; never let an inherited descriptor hang a check.
-            let _ = done_rx.recv_timeout(Duration::from_millis(100));
+            let _ = done_rx.recv_timeout(OUTPUT_DRAIN_GRACE);
             manager.cancel(&session_id);
             sink(TerminalEvent::Exited {
                 session_id,
@@ -652,6 +676,144 @@ pub(crate) fn strip_terminal_escapes(text: &str) -> String {
 enum Failure {
     Start,
     SignInRequired,
+    Timeout,
+}
+
+/// Run a non-interactive status check on Windows without a `ConPTY`, so it never allocates
+/// a console window, steals focus, or wraps long JSON output.
+#[cfg(windows)]
+fn run_windows_check(
+    context: &LaunchContext,
+    command: &str,
+    timeout: Duration,
+) -> std::result::Result<(i32, Vec<u8>), Failure> {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::Stdio;
+    let profile_token =
+        crate::profiles::launch_token(&context.command).map_err(|_| Failure::Start)?;
+    crate::profiles::from_command(&context.command).map_err(|_| Failure::Start)?;
+    let mut cmd = crate::process::background_command("cmd.exe");
+    cmd.raw_arg(format!("/V:OFF /S /C \"{command}\""));
+    cmd.current_dir(crate::model::launch_dir(&context.cwd));
+    if context::patchbay_prefixed(&context.command) {
+        for (key, value) in context::prefix_env(&context.command) {
+            cmd.env(key, value);
+        }
+    }
+    for (key, value) in &context.env {
+        if !key.starts_with("PATCHBAY_") {
+            cmd.env(key, value);
+        }
+    }
+    for key in removed_env() {
+        cmd.env_remove(key);
+    }
+    if let Some(token) = profile_token {
+        cmd.env("ANTHROPIC_AUTH_TOKEN", &token);
+        cmd.env("PATCHBAY_PROFILE_TOKEN", token);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|_| Failure::Start)?;
+    let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let (done_tx, done_rx) = mpsc::channel();
+    let sign_in = Arc::new(AtomicBool::new(false));
+    let mut remaining_readers = 0_usize;
+    let spawn_reader = |mut pipe: Box<dyn Read + Send>,
+                        output: Arc<Mutex<Vec<u8>>>,
+                        sign_in: Arc<AtomicBool>,
+                        done_tx: mpsc::Sender<()>,
+                        provider: Adapter| {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let mut buffer = output.lock().unwrap();
+                let remaining = 65536_usize.saturating_sub(buffer.len());
+                buffer.extend_from_slice(&buf[..n.min(remaining)]);
+                if waiting_for_sign_in(provider, &buffer) {
+                    sign_in.store(true, Ordering::Release);
+                }
+            }
+            let _ = done_tx.send(());
+        });
+    };
+    if let Some(stdout) = child.stdout.take() {
+        remaining_readers += 1;
+        spawn_reader(
+            Box::new(stdout),
+            output.clone(),
+            sign_in.clone(),
+            done_tx.clone(),
+            context.provider,
+        );
+    }
+    if let Some(stderr) = child.stderr.take() {
+        remaining_readers += 1;
+        spawn_reader(
+            Box::new(stderr),
+            output.clone(),
+            sign_in.clone(),
+            done_tx.clone(),
+            context.provider,
+        );
+    }
+    drop(done_tx);
+    let kill_tree = |child: &mut std::process::Child| {
+        let pid = child.id();
+        let _ = crate::process::background_command("taskkill.exe")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(_) => {
+                kill_tree(&mut child);
+                return Err(Failure::Start);
+            }
+        }
+        if sign_in.load(Ordering::Acquire) {
+            kill_tree(&mut child);
+            return Err(Failure::SignInRequired);
+        }
+        if Instant::now() >= deadline {
+            kill_tree(&mut child);
+            return Err(Failure::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let wait_readers = |remaining: &mut usize, grace: Duration| {
+        let until = Instant::now() + grace;
+        while *remaining > 0 {
+            let left = until.saturating_duration_since(Instant::now());
+            if done_rx.recv_timeout(left).is_err() {
+                break;
+            }
+            *remaining -= 1;
+        }
+    };
+    wait_readers(&mut remaining_readers, OUTPUT_DRAIN_GRACE);
+    if remaining_readers > 0 {
+        // A descendant kept a pipe open after the check exited: end the tree and never hang.
+        kill_tree(&mut child);
+        wait_readers(&mut remaining_readers, Duration::from_millis(200));
+    }
+    let bytes = output.lock().unwrap().clone();
+    if sign_in.load(Ordering::Acquire) || waiting_for_sign_in(context.provider, &bytes) {
+        return Err(Failure::SignInRequired);
+    }
+    let code = status.code().unwrap_or(-1);
+    Ok((code, bytes))
 }
 /// The outermost `{…}` in `text`, parsed as JSON.
 pub(crate) fn json_object(text: &str) -> Option<serde_json::Value> {
@@ -1462,6 +1624,23 @@ mod windows_tests {
     fn a_check_runs_in_a_canonical_project_folder() {
         let fixture = Fixture::new(r#"echo {"loggedIn":true}"#);
         let status = Fixture::check("claude", fixture.0.canonicalize().unwrap());
+        assert_eq!(status.state, AuthState::SignedIn, "{}", status.message);
+    }
+
+    #[test]
+    fn a_check_has_no_windows_console() {
+        use base64::Engine as _;
+        let script = r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ConsoleProbe { [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); }'; if ([ConsoleProbe]::GetConsoleWindow() -ne [IntPtr]::Zero) { exit 2 }; Write-Output '{"loggedIn":true}'"#;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(
+            script
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let fixture = Fixture::new(&format!(
+            "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}"
+        ));
+        let status = Fixture::check("claude", fixture.0.clone());
         assert_eq!(status.state, AuthState::SignedIn, "{}", status.message);
     }
 

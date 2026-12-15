@@ -87,7 +87,7 @@ import {
   terminalSnapshot,
   terminalStop,
 } from './ipc'
-import { settleLeadStage, startLeadStage } from './leadStages'
+import { leadPlanFile, settleLeadStage, startLeadStage } from './leadStages'
 import { requireMergeReadiness } from './launchStage'
 import { MergeNotReady, fixRefusal, reviewRecordForFix } from './reviewGate'
 import { implementPlannerPlan } from './planHandoff'
@@ -229,10 +229,13 @@ test('a finished planner reports whether it saved a plan', async () => {
   vi.mocked(planRead).mockResolvedValueOnce({ text: 'Plan', savedMs: 150, cut: false })
   await settleLeadStage(team, planRun)
   expect(lastControl()).toMatchObject({ state: 'completed' })
-  // The lead works from the project folder, so it is pointed at this worktree's plan.
+  // The lead works from the project folder, so it is pointed at this worktree's plan
+  // without shell-specific syntax that breaks in PowerShell or cmd.
   expect(lastControl()).toMatchObject({
-    result: expect.stringContaining('"$(dirname "$PATCHBAY_PLAN_FILE")/t1.md"'),
+    result: expect.stringContaining('t1.md beside the file named by PATCHBAY_PLAN_FILE'),
   })
+  expect(leadPlanFile('t1')).not.toContain('$(dirname')
+  expect(leadPlanFile(null)).toBe('the file named by PATCHBAY_PLAN_FILE')
 })
 
 test('a merge goes to the default destination through the merge role', async () => {

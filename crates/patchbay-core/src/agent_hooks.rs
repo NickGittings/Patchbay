@@ -150,7 +150,9 @@ const LABEL_CHARS: usize = 200;
 pub const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// Provider timeout for `PreToolUse`, which may wait [`ANSWER_WAIT`]; other events stay short.
 const QUESTION_HOOK_TIMEOUT: u64 = 150;
-const HOOK_TIMEOUT: u64 = 3;
+/// Provider timeout for ordinary hooks. On Windows, hooks run through `powershell.exe`,
+/// whose cold startup regularly exceeds 3 seconds.
+const HOOK_TIMEOUT: u64 = if cfg!(windows) { 15 } else { 3 };
 
 fn hook_timeout(event: &str) -> u64 {
     // Both may wait for the user: a question's answer, or a tool approval.
@@ -1787,12 +1789,68 @@ pub(crate) fn setup_lock() -> Result<std::fs::File> {
     Ok(lock)
 }
 
+const RETIRED_REPORTER_PREFIX: &str = ".patchbay-old-";
+
+fn cleanup_retired_reporters(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(RETIRED_REPORTER_PREFIX))
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Move an existing file aside before moving `tmp` into place. Windows denies replacing a
+/// running executable in place, but allows renaming the running binary within its folder.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn rename_aside(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing source parent")
+    })?;
+    let old = parent.join(format!(
+        "{RETIRED_REPORTER_PREFIX}{}.exe",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::rename(path, &old)?;
+    if let Err(error) = std::fs::rename(tmp, path) {
+        let _ = std::fs::rename(&old, path);
+        return Err(error);
+    }
+    let _ = std::fs::remove_file(&old);
+    Ok(())
+}
+
 pub(crate) fn deploy_helper(helper: &Path, reporter: &Path) -> Result<()> {
     anyhow::ensure!(
         helper.is_file(),
         "Packaged status reporter is missing. Reinstall or rebuild Patchbay."
     );
-    atomic_replace(reporter, &std::fs::read(helper)?, true)
+    if let Some(parent) = reporter.parent() {
+        cleanup_retired_reporters(parent);
+    }
+    let bytes = std::fs::read(helper)?;
+    if let Ok(meta) = std::fs::symlink_metadata(reporter)
+        && !meta.file_type().is_symlink()
+        && meta.is_file()
+        && u64::try_from(bytes.len()).ok() == Some(meta.len())
+        && std::fs::read(reporter).ok().as_deref() == Some(bytes.as_slice())
+    {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o777 != 0o700 {
+                return atomic_replace(reporter, &bytes, true);
+            }
+        }
+        return Ok(());
+    }
+    atomic_replace(reporter, &bytes, true)
 }
 
 /// Atomic replacement without changing provider directory permissions.
@@ -1807,7 +1865,7 @@ pub(crate) fn atomic_replace(path: &Path, bytes: &[u8], executable: bool) -> Res
     let parent = path.parent().context("Missing source parent")?;
     std::fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(".patchbay-{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
+    let result: Result<()> = (|| {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -1825,11 +1883,19 @@ pub(crate) fn atomic_replace(path: &Path, bytes: &[u8], executable: bool) -> Res
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(std::fs::Permissions::from_mode(0o700))?;
         }
-        #[cfg(not(unix))]
+        #[cfg(all(not(unix), not(windows)))]
         let _ = executable;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&tmp, path)?;
+        if let Err(error) = std::fs::rename(&tmp, path) {
+            #[cfg(windows)]
+            if executable && error.kind() == std::io::ErrorKind::PermissionDenied && path.is_file()
+            {
+                rename_aside(&tmp, path)?;
+                return Ok(());
+            }
+            return Err(error.into());
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -2886,6 +2952,36 @@ mod tests {
         let handlers = reinstalled["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(handlers.len(), 1);
         assert_eq!(handlers[0]["hooks"][0]["timeout"], QUESTION_HOOK_TIMEOUT);
+    }
+
+    #[test]
+    fn deploy_helper_skips_identical_binary_and_rename_aside_replaces_or_restores() {
+        let fixture = Fixture::new();
+        let helper = fixture.0.join("helper");
+        let reporter = fixture.0.join("reporters").join("patchbay-status-v1");
+        std::fs::write(&helper, b"binary-v1").unwrap();
+        deploy_helper(&helper, &reporter).unwrap();
+        let stale = fixture
+            .0
+            .join("reporters")
+            .join(format!("{RETIRED_REPORTER_PREFIX}stale.exe"));
+        std::fs::write(&stale, b"old").unwrap();
+        // Identical bytes succeed without touching the target, while cleaning retired files.
+        deploy_helper(&helper, &reporter).unwrap();
+        assert!(!stale.exists());
+        assert_eq!(std::fs::read(&reporter).unwrap(), b"binary-v1");
+
+        // rename_aside swaps in a newer file and removes the retired copy.
+        let tmp = fixture.0.join("reporters").join(".patchbay-next.tmp");
+        std::fs::write(&tmp, b"binary-v2").unwrap();
+        rename_aside(&tmp, &reporter).unwrap();
+        assert_eq!(std::fs::read(&reporter).unwrap(), b"binary-v2");
+        assert!(!tmp.exists());
+
+        // If moving tmp into place fails, the original reporter is restored.
+        let missing_tmp = fixture.0.join("reporters").join(".patchbay-missing.tmp");
+        assert!(rename_aside(&missing_tmp, &reporter).is_err());
+        assert_eq!(std::fs::read(&reporter).unwrap(), b"binary-v2");
     }
 
     #[test]

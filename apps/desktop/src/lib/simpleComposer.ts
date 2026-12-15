@@ -340,21 +340,25 @@ export const interruptSession = (sid: string, generation: number, checkTurn?: ()
  * message stored without one) confirms nothing. The prompt may run on into notes sent after the
  * message (`leadNotes`).
  */
+const normalizeLines = (text: string) => text.replace(/\r\n?/g, '\n').trim()
+
 export function deliveryConfirmed(
   message: { generation: number; text: string; atMs: number; previousTurnId?: string | null },
   session: SessionState | undefined,
 ) {
   const agent = session?.status?.agent
-  const prompt = agent?.prompt?.trim()
+  const prompt = agent?.prompt ? normalizeLines(agent.prompt) : ''
+  const expected = normalizeLines(message.text)
   return (
     !!prompt &&
+    !!expected &&
     !!agent?.authoritative &&
     session?.generation === message.generation &&
     message.previousTurnId !== undefined &&
     !!agent.turnId &&
     agent.turnId !== message.previousTurnId &&
     agent.sinceMs >= message.atMs &&
-    (message.text.trim().startsWith(prompt) || prompt.startsWith(message.text.trim()))
+    (expected.startsWith(prompt) || prompt.startsWith(expected))
   )
 }
 /** Why chat may ask for status hooks beside the composer: missing, unreadable, or never possible. */

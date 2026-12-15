@@ -759,6 +759,13 @@ test('the agent’s own prompt hook settles an unconfirmed delivery', async () =
   // Notes sent after the message run on in the reported prompt.
   const carried = `${message.text}\n\n[Patchbay note, no reply needed]\nA merge started.`
   expect(deliveryConfirmed(message, session({ prompt: carried }))).toBe(true)
+  // Windows terminals may report CR or CRLF line endings for a multi-line message.
+  expect(deliveryConfirmed(message, session({ prompt: 'Fix the parser\r\nand its tests' }))).toBe(
+    true,
+  )
+  expect(deliveryConfirmed(message, session({ prompt: 'Fix the parser\rand its tests' }))).toBe(
+    true,
+  )
   // An earlier turn, another process, another prompt or an unconfirmed report settle nothing.
   expect(deliveryConfirmed(message, session({ sinceMs: 50 }))).toBe(false)
   expect(deliveryConfirmed(message, session({}, 3))).toBe(false)

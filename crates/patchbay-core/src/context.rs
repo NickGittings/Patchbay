@@ -322,12 +322,22 @@ impl Shell {
         }
     }
     /// An agent command for briefings, run through the CLI named by `PATCHBAY_CLI`.
-    /// Windows agents may run PowerShell or cmd, so both spellings are given.
+    /// Windows agents may run PowerShell, cmd, or Git Bash (Claude Code), so each spelling is given.
     fn agent_command(self, args: &str) -> String {
         match self {
             Self::Unix => format!("`\"$PATCHBAY_CLI\" agent {args}`"),
             Self::Windows => format!(
-                "`& $env:PATCHBAY_CLI agent {args}` (in cmd, `\"%PATCHBAY_CLI%\" agent {args}`)"
+                "`& $env:PATCHBAY_CLI agent {args}` (cmd: `\"%PATCHBAY_CLI%\" agent {args}`, bash: `\"$PATCHBAY_CLI\" agent {args}`)"
+            ),
+        }
+    }
+
+    /// How this platform's shells refer to an environment variable in briefings.
+    fn env_var(self, name: &str) -> String {
+        match self {
+            Self::Unix => format!("`${name}`"),
+            Self::Windows => format!(
+                "`{name}` (`$env:{name}` in PowerShell, `%{name}%` in cmd, `${name}` in bash)"
             ),
         }
     }
@@ -336,6 +346,11 @@ impl Shell {
 /// An agent command for briefings, in the syntax of this platform's shells.
 pub(crate) fn agent_command(args: &str) -> String {
     Shell::current().agent_command(args)
+}
+
+/// An environment variable for briefings, in the syntax of this platform's shells.
+pub(crate) fn env_var(name: &str) -> String {
+    Shell::current().env_var(name)
 }
 
 /// Enough lexing, in the syntax of the shell that runs the command, to identify
@@ -1103,14 +1118,16 @@ pub fn plan_context(
     );
     // Only a repo has somewhere to keep the plan (`plan_session_spec_for` sets the variable).
     if crate::plans::plan_file(Path::new(&project.root), None).is_ok() {
-        out.push_str(
+        let _ = write!(
+            out,
             " Whenever you produce or revise a complete plan, save it as Markdown to \
-             `$PATCHBAY_PLAN_FILE` before replying; this plan artifact is an exception to \
+             {} before replying; this plan artifact is an exception to \
              the no-edit rule. Do not wait for the user to request a save. Implementation \
              agents receive it automatically. When Claude's native plan mode prevents \
              writing this file, its ExitPlanMode hook can hand the native plan to Patchbay \
              through the enabled Claude integration. Present the plan for review without \
              starting implementation in this planner.",
+            Shell::current().env_var(crate::plans::PLAN_FILE_ENV)
         );
     }
     let _ = writeln!(
@@ -1766,7 +1783,7 @@ pub(crate) fn native_review_spec(
 ) -> Result<SessionSpec> {
     let env = BTreeMap::from([(
         crate::reviews::REVIEW_FILE_ENV.into(),
-        findings.display().to_string(),
+        crate::model::launch_dir(findings).display().to_string(),
     )]);
     if style != ReviewStyle::Codex {
         let prompt = match style {
@@ -2596,7 +2613,7 @@ fn root_session_spec(
             }
             env.insert(
                 crate::plans::PLAN_FILE_ENV.into(),
-                plan.display().to_string(),
+                crate::model::launch_dir(&plan).display().to_string(),
             );
         }
         if !planning && !chat {
@@ -3472,7 +3489,16 @@ mod tests {
         let windows = implementation_actions(Shell::Windows, &project());
         assert!(windows.contains("`& $env:PATCHBAY_CLI agent validate <componentId>`"));
         assert!(windows.contains("`\"%PATCHBAY_CLI%\" agent validate <componentId>`"));
-        assert!(!windows.contains("\"$PATCHBAY_CLI\""));
+        assert!(windows.contains("`\"$PATCHBAY_CLI\" agent validate <componentId>`"));
+        assert!(!windows.contains(" $PATCHBAY_CLI "));
+        assert_eq!(
+            Shell::Unix.env_var("PATCHBAY_OUTPUTS"),
+            "`$PATCHBAY_OUTPUTS`"
+        );
+        let windows_var = Shell::Windows.env_var("PATCHBAY_OUTPUTS");
+        assert!(windows_var.contains("`$env:PATCHBAY_OUTPUTS`"));
+        assert!(windows_var.contains("`%PATCHBAY_OUTPUTS%`"));
+        assert!(windows_var.contains("`$PATCHBAY_OUTPUTS`"));
         // No bare `agent …` invocation: there is no `agent` program on PATH.
         for args in [
             "environment start <groupId>",
@@ -4002,7 +4028,9 @@ mod tests {
         let plans = crate::plans::dir(Path::new(&p.root)).unwrap();
         assert_eq!(
             spec.env[crate::plans::PLAN_FILE_ENV],
-            plans.join("main.md").display().to_string()
+            crate::model::launch_dir(&plans.join("main.md"))
+                .display()
+                .to_string()
         );
         // The folder exists before the first plan and is handed to the agent.
         assert!(spec.dirs.contains(&plans));
@@ -4013,7 +4041,9 @@ mod tests {
             let lead = chat_session_spec(&p, &[], &planner(), task, &AllowAll, &[]).unwrap();
             assert_eq!(
                 lead.env[crate::plans::PLAN_FILE_ENV],
-                plans.join(file).display().to_string()
+                crate::model::launch_dir(&plans.join(file))
+                    .display()
+                    .to_string()
             );
             assert!(lead.dirs.contains(&plans));
         }

@@ -88,6 +88,30 @@ test('stale responses cannot replace a fresh check or permit a launch after inva
   resolve(result('signedIn'))
   await expect(blocked).rejects.toThrow(auth.ProviderSetupRequired)
 })
+test('focus during a check checks again instead of failing without a dialog', async () => {
+  // On Windows the check's console can take focus away and back while it runs.
+  vi.mocked(ipc.providerAuthCheck).mockImplementation(async () => {
+    const first = vi.mocked(ipc.providerAuthCheck).mock.calls.length === 1
+    await Promise.resolve()
+    if (first) auth.invalidateProviderAuth()
+    return result('signedIn')
+  })
+  await auth.requireProviderAuth({ terminal: { command: 'codex' } })
+  expect(ipc.providerAuthCheck).toHaveBeenCalledTimes(2)
+
+  auth.invalidateProviderAuth()
+  vi.mocked(ipc.providerAuthCheck).mockReset()
+  vi.mocked(ipc.providerAuthCheck).mockImplementation(async () => {
+    await Promise.resolve()
+    auth.invalidateProviderAuth()
+    return result('signedOut')
+  })
+  await expect(auth.requireProviderAuth({ terminal: { command: 'codex' } })).rejects.toThrow(
+    auth.ProviderSetupRequired,
+  )
+  expect(ipc.providerAuthCheck).toHaveBeenCalledTimes(3)
+  expect(auth.useProviderSetup.getState().pending?.result.state).toBe('signedOut')
+})
 test('Continue anyway applies to one context and still requires the next click', async () => {
   vi.mocked(ipc.providerAuthCheck).mockResolvedValue(result('unknown'))
   await expect(auth.requireProviderAuth({ terminal: { command: 'codex' } })).rejects.toThrow()
