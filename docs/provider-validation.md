@@ -175,6 +175,9 @@ on these results.
   <reason>` to the model. With an API key, `auto` mode is unavailable and the CLI
   falls back to the default mode, which confirmed a write inside the workspace
   too, and its tools have no `BypassSandbox` argument.
+  Patchbay predicts the `BypassSandbox` confirmation only off Windows, where it
+  was seen, and not for a command that a `command(<prefix>)` rule in the
+  settings' `permissions.allow` or `deny` settles, unless an `ask` rule matches.
 - **Folder trust.** A new workspace first asks "Do you trust the contents of
   this project?". The first prompt waits until it's answered.
 - **Sign-in.** `agy usage --json` exits 0 with `"status":"SUCCESS"` and the
@@ -191,6 +194,7 @@ on these results.
   `agy usage --json` (core `usage::antigravity_usage`).
 - Antigravity `auto_approve` for a `BypassSandbox` command, whose argument the
   API-key stub run doesn't offer. The prediction relies on the signed-in log.
+  Whether Antigravity on Windows confirms such a command at all is unchecked.
 - A nested `agy -p` run started from an Antigravity terminal looks like
   `/clear` and takes over that terminal's status.
 - Muse still needs an authenticated interactive session with a prompt,

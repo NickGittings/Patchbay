@@ -253,6 +253,18 @@ const PATH_FIELDS: &[&str] = &["Path", "TargetFile", "AbsolutePath"];
 /// write outside every workspace folder. It sends no hook for either confirmation, so the
 /// reporter asks in Chat first. Stricter modes confirm more, which this can't see.
 pub(super) fn confirmation(raw: &Value) -> Option<String> {
+    predict(raw, cfg!(windows), settings_permissions)
+}
+
+/// [`confirmation`] with the platform and Antigravity's `permissions` settings given.
+/// The sandbox-bypass confirmation was only seen on macOS. On Windows the model marks
+/// nearly every command `BypassSandbox`, so predicting there would raise a card for
+/// each one; a real terminal wait still shows as the session's input wait.
+fn predict(
+    raw: &Value,
+    windows: bool,
+    permissions: impl FnOnce() -> Option<Value>,
+) -> Option<String> {
     if raw.get("hookEventName")?.as_str()? != hook_event::PRE_TOOL_USE {
         return None;
     }
@@ -260,11 +272,15 @@ pub(super) fn confirmation(raw: &Value) -> Option<String> {
     let name = call.get("name")?.as_str()?;
     let args = call.get("args")?;
     if name == "run_command" {
-        if args.get("BypassSandbox").and_then(Value::as_bool) != Some(true) {
+        if windows || args.get("BypassSandbox").and_then(Value::as_bool) != Some(true) {
             return None;
         }
         let command = args.get("CommandLine")?.as_str()?.trim();
         if command.is_empty() {
+            return None;
+        }
+        // A command the user's own rules allow or deny is never confirmed.
+        if permissions().is_some_and(|rules| settled_by_rules(&rules, command)) {
             return None;
         }
         return Some(format!("Run outside the sandbox: {command}"));
@@ -311,6 +327,52 @@ pub(super) fn confirmation(raw: &Value) -> Option<String> {
         return None;
     }
     Some(format!("Write outside the workspace: {}", target.display()))
+}
+
+/// The `permissions` object of Antigravity's user settings, if it can be read.
+fn settings_permissions() -> Option<Value> {
+    let path = crate::adapters::antigravity_home()?.join("settings.json");
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(1024 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let settings: Value = serde_json::from_slice(&bytes).ok()?;
+    settings.get("permissions").cloned()
+}
+
+/// Whether `command` matches a `command(<prefix>)` rule in `allow` or `deny`, and none
+/// in `ask`. A prefix matches the whole command or its start up to a space. A command
+/// with shell operators is never settled: a prefix covers only its first part.
+fn settled_by_rules(rules: &Value, command: &str) -> bool {
+    if ["&", "|", ";", "`", "$(", "<(", ">(", "\n", "\r"]
+        .iter()
+        .any(|op| command.contains(op))
+    {
+        return false;
+    }
+    let matches = |list: &str| {
+        rules
+            .get(list)
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries.iter().filter_map(Value::as_str).any(|entry| {
+                    entry
+                        .trim()
+                        .strip_prefix("command(")
+                        .and_then(|rest| rest.strip_suffix(')'))
+                        .map(str::trim)
+                        .filter(|prefix| !prefix.is_empty())
+                        .is_some_and(|prefix| {
+                            command.strip_prefix(prefix).is_some_and(|rest| {
+                                rest.is_empty() || rest.starts_with(char::is_whitespace)
+                            })
+                        })
+                })
+            })
+    };
+    !matches("ask") && (matches("allow") || matches("deny"))
 }
 
 /// `path` with `.` and `..` resolved by name, never by reading the file system.
@@ -623,7 +685,7 @@ mod tests {
         let command = |args: Value| {
             let mut call = outside.clone();
             call["toolCall"] = json!({"name": "run_command", "args": args});
-            confirmation(&call)
+            predict(&call, false, || None)
         };
         assert_eq!(
             command(json!({"CommandLine": "git worktree remove ../x", "BypassSandbox": true}))
@@ -659,6 +721,72 @@ mod tests {
         let mut after = outside;
         after["hookEventName"] = json!("PostToolUse");
         assert_eq!(confirmation(&after), None);
+    }
+
+    #[test]
+    fn sandbox_bypass_is_not_predicted_on_windows_or_when_rules_settle_it() {
+        let mut call = capture("pre-tool-use-outside-write");
+        let command = "/opt/bin/patchbay-cli agent status";
+        call["toolCall"] = json!({"name": "run_command",
+            "args": {"CommandLine": command, "BypassSandbox": true}});
+        let card = Some(format!("Run outside the sandbox: {command}"));
+        assert_eq!(predict(&call, false, || None), card);
+        // Windows never predicts it, and needs no settings to say so.
+        assert_eq!(predict(&call, true, || panic!("settings read")), None);
+        // Writes outside the workspace are still predicted on Windows.
+        assert!(predict(&capture("pre-tool-use-outside-write"), true, || None).is_some());
+        let rules = |rules: Value| predict(&call, false, || Some(rules));
+        assert_eq!(
+            rules(json!({"allow": ["command(/opt/bin/patchbay-cli)"]})),
+            None
+        );
+        assert_eq!(
+            rules(json!({"allow": [format!("command({command})")]})),
+            None
+        );
+        assert_eq!(
+            rules(json!({"deny": ["command(/opt/bin/patchbay-cli)"]})),
+            None
+        );
+        // An `ask` rule wins, and a prefix must end at a word.
+        assert_eq!(
+            rules(json!({"allow": ["command(/opt/bin/patchbay-cli)"],
+                "ask": ["command(/opt/bin/patchbay-cli agent)"]})),
+            card
+        );
+        assert_eq!(
+            rules(json!({"allow": ["command(/opt/bin/patchbay)"]})),
+            card
+        );
+        assert_eq!(
+            rules(json!({"allow": ["command()", "read(/opt)", 3]})),
+            card
+        );
+        assert_eq!(
+            rules(json!({"allow": "command(/opt/bin/patchbay-cli)"})),
+            card
+        );
+        // A prefix never covers what a shell operator chains after it.
+        for chained in [
+            "&& rm -rf x",
+            "; rm x",
+            "| sh",
+            "|| true",
+            "`rm x`",
+            "$(rm x)",
+            "& rm x",
+            "\nrm x",
+        ] {
+            let mut call = call.clone();
+            call["toolCall"]["args"]["CommandLine"] = json!(format!("{command} {chained}"));
+            assert!(
+                predict(&call, false, || Some(
+                    json!({"allow": ["command(/opt/bin/patchbay-cli)"]})
+                ))
+                .is_some(),
+                "{chained}"
+            );
+        }
     }
 
     #[test]
