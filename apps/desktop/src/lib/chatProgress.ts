@@ -4,6 +4,12 @@ import type { SessionRecord, SessionState } from '../types'
 export function teamJobs(runs: ProviderRun[], teamId: string): ProviderJob[] {
   return runs.filter((run) => run.chatTeam === teamId).flatMap((run) => run.jobs)
 }
+/** A job still queued, starting, working or merging: core's not-done, not-failed states. */
+export const activeJob = (job: Pick<ProviderJob, 'state'>) =>
+  job.state === 'pending' ||
+  job.state === 'launching' ||
+  job.state === 'running' ||
+  job.state === 'integrating'
 /** A job stopped by the user from the Agents canvas. */
 export const stoppedJob = (job: ProviderJob) => !!job.stopped && job.state === 'failed'
 /** A job that needs a retry, including a launch that could not be confirmed. */
@@ -29,7 +35,7 @@ export const abandonedJobs = (runs: readonly ProviderRun[], teamId: string) =>
   )
 export function workerStatus(job: ProviderJob, sessions: Record<string, SessionState>) {
   if (
-    ['pending', 'launching', 'running', 'integrating'].includes(job.state) &&
+    activeJob(job) &&
     job.sessionId &&
     sessions[job.sessionId]?.running &&
     sessions[job.sessionId]?.status?.agent?.state === 'needsInput'

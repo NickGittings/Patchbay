@@ -577,6 +577,28 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
             ]
           : []
       : []
+  // A stopped team holds new work (WORK_HELD) until it continues; the Agents canvas offers the same.
+  const stoppedTeamRows: TrayRow[] =
+    chatTeam?.state === 'stopped'
+      ? [
+          {
+            id: 'team-stopped',
+            priority: 27,
+            tone: 'info',
+            role: 'status',
+            content: 'Agent team stopped. Continue it to give the lead new work.',
+            actions: (
+              <button
+                type="button"
+                disabled={workBlocked}
+                onClick={() => void workflow.work('continue', chatTeam)}
+              >
+                Continue
+              </button>
+            ),
+          },
+        ]
+      : []
   // Per-worktree leads from before one lead per project retire once their work settles; while one
   // is still running or paused, keep Pause/Continue/Stop controls reachable in the tray.
   const earlierTeamRows: TrayRow[] = (allTeams ?? [])
@@ -789,7 +811,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         dismissWorkOutcomes={workflow.clearWorkOutcomes}
         mergeGateError={mergeGateError}
         readerError={error}
-        extraRows={[...restartRows, ...undoRows, ...earlierTeamRows]}
+        extraRows={[...restartRows, ...stoppedTeamRows, ...undoRows, ...earlierTeamRows]}
         hidden={!!history || (terminalShown && !!chatUi.terminalMaximized)}
         openTerminal={openWorkerTerminal}
         composerActionsRef={composerActionsRef}

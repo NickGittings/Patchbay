@@ -100,6 +100,10 @@ test('cardStoppable hides Stop on finished, ended, stopped, and failed cards', (
       undefined,
     ),
   ).toBe(false)
+  // Core refuses to stop a result while it is being merged.
+  expect(
+    cardStoppable(card({ job: { id: 'j', state: 'integrating' } as ProviderJob }), undefined),
+  ).toBe(false)
 })
 
 test('stopCard picks the right action for each card type', async () => {
@@ -193,4 +197,51 @@ test('stopLane stops every active card in the lane and dedupes Auto per worktree
   expect(controlTeam).toHaveBeenCalledWith(team, { kind: 'cancel', assignment: 'w1' })
   expect(stopTerminal).toHaveBeenCalledTimes(1)
   expect(stopTerminal).toHaveBeenCalledWith('plain-1')
+})
+
+test('stopLane stops the remaining agents when one fails, then reports every failure', async () => {
+  useStore.setState({
+    sessions: {
+      'plain-1': { running: true, generation: 1 },
+      'plain-2': { running: true, generation: 1 },
+    },
+  })
+  vi.mocked(controlTeam).mockRejectedValueOnce(new Error('worker would not stop'))
+  vi.mocked(stopTerminal).mockRejectedValueOnce(new Error('terminal gone'))
+  const laneCards = [
+    card({ id: 'job:w1', row: 'worker', job: { id: 'w1', state: 'running' } as ProviderJob }),
+    card({ id: 'session:plain-1', sessionId: 'plain-1' }),
+    card({ id: 'session:plain-2', sessionId: 'plain-2' }),
+  ]
+
+  await expect(stopLane(laneCards, team, { projectId: 'p' })).rejects.toThrow(
+    '2 agents could not be stopped: worker would not stop; terminal gone',
+  )
+  expect(stopTerminal).toHaveBeenCalledWith('plain-1')
+  expect(stopTerminal).toHaveBeenCalledWith('plain-2')
+})
+
+test('stopping Auto marks only its running agents as stopped', async () => {
+  const run = {
+    runId: 'auto-1',
+    status: 'running',
+    sessionId: 'auto-build',
+    laneSessions: [{ sessionId: 'auto-scan' }],
+  } as unknown as AutoRun
+  useStore.setState({
+    sessions: {
+      'auto-build': { running: true, generation: 3 },
+      'auto-scan': { running: false, generation: 1 },
+    },
+  })
+
+  await stopCard(
+    card({ id: 'session:auto-build', sessionId: 'auto-build', worktree: 'feat', auto: true }),
+    team,
+    { projectId: 'p', autoOf: () => run },
+  )
+
+  const entries = useStoppedCards.getState().entries
+  expect(entries['p\0auto-build']).toEqual({ generation: 3 })
+  expect(entries['p\0auto-scan']).toBeUndefined()
 })

@@ -159,12 +159,8 @@
     })
     assert(firstPrompt.mentions.includes('app'), 'consecutive Enter lost mention scope')
     await until('Chat lead started', () => team()?.lead.sessionId === firstPrompt.sessionId)
-    if (team().state === 'paused')
-      click(
-        await until('team switch', () =>
-          document.querySelector('.simple-composer [data-switch="team"] .coordination-power'),
-        ),
-      )
+    // Team controls are covered by chat-team; resume a paused team directly.
+    if (team().state === 'paused') await smoke.controlTeam(team(), { kind: 'resume' })
     await until('coordination running', () => team()?.state === 'running')
     input(document.querySelector('[aria-label="Message agent"]'), 'Queued fixture follow-up @a')
     await until('queue mention options', () =>

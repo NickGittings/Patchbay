@@ -1,6 +1,6 @@
 import { openInEditor } from './navigation'
 import { readTextFile, guardEditorClose } from './fileEditor'
-import { useChatTeams, refreshChatTeams, leadDeliveryPending } from './chatTeams'
+import { useChatTeams, refreshChatTeams, leadDeliveryPending, controlTeam } from './chatTeams'
 import { useSimpleUi, simpleKey } from './simpleUi'
 import { startTaskAgent } from './implement'
 import { providerAuthCheck, providerLoginWrite, onProviderLoginEvent } from './ipc'
@@ -195,6 +195,8 @@ function smokeTerminalText(sid: string) {
 const hooks = {
   simpleUi: useSimpleUi,
   chatTeams: useChatTeams,
+  // The home team has no Pause control in the UI; smoke pauses it directly to test a held team.
+  controlTeam,
   leadDeliveryPending,
   agentQuestions,
   refreshChatTeams,

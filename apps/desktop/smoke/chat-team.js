@@ -33,16 +33,13 @@
       button(text, document.querySelector('[role="menu"]') ?? document),
     )
   }
-  // The agent team's power switch in Chat's composer, and its options caret's items.
-  const teamSwitch = () => document.querySelector('.simple-composer [data-switch="team"]')
-  const teamPower = () => teamSwitch()?.querySelector('.coordination-power')
-  const teamOption = async (text) => {
-    const trigger = teamSwitch()?.querySelector('[aria-label="Agent team options"]')
-    if (trigger?.getAttribute('aria-expanded') !== 'true') trigger?.click()
-    return soon(`team option: ${text}`, () =>
-      button(text, document.querySelector('[role="menu"]') ?? document),
-    )
-  }
+  // Team controls live in the Agents canvas's status bar; Chat's composer has no Team switch.
+  const teamStatus = () => document.querySelector('.agent-canvas .agent-team-status')
+  const teamControl = (text) =>
+    until(`team control: ${text}`, () => {
+      const b = button(text, teamStatus() ?? document.createElement('div'))
+      return b && !b.disabled && b
+    })
   const confirmDialog = (title) => document.querySelector(`[role="dialog"][aria-label="${title}"]`)
   const agentsTab = () =>
     [...document.querySelectorAll('.view-tabs button')].find((b) =>
@@ -213,20 +210,16 @@
     button('Map', results).click()
     await until('Agents canvas closed', () => !document.querySelector('.agent-canvas'))
     assert(!button('Open side thread'), 'Side-thread controls remain in Chat')
-    const pause = await until('team switch on', () => {
-      const power = teamPower()
-      return power?.getAttribute('aria-pressed') === 'true' && !power.disabled && power
-    })
     assert(
-      pause.getAttribute('aria-label') === 'Agent team on. Click to pause it.',
-      'Running team switch did not offer Pause',
+      !document.querySelector('.simple-composer [data-switch="team"]'),
+      "Chat's composer still rendered the Team switch",
     )
     assert(
       !button('Continue work', document.querySelector('[role="menu"]') ?? document) &&
         !button('Pause work', document.querySelector('[role="menu"]') ?? document),
       "Chat's menu still offered team work controls",
     )
-    pause.click()
+    await smoke.controlTeam(team(), { kind: 'pause' })
     await until('paused team', () => team().state === 'paused')
     const send = async (text) => {
       input(document.querySelector('[aria-label="Message agent"]'), text)
@@ -263,13 +256,13 @@
     await until('durable information request', () => team().informationRequests?.length === 1)
     assert(!team().informationRequests[0].response, 'Paused scheduling delivered a worker request')
     assert(team().state === 'paused', 'Lead messaging resumed worker scheduling')
-    ;(
-      await until('team switch off', () => {
-        const power = teamPower()
-        return power?.getAttribute('aria-pressed') === 'false' && !power.disabled && power
-      })
-    ).click()
-    await until('resumed team', () => team().state === 'running')
+    {
+      const pane = await openAgents()
+      ;(await teamControl('Continue')).click()
+      await until('resumed team', () => team().state === 'running')
+      button('Map', pane).click()
+      await until('Agents canvas closed', () => !document.querySelector('.agent-canvas'))
+    }
     await until('existing agent response', () => team().informationRequests[0].response)
     await until('lead synthesis', () =>
       document
@@ -325,31 +318,26 @@
       !smoke.chatTeams.getState().teams[projectId]?.some((t) => t.task === state().activeTask),
       'another worktree started a team of its own',
     )
-    // Moving the focus leaves Chat alone: the same conversation stays mounted, Team switch included.
+    // Moving the focus leaves Chat alone: the same conversation stays mounted.
     assert(document.querySelector('.simple-chat') === chatRoot, 'the focus remounted Chat')
-    assert(teamPower(), 'another worktree hid the Team switch')
     state().setActiveTask(null)
     await until('original worktree team', () => agentCount() > 0)
-    ;(await teamOption('Stop work…')).click()
-    const stop = await until('stop confirmation', () => confirmDialog('Stop work'))
+    const stopPane = await openAgents()
+    ;(await teamControl('Stop team…')).click()
+    const stop = await until('stop confirmation', () => confirmDialog('Stop team'))
     assert(
       stop.textContent.includes('Chat coordination and its Sub-builder sessions'),
       'Stop did not name its Chat target',
     )
     assert(!stop.textContent.includes('Auto run'), 'Stop listed an ineligible Auto run')
-    button('Stop work', stop).click()
+    button('Stop team', stop).click()
     await until('stopped team', () => team().state === 'stopped')
-    // A stopped team's switch starts it, and its options offer no Stop.
-    await until(
-      'stopped team switch',
-      () => teamPower()?.getAttribute('aria-label') === 'Agent team stopped. Click to start.',
-    )
-    await teamOption('Pause after every restart')
-    assert(
-      !button('Stop work…', document.querySelector('[role="menu"]')),
-      'Stopped team still offered Stop work',
-    )
-    teamSwitch()?.querySelector('[aria-label="Agent team options"]')?.click()
+    // A stopped team can continue from the Agents canvas, which offers no second Stop.
+    await teamControl('Continue')
+    assert(!button('Stop team…', teamStatus()), 'Stopped team still offered Stop team')
+    button('Map', stopPane).click()
+    await until('Agents canvas closed', () => !document.querySelector('.agent-canvas'))
+    await until('Chat offers Continue for the stopped team', () => button('Continue'))
     assert(
       jobs().every((j) => j.task && j.summary),
       'Stop discarded worktrees or completed results',

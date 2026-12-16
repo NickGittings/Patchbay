@@ -2262,7 +2262,21 @@ fn settle_closed_assignment(
         return Ok(());
     }
     discard_job(r, t, index);
-    // Work that needs a discarded result can never start.
+    give_up_dependents(r, t, GiveUp::Closed)
+}
+/// Why a job was given up on: the lead closed its agent, or the user stopped it.
+#[derive(Clone, Copy)]
+enum GiveUp {
+    Closed,
+    Stopped,
+}
+/// After a job is discarded: fail the pending work that needs a discarded result, since it can
+/// never start, then let the rest of the round go on, or settle it if nothing is left.
+fn give_up_dependents(r: &mut Run, t: &mut Team, why: GiveUp) -> Result<()> {
+    let (verb, prefix, stopped) = match why {
+        GiveUp::Closed => ("closed", "discarded", false),
+        GiveUp::Stopped => ("stopped", "cancelled", true),
+    };
     while let Some((index, needed)) = r.jobs.iter().enumerate().find_map(|(i, j)| {
         let needed = j.dependencies.iter().find(|id| {
             r.jobs
@@ -2273,13 +2287,14 @@ fn settle_closed_assignment(
     }) {
         let j = &mut r.jobs[index];
         j.state = JobState::Failed;
-        j.error = Some(format!("Needs {needed}, which was closed"));
+        j.error = Some(format!("Needs {needed}, which was {verb}"));
+        j.stopped = stopped;
         let (id, request) = (j.id.clone(), j.request_id.clone());
         discard_job(r, t, index);
         append_passive(
             t,
-            format!("discarded-{request}"),
-            format!("Assignment {id}: can't start, because it needs {needed}, which was closed."),
+            format!("{prefix}-{request}"),
+            format!("Assignment {id}: can't start, because it needs {needed}, which was {verb}."),
         )?;
     }
     // An unconfirmed launch still needs the user before the round goes on.
@@ -2292,6 +2307,41 @@ fn settle_closed_assignment(
         resume_after_submission(r);
     }
     settle_round(r);
+    Ok(())
+}
+/// Retry may not start work whose dependencies were given up on, and reopening a stopped round
+/// must pass the checks a new round does: the stopped round released its worktree, so Auto or
+/// another round may hold it now.
+fn ensure_retry_allowed(s: &Store, t: &Team, index: usize, assignment: &str) -> Result<()> {
+    let r = &s.runs[index];
+    if let Some(j) = r.jobs.iter().find(|j| j.id == assignment)
+        && let Some(needed) = j.dependencies.iter().find(|id| {
+            r.jobs
+                .iter()
+                .any(|dependency| &dependency.id == *id && dependency.discarded)
+        })
+    {
+        bail!(
+            "Assignment {assignment} needs {needed}, which was given up on. Retry {needed} first"
+        );
+    }
+    if r.state != State::Stopped {
+        return Ok(());
+    }
+    ensure!(
+        !s.owners.iter().any(|o| o.target == r.target
+            && !(o.project_id == t.project_id && o.kind == OwnerKind::Chat && o.id == t.id)),
+        "Auto or another owner controls this worktree now; delegate the work again instead"
+    );
+    let shared = r.jobs.iter().all(|j| j.shared_worktree);
+    ensure!(
+        !s.runs.iter().enumerate().any(|(i, other)| i != index
+            && other.project_id == t.project_id
+            && Path::new(&other.target) == Path::new(&r.target)
+            && matches!(other.state, State::Running | State::Paused)
+            && (!shared || other.auto.is_some() || other.chat_team.as_deref() != Some(&t.id))),
+        "Another round now runs in this worktree; finish it before retrying this one"
+    );
     Ok(())
 }
 fn resume_after_submission(r: &mut Run) {
@@ -2972,10 +3022,10 @@ pub fn control(
                     terminal.as_ref().is_none_or(supported),
                     "Choose a supported sub-builder preset"
                 );
-                let r = s
+                let index = s
                     .runs
-                    .iter_mut()
-                    .find(|r| {
+                    .iter()
+                    .position(|r| {
                         r.project_id == project
                             && r.chat_team.as_deref() == Some(&t.id)
                             && r.state != State::Complete
@@ -2986,6 +3036,12 @@ pub fn control(
                             })
                     })
                     .ok_or_else(|| anyhow!("Unknown assignment"))?;
+                ensure_retry_allowed(s, &t, index, &assignment)?;
+                let reopening = s.runs[index].state == State::Stopped;
+                let r = &mut s.runs[index];
+                if reopening {
+                    t.finished.rounds.remove(&r.id);
+                }
                 let j = r
                     .jobs
                     .iter_mut()
@@ -3066,13 +3122,16 @@ pub fn control(
                         Some((r, index))
                     })
                     .ok_or_else(|| anyhow!("Unknown assignment"))?;
+                // An integrating result may already be merged, or stopped on a conflict, in the
+                // target: stopping it now would leave the merge and `integrated_head` unreconciled.
+                ensure!(
+                    r.jobs[index].state != JobState::Integrating,
+                    "This assignment's result is being merged. Resolve or finish the merge before stopping it"
+                );
                 ensure!(
                     matches!(
                         r.jobs[index].state,
-                        JobState::Pending
-                            | JobState::Launching
-                            | JobState::Running
-                            | JobState::Integrating
+                        JobState::Pending | JobState::Launching | JobState::Running
                     ),
                     "Only an active assignment can be stopped"
                 );
@@ -3082,31 +3141,6 @@ pub fn control(
                 j.error = Some("Stopped by you".into());
                 j.stopped = true;
                 discard_job(r, &mut t, index);
-                // Work that needs a stopped job can never start.
-                while let Some((dep_index, needed)) =
-                    r.jobs.iter().enumerate().find_map(|(i, j)| {
-                        let needed = j.dependencies.iter().find(|id| {
-                            r.jobs
-                                .iter()
-                                .any(|dependency| &dependency.id == *id && dependency.discarded)
-                        })?;
-                        (j.state == JobState::Pending).then(|| (i, needed.clone()))
-                    })
-                {
-                    let j = &mut r.jobs[dep_index];
-                    j.state = JobState::Failed;
-                    j.error = Some(format!("Needs {needed}, which was stopped"));
-                    j.stopped = true;
-                    let (id, dep_request) = (j.id.clone(), j.request_id.clone());
-                    discard_job(r, &mut t, dep_index);
-                    append_passive(
-                        &mut t,
-                        format!("cancelled-{dep_request}"),
-                        format!(
-                            "Assignment {id}: can't start, because it needs {needed}, which was stopped by the user."
-                        ),
-                    )?;
-                }
                 append_passive(
                     &mut t,
                     format!("cancelled-{request}"),
@@ -3114,15 +3148,7 @@ pub fn control(
                         "Assignment {assignment}: Stopped by you. Don't start it again unless the user asks."
                     ),
                 )?;
-                if t.state == State::Running
-                    && !r
-                        .jobs
-                        .iter()
-                        .any(|j| j.state == JobState::Launching && j.error.is_some())
-                {
-                    resume_after_submission(r);
-                }
-                settle_round(r);
+                give_up_dependents(r, &mut t, GiveUp::Stopped)?;
             }
             Control::Settings { workers, limit } => {
                 ensure!(
@@ -10773,6 +10799,61 @@ mod tests {
         assert!(!r.jobs[0].discarded);
         assert!(!r.jobs[0].stopped);
         assert_eq!(r.jobs[0].error, None);
+    }
+
+    #[test]
+    fn a_dependent_of_a_stopped_assignment_retries_only_after_its_dependency() {
+        let f = Fixture::new();
+        f.delegate(vec![
+            assignment("a", ResultKind::Task, &[]),
+            assignment("c", ResultKind::Task, &["a"]),
+        ]);
+        f.launch("a");
+        cancel(&f, "a").unwrap();
+        assert_eq!(round(&f).state, State::Stopped);
+
+        let refused = retry(&f, "c").unwrap_err().to_string();
+        assert!(refused.contains("Retry a first"), "{refused}");
+        assert_eq!(round(&f).state, State::Stopped);
+        retry(&f, "a").unwrap();
+        retry(&f, "c").unwrap();
+        let r = round(&f);
+        assert_eq!(r.state, State::Running);
+        assert!(r.jobs.iter().all(|j| j.state == JobState::Pending));
+    }
+
+    #[test]
+    fn a_stopped_round_does_not_reopen_under_auto() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Task, &[])]);
+        f.launch("a");
+        cancel(&f, "a").unwrap();
+        auto_ownership(&f.dir, "p", &f.dir, "auto", true).unwrap();
+
+        let refused = retry(&f, "a").unwrap_err().to_string();
+        assert!(refused.contains("Auto or another owner"), "{refused}");
+        assert_eq!(round(&f).state, State::Stopped);
+        auto_ownership(&f.dir, "p", &f.dir, "auto", false).unwrap();
+        retry(&f, "a").unwrap();
+        assert_eq!(round(&f).state, State::Running);
+    }
+
+    #[test]
+    fn an_integrating_assignment_cannot_be_stopped() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Task, &[])]);
+        f.launch("a");
+        modify(&f.dir, |s| {
+            s.runs[0].jobs[0].state = JobState::Integrating;
+            Ok(())
+        })
+        .unwrap();
+
+        let refused = cancel(&f, "a").unwrap_err().to_string();
+        assert!(refused.contains("being merged"), "{refused}");
+        let r = round(&f);
+        assert_eq!(r.jobs[0].state, JobState::Integrating);
+        assert!(!r.jobs[0].stopped);
     }
 
     #[test]

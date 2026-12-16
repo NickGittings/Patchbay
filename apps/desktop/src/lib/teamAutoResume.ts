@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { useStore } from '../store'
 import type { SessionState } from '../types'
 import { LEAD_HOME_TASK, RESTART_NOTICE, useChatTeams, type ChatTeam } from './chatTeams'
+import { activeJob } from './chatProgress'
 import { continueTeam, teamAutoResumeBlocker } from './chatWork'
 import { leadStageSessions } from './leadStageRun'
 import { sendTeamNotification } from './notifications'
@@ -56,7 +57,7 @@ export function countWorkingAgents(
   for (const run of runs) {
     if (run.chatTeam !== team.id || run.state === 'complete' || run.state === 'stopped') continue
     for (const job of run.jobs) {
-      if (['pending', 'launching', 'running', 'integrating'].includes(job.state)) {
+      if (activeJob(job)) {
         count++
         if (job.sessionId) countedSessions.add(job.sessionId)
       }

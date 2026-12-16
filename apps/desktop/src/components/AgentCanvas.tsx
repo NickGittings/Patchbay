@@ -356,7 +356,7 @@ function TeamStatus({
   onContinue: () => void
   onStopTeam: () => void
 }) {
-  const { sessions, jobs, dismissed } = work
+  const { sessions, dismissed } = work
   // The last dismissal; its button takes focus from the card that went away.
   const undoButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -371,14 +371,14 @@ function TeamStatus({
   const counts = Object.entries(useStore(useShallow((s) => agentCounts(cards, s.sessions)))).filter(
     ([, count]) => count > 0,
   )
-  const active = counts.length > 0 || jobs.some((job) => workerStatus(job, sessions) !== 'complete')
   const canStopTeam = !!team && (team.state === 'running' || team.state === 'paused')
   return (
     <div className="agent-team-status">
       {team && (
         <p role="status">
           {team.state === 'running'
-            ? active
+            ? // Stopped and failed jobs count nowhere: with nothing else under way the team is Ready.
+              counts.length > 0
               ? counts.map(([status, count]) => `${count} ${status}`).join(' · ')
               : 'Ready'
             : team.state === 'paused'
@@ -435,7 +435,7 @@ function TeamStatus({
         </details>
       )}
       <div className="agent-team-status-actions">
-        {team?.state === 'paused' && (
+        {(team?.state === 'paused' || team?.state === 'stopped') && (
           <button type="button" disabled={workBusy} onClick={onContinue}>
             Continue
           </button>

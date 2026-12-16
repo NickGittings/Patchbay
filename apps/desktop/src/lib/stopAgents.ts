@@ -9,6 +9,7 @@ import { providerRuns } from './orchestration'
 import { stopTerminal } from './sessions'
 import { recordAutoControl } from './stageRecord'
 import type { AgentCard } from './chatAgents'
+import { activeJob } from './chatProgress'
 
 /**
  * Non-job sessions the user stopped from the Agents canvas. Keeping their id and stopped
@@ -93,7 +94,8 @@ export function cardStoppable(
   session: SessionState | undefined,
 ): boolean {
   if (card.row === 'finished' || card.ended || card.stopped) return false
-  if (card.job) return ['pending', 'launching', 'running', 'integrating'].includes(card.job.state)
+  // Core refuses to stop a result while it is being merged.
+  if (card.job) return activeJob(card.job) && card.job.state !== 'integrating'
   if (!card.sessionId) return false
   return session ? !!session.running : !!card.record?.snapshot?.running
 }
@@ -134,8 +136,11 @@ export async function stopCard(
       ...autoSessions(run),
       ...autoJobSessions(run, runs),
     ])
+    // Only agents this stop ends: finished stage and scan sessions stay finished, not "Stopped".
     for (const sid of toRemember) {
-      useStoppedCards.getState().mark(projectId, sid, sessions[sid]?.generation)
+      if (sessions[sid]?.running) {
+        useStoppedCards.getState().mark(projectId, sid, sessions[sid]?.generation)
+      }
     }
     if (run) {
       await stopAuto(projectId, card.worktree, run, { by: 'user' })
@@ -172,6 +177,7 @@ export async function stopLane(
     cardStoppable(card, card.sessionId ? sessions[card.sessionId] : undefined),
   )
   const stoppedAuto = new Set<string | null>()
+  const failures: unknown[] = []
   for (const card of active) {
     if (card.auto) {
       if (stoppedAuto.has(card.worktree)) {
@@ -184,6 +190,17 @@ export async function stopLane(
       }
       stoppedAuto.add(card.worktree)
     }
-    await stopCard(card, team, options)
+    // One agent that fails to stop must not leave the rest the user confirmed running.
+    try {
+      await stopCard(card, team, options)
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  if (failures.length === 1) throw failures[0]
+  if (failures.length > 1) {
+    throw new Error(
+      `${failures.length} agents could not be stopped: ${failures.map((e) => (e instanceof Error ? e.message : String(e))).join('; ')}`,
+    )
   }
 }
