@@ -839,7 +839,10 @@ pub fn discard_change(
         digest.update(&tree);
         for path in std::iter::once(&file).chain(old.iter()) {
             let mut parent = path.parent().context("Invalid path")?;
-            while !parent.try_exists()? {
+            while parent
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
                 parent = parent.parent().context("Missing repository")?;
             }
             anyhow::ensure!(
@@ -874,12 +877,12 @@ pub fn discard_change(
         }
         let paths = std::iter::once(&entry.path).chain(entry.old_path.iter());
         let index = run(git(repo)
-            .args(["ls-files", "--stage", "-z", "--"])
+            .args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
             .args(paths.clone()))?;
         // A literal Git pathspec can still match descendants. Never let a file/directory
         // replacement restore an entire tree or remove another staged path.
         let head_files = run(git(repo)
-            .args(["ls-tree", "-z", &tree, "--"])
+            .args(["--literal-pathspecs", "ls-tree", "-z", &tree, "--"])
             .args(paths.clone()))?;
         for record in index
             .split_terminator('\0')
@@ -902,7 +905,15 @@ pub fn discard_change(
                 std::fs::remove_file(file)?;
             } else {
                 run(git(repo)
-                    .args(["restore", "--staged", "--worktree", "--source", &tree, "--"])
+                    .args([
+                        "--literal-pathspecs",
+                        "restore",
+                        "--staged",
+                        "--worktree",
+                        "--source",
+                        &tree,
+                        "--",
+                    ])
                     .args(paths))?;
             }
         }
@@ -2669,6 +2680,29 @@ mod tests {
         discard(&f.0, "[a]");
         assert!(f.0.join("a").exists());
         assert!(!f.0.join("[a]").exists());
+    }
+
+    #[test]
+    fn discard_matches_literal_tracked_glob_name_without_touching_matching_sibling() {
+        let f = Fixture::new();
+        if !f.repo(".") {
+            return;
+        }
+        f.write("[a]", "base-bracket");
+        f.write("a", "base-plain");
+        assert!(run_git(&f.0, &["add", "--", "[a]", "a"]));
+        assert!(run_git(&f.0, &["commit", "-qm", "glob names"]));
+        f.write("[a]", "edited-bracket");
+        f.write("a", "edited-plain");
+        discard(&f.0, "[a]");
+        assert_eq!(
+            std::fs::read_to_string(f.0.join("[a]")).unwrap(),
+            "base-bracket"
+        );
+        assert_eq!(
+            std::fs::read_to_string(f.0.join("a")).unwrap(),
+            "edited-plain"
+        );
     }
 
     #[test]

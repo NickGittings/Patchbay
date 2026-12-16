@@ -196,14 +196,16 @@ export const useModelLists = create<Partial<Record<AgentProvider, ModelList>>>((
 export async function loadModels(provider: AgentProvider, refresh = false) {
   const known = useModelLists.getState()[provider]
   if (known?.loading || (known && !refresh)) return
-  useModelLists.setState({ [provider]: { ...known, loading: true } })
+  useModelLists.setState({ [provider]: { models: known?.models, loading: true } })
   try {
     const auth = await checkProviderAuth({ provider }, refresh)
     if (auth.state === 'cliMissing' || auth.state === 'signedOut') throw new Error(auth.message)
     const models = await readModels(provider)
     useModelLists.setState({ [provider]: { models } })
   } catch (e) {
-    useModelLists.setState({ [provider]: { models: known?.models, error: String(e) } })
+    useModelLists.setState({
+      [provider]: { models: known?.models, error: e instanceof Error ? e.message : String(e) },
+    })
   }
 }
 

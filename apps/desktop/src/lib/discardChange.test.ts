@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { agentInWorktree, discardConfirmation, discardLabel } from './discardChange'
+import { agentInWorktree, discardConfirmation, discardLabel, worktreeTask } from './discardChange'
 import type { SessionRecord } from '../types'
 
 test('only a new untracked path is labelled Delete file', () => {
@@ -27,4 +27,12 @@ test('agent warning respects worktree boundaries, nested launch paths and stoppe
   expect(agentInWorktree([record], '/t/other', 'p', 'a')).toBe(true)
   record.snapshot!.running = false
   expect(agentInWorktree([record], '/t/one', 'p', 'a')).toBe(false)
+})
+
+test('worktreeTask identifies main worktree even when its path is passed explicitly', () => {
+  const tasks = [{ id: 'task-1', worktree: '/repo-wt/task-1' }]
+  expect(worktreeTask(tasks, '/repo-wt/task-1', '/repo/app', '/repo-wt/task-1')).toBe('task-1')
+  expect(worktreeTask(tasks, '/repo', '/repo/app', '/repo')).toBeNull()
+  expect(worktreeTask(tasks, '/repo/app', '/repo/app', undefined)).toBeNull()
+  expect(worktreeTask(tasks, '/repo-wt/other', '/repo/app', '/repo-wt/other')).toBeUndefined()
 })

@@ -14,7 +14,7 @@ import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
 import { AGENT_ROLES } from '../types'
 
 export function useRoleDraft() {
-  const [base] = useState(() => {
+  const [base, setBase] = useState(() => {
     const s = useStore.getState()
     const team = useChatTeams
       .getState()
@@ -54,36 +54,42 @@ export function useRoleDraft() {
     ),
   )
   const modelsChanged = !sameAgentModels(base.models, models)
-  const dirty = !!(
-    limitChanged ||
-    rolesChanged.length ||
-    Object.keys(changes).length ||
-    modelsChanged
-  )
+  const workspaceChanged = !!(rolesChanged.length || Object.keys(changes).length || modelsChanged)
+  const dirty = !!(limitChanged || workspaceChanged)
   const invalid =
-    !Number.isInteger(Number(limit)) ||
-    Number(limit) < 1 ||
-    Number(limit) > 8 ||
+    (!!base.team &&
+      (!limit.trim() ||
+        !Number.isInteger(Number(limit)) ||
+        Number(limit) < 1 ||
+        Number(limit) > 8)) ||
     Object.values(models).some((group) => Object.values(group).some((m) => !validModel(m)))
   const save = async () => {
-    if (limitChanged && base.team) await updateTeamSettings(base.team, { limit: Number(limit) })
-    await saveWorkspaceSettings(() =>
-      useStore.setState((s) => {
-        const agentRoles = { ...s.agentRoles }
-        for (const key of rolesChanged) {
-          if (roles[key]?.length) agentRoles[key] = roles[key]
-          else delete agentRoles[key]
-        }
-        return {
-          agentRoles,
-          workspaceSettings: {
-            ...s.workspaceSettings,
-            ...changes,
-            ...(modelsChanged ? { [AGENT_MODELS]: restoredAgentModels(models) } : {}),
-          },
-        }
-      }),
-    )
+    if (limitChanged && base.team) {
+      const nextLimit = Number(limit)
+      const updated = await updateTeamSettings(base.team, { limit: nextLimit })
+      setBase((prev) => ({
+        ...prev,
+        team: updated ?? (prev.team ? { ...prev.team, limit: nextLimit } : prev.team),
+      }))
+    }
+    if (workspaceChanged)
+      await saveWorkspaceSettings(() =>
+        useStore.setState((s) => {
+          const agentRoles = { ...s.agentRoles }
+          for (const key of rolesChanged) {
+            if (roles[key]?.length) agentRoles[key] = roles[key]
+            else delete agentRoles[key]
+          }
+          return {
+            agentRoles,
+            workspaceSettings: {
+              ...s.workspaceSettings,
+              ...changes,
+              ...(modelsChanged ? { [AGENT_MODELS]: restoredAgentModels(models) } : {}),
+            },
+          }
+        }),
+      )
   }
   return {
     roles,

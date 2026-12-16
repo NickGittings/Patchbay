@@ -148,6 +148,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
               role={modelRole}
               roleName={modelRole === 'chat' ? 'Chat agent' : ROLE_LABELS[modelRole]}
               preset={preset}
+              scopeLabel="Provider models"
             />
           ))}
         </SettingsSection>

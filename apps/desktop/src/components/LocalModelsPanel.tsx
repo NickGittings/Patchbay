@@ -117,6 +117,7 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
       deviceDirty &&
       !deleteDevice &&
       !deleteModel &&
+      modelId &&
       modelId === (device.id || slug(device.name))
     )
       throw new Error('Choose different IDs for the model and preset.')

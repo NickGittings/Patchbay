@@ -48,9 +48,10 @@ function ApprovedHosts({
         className="row"
         onSubmit={(e) => {
           e.preventDefault()
-          const submitted = draft
-          if (!submitted.trim()) return
-          update([...extension.approvedHosts, submitted.trim()])
+          const submitted = draft.trim()
+          if (!submitted) return
+          if (!extension.approvedHosts.includes(submitted))
+            update([...extension.approvedHosts, submitted])
           setDraft('')
         }}
       >
@@ -82,7 +83,9 @@ function ExtensionSettings() {
   const staged = (e: Extension) => {
     const d = draft[e.id]
     const server = servers[e.id]?.trim()
-    return server ? { ...d, approvedHosts: [...(d?.approvedHosts ?? e.approvedHosts), server] } : d
+    if (!server) return d
+    const hosts = d?.approvedHosts ?? e.approvedHosts
+    return hosts.includes(server) ? d : { ...d, approvedHosts: [...hosts, server] }
   }
   const registry = useStore((s) => s.extensions)
   const [busy, setBusy] = useState(false)

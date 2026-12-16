@@ -65,6 +65,7 @@ export default function AgentIntegrationsPanel({
       if (token === request.current) {
         setResult(value)
         setSource(value.source)
+        if (source === original) setOriginal(value.source)
       }
       if (source === original) rememberAgentHooks(provider, hookSource(provider), value)
     } catch (e) {

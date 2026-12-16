@@ -24,11 +24,14 @@ export default function ModelPicker({
   role,
   roleName,
   preset,
+  scopeLabel,
 }: {
   role: ModelRole
   /** Names the field beside the preset for screen readers. */
   roleName: string
   preset: ModelPreset & { name: string }
+  /** Distinguishes pickers that appear in more than one section of the same dialog. */
+  scopeLabel?: string
 }) {
   const { models: choices, setModel } = useRoleSettings()
   const provider = modelProvider(preset)
@@ -46,7 +49,15 @@ export default function ModelPicker({
   const own = ownModel(preset)
   const models = list?.models ?? []
   const detail = models.find((m) => m.id === saved)
-  const label = `${roleName} model for ${preset.name}`
+  const detailParts = detail
+    ? [
+        detail.id !== detail.name && detail.id,
+        detail.description,
+        detail.contextWindow && detail.contextWindow.toLocaleString() + ' context tokens',
+        detail.reasoningLevels?.length && 'Reasoning: ' + detail.reasoningLevels.join(', '),
+      ].filter(Boolean)
+    : []
+  const label = `${scopeLabel ? `${scopeLabel}: ` : ''}${roleName} model for ${preset.name}`
   return (
     <div className="settings-field model-picker">
       <span>{preset.name} model</span>
@@ -60,7 +71,9 @@ export default function ModelPicker({
           }}
         >
           <option value="">Default{own ? ` (${own})` : ''}</option>
-          {saved && !models.some((m) => m.id === saved) && <option value={saved}>{saved}</option>}
+          {!invalid && saved && !models.some((m) => m.id === saved) && (
+            <option value={saved}>{saved}</option>
+          )}
           {models.map((m) => (
             <option key={m.id} value={m.id}>
               {m.name}
@@ -90,18 +103,7 @@ export default function ModelPicker({
         {models[0]?.builtIn && (
           <p className="hint">Built-in aliases are included. Use Other for a model ID.</p>
         )}
-        {detail && (
-          <p className="hint">
-            {[
-              detail.id,
-              detail.description,
-              detail.contextWindow && detail.contextWindow.toLocaleString() + ' context tokens',
-              detail.reasoningLevels?.length && 'Reasoning: ' + detail.reasoningLevels.join(', '),
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-        )}
+        {detailParts.length > 0 && <p className="hint">{detailParts.join(' · ')}</p>}
         {list?.error && (
           <p className="hint" role="status">
             Couldn’t list {providerLabel(provider)} models: {list.error}. You can still use Default

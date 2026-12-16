@@ -30,6 +30,7 @@ export default function AgentProfilesPanel({ onClose }: { onClose: () => void })
   const [message, setMessage] = useState('')
   const [isError, setIsError] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [refreshPending, setRefreshPending] = useState(false)
   useEffect(() => {
     const load = () =>
       void listAgentProfiles()
@@ -47,6 +48,7 @@ export default function AgentProfilesPanel({ onClose }: { onClose: () => void })
       setEnvironment('{}')
       setKey('')
       setClearKey(false)
+      setRefreshPending(false)
       setIsError(false)
       setMessage('Profiles changed by Import settings.')
       load()
@@ -55,13 +57,14 @@ export default function AgentProfilesPanel({ onClose }: { onClose: () => void })
     return () => window.removeEventListener(SETTINGS_IMPORTED_EVENT, reload)
   }, [])
   const original = profiles.find((p) => p.id === profile.id) ?? empty()
-  const dirty =
+  const profileDirty =
     !!key ||
     clearKey ||
     JSON.stringify(original) !== JSON.stringify(profile) ||
     environment !== JSON.stringify(original.environment, null, 2)
+  const dirty = refreshPending || profileDirty
   const select = async (next: AgentProfile) => {
-    if (dirty && !(await discardSettings())) return
+    if (profileDirty && !(await discardSettings())) return
 
     setProfile(next)
     setKey('')
@@ -72,21 +75,29 @@ export default function AgentProfilesPanel({ onClose }: { onClose: () => void })
   }
   const update = (patch: Partial<AgentProfile>) => setProfile((p) => ({ ...p, ...patch }))
   const save = async () => {
-    const variables: unknown = JSON.parse(environment)
-    if (
-      !variables ||
-      typeof variables !== 'object' ||
-      Array.isArray(variables) ||
-      Object.values(variables).some((v) => typeof v !== 'string')
-    )
-      throw new Error('Environment must be a JSON object with string values')
-    const saved = await saveAgentProfile(
-      { ...profile, environment: variables as Record<string, string> },
-      key || undefined,
-      clearKey,
-    )
-    setProfile(saved)
+    if (profileDirty) {
+      const variables: unknown = JSON.parse(environment)
+      if (
+        !variables ||
+        typeof variables !== 'object' ||
+        Array.isArray(variables) ||
+        Object.values(variables).some((v) => typeof v !== 'string')
+      )
+        throw new Error('Environment must be a JSON object with string values')
+      const saved = await saveAgentProfile(
+        { ...profile, environment: variables as Record<string, string> },
+        key || undefined,
+        clearKey,
+      )
+      setProfile(saved)
+      setProfiles((prev) => [...prev.filter((p) => p.id !== saved.id), saved])
+      setKey('')
+      setClearKey(false)
+      setEnvironment(JSON.stringify(saved.environment, null, 2))
+    }
+    setRefreshPending(true)
     useStore.getState().setDevices(await listDevices())
+    setRefreshPending(false)
   }
   const hooks = async (install: boolean) => {
     setBusy(true)

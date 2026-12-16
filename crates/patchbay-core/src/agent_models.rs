@@ -55,9 +55,15 @@ fn claude() -> Result<Vec<AgentModel>> {
         .into();
     let mut url = url::Url::parse("https://api.anthropic.com/v1/models?limit=1000")?;
     let deadline = Instant::now() + LIST_DEADLINE;
+    let mut seen_cursors = std::collections::HashSet::new();
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        anyhow::ensure!(!remaining.is_zero(), "Anthropic catalog timed out");
         let mut response = agent
             .get(url.as_str())
+            .config()
+            .timeout_global(Some(remaining))
+            .build()
             .header("x-api-key", &key)
             .header("anthropic-version", "2023-06-01")
             .call()
@@ -82,6 +88,10 @@ fn claude() -> Result<Vec<AgentModel>> {
         let cursor = data["last_id"]
             .as_str()
             .context("Missing Anthropic cursor")?;
+        anyhow::ensure!(
+            seen_cursors.insert(cursor.to_string()),
+            "Anthropic catalog cursor did not advance"
+        );
         url.query_pairs_mut()
             .clear()
             .append_pair("limit", "1000")
@@ -146,7 +156,10 @@ fn muse_catalog(mut input: impl Write, output: impl Read) -> Result<Vec<AgentMod
     let mut lines = BufReader::new(output.take(OUTPUT_LIMIT)).lines();
     let mut reply = |id: u64| -> Result<Value> {
         for line in lines.by_ref() {
-            let value: Value = serde_json::from_str(&line?)?;
+            let line = line?;
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
             if value["id"] == id {
                 return value
                     .get("result")
@@ -363,6 +376,13 @@ mod tests {
             .map(|line| serde_json::from_str::<Value>(line).unwrap()["method"].clone())
             .collect();
         assert_eq!(frames, ["initialize", "initialized", "model/list"]);
+    }
+
+    #[test]
+    fn muse_reports_helpful_error_when_cli_emits_non_json_output() {
+        let mut input = vec![];
+        let err = muse_catalog(&mut input, &b"Usage: muse [command]\n"[..]).unwrap_err();
+        assert!(err.to_string().contains("Check sign-in and CLI version"));
     }
     #[test]
     fn codex_lists_only_the_models_its_own_picker_shows() {

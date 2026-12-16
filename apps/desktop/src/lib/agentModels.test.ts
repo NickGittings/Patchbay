@@ -222,6 +222,6 @@ test('a signed-out provider reports why without losing the saved model', async (
   })
   setModel('chat', 'codex', 'my-model')
   await loadModels('codex', true)
-  expect(useModelLists.getState().codex?.error).toContain('Sign in')
+  expect(useModelLists.getState().codex?.error).toBe('Sign in to Codex')
   expect(modelFor('chat', preset('codex'))).toBe('my-model')
 })
