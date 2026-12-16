@@ -701,7 +701,9 @@ mod tests {
     #[test]
     fn a_cancel_stops_the_running_jobs_agent() {
         let (repo, team, records) = team_with_failed_job(JobState::Running);
-        let file = repo.0.join(".patchbay/orchestration.json");
+        let file = patchbay_core::tasks::store_dir(&repo.0)
+            .unwrap()
+            .join("orchestration.json");
         let mut store: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         store["runs"][0]["jobs"][0]["state"] = serde_json::json!("running");
