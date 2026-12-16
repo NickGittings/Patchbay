@@ -13,7 +13,8 @@ import {
   CHAT_PANEL,
   CHAT_OPEN_SIZES,
   CHAT_DEFAULT_SIZE,
-  CHAT_MIN_SIZE,
+  CHAT_MAX_WIDTH,
+  CHAT_MIN_WIDTH,
   CANVAS_PANEL,
 } from './panelLayout'
 
@@ -75,7 +76,7 @@ test('revealing uses the live layout even when the worktree has no saved Chat la
     getLayout: () => ({ [CANVAS_PANEL]: 76, [CHAT_PANEL]: 0, 'App-pane-5': 24 }),
     setLayout: vi.fn(),
   }
-  openPanel(p, CHAT_PANEL, CHAT_OPEN_SIZES, group, CANVAS_PANEL, CHAT_DEFAULT_SIZE, CHAT_MIN_SIZE)
+  openPanel(p, CHAT_PANEL, CHAT_OPEN_SIZES, group, CANVAS_PANEL, CHAT_DEFAULT_SIZE, 20)
   expect(group.setLayout).toHaveBeenCalledWith({
     [CANVAS_PANEL]: 34,
     [CHAT_PANEL]: 42,
@@ -90,8 +91,74 @@ test('opening delegates to the panel constraints when the canvas is narrower tha
     getLayout: () => ({ [CANVAS_PANEL]: 12, [CHAT_PANEL]: 0, 'App-pane-5': 88 }),
     setLayout: vi.fn(),
   }
-  openPanel(p, CHAT_PANEL, CHAT_OPEN_SIZES, group, CANVAS_PANEL, CHAT_DEFAULT_SIZE, CHAT_MIN_SIZE)
+  openPanel(p, CHAT_PANEL, CHAT_OPEN_SIZES, group, CANVAS_PANEL, CHAT_DEFAULT_SIZE, 20)
   expect(group.setLayout).not.toHaveBeenCalled()
   expect(p.expand).toHaveBeenCalledOnce()
   expect(p.resize).toHaveBeenCalledWith('35%')
+})
+
+test('opening clamps remembered and default sizes against rem bounds on wide and narrow groups', () => {
+  // Wide 2560px group (13px root): 28rem = 14.21875%, 48.5rem = 24.62890625%.
+  // A remembered 45% clamps down to 48.5rem so the canvas keeps the rest.
+  store.panels[CHAT_OPEN_SIZES] = { [CHAT_PANEL]: 45 }
+  const wideGroup = {
+    getLayout: () => ({ [CANVAS_PANEL]: 100, [CHAT_PANEL]: 0 }),
+    setLayout: vi.fn(),
+  }
+  openPanel(
+    panel(0),
+    CHAT_PANEL,
+    CHAT_OPEN_SIZES,
+    wideGroup,
+    CANVAS_PANEL,
+    CHAT_DEFAULT_SIZE,
+    CHAT_MIN_WIDTH,
+    CHAT_MAX_WIDTH,
+    { axisSize: 2560, rootFontSize: 13 },
+  )
+  const maxPct = (48.5 * 13 * 100) / 2560
+  expect(wideGroup.setLayout).toHaveBeenCalledWith({
+    [CANVAS_PANEL]: 100 - maxPct,
+    [CHAT_PANEL]: maxPct,
+  })
+
+  // A remembered 16% on 2560px is above 28rem (14.2%) and stays 16% without jumping to 20%.
+  store.panels[CHAT_OPEN_SIZES] = { [CHAT_PANEL]: 16 }
+  wideGroup.setLayout.mockClear()
+  openPanel(
+    panel(0),
+    CHAT_PANEL,
+    CHAT_OPEN_SIZES,
+    wideGroup,
+    CANVAS_PANEL,
+    CHAT_DEFAULT_SIZE,
+    CHAT_MIN_WIDTH,
+    CHAT_MAX_WIDTH,
+    { axisSize: 2560, rootFontSize: 13 },
+  )
+  expect(wideGroup.setLayout).toHaveBeenCalledWith({ [CANVAS_PANEL]: 84, [CHAT_PANEL]: 16 })
+
+  // Narrow 416px group (e.g. Inspector taking 70%): 28rem = 87.5%, exceeding both default 35% and
+  // what CANVAS_MIN_SIZE spares, so openPanel delegates to expand + resize at 87.5% instead of 35%
+  // (which would fall below minSize / 2 and collapse back to 0).
+  store.panels = {}
+  const narrowPanel = panel(0)
+  const narrowGroup = {
+    getLayout: () => ({ [CANVAS_PANEL]: 100, [CHAT_PANEL]: 0 }),
+    setLayout: vi.fn(),
+  }
+  openPanel(
+    narrowPanel,
+    CHAT_PANEL,
+    CHAT_OPEN_SIZES,
+    narrowGroup,
+    CANVAS_PANEL,
+    CHAT_DEFAULT_SIZE,
+    CHAT_MIN_WIDTH,
+    CHAT_MAX_WIDTH,
+    { axisSize: 416, rootFontSize: 13 },
+  )
+  expect(narrowGroup.setLayout).not.toHaveBeenCalled()
+  expect(narrowPanel.expand).toHaveBeenCalledOnce()
+  expect(narrowPanel.resize).toHaveBeenCalledWith('87.5%')
 })

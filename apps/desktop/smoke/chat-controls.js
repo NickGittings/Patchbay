@@ -22,20 +22,6 @@
     [...root.querySelectorAll('button')].find(
       (b) => b.textContent.trim() === text || b.getAttribute('aria-label') === text,
     )
-  // React commits a click's update in a microtask; checking right after it skips a polling round.
-  const soon = async (label, check) => {
-    await Promise.resolve()
-    return check() || until(label, check)
-  }
-  // Chat's ••• menu renders its items only while open.
-  const chatMenu = async (text) => {
-    const trigger = document.querySelector('[aria-label="Chat menu"]')
-    if (trigger?.getAttribute('aria-expanded') !== 'true') trigger?.click()
-    return soon(`chat menu: ${text}`, () =>
-      button(text, document.querySelector('[role="menu"]') ?? document),
-    )
-  }
-  const confirmDialog = (title) => document.querySelector(`[role="dialog"][aria-label="${title}"]`)
   const click = (el) => {
     assert(el, 'missing click target')
     el.click()
@@ -113,52 +99,22 @@
     await until('question names its originating agent', () =>
       document.querySelector('.chat-question-title')?.textContent.includes('Second agent'),
     )
-    // A waiting agent keeps the queued message from auto-delivering during handoff.
-    const scope = smoke.simpleKey(projectId, null)
-    smoke.simpleUi.getState().patch(scope, {
-      queued: {
-        sessionId: asking.id,
-        generation: 1,
-        text: 'Keep this message',
-        draft: 'Keep this message',
-        mentions: [],
-      },
-    })
-    const auto = await chatMenu('Hand off to Auto…')
-    assert(auto && !auto.disabled, 'Chat Auto hid its handoff blocker')
-    click(auto)
-    const handoff = await until('queued handoff blocker', () => confirmDialog('Hand off to Auto'))
-    assert(button('Cancel queued message', handoff), 'No queued-message recovery')
-    document.activeElement.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-    )
-    await until('Escape dismisses handoff', () => !confirmDialog('Hand off to Auto'))
-    click(await chatMenu('Hand off to Auto…'))
-    click(
-      button(
-        'Cancel queued message',
-        await until('queued handoff reopened', () => confirmDialog('Hand off to Auto')),
-      ),
-    )
-    await until(
-      'queued message returned to draft',
-      () =>
-        !confirmDialog('Hand off to Auto') &&
-        !smoke.simpleUi.getState().worktrees[scope]?.queued &&
-        document.querySelector('[aria-label="Message agent"]')?.value === 'Keep this message',
-    )
-    assert(
-      !state().auto && state().utilityPanel !== 'auto',
-      'Cancelling a queue started an Auto handoff',
-    )
-    smoke.simpleUi.getState().patch(scope, { draft: '' })
-    await chatMenu('Agent settings')
-    assert(
-      !button('Clear chat', document.querySelector('[role="menu"]')),
-      'Chat still offers Clear chat',
-    )
+    // The ••• menu holds chat actions only: Auto opens from its panel, and Agent settings from
+    // the Team switch's options.
+    click(document.querySelector('[aria-label="Chat menu"]'))
+    const menu = await until('chat menu open', () => document.querySelector('[role="menu"]'))
+    for (const gone of ['Hand off to Auto…', 'Agent settings', 'Clear chat'])
+      assert(!button(gone, menu), `Chat menu still offers ${gone}`)
     click(document.querySelector('[aria-label="Chat menu"]'))
     await until('chat menu closed', () => !document.querySelector('[role="menu"]'))
+    click(document.querySelector('[aria-label="Agent team options"]'))
+    click(
+      await until('team options offer Agent settings', () =>
+        button('Agent settings', document.querySelector('[role="menu"]') ?? document),
+      ),
+    )
+    await until('Agent settings opened', () => smoke.rail.getState().settings === 'roles')
+    smoke.rail.setState({ settings: null })
     // Follow the latest on mount, but preserve a reader's position when replies arrive.
     const now = Date.now()
     const source =
@@ -491,7 +447,7 @@
     state().setChatMode(true)
     await until('chat restored to Navigation', () => document.querySelector('.simple-chat'))
     await smoke.report(
-      'PASS chat controls: queued Auto handoff and keyboard focus return, follow/unread and remount/worktree resets, exact message/code copying and clipboard errors, semantic Markdown, keyboard/IME/mouse mentions, visible clearing, narrow panels, resize/hide/show and project tabs',
+      'PASS chat controls: chat menu and team options, follow/unread and remount/worktree resets, exact message/code copying and clipboard errors, semantic Markdown, keyboard/IME/mouse mentions, visible clearing, narrow panels, resize/hide/show and project tabs',
     )
   } catch (e) {
     await smoke.report(

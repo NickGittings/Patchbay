@@ -87,14 +87,11 @@ export async function controlWork(
   expected: ChatTeam,
 ): Promise<WorkOutcome> {
   const { projectId, task } = target
+  // The team belongs to the conversation, not the focus: moving the focus to another worktree
+  // mid-command is fine, but the project or the target worktree itself changing is not.
   const checkWorktree = () => {
     const current = useStore.getState()
-    if (
-      !tree ||
-      current.project?.id !== projectId ||
-      current.activeTask !== task ||
-      worktreeIdentity(target) !== tree
-    )
+    if (!tree || current.project?.id !== projectId || worktreeIdentity(target) !== tree)
       throw new Error('The worktree changed. Open the intended worktree and try again.')
   }
   const apply = async () => {

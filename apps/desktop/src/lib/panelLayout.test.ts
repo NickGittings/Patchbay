@@ -1,5 +1,11 @@
 import { expect, test } from 'vitest'
-import { CANVAS_MIN_SIZE, collapsedInto, expandedFrom, withoutInspector } from './panelLayout'
+import {
+  CANVAS_MIN_SIZE,
+  collapsedInto,
+  expandedFrom,
+  panelBoundPercent,
+  withoutInspector,
+} from './panelLayout'
 
 test('saved Navigation layouts reclaim the old Inspector slot without changing chat sizing', () => {
   const saved = { 'App-pane-2': 41, 'App-simple-chat': 35, 'App-pane-5': 24 }
@@ -102,4 +108,14 @@ test('opening clamps remembered sizes to the minimum and rejects an insufficient
   expect(
     expandedFrom({ canvas: 12, chat: 0, inspector: 88 }, 'chat', 'canvas', 35, 20),
   ).toBeUndefined()
+})
+
+test('panelBoundPercent converts rem, px, and percent bounds against the group width', () => {
+  expect(panelBoundPercent(20, 1000, 13)).toBe(20)
+  expect(panelBoundPercent('35%', 1000, 13)).toBe(35)
+  expect(panelBoundPercent('28rem', 1000, 13)).toBeCloseTo(36.4, 5)
+  expect(panelBoundPercent('48.5rem', 2560, 13)).toBeCloseTo((630.5 / 2560) * 100, 5)
+  expect(panelBoundPercent('28rem', 300, 13)).toBe(100)
+  expect(panelBoundPercent('28rem', 0, 13)).toBeUndefined()
+  expect(panelBoundPercent('364px', 910, 13)).toBeCloseTo(40, 5)
 })

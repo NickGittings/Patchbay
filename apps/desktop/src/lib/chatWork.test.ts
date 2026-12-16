@@ -135,6 +135,17 @@ test('an outdated team confirmation leaves the new lead running', async () => {
   expect(controlTeam).not.toHaveBeenCalled()
 })
 
+test('the project folder’s team stays controllable while another worktree is in focus', async () => {
+  const home = { projectId: 'p', task: null }
+  const lead = { ...team('running'), task: null, target: '/p' }
+  vi.mocked(readChatTeams).mockResolvedValue([lead])
+  vi.mocked(teamFor).mockReturnValue(lead)
+  const tree = worktreeIdentity(home)
+  expect(useStore.getState().activeTask).toBe('feature')
+  expect((await controlWork('pause', home, tree, lead)).result).toBe('paused')
+  expect(vi.mocked(controlTeam).mock.calls).toEqual([[lead, { kind: 'pause' }]])
+})
+
 test('Stop refuses a changed checkout', async () => {
   const tree = worktreeIdentity(target)
   useStore.setState((s) => ({ tasks: s.tasks.map((task) => ({ ...task, branch: 'moved' })) }))

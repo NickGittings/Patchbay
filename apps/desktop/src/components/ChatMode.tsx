@@ -33,22 +33,20 @@ import {
 } from '../lib/chat'
 import { listenAgentQuestions, useAgentQuestions, watchQuestions } from '../lib/agentQuestions'
 import { teamJobs, workerSession, workerStatus } from '../lib/chatProgress'
-import { worktreeLabel } from '../lib/workBlocker'
-import WorkFeedback from './WorkFeedback'
+import { worktreeIdentity, worktreeLabel } from '../lib/workBlocker'
 import { useChatModeWorkflow } from '../lib/useChatModeWorkflow'
 import { useChatIdentity } from '../lib/chatIdentity'
 import { stopTerminal } from '../lib/sessions'
 import { reviewPrune } from '../lib/ipc'
 import { focusTerminal } from '../lib/terminals'
 import { TILES_TRANSITIONING, transitionPanels } from '../lib/panelTransition'
-import { useRail } from '../lib/rail'
 import ChatModeTimeline from './ChatModeTimeline'
 import CoordinationToggle from './CoordinationToggle'
 import ChatStatusTray, { type ComposerRetryHandle, type TrayRow } from './ChatStatusTray'
 import SimpleComposer from './SimpleComposer'
 import ChatTerminalPanel from './ChatTerminalPanel'
 import Dialog from './Dialog'
-import Menu, { MenuItem, MenuSeparator } from './Menu'
+import Menu, { MenuItem } from './Menu'
 import ChatHistoryPanel, { ChatHistoryButton } from './ChatHistory'
 import { chatTitle, liveEntries, savedItems, savedLeads, useChatHistory } from '../lib/chatHistory'
 import './auto/auto.css'
@@ -73,9 +71,13 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       revealed: s.revealed,
     })),
   )
-  const { source, files: changed, error } = reader
+  const { error } = reader
   const stage = useStageModel(reader)!
-  const { key, team, ui, model } = stage
+  const { key } = stage
+  const [knownProjectBranch, setKnownProjectBranch] = useState<{
+    projectId: string
+    branch: string
+  }>()
   const [confirm, setConfirm] = useState<{
     kind: 'stop'
     key: string
@@ -103,7 +105,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const projectId = s.project?.id ?? '',
     task = s.activeTask
   // One conversation per project: the lead lives in the project folder, and the worktree picker
-  // only moves the focus, which Changes, Auto and work controls follow.
+  // only moves the focus, which Changes and Auto follow.
   const chatTask = LEAD_HOME_TASK
   const chatKey = simpleKey(projectId, chatTask)
   const focused = task !== chatTask
@@ -114,47 +116,37 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const chatSimple = useStore((state) => simpleOf(state, chatTask))
   const savedChats = useChatHistory((state) => state.chats[projectId])
   const chatAuto = useStore((state) => autoOf(state, chatTask))
-  const chatModel = focused
-    ? thread(
-        {
-          records: s.sessionRecords,
-          sessions: s.sessions,
-          simple: chatSimple,
-          auto: chatAuto,
-          lead: chatTeam?.lead.sessionId,
-        },
-        { projectId, task: chatTask, path: s.project?.root ?? '' },
-      )
-    : model
-  if (confirm && confirm.key !== key) setConfirm(undefined)
+  // Built the same way whichever worktree is in focus, so moving the focus never changes Chat.
+  const chatModel = thread(
+    {
+      records: s.sessionRecords,
+      sessions: s.sessions,
+      simple: chatSimple,
+      auto: chatAuto,
+      lead: chatTeam?.lead.sessionId,
+    },
+    { projectId, task: chatTask, path: s.project?.root ?? '' },
+  )
+  if (confirm && confirm.key !== chatKey) setConfirm(undefined)
   if (clearedUndo && clearedUndo.key !== chatKey) setClearedUndo(undefined)
   const closeConfirm = () => setConfirm(undefined)
   const chatRef = useRef<HTMLDivElement>(null)
   const composerActionsRef = useRef<ComposerRetryHandle | null>(null)
-  // The Team toggle controls the lead's team only in the project folder, never from another
-  // worktree. A worktree's own lead from before one lead per project stays controllable there until
-  // it retires.
-  const workTeam = !focused || team?.task === task ? team : undefined
+  // The Team toggle, like the rest of Chat, belongs to the conversation: it controls the lead's
+  // team in the project folder whichever worktree is in focus.
   const workflow = useChatModeWorkflow({
-    key,
     projectId,
-    task,
-    source,
-    simple: s.simple,
-    changed,
-    chat: { key: chatKey, task: chatTask, team: chatTeam, model: chatModel, simple: chatSimple },
-    focusComposer: () =>
-      chatRef.current?.querySelector<HTMLTextAreaElement>('.simple-composer textarea')?.focus(),
+    chat: { key: chatKey, task: chatTask, team: chatTeam },
   })
   const { pending, failure } = workflow
-  const blockedHandoff = workflow.handoffBlock
-  const workTarget = { projectId, task }
-  const askStop = (team: ChatTeam) =>
-    setConfirm({ kind: 'stop', key, team, tree: workflow.tree, branch: source?.branch })
-  const workBlocked = !!pending || !!ui.pendingWorkflow || !!ui.pendingAction
+  const workTarget = { projectId, task: chatTask }
+  const workBlocked = !!pending || !!chatUi.pendingWorkflow || !!chatUi.pendingAction
   const recipient = chatRecipient(chatModel.records, chatSimple?.selectedAgent)
   const identity = useChatIdentity(recipient)
-  const { state } = stage
+  const stoppable =
+    !!recipient &&
+    !!s.sessions[recipient.id]?.running &&
+    (!!chatTeam || !chatAutoActive(chatAuto?.status))
   const mergeGateError =
     stage.autoCurrent && s.auto?.stage === 'mergeGate' && s.auto.status === 'waitingOnYou'
       ? s.auto.gateError
@@ -287,8 +279,34 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   if (!s.project) return null
   const openDiff = (diff: SimpleDiff) =>
     useSimpleUi.getState().patch(key, { changes: true, agents: false, diff })
-  // The project folder is the worktree the project is open in, which may be a linked one.
-  const projectBranch = reader.worktrees.find((w) => w.current)?.branch
+  // The project folder is the worktree the project is open in, which may be a linked one. Keep the
+  // last loaded branch for this project while `reader.worktrees` reloads on a worktree focus switch.
+  const loadedProjectBranch = reader.worktrees.find((w) => w.current)?.branch
+  if (
+    loadedProjectBranch !== undefined &&
+    (knownProjectBranch?.projectId !== projectId ||
+      knownProjectBranch.branch !== loadedProjectBranch)
+  )
+    setKnownProjectBranch({ projectId, branch: loadedProjectBranch })
+  const projectBranch =
+    loadedProjectBranch !== undefined
+      ? loadedProjectBranch
+      : knownProjectBranch?.projectId === projectId
+        ? knownProjectBranch.branch
+        : undefined
+  const teamBranch = (team: ChatTeam) =>
+    team.task === chatTask ? projectBranch : s.tasks.find((t) => t.id === team.task)?.branch
+  const askStop = (team: ChatTeam) =>
+    setConfirm({
+      kind: 'stop',
+      key: chatKey,
+      team,
+      tree: worktreeIdentity({ projectId, task: team.task }),
+      branch: teamBranch(team),
+    })
+  const confirmBranch = confirm ? teamBranch(confirm.team) : undefined
+  const confirmBranchChanged =
+    !!confirm && confirm.branch !== undefined && confirmBranch !== confirm.branch
   // Every agent that has been this conversation's lead, so a Switch agent or a cleared context
   // keeps the history before it.
   const leads = new Set(
@@ -498,6 +516,37 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         },
       ]
     : []
+  // Per-worktree leads from before one lead per project retire once their work settles; while one
+  // is still running or paused, keep Pause/Continue/Stop controls reachable in the tray.
+  const earlierTeamRows: TrayRow[] = (allTeams ?? [])
+    .filter((t) => t.task !== chatTask && (t.state === 'running' || t.state === 'paused'))
+    .map((t) => {
+      const label = worktreeLabel({ projectId, task: t.task })
+      const active = t.state === 'running'
+      return {
+        id: `earlier-team-${t.id}`,
+        priority: 45,
+        tone: 'info',
+        role: 'status',
+        content: active
+          ? `Earlier agent team in ${label} is still running until its work settles.`
+          : `Earlier agent team in ${label} is paused.`,
+        actions: (
+          <>
+            <button
+              type="button"
+              disabled={workBlocked}
+              onClick={() => void workflow.work(active ? 'pause' : 'continue', t)}
+            >
+              {active ? 'Pause' : 'Continue'}
+            </button>
+            <button type="button" disabled={workBlocked} onClick={() => askStop(t)}>
+              Stop work…
+            </button>
+          </>
+        ),
+      }
+    })
   const waitingAgents = history
     ? [
         ...new Set([
@@ -558,28 +607,25 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
               <path d="M12 5v14M5 12h14" />
             </svg>
           </button>
-          <Menu label="•••" triggerLabel="Chat menu" caret={false} align="right" portal>
-            <MenuItem onClick={workflow.openAuto}>Hand off to Auto…</MenuItem>
-            <MenuSeparator />
-            {chatTeam && (
-              <MenuItem
-                disabled={
-                  !!chatTeam.reset ||
-                  !!pending ||
-                  !!chatUi.pendingAction ||
-                  !!chatUi.pendingWorkflow
-                }
-                title="Reset the lead’s provider context. Sub-builders and a concise work handoff are retained."
-                onClick={() => {
-                  void clearLeadNow()
-                }}
-              >
-                Clear lead context
-              </MenuItem>
-            )}
-            {recipient &&
-              s.sessions[recipient.id]?.running &&
-              (chatTeam || !chatAutoActive(chatAuto?.status)) && (
+          {(chatTeam || stoppable) && (
+            <Menu label="•••" triggerLabel="Chat menu" caret={false} align="right" portal>
+              {chatTeam && (
+                <MenuItem
+                  disabled={
+                    !!chatTeam.reset ||
+                    !!pending ||
+                    !!chatUi.pendingAction ||
+                    !!chatUi.pendingWorkflow
+                  }
+                  title="Reset the lead’s provider context. Sub-builders and a concise work handoff are retained."
+                  onClick={() => {
+                    void clearLeadNow()
+                  }}
+                >
+                  Clear lead context
+                </MenuItem>
+              )}
+              {stoppable && (
                 <MenuItem
                   disabled={!!chatUi.pendingAction}
                   title="Ends this agent’s process. Send a message to start it again."
@@ -588,10 +634,8 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
                   Stop {identity.role}
                 </MenuItem>
               )}
-            <MenuItem onClick={() => useRail.setState({ settings: 'roles' })}>
-              Agent settings
-            </MenuItem>
-          </Menu>
+            </Menu>
+          )}
         </div>
       </header>
       {confirm?.kind === 'stop' && (
@@ -606,7 +650,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
               </button>
               <button
                 className="danger"
-                disabled={workBlocked || source?.branch !== confirm.branch}
+                disabled={workBlocked || confirmBranchChanged}
                 onClick={() => {
                   closeConfirm()
                   void workflow.work('stop', confirm.team, confirm.tree)
@@ -617,81 +661,17 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
             </>
           }
         >
-          <p>Stop work in {worktreeLabel(workTarget)}?</p>
+          <p>
+            Stop the agent team’s work in {worktreeLabel({ projectId, task: confirm.team.task })}?
+          </p>
           <ul>
             <li>Chat coordination and its Sub-builder sessions</li>
           </ul>
-          {source?.branch !== confirm.branch && (
+          {confirmBranchChanged && (
             <p role="alert">
               The branch changed. Close this confirmation and choose Stop work again.
             </p>
           )}
-        </Dialog>
-      )}
-      {workflow.autoPrompt && (
-        <Dialog
-          title="Hand off to Auto"
-          subtitle={worktreeLabel(workTarget)}
-          className="centered confirm-dialog"
-          onClose={workflow.closeAutoPrompt}
-          footer={
-            <>
-              <button autoFocus onClick={workflow.closeAutoPrompt}>
-                Close
-              </button>
-              {blockedHandoff?.queued && (
-                <button className="primary" onClick={workflow.cancelAutoQueue}>
-                  Cancel queued message
-                </button>
-              )}
-              {blockedHandoff?.terminal && (
-                <button
-                  className="primary"
-                  onClick={() => {
-                    const record = s.sessionRecords.find((r) => r.id === workflow.handoffAgent?.id)
-                    if (record) {
-                      workflow.closeAutoPrompt()
-                      openWorkerTerminal(record)
-                    }
-                  }}
-                >
-                  Open terminal
-                </button>
-              )}
-              {blockedHandoff?.composer && (
-                <button
-                  onClick={() => {
-                    workflow.closeAutoPrompt()
-                    requestAnimationFrame(() =>
-                      chatRef.current
-                        ?.querySelector<HTMLTextAreaElement>('.simple-composer textarea')
-                        ?.focus(),
-                    )
-                  }}
-                >
-                  Go to composer
-                </button>
-              )}
-              {blockedHandoff?.interrupt && (
-                <button
-                  onClick={() => void workflow.interruptAutoHandoff(blockedHandoff.interrupt)}
-                >
-                  Interrupt turn
-                </button>
-              )}
-              {(!blockedHandoff ||
-                (s.auto && s.auto.status !== 'done' && s.auto.status !== 'stopped')) && (
-                <button className="primary" onClick={workflow.openAuto}>
-                  Open Auto
-                </button>
-              )}
-            </>
-          }
-        >
-          <p role="status">
-            {blockedHandoff?.message ?? 'Chat is ready. Open Auto to review the setup.'}
-          </p>
-          {failure && <WorkFeedback error={failure} />}
         </Dialog>
       )}
       <ChatModeTimeline
@@ -701,21 +681,19 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         leads={leads}
         questionLabel={questionLabel}
         busyAgent={
-          // The focused worktree's flow doesn't know the lead, which runs in the project folder.
-          focused &&
+          // The lead's own status, whichever worktree's flow is in focus.
           recipient &&
           s.sessions[recipient.id]?.running &&
           s.sessions[recipient.id]?.status?.agent?.state === 'working'
             ? recipient.id
             : undefined
         }
-        state={state}
         questions={questions}
         askers={askers}
         simple={chatSimple}
         revealed={s.revealed}
         terminal={chatUi.terminal}
-        failure={workflow.autoPrompt ? undefined : failure}
+        failure={failure}
         openDiff={openDiff}
         onPickExample={(prompt) => {
           composerActionsRef.current?.fillPrompt(prompt)
@@ -776,7 +754,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         dismissWorkOutcomes={workflow.clearWorkOutcomes}
         mergeGateError={mergeGateError}
         readerError={error}
-        extraRows={undoRows}
+        extraRows={[...undoRows, ...earlierTeamRows]}
         hidden={!!history || (terminalShown && !!chatUi.terminalMaximized)}
         openTerminal={openWorkerTerminal}
         composerActionsRef={composerActionsRef}
@@ -809,14 +787,12 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         actionsRef={composerActionsRef}
         clearLead={chatTeam ? clearLeadNow : undefined}
         controls={
-          workTeam && (
-            <CoordinationToggle
-              team={workTeam}
-              disabled={workBlocked}
-              onCommand={(command, team) => void workflow.work(command, team)}
-              onStop={askStop}
-            />
-          )
+          <CoordinationToggle
+            team={chatTeam}
+            disabled={workBlocked}
+            onCommand={(command, team) => void workflow.work(command, team)}
+            onStop={askStop}
+          />
         }
         openTerminal={(record: SessionRecord) => {
           // A drawer whose session is gone shows nothing, so the toggle opens it in one click.

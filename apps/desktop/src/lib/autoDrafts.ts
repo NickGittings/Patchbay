@@ -25,8 +25,6 @@ export interface AutoDraft {
   resumeOnUsageReset?: boolean
   /** The goal as the user typed it; absent, the dialog infers one. */
   goal?: string
-  /** The goal Chat wrote at its last handoff; while `goal` still equals it, Chat rewrites it. */
-  chatGoal?: string
   overrides: Partial<EffortSettings>
   mode: 'ask' | 'auto'
   /** The destination the user picked; absent, the dialog picks one. */

@@ -25,23 +25,23 @@ vi.mock('./auto', () => ({
   resumeAuto: vi.fn(),
   stopAuto: vi.fn(),
 }))
-vi.mock('./simpleComposer', () => ({ interruptSession: vi.fn() }))
 import { useStore } from '../store'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { useChatModeWorkflow } from './useChatModeWorkflow'
-import { controlTeam, readChatTeams, resetLead, type ChatTeam } from './chatTeams'
+import { controlTeam, readChatTeams, resetLead, teamFor, type ChatTeam } from './chatTeams'
 import type { Task } from '../types'
-import { thread } from './simple'
 type Context = Parameters<typeof useChatModeWorkflow>[0]
 let context: Context
-const other = { key: simpleKey('p', 'other'), task: 'other' }
-const makeTeam = (task: Context['task']): ChatTeam =>
+const other = 'other'
+const makeTeam = (task: string | null): ChatTeam =>
   ({
     id: task ?? 'main',
     projectId: 'p',
     task,
+    target: '/p',
     state: 'running',
     lead: { sessionId: task ?? 'main' },
+    reset: null,
   }) as ChatTeam
 function render({ team, ...overrides }: Partial<Context> & { team?: ChatTeam } = {}) {
   hooks.cursor = 0
@@ -54,7 +54,7 @@ function Workflow(props: Context) {
 }
 const idle = async () => {
   await vi.waitFor(() =>
-    expect(useSimpleUi.getState().worktrees[context.key]?.pendingWorkflow).toBe(false),
+    expect(useSimpleUi.getState().worktrees[context.chat.key]?.pendingWorkflow).toBe(false),
   )
 }
 beforeEach(() => {
@@ -64,26 +64,11 @@ beforeEach(() => {
   useSimpleUi.setState({ worktrees: {} })
   useStore.setState({
     project: { id: 'p', name: 'P', root: '/p' },
-    tasks: [{ id: other.task, branch: other.task, worktree: '/other' } as Task],
+    tasks: [{ id: other, branch: other, worktree: '/other' } as Task],
   })
   context = {
-    key: simpleKey('p', null),
     projectId: 'p',
-    task: null,
-    chat: {
-      key: simpleKey('p', null),
-      task: null,
-      team: undefined,
-      simple: null,
-      model: thread(
-        { records: [], sessions: {}, simple: null, auto: null },
-        { projectId: 'p', task: null, path: '/p' },
-      ),
-    },
-    source: undefined,
-    simple: null,
-    changed: [],
-    focusComposer: vi.fn(),
+    chat: { key: simpleKey('p', null), task: null, team: undefined },
   }
 })
 test('a pending reset blocks another reset in the same worktree and releases the lock after failure', async () => {
@@ -107,31 +92,44 @@ test('a pending reset blocks another reset in the same worktree and releases the
   expect(resetLead).toHaveBeenCalledTimes(2)
 })
 
-test('a stale Stop confirmation leaves both worktrees untouched after switching', async () => {
+test('the team’s Stop still applies after the focus moves to another worktree', async () => {
   const team = makeTeam(null)
+  vi.mocked(readChatTeams).mockResolvedValue([team])
+  vi.mocked(teamFor).mockReturnValue(team)
   const workflow = render({ team })
-  useStore.setState({ activeTask: other.task })
+  useStore.setState({ activeTask: other })
 
   await workflow.work('stop', team, workflow.tree)
 
-  expect(readChatTeams).not.toHaveBeenCalled()
-  expect(controlTeam).not.toHaveBeenCalled()
-  const changed = expect.objectContaining({ message: expect.stringContaining('worktree changed') })
-  expect(render({ team }).workOutcomes).toEqual([{ target: 'Chat coordination', result: changed }])
-  expect(render(other).workOutcomes).toEqual([])
+  expect(controlTeam).toHaveBeenCalledExactlyOnceWith(team, { kind: 'stop' })
+  expect(render({ team }).workOutcomes).toEqual([
+    { target: 'Chat coordination', result: 'stopped' },
+  ])
+})
+
+test('an earlier per-worktree team stays controllable from Chat by its own worktree', async () => {
+  const earlier = { ...makeTeam(other), target: '/other' }
+  vi.mocked(readChatTeams).mockResolvedValue([earlier])
+  vi.mocked(teamFor).mockReturnValue(earlier)
+  const workflow = render()
+
+  await workflow.work('pause', earlier)
+
+  expect(controlTeam).toHaveBeenCalledExactlyOnceWith(earlier, { kind: 'pause' })
+  expect(render().workOutcomes).toEqual([{ target: 'Chat coordination', result: 'paused' }])
 })
 
 test('Clear lead context resets the project’s lead whichever worktree is in focus', async () => {
   const team = makeTeam(null)
-  useStore.setState({ activeTask: other.task })
+  useStore.setState({ activeTask: other })
   // A different conversation's chat key cannot confirm a reset for this project.
   expect(
-    render({ ...other, team, chat: { ...context.chat, key: other.key } }).canChangeChat(),
+    render({ team, chat: { ...context.chat, key: simpleKey('p', other) } }).canChangeChat(),
   ).toBe(false)
   await expect(
-    render({ ...other, team, chat: { ...context.chat, key: other.key } }).newChat(),
+    render({ team, chat: { ...context.chat, key: simpleKey('p', other) } }).newChat(),
   ).resolves.toBe(false)
   expect(resetLead).not.toHaveBeenCalled()
-  await expect(render({ ...other, team }).newChat()).resolves.toBe(true)
+  await expect(render({ team }).newChat()).resolves.toBe(true)
   expect(resetLead).toHaveBeenCalledExactlyOnceWith(team)
 })

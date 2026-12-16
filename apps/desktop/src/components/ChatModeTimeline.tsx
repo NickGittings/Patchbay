@@ -6,7 +6,6 @@ import { chatReplyId } from '../lib/chatNavigation'
 import { SAVED_ITEM_PREFIX } from '../lib/chatHistory'
 import { terminalStatus } from '../lib/display'
 import { sections, type thread, type TimelineItem, type SimpleState } from '../lib/simple'
-import type { SimpleFlow } from '../lib/simpleFlow'
 import type { SimpleDiff, SimpleUi } from '../lib/simpleUi'
 import type { SessionRecord } from '../types'
 import SimpleAgent from './SimpleAgent'
@@ -22,9 +21,8 @@ interface TimelineProps {
   leads: ReadonlySet<string>
   /** For a question from an agent other than the lead: its role, worktree and branch. */
   questionLabel?: (record: SessionRecord) => string | undefined
-  /** The conversation's agent that is working, when it isn't the focused worktree's. */
+  /** The conversation's agent that is working. */
   busyAgent?: string
-  state: SimpleFlow
   questions: ReturnType<typeof chatInputRequests>
   /** The sessions whose input requests Chat shows: the conversation's agents and running workers. */
   askers: SessionRecord[]
@@ -55,7 +53,6 @@ export default function ChatModeTimeline({
   leads,
   questionLabel,
   busyAgent,
-  state,
   questions,
   askers,
   simple,
@@ -69,7 +66,7 @@ export default function ChatModeTimeline({
   // A lead whose session exists but hasn't talked yet gets an entry-less block that only shows its
   // status (Idle, Starting…). Keep the empty state for those unless the agent is working, needs
   // input, or exited/crashed, or a pending question/failure needs to be shown.
-  const workingId = busyAgent ?? state.busyAgent?.id
+  const workingId = busyAgent
   const statusOnly = items.filter(
     (i): i is Extract<TimelineItem, { kind: 'agent' }> => i.kind === 'agent' && !i.entries.length,
   )
@@ -107,7 +104,6 @@ export default function ChatModeTimeline({
           ? `${i.id}:${i.paths.length}`
           : `${i.id}:${i.atMs}`,
     ),
-    state.step,
     inputKey,
   ])
   const { threadRef, following, unread, jump, onScroll } = useChatFollow(
@@ -168,7 +164,7 @@ export default function ChatModeTimeline({
                   sessionId={item.sessionId}
                   entries={item.entries}
                   latest={latest}
-                  working={!saved && (busyAgent ?? state.busyAgent?.id) === item.sessionId}
+                  working={!saved && busyAgent === item.sessionId}
                   isLead={saved || leads.has(item.sessionId)}
                   openFile={(file) => openDiff(file)}
                 />

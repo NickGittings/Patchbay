@@ -310,6 +310,7 @@
       jobs().every((j) => j.summary),
       '/clear dropped sub-builder results',
     )
+    const chatRoot = document.querySelector('.simple-chat')
     await smoke.createTask({ title: 'Other chat', branch: 'other-chat', components: ['app'] })
     await until('other worktree', () => state().activeTask !== null)
     // One lead per project: another worktree's focus keeps the project's conversation and lead,
@@ -324,6 +325,9 @@
       !smoke.chatTeams.getState().teams[projectId]?.some((t) => t.task === state().activeTask),
       'another worktree started a team of its own',
     )
+    // Moving the focus leaves Chat alone: the same conversation stays mounted, Team switch included.
+    assert(document.querySelector('.simple-chat') === chatRoot, 'the focus remounted Chat')
+    assert(teamPower(), 'another worktree hid the Team switch')
     state().setActiveTask(null)
     await until('original worktree team', () => agentCount() > 0)
     ;(await teamOption('Stop work…')).click()

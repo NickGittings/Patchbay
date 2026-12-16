@@ -39,7 +39,7 @@ export function useStageModel(explicit?: WorktreeReader) {
   const teams = useChatTeams((state) => state.teams[s.project?.id ?? ''])
   const team = useMemo(() => {
     // A worktree's own lead from before one lead per project still drives that worktree's strip
-    // and work controls until `retireWorktreeLeads` stops it.
+    // until `retireWorktreeLeads` stops it (Chat's status tray holds its Pause/Stop controls).
     const earlier =
       s.activeTask !== LEAD_HOME_TASK
         ? teams?.find((t) => t.task === s.activeTask && t.state !== 'stopped')

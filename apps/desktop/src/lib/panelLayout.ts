@@ -10,9 +10,32 @@ export const HIERARCHY_PANEL = 'App-pane-1'
 export const CANVAS_PANEL = 'App-pane-2'
 export const INSPECTOR_PANEL = 'App-pane-5'
 export const CHAT_DEFAULT_SIZE = 35
-export const CHAT_MIN_SIZE = 20
+/**
+ * Chat's width bounds, like a split view's inspector: wide enough for the composer's controls, and
+ * no wider than its centered reading column (46rem plus the thread's 1.25rem padding each side), so
+ * the text moves with the divider instead of resting mid-panel while the panel keeps growing.
+ */
+export const CHAT_MIN_WIDTH = '28rem'
+export const CHAT_MAX_WIDTH = '48.5rem'
 /** The map keeps at least this much when a panel opens beside it. */
 export const CANVAS_MIN_SIZE = 20
+
+/** Convert a panel bound (percentage number, `%`, `px`, or `rem`) to a percentage of `axisSize`. */
+export function panelBoundPercent(
+  bound: number | string | undefined,
+  axisSize: number,
+  rootFontSize = 16,
+): number | undefined {
+  if (bound === undefined) return undefined
+  if (typeof bound === 'number') return bound
+  const match = /^([0-9]*\.?[0-9]+)(%|px|rem)$/.exec(bound.trim())
+  if (!match) return undefined
+  const value = Number(match[1])
+  if (match[2] === '%') return value
+  if (axisSize <= 0) return undefined
+  const pixels = match[2] === 'rem' ? value * rootFontSize : value
+  return Math.min(100, (pixels / axisSize) * 100)
+}
 
 /** The Inspector now lives beside the editor; reclaim its old slot in Navigation layouts. */
 export function withoutInspector(layout: Record<string, number> | undefined) {

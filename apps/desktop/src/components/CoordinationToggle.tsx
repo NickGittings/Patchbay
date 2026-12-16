@@ -1,4 +1,5 @@
 import { useStore } from '../store'
+import { useRail } from '../lib/rail'
 import { RESTART_NOTICE, type ChatTeam } from '../lib/chatTeams'
 import { coordinationToggle, teamSelection, type WorkCommand } from '../lib/chatWork'
 import {
@@ -9,8 +10,9 @@ import Menu, { MenuItem, MenuSeparator } from './Menu'
 
 /**
  * The agent team's power switch in Chat's composer: lit while coordination runs, dim while it is
- * paused or stopped. A click pauses or continues the team (never Auto, which the Auto
- * panel controls); the caret holds Stop work and whether every restart pauses the team.
+ * paused or stopped, and off until the lead starts. A click pauses or continues the team (never
+ * Auto, which the Auto panel controls); the caret holds Stop work, whether every restart pauses the
+ * team, and Agent settings.
  */
 export default function CoordinationToggle({
   team,
@@ -18,15 +20,17 @@ export default function CoordinationToggle({
   onCommand,
   onStop,
 }: {
-  team: ChatTeam
+  team: ChatTeam | undefined
   disabled?: boolean
   onCommand: (command: WorkCommand, team: ChatTeam | undefined) => void
   onStop: (team: ChatTeam) => void
 }) {
   const pauseAlways = useStore((s) => pauseCoordinationAfterRestart(s.workspaceSettings))
-  const toggle = coordinationToggle(team, team.error === RESTART_NOTICE)
+  const toggle = team && coordinationToggle(team, team.error === RESTART_NOTICE)
   const stop = teamSelection('stop', team)
-  const label = toggle?.label ?? 'Agent team complete'
+  const label = !team
+    ? 'The agent team starts with your first message'
+    : (toggle?.label ?? 'Agent team complete')
   return (
     <div className="coordination-toggle" data-switch="team" data-on={toggle?.on || undefined}>
       <button
@@ -52,13 +56,15 @@ export default function CoordinationToggle({
           <path d="M6.3 6.8a8 8 0 1 0 11.4 0" />
         </svg>
         <span>
-          {team.state === 'running'
-            ? 'Team on'
-            : team.state === 'stopped'
-              ? 'Team stopped'
-              : team.state === 'paused'
-                ? 'Team paused'
-                : 'Team done'}
+          {!team
+            ? 'Team off'
+            : team.state === 'running'
+              ? 'Team on'
+              : team.state === 'stopped'
+                ? 'Team stopped'
+                : team.state === 'paused'
+                  ? 'Team paused'
+                  : 'Team done'}
         </span>
       </button>
       <Menu
@@ -86,6 +92,8 @@ export default function CoordinationToggle({
         >
           Pause after every restart
         </MenuItem>
+        <MenuSeparator />
+        <MenuItem onClick={() => useRail.setState({ settings: 'roles' })}>Agent settings</MenuItem>
       </Menu>
     </div>
   )

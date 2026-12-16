@@ -6,7 +6,7 @@ import {
   type PanelSize,
 } from 'react-resizable-panels'
 import { useStore } from '../store'
-import { PANEL_OPEN_SIZES, collapsedInto, expandedFrom } from './panelLayout'
+import { PANEL_OPEN_SIZES, collapsedInto, expandedFrom, panelBoundPercent } from './panelLayout'
 import { canTransitionPanels, transitionPanels } from './panelTransition'
 
 /** Whether the panel is collapsed, or undefined while its group has no layout to tell. */
@@ -39,6 +39,22 @@ export function closePanel(
   return p.isCollapsed()
 }
 
+function groupAxisSize(id: string): number {
+  if (typeof document === 'undefined') return 0
+  const group = document.getElementById(id)?.parentElement
+  if (!group) return 0
+  const panels = [...group.children].filter(
+    (el): el is HTMLElement => el instanceof HTMLElement && el.hasAttribute('data-panel'),
+  )
+  const sum = panels.reduce((total, el) => total + el.offsetWidth, 0)
+  return sum > 0 ? sum : group.clientWidth
+}
+
+function rootFontSize(): number {
+  if (typeof document === 'undefined') return 16
+  return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+}
+
 export function openPanel(
   p: PanelImperativeHandle,
   id: string,
@@ -46,21 +62,32 @@ export function openPanel(
   group?: GroupImperativeHandle | null,
   fill?: string,
   defaultSize?: number,
-  minSize = 0,
+  minSize: number | string = 0,
+  maxSize?: number | string,
+  measure?: { axisSize: number; rootFontSize?: number },
 ) {
   const remembered = useStore.getState().panels[openSizes]?.[id]
-  const size = remembered || defaultSize
+  const rawSize = remembered || defaultSize
+  const needsMeasure = typeof minSize === 'string' || typeof maxSize === 'string'
+  const axisSize = measure?.axisSize ?? (needsMeasure ? groupAxisSize(id) : 0)
+  const fontSize = measure?.rootFontSize ?? (needsMeasure ? rootFontSize() : 16)
+  const minPct = panelBoundPercent(minSize, axisSize, fontSize) ?? 0
+  const maxPct = panelBoundPercent(maxSize, axisSize, fontSize)
+  const size =
+    rawSize !== undefined
+      ? Math.min(Math.max(rawSize, minPct), Math.max(minPct, maxPct ?? 100))
+      : undefined
   const next =
     group &&
     fill !== undefined &&
     size !== undefined &&
-    expandedFrom(group.getLayout(), id, fill, size, minSize)
+    expandedFrom(group.getLayout(), id, fill, size, minPct)
   if (next) {
     group.setLayout(next)
     return
   }
   p.expand()
-  if (size) p.resize(`${Math.max(size, minSize)}%`)
+  if (size) p.resize(`${size}%`)
 }
 
 interface Visibility {
@@ -83,7 +110,8 @@ export function useCollapsed(
     group: RefObject<GroupImperativeHandle | null>
     panel: string
     defaultSize: number
-    minSize?: number
+    minSize?: number | string
+    maxSize?: number | string
   },
   {
     onReveal,
@@ -109,6 +137,7 @@ export function useCollapsed(
   const fillPanel = fill?.panel
   const defaultSize = fill?.defaultSize
   const minSize = fill?.minSize
+  const maxSize = fill?.maxSize
   useLayoutEffect(() => {
     const p = panelRef.current
     if (!p) return
@@ -138,7 +167,16 @@ export function useCollapsed(
         settlingRef.current = true
         try {
           if (opening)
-            openPanel(p, id, openSizes, fillGroup?.current, fillPanel, defaultSize, minSize)
+            openPanel(
+              p,
+              id,
+              openSizes,
+              fillGroup?.current,
+              fillPanel,
+              defaultSize,
+              minSize,
+              maxSize,
+            )
           else closePanel(p, id, openSizes, fillGroup?.current, fillPanel)
         } finally {
           // Re-run with the latest visibility to confirm the change and finish the request.
@@ -149,7 +187,7 @@ export function useCollapsed(
     }
     if (opening) {
       if (p.isCollapsed())
-        openPanel(p, id, openSizes, fillGroup?.current, fillPanel, defaultSize, minSize)
+        openPanel(p, id, openSizes, fillGroup?.current, fillPanel, defaultSize, minSize, maxSize)
       // Unmeasured, the handle may still describe the default rather than the restored layout, so
       // the request is kept until a measurement confirms the panel open.
       if (!measuredRef.current || p.isCollapsed()) {
@@ -175,6 +213,7 @@ export function useCollapsed(
     fillPanel,
     defaultSize,
     minSize,
+    maxSize,
     onReveal,
     glides,
   ])
@@ -195,7 +234,7 @@ export function useCollapsed(
     const p = panelRef.current
     if (!p) return
     const open = () =>
-      openPanel(p, id, openSizes, fillGroup?.current, fillPanel, defaultSize, minSize)
+      openPanel(p, id, openSizes, fillGroup?.current, fillPanel, defaultSize, minSize, maxSize)
     if (glides) transitionPanels(open)
     else open()
   }

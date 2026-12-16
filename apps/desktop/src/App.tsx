@@ -46,7 +46,8 @@ import {
   CHAT_PANEL,
   CANVAS_PANEL,
   CHAT_DEFAULT_SIZE,
-  CHAT_MIN_SIZE,
+  CHAT_MAX_WIDTH,
+  CHAT_MIN_WIDTH,
   NAVIGATION_LAYOUT,
 } from './lib/panelLayout'
 import { listen } from '@tauri-apps/api/event'
@@ -189,6 +190,7 @@ function NavigationView() {
   const group = useGroupRef()
   const simple = useStore((s) => s.chatMode)
   const scopeKey = useStore((s) => simpleKey(s.project?.id, s.activeTask))
+  const chatKey = useStore((s) => simpleKey(s.project?.id, LEAD_HOME_TASK))
   const diff = useSimpleUi((s) => s.worktrees[scopeKey]?.diff)
   const changes = useSimpleUi((s) => simple && !!s.worktrees[scopeKey]?.changes)
   const agents = useSimpleUi((s) => agentsShown(s.worktrees[scopeKey], simple))
@@ -208,7 +210,13 @@ function NavigationView() {
     chatReveal,
     () => reopenChat.current(),
     CHAT_OPEN_SIZES,
-    { group, panel: CANVAS_PANEL, defaultSize: CHAT_DEFAULT_SIZE, minSize: CHAT_MIN_SIZE },
+    {
+      group,
+      panel: CANVAS_PANEL,
+      defaultSize: CHAT_DEFAULT_SIZE,
+      minSize: CHAT_MIN_WIDTH,
+      maxSize: CHAT_MAX_WIDTH,
+    },
     { onReveal: clearChatReveal, glide: true },
   )
   // A drag that shuts Chat reopens it once the pointer is released, so it never fights the drag,
@@ -316,11 +324,13 @@ function NavigationView() {
           <Panel
             id={CHAT_PANEL}
             defaultSize={`${CHAT_DEFAULT_SIZE}%`}
-            minSize={`${CHAT_MIN_SIZE}%`}
+            minSize={CHAT_MIN_WIDTH}
+            maxSize={CHAT_MAX_WIDTH}
             {...chatPanel.props}
           >
             {simple && (!chatPanel.collapsed || heldShut) && (
-              <ChatMode key={scopeKey} reader={reader} />
+              // One conversation per project: moving the worktree focus never remounts it.
+              <ChatMode key={chatKey} reader={reader} />
             )}
           </Panel>
         </PersistedGroup>

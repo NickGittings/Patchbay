@@ -1,12 +1,5 @@
 import { expect, test } from 'vitest'
-import {
-  awaitsForgottenLead,
-  awaitsMessage,
-  chatAutoActive,
-  chatBusy,
-  chatHandoff,
-  chatRecipient,
-} from './chat'
+import { awaitsForgottenLead, awaitsMessage, chatAutoActive, chatBusy, chatRecipient } from './chat'
 import {
   boundedSimple,
   clearedSimple,
@@ -73,38 +66,7 @@ test('restoring a log keeps launch origins, maps the older lead mark and drops u
   )
 })
 
-test('handoff contains workspace and recent discussion and is bounded', () => {
-  const simple: SimpleState = {
-    startedMs: 1,
-    log: [
-      { kind: 'prompt', id: 'p', atMs: 1, stage: 'build', text: 'Fix the parser', mentions: [] },
-      {
-        kind: 'reply',
-        id: 'r',
-        atMs: 2,
-        stage: 'build',
-        sessionId: 's',
-        generation: 1,
-        sequence: 1,
-        text: 'Tests pass',
-      },
-    ],
-  }
-  const handoff = chatHandoff(simple, 'feature/parser', ['src/parser.rs'])
-  expect(handoff).toContain('feature/parser')
-  expect(handoff).toContain('src/parser.rs')
-  expect(handoff).toContain('User: Fix the parser')
-  expect(handoff).toContain('Lead: Tests pass')
-  expect(
-    chatHandoff({ ...simple, log: [{ ...simple.log[0], text: 'x'.repeat(30000) }] }, 'main', [])!
-      .length,
-  ).toBeLessThan(16500)
-  // Nothing to hand off: Auto infers the goal from the worktree's plan instead.
-  expect(chatHandoff({ ...simple, log: [] }, 'main', [])).toBeUndefined()
-  expect(chatHandoff(null, 'main', [])).toBeUndefined()
-})
-
-test('auto controls manual chat until paused and handoff waits for a settled turn', () => {
+test('auto controls manual chat until paused and chatBusy waits for a settled turn', () => {
   expect(chatAutoActive('running')).toBe(true)
   expect(chatAutoActive('waitingOnYou')).toBe(true)
   expect(chatAutoActive('paused')).toBe(false)

@@ -1,5 +1,4 @@
 import type { AgentQuestion, SessionRecord, SessionState, UserQuestion } from '../types'
-import type { SimpleState } from './simple'
 import type { ChatTeam } from './chatTeams'
 import { profileHookProvider } from './agentProfiles'
 
@@ -91,21 +90,6 @@ export function recipientProvider(record: SessionRecord) {
 /** Its last turn ended on a usage limit, so another prompt would only fail again. */
 export function limitStopped(session: Pick<SessionState, 'status'> | null | undefined) {
   return session?.status?.agent?.limitStoppedMs != null
-}
-
-/**
- * Bounded, editable context; provider transcripts are never silently copied. Undefined without a
- * conversation to hand off, so Auto infers the goal from the worktree's plan as it does elsewhere.
- */
-export function chatHandoff(simple: SimpleState | null, branch: string, files: readonly string[]) {
-  const messages = (simple?.log ?? [])
-    .filter((e) => e.kind === 'prompt' || e.kind === 'reply')
-    .slice(-12)
-    .map((e) => `${e.kind === 'prompt' ? 'User' : 'Lead'}: ${'text' in e ? e.text : ''}`)
-    .join('\n\n')
-    .slice(-16000)
-  if (!messages) return undefined
-  return `Continue work in this workspace.\nBranch: ${branch}\nChanged files: ${files.join(', ') || 'None'}\n\nConversation context:\n${messages}`
 }
 
 export interface ChatInputRequest {
