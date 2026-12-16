@@ -34,7 +34,7 @@ pub mod orchestration;
 pub mod planning;
 pub mod plans;
 pub mod policy;
-mod process;
+pub mod process;
 pub mod profiles;
 pub mod proposals;
 pub mod provider_auth;

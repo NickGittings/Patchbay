@@ -225,6 +225,8 @@ export interface AutoRun {
   background?: boolean
   /** Opt in to scheduling a continuation when the launch usage gate blocks. */
   resumeOnUsageReset?: boolean
+  /** Local to this usage pause. Only an explicit wake choice owns an OS registration. */
+  usageChoice?: 'stay' | 'resume' | { wakeId: string }
   /** One persisted, one-time continuation; executed only while Patchbay is open. */
   resumeTrigger?: { kind: 'time' | 'usage'; atMs: number }
   usageWait?: {

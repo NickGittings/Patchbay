@@ -208,6 +208,32 @@ test('explicit schedules survive restart only with compatible pause metadata', (
     pauseKind: 'usage',
     resumeTrigger: usage.resumeTrigger,
   })
+  const once = { ...usage, resumeOnUsageReset: false, usageChoice: { wakeId: 'a'.repeat(32) } }
+  expect(restoredAuto(once)).toMatchObject({
+    usageChoice: once.usageChoice,
+    resumeTrigger: usage.resumeTrigger,
+  })
+  expect(
+    restoredAuto({ ...once, usageChoice: { wakeId: 'invalid' } })?.resumeTrigger,
+  ).toBeUndefined()
+  expect(restoredAuto({ ...usage, usageChoice: 'stay' })?.resumeTrigger).toBeUndefined()
+  expect(restoredAuto({ ...once, usageChoice: 'resume' })?.resumeTrigger).toEqual(
+    usage.resumeTrigger,
+  )
+  expect(
+    restoredAuto({
+      ...once,
+      usageChoice: { wakeId: 'a'.repeat(32), extra: 'ignored' },
+    })?.usageChoice,
+  ).toEqual({ wakeId: 'a'.repeat(32) })
+  expect(
+    restoredAuto({
+      ...saved,
+      status: 'paused',
+      pauseKind: 'usage',
+      limitedProviders: [],
+    }),
+  ).toMatchObject({ pauseKind: 'user', limitedProviders: undefined })
   const antigravityUsage = {
     ...usage,
     usageWait: {

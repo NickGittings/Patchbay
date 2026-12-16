@@ -30,6 +30,7 @@ mod orchestration;
 mod power;
 mod provider_auth;
 mod service;
+mod wake;
 #[cfg(target_os = "windows")]
 mod window_controls;
 #[cfg(target_os = "macos")]
@@ -3402,6 +3403,7 @@ async fn quit_patchbay(
     layout::save(&app);
     let handle = app.clone();
     let stopped = blocking(move || {
+        handle.state::<wake::WakeManager>().close();
         let state = handle.state::<AppState>();
         if stop_sessions.unwrap_or_else(|| saved_stop_sessions_on_quit(&state)) {
             state
@@ -4062,6 +4064,7 @@ pub fn run() {
         })
         .manage(AppState::default())
         .manage(power::PowerManager::default())
+        .manage(wake::WakeManager::default())
         .setup(|app| {
             #[cfg(debug_assertions)]
             smoke::setup(app);
@@ -4140,6 +4143,8 @@ pub fn run() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
                 power::set_auto_keep_awake_demand,
+                wake::sync_auto_wakes,
+                wake::auto_wake_helper,
                 native_menu::update_native_menu,
                 agent_provider,
                 agent_models,
@@ -4364,6 +4369,7 @@ pub fn run() {
                 }
             }
             if let RunEvent::Exit = event {
+                app.state::<wake::WakeManager>().close();
                 app.state::<AppState>().provider_auth.cancel_prefix("");
                 app.state::<AppState>()
                     .quitting

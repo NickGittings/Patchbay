@@ -131,6 +131,7 @@ const {
   mergeNow,
   skipStage,
   autoRun,
+  chooseUsageResume,
   agentFor,
   runAgents,
   scheduleAutoResume,
@@ -6373,6 +6374,98 @@ function limitStoppedAgent(limitStoppedMs: number) {
     },
   })
 }
+
+test.each(['wake', 'stay', 'resume'] as const)(
+  'one-time %s is scoped to the current pause',
+  (choice) => {
+    load()
+    const atMs = Date.now() + 60000
+    setRun({
+      status: 'paused',
+      pauseKind: 'usage',
+      pausedMs: Date.now(),
+      usageWait: { providers: ['codex'], atMs },
+      resumeOnUsageReset: false,
+    })
+    const paused = autoRun('p', 't')!
+    expect(chooseUsageResume('p', 't', paused, choice)).toBe(true)
+    expect(chooseUsageResume('p', 't', paused, 'wake')).toBe(false)
+    const result = autoRun('p', 't')!
+    expect(result.resumeOnUsageReset).toBe(false)
+    expect(result.resumeTrigger).toEqual(choice === 'stay' ? undefined : { kind: 'usage', atMs })
+    expect(result.usageChoice).toEqual(
+      choice === 'wake' ? { wakeId: expect.stringMatching(/^[a-f0-9]{32}$/) } : choice,
+    )
+    cancelAutoResume('p', 't')
+    expect(autoRun('p', 't')?.usageChoice).toBe('stay')
+  },
+)
+
+test('toggling future usage resets preserves an existing choice for the current pause', () => {
+  load()
+  const atMs = Date.now() + 60000
+  setRun({
+    status: 'paused',
+    pauseKind: 'usage',
+    pausedMs: Date.now(),
+    usageWait: { providers: ['codex'], atMs },
+    resumeOnUsageReset: false,
+  })
+  expect(chooseUsageResume('p', 't', autoRun('p', 't')!, 'wake')).toBe(true)
+  const wakeChoice = autoRun('p', 't')!.usageChoice
+  setAutoUsageResume('p', 't', true)
+  expect(autoRun('p', 't')).toMatchObject({
+    resumeOnUsageReset: true,
+    usageChoice: wakeChoice,
+    resumeTrigger: { kind: 'usage', atMs },
+  })
+  setAutoUsageResume('p', 't', false)
+  expect(autoRun('p', 't')).toMatchObject({
+    resumeOnUsageReset: false,
+    usageChoice: wakeChoice,
+    resumeTrigger: { kind: 'usage', atMs },
+  })
+  cancelAutoResume('p', 't')
+  setAutoUsageResume('p', 't', true)
+  expect(autoRun('p', 't')).toMatchObject({
+    resumeOnUsageReset: true,
+    usageChoice: 'stay',
+    resumeTrigger: undefined,
+  })
+})
+
+test('replacing a pending wake with an explicit time schedule logs cancellation', () => {
+  load()
+  const atMs = Date.now() + 60000
+  setRun({
+    status: 'paused',
+    pauseKind: 'usage',
+    pausedMs: Date.now(),
+    usageWait: { providers: ['codex'], atMs },
+  })
+  expect(chooseUsageResume('p', 't', autoRun('p', 't')!, 'wake')).toBe(true)
+  scheduleAutoResume('p', 't', atMs + 60000)
+  expect(autoRun('p', 't')?.log.at(-1)?.text).toContain('Cancelling pending wake')
+})
+
+test('a late reset reading enables the prompt and an extension moves the one-time wake', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  load()
+  setRun({ status: 'paused', pauseKind: 'usage', pausedMs: 1000, limitedProviders: ['codex'] })
+  await withFollower(async () => {
+    expect(chooseUsageResume('p', 't', autoRun('p', 't')!, 'wake')).toBe(false)
+    useUsage.setState({ usage: limitUsage(9000) as never })
+    expect(chooseUsageResume('p', 't', autoRun('p', 't')!, 'wake')).toBe(true)
+    const choice = autoRun('p', 't')!.usageChoice
+    useUsage.setState({ usage: limitUsage(15000) as never })
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({
+      usageChoice: choice,
+      resumeTrigger: { kind: 'usage', atMs: 15000 },
+    })
+  })
+})
 
 test('a limit reached mid-turn pauses for usage, stops the agent and schedules the reset', async () => {
   vi.useFakeTimers()

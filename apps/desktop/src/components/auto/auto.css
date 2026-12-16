@@ -454,3 +454,8 @@
     transition: none;
   }
 }
+.auto-wake-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

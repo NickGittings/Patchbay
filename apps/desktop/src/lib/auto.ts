@@ -105,7 +105,7 @@ import {
 } from './autoSettings'
 import { fnv1a } from './hash'
 import { checkHooks, hooksUsable, type HookProvider } from './agentHooks'
-import { autoRuns, autoWorkspace, sameAutoRun } from './autoState'
+import { autoRuns, autoWorkspace, offersUsageWake, sameAutoRun } from './autoState'
 import { recordStageLaunch, refuseWhileAutoRuns, type StageAction } from './stageRecord'
 import { taskOfWorktree } from './launchStage'
 import { completeAutoStories, relinkAutoStories } from './stories'
@@ -420,7 +420,7 @@ function workspace(projectId: string, task: string | null) {
 export const autoRun = (projectId: string, task: string | null) => workspace(projectId, task)?.auto
 function pauseDefaults(update: Partial<AutoRun>): Partial<AutoRun> {
   // Any status change settles a pending Stop unless the update keeps it explicitly.
-  if (update.status) update = { stopPending: undefined, ...update }
+  if (update.status) update = { stopPending: undefined, usageChoice: undefined, ...update }
   if (update.status === 'paused') {
     return {
       resumeTrigger: undefined,
@@ -475,6 +475,13 @@ function patch(
   // A run in place has no merge to finish its task, so finishing the run does.
   if (update.status === 'done' && inPlace(run)) update.taskDoneAtMs = Date.now()
   const next = { ...run, ...update }
+  if (typeof run.usageChoice === 'object' && !next.usageChoice) {
+    const wake =
+      (run.resumeTrigger?.atMs ?? 0) <= Date.now()
+        ? 'Wake deadline reached'
+        : 'Cancelling pending wake'
+    text = text ? text + '. ' + wake : wake
+  }
   // An agent's question outlasts changes that leave its pause alone. A status change (a resume, a
   // new pause, a stop, a failed resume) states its own wait.
   const heldWait =
@@ -1220,13 +1227,49 @@ async function pauseAtUsageLimit(
   const paused = autoRun(projectId, task)
   if (paused?.runId !== run.runId || paused.status !== 'paused' || paused.pauseKind !== 'usage')
     return
-  const exhausted = providers.flatMap((provider) => exhaustedWindows(usage, provider, Date.now()))
-  if (!exhausted.length) return
+  updateUsageDeadline(projectId, task, paused, usage)
+}
+
+/** Later provider readings can supply a missing deadline or extend a pending wake. */
+function updateUsageDeadline(
+  projectId: string,
+  task: string | null,
+  paused: AutoRun,
+  usage: ReturnType<typeof useUsage.getState>['usage'],
+) {
+  const providers = paused.usageWait?.providers ?? paused.limitedProviders
+  if (
+    !providers?.length ||
+    paused.pauseKind !== 'usage' ||
+    paused.status !== 'paused' ||
+    paused.stopPending
+  )
+    return
+  const settings = useStore.getState().usageSettings
+  const exhausted =
+    paused.usageWait && settings.gateAuto
+      ? usageWarnings(usage, settings, Date.now()).filter(
+          (w) => w.level === 'limit' && providers.includes(w.provider),
+        )
+      : providers.flatMap((provider) => exhaustedWindows(usage, provider, Date.now()))
+  if (
+    !exhausted.length ||
+    (!paused.usageWait && !providers.every((p) => exhausted.some((w) => w.provider === p)))
+  )
+    return
   const atMs = Math.max(...exhausted.map((w) => w.window.resetsAtMs))
+  if (paused.usageWait && atMs <= paused.usageWait.atMs) return
   const windows = exhausted.map(({ provider, key }) => ({ provider, key }))
+  // An extension from one provider cannot prove a missing provider has cleared.
+  for (const previous of paused.usageWait?.windows ?? [])
+    if (!windows.some((w) => w.provider === previous.provider && w.key === previous.key))
+      windows.push(previous)
+  const schedule = paused.usageWait
+    ? paused.resumeTrigger?.kind === 'usage'
+    : paused.resumeOnUsageReset
   patch(projectId, task, {
     usageWait: { providers, atMs, windows },
-    resumeTrigger: paused.resumeOnUsageReset ? { kind: 'usage', atMs } : paused.resumeTrigger,
+    resumeTrigger: schedule ? { kind: 'usage', atMs } : undefined,
   })
 }
 /** Move the limited work of a usage pause onto `deviceId`, then resume. */
@@ -3663,9 +3706,58 @@ async function drive(projectId: string, task: string | null) {
       launchingSessions.delete(reservedSession)
   }
 }
+export function chooseUsageResume(
+  projectId: string,
+  task: string | null,
+  expected: AutoRun,
+  choice: 'wake' | 'resume' | 'stay',
+) {
+  const run = autoRun(projectId, task)
+  if (
+    !run ||
+    !sameAutoRun(expected, run) ||
+    !offersUsageWake(run) ||
+    !run.usageWait ||
+    run.usageWait.atMs !== expected.usageWait?.atMs
+  )
+    return false
+  patch(
+    projectId,
+    task,
+    {
+      usageChoice: choice === 'wake' ? { wakeId: crypto.randomUUID().replaceAll('-', '') } : choice,
+      resumeTrigger: choice === 'stay' ? undefined : { kind: 'usage', atMs: run.usageWait.atMs },
+    },
+    choice === 'stay'
+      ? 'Staying paused after usage limit'
+      : choice === 'wake'
+        ? 'Requested wake and resume at usage reset'
+        : 'Resume at usage reset without waking',
+  )
+  return true
+}
+
+export function logUsageWake(
+  projectId: string,
+  task: string | null,
+  expected: AutoRun,
+  message: string,
+) {
+  if (autoRun(projectId, task) === expected) patch(projectId, task, {}, message)
+}
+
 export function cancelAutoResume(projectId: string, task: string | null) {
-  if (autoRun(projectId, task)?.resumeTrigger)
-    patch(projectId, task, { resumeTrigger: undefined }, 'Scheduled resume cancelled')
+  const run = autoRun(projectId, task)
+  if (run?.resumeTrigger)
+    patch(
+      projectId,
+      task,
+      {
+        resumeTrigger: undefined,
+        usageChoice: run.pauseKind === 'usage' ? 'stay' : undefined,
+      },
+      'Scheduled resume cancelled',
+    )
 }
 export function scheduleAutoResume(projectId: string, task: string | null, atMs: number) {
   checkAutoStop(projectId, task)
@@ -3679,6 +3771,7 @@ export function scheduleAutoResume(projectId: string, task: string | null, atMs:
     task,
     {
       pauseKind: 'scheduled',
+      usageChoice: undefined,
       resumeTrigger: { kind: 'time', atMs },
     },
     `Resume scheduled for ${new Date(atMs).toLocaleString()}`,
@@ -3687,13 +3780,14 @@ export function scheduleAutoResume(projectId: string, task: string | null, atMs:
 export function setAutoUsageResume(projectId: string, task: string | null, enabled: boolean) {
   const run = autoRun(projectId, task)
   if (!run) return
+  const keepCurrent = run.pauseKind === 'usage' && run.usageChoice !== undefined
   patch(
     projectId,
     task,
     {
       resumeOnUsageReset: enabled,
       resumeTrigger:
-        run.resumeTrigger?.kind === 'time'
+        run.resumeTrigger?.kind === 'time' || keepCurrent
           ? run.resumeTrigger
           : enabled && run.status === 'paused' && run.pauseKind === 'usage' && run.usageWait
             ? { kind: 'usage', atMs: run.usageWait.atMs }
@@ -3738,10 +3832,16 @@ async function driveScheduledResume(projectId: string, task: string | null) {
         force: !!run.usageWait?.providers.includes('antigravity'),
       })
       if (!live()) return
-      const blocked = usageWarnings(usage, useStore.getState().usageSettings, Date.now()).filter(
-        (w) => w.level === 'limit' && run.usageWait?.providers.includes(w.provider),
-      )
-      if (useStore.getState().usageSettings.gateAuto && blocked.length) {
+      const settings = useStore.getState().usageSettings
+      const now = Date.now()
+      const blocked = settings.gateAuto
+        ? usageWarnings(usage, settings, now).filter(
+            (w) => w.level === 'limit' && run.usageWait?.providers.includes(w.provider),
+          )
+        : (run.usageWait?.providers ?? []).flatMap((provider) =>
+            exhaustedWindows(usage, provider, now),
+          )
+      if (blocked.length) {
         patch(projectId, task, {
           usageWait: run.usageWait
             ? {
@@ -3992,6 +4092,29 @@ export function followAuto() {
     watched = next
     if (changed.length) tick(changed)
   })
+  const stopReadings = useUsage.subscribe(
+    (s) => s.usage,
+    (usage) => {
+      const state = useStore.getState()
+      if (state.restoring) return
+      for (const id of state.projectOrder) {
+        const project = projectStateOf(id, state)
+        if (!project) continue
+        for (const { task, run } of autoRuns(project)) {
+          if (
+            run.status !== 'paused' ||
+            run.pauseKind !== 'usage' ||
+            run.stopPending ||
+            autoRun(id, task) !== run
+          )
+            continue
+          updateUsageDeadline(id, task, run, usage)
+          const latest = autoRun(id, task)
+          if (latest && usageResetEarly(latest)) tick([JSON.stringify([id, task])])
+        }
+      }
+    },
+  )
   const poll = () => tick()
   globalThis.window?.addEventListener('focus', poll)
   const interval = setInterval(poll, 5000)
@@ -4004,6 +4127,7 @@ export function followAuto() {
       if (controller.phase === 'idle' && !controller.starting) controllers.delete(key)
     }
     unsubscribe()
+    stopReadings()
     clearInterval(interval)
     globalThis.window?.removeEventListener('focus', poll)
   }

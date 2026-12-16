@@ -25,6 +25,17 @@ export function autoRuns(state: AutoState) {
     })
 }
 
+export function offersUsageWake(run: AutoRun, now = Date.now()) {
+  return (
+    run.status === 'paused' &&
+    run.pauseKind === 'usage' &&
+    !run.stopPending &&
+    !run.usageChoice &&
+    !!run.usageWait &&
+    run.usageWait.atMs > now
+  )
+}
+
 export function sameAutoRun(expected: AutoRun, current: AutoRun | null | undefined) {
   return (
     current?.runId === expected.runId &&

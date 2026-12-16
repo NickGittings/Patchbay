@@ -415,6 +415,16 @@ agent owned by that run and cancels its active validation. **Resume** reassesses
 Auto can pause between stages when its worktree is inactive; switch back and resume to continue.
 Unfinished runs restore paused after reopening Patchbay. `npm run smoke:auto` exercises the flow.
 
+When Auto pauses at a usage limit with a known reset time, choose **Wake and resume**,
+**Resume without waking**, or **Stay paused** in Auto. The choice applies to this pause only.
+Keep Patchbay open with the worktree active or background work enabled. **Cancel schedule**
+also cancels the wake. If wake is unavailable, scheduled work waits for the computer to wake.
+Power policies, battery state, and a closed lid can prevent a wake.
+
+Wake from sleep requires a signed installation and background item approval on macOS 13 or
+later, Windows Task Scheduler with wake timers allowed, or systemd with authorization to
+create a system timer on Linux. Manage the Mac helper in **Settings → Notifications**.
+
 Enable **Keep awake while plugged in** under **Power** in the Auto panel to prevent idle sleep while
 plugged in during active Auto work or scheduled resume waits. The setting applies across
 projects, defaults off, and allows the screen to turn off and lock. Patchbay must stay open;

@@ -3,7 +3,7 @@ import { pinChatTerminal, simpleKey, useSimpleUi } from './simpleUi'
 import { LEAD_HOME_TASK, simpleOf } from './chatHome'
 import { agentChatTask } from './agentChats'
 import { ownsMerge, ownsPlanner, relatedSession } from './simple'
-import { autoWorkspace } from './autoState'
+import { autoWorkspace, offersUsageWake } from './autoState'
 import { STAGE_LABELS, STATUS_LABELS } from './autoSettings'
 import { useStore } from '../store'
 import {
@@ -117,7 +117,8 @@ export function autoAttentionItems(s: AutoSnapshot): (AttentionItem & { run: Aut
     if (
       !run ||
       (!['waitingOnYou', 'failed'].includes(run.status) &&
-        !(run.status === 'paused' && run.pauseKind === 'needsUser'))
+        !(run.status === 'paused' && run.pauseKind === 'needsUser') &&
+        !offersUsageWake(run))
     )
       return []
     return [
@@ -134,7 +135,9 @@ export function autoAttentionItems(s: AutoSnapshot): (AttentionItem & { run: Aut
           health: run.status === 'failed' ? 'fail' : 'input',
           attention: run.status === 'failed' ? 3 : 4,
           label: STATUS_LABELS[run.status],
-          detail: run.reason,
+          detail: offersUsageWake(run)
+            ? 'Usage limit reached. Wake this computer and resume at reset?'
+            : run.reason,
         },
         sinceMs: run.pausedMs ?? run.log.at(-1)?.atMs ?? 0,
       },

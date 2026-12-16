@@ -3,11 +3,11 @@
 The scheduler supports **Keep going in background**, opt-in **Resume when usage resets**,
 one-time **Resume at** schedules for paused Auto runs, and restart continuation for active
 **Autonomous execution** runs. Recurring schedules, delayed initial starts,
-standalone agent scheduling, queueing and power/window controls are not implemented. The Chat lead's backlog runs (`startAuto` with `newWorktree`, see [Chat mode](chat-mode.md)) are the only way stories follow one another, and they need the lead's team running: a restart that interrupted the team's work pauses the team until `teamAutoResume` (or the user, if blocked) continues it, while the runs already started keep their own restart continuation.
+standalone agent scheduling and queueing are not implemented. The Chat lead's backlog runs (`startAuto` with `newWorktree`, see [Chat mode](chat-mode.md)) are the only way stories follow one another, and they need the lead's team running: a restart that interrupted the team's work pauses the team until `teamAutoResume` (or the user, if blocked) continues it, while the runs already started keep their own restart continuation.
 `AutoRun.background` is per-run workspace UI state, restored by `restoredAuto`, never map data or
 `dirty`. `driveable` allows an active worktree, or a background or autonomous run whose project remains open in
 `projectOrder`. The main window's existing `followAuto` drives every open project. It still needs
-the app running; this adds no headless service or macOS LaunchAgent, nor a keep-awake guarantee.
+the app running. A native wake registration never runs Auto itself.
 
 Auto passes project/worktree targets to planner and review handoffs. Background and autonomous runs and Simple
 mode use `presentation: 'stay'`; foreground Full mode follows the new agent into Build.
@@ -25,7 +25,7 @@ failures use `interrupted`. Launch errors become `failed`, including an unconfir
 a disconnect, so reconnect never retries a possibly running agent. Invalid configuration, branch
 changes and competing agents pause as `needsUser`. Default execution also pauses on
 broken/superseded review rounds and unreadable artifacts; autonomous execution uses bounded
-recovery for owned interruptions and missing artifacts (see [Auto](views-and-auto.md)). Only `needsUser` pauses appear in Attention; other pause kinds stay quiet. Service
+recovery for owned interruptions and missing artifacts (see [Auto](views-and-auto.md)). Attention includes `needsUser` pauses and unanswered usage wake offers. Service
 disconnection defers new launches until reconciliation reconnects. Completed stage transitions and
 validation results still save during a disconnect, so driving continues from the completed work. Resume clears pause metadata; restore preserves an existing
 pause timestamp.
@@ -71,8 +71,7 @@ Triggers are workspace UI state, restored only alongside compatible pause metada
 receive no schedules. Due triggers execute once on reopening or waking when the project remains
 open, the service has reconciled, and foreground/background permission allows work. The main
 window controller serializes scheduled resume with normal driving, checks every five seconds and
-on focus/reconnect, and reuses Resume's ownership, branch, hook and session checks. No computer
-wake or keep-awake behavior is added.
+on focus/reconnect, and reuses Resume's ownership, branch, hook and session checks. Native wake is an independent, per-pause option described below.
 
 Manual Resume, Pause, Stop and Skip cancel the pending trigger. Cancelling a schedule leaves the
 run paused. Async checks verify the run still matches before acting. Authentication failures
@@ -80,3 +79,34 @@ require manual attention without opening a setup dialog; other resume failures a
 trigger and explain the issue. Scheduling does not grant merge approval or answer input prompts.
 The Auto panel (in Chat too) displays the date/time/timezone, edit/cancel controls and
 app/background requirements; the run activity log records scheduling and resume actions.
+
+### Waking for a usage reset
+
+The shared Auto panel and Attention use `offersUsageWake` for a usage pause with a future
+deadline and no answer. A notification targets that pause, including its timestamp. A later
+provider reading can supply a missing reset. For a mid-turn stop, wait for known deadlines
+for all limited providers. The latest blocking deadline wins. An extended wait retains the
+answer. An early clear still goes through the normal scheduled resume checks.
+
+`AutoRun.usageChoice` is workspace state for one pause. Stay cancels the trigger, resume
+sets a usage trigger, and wake sets the same trigger plus a random registration ID. These
+choices preserve the run's recurring `resumeOnUsageReset` preference. A new pause clears
+the choice. Explicit time schedules do not request a wake. Keep awake while plugged in
+remains a separate opt-in idle sleep inhibitor, including during eligible scheduled waits.
+
+The main window's `followAutoWake` serializes complete snapshots of future wake requests
+across open projects. Restore, focus, suspended timers and changed deadlines reconcile the
+snapshots. A cancellation during OS authorization sends a follow-up snapshot. The desktop
+adapter locks and journals its own registrations under the workspace home, retries failed
+cancellations, and requests cleanup on quit. Registration failures retain the normal usage
+trigger. The Auto panel shows per-run status and retry, while Settings → Notifications
+also offers recovery for cleanup errors after a run disappears.
+
+The macOS 13+ app bundles PatchbayWake and a launch daemon plist. Release packaging
+uses the app's Apple signing identity for the bridge and daemon. The bridge checks its
+parent's signature. Both ends of the privileged XPC connection check signing identity.
+Only a user-initiated request may register the daemon via SMAppService. The daemon
+limits operations to user-scoped, one-time IOKit wake events and never launches work.
+Windows uses an interactive limited Task Scheduler task with WakeToRun. Linux requests a
+transient systemd system timer with WakeSystem. Both run fixed no-op actions. A successful
+registration cannot guarantee a wake under every hardware, lid, battery or OS power policy.

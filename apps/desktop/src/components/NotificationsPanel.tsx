@@ -1,3 +1,4 @@
+import { WakeSettings } from './auto/UsageWake'
 import { saveWorkspaceSettings } from '../lib/workspace'
 import SettingsDialog, { SettingsFeedback, SettingsSection } from './SettingsDialog'
 import { useEffect, useState } from 'react'
@@ -131,6 +132,7 @@ export default function NotificationsPanel({ onClose }: { onClose: () => void })
         </div>
         {error && <SettingsFeedback error>{error}</SettingsFeedback>}
       </SettingsSection>
+      <WakeSettings />
     </SettingsDialog>
   )
 }

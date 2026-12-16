@@ -39,8 +39,13 @@ vi.mock('../../lib/reviewAgents', () => ({
 }))
 vi.mock('./AutoDialog', () => ({ default: () => null }))
 vi.mock('../../lib/useStageModel', () => ({ useStageModel: () => mock.stage }))
+vi.mock('../../lib/clock', () => ({ useClockNow: () => Date.now() }))
 vi.mock('../../lib/plan', () => ({ agentDevices: () => [] }))
-vi.mock('../../lib/usage', () => ({ presetExhausted: () => [], useUsage: () => null }))
+vi.mock('../../lib/usage', () => ({
+  resetsIn: () => '1h',
+  presetExhausted: () => [],
+  useUsage: () => null,
+}))
 
 beforeEach(() => {
   mock.power = { status: 'inactive' }
@@ -60,6 +65,27 @@ beforeEach(() => {
       merge: { destinationBranch: 'main' },
     },
   } as unknown as Snapshot
+})
+
+test.each([true, false])('usage prompt is shared and dismissed per pause (simple=%s)', (simple) => {
+  mock.state.auto = {
+    ...mock.state.auto!,
+    status: 'paused',
+    pauseKind: 'usage',
+    usageWait: { providers: ['codex'], atMs: Date.now() + 3600000 },
+  }
+  const render = () =>
+    renderToStaticMarkup(createElement(AutoPanel, { simple, onIntegrations: () => {} }))
+  const html = render()
+  for (const label of [
+    'Wake and resume',
+    'Stay paused',
+    'Resume without waking',
+    'Continue with another agent',
+  ])
+    expect(html).toContain(label)
+  mock.state.auto.usageChoice = 'stay'
+  expect(render()).not.toContain('Wake and resume')
 })
 
 test('Power labels errors even when sleep prevention reports an active state', () => {

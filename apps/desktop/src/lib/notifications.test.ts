@@ -1370,6 +1370,24 @@ test.each(['needsUser'] as const)(
   },
 )
 
+test('a background usage pause alerts once when its deadline arrives and clears after a choice', async () => {
+  setAuto(autoRun())
+  stop = followNotifications()
+  const paused = autoRun({ status: 'paused', pauseKind: 'usage', pausedMs: Date.now() })
+  setAuto(paused)
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.toast).not.toHaveBeenCalled()
+  const atMs = Date.now() + 60000
+  setAuto({ ...paused, usageWait: { providers: ['codex'], atMs } })
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.toast).toHaveBeenCalledOnce()
+  setAuto({ ...paused, usageWait: { providers: ['codex'], atMs: atMs + 1000 } })
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.toast).toHaveBeenCalledOnce()
+  setAuto({ ...paused, usageChoice: 'stay', usageWait: { providers: ['codex'], atMs } })
+  expect(mock.state.notificationToast).toBeNull()
+})
+
 test('changing a deliberate pause to a needsUser pause alerts', async () => {
   setAuto(autoRun({ status: 'paused', pauseKind: 'user' }))
   stop = followNotifications()

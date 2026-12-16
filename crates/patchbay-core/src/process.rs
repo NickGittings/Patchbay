@@ -5,7 +5,8 @@ use std::process::Command;
 
 /// Avoid creating a console window when a GUI process launches a Windows tool.
 /// Callers retain control over arguments, streams, and exit handling.
-pub(crate) fn background_command(program: impl AsRef<OsStr>) -> Command {
+#[must_use]
+pub fn background_command(program: impl AsRef<OsStr>) -> Command {
     #[allow(clippy::disallowed_methods)]
     let command = Command::new(program);
     #[cfg(windows)]

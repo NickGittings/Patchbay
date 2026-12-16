@@ -85,6 +85,27 @@ export function restoredAuto(value: unknown): AutoRun | null {
             : {}),
         }
       : undefined
+  const limitedProviders =
+    r.status === 'paused' &&
+    r.pauseKind === 'usage' &&
+    Array.isArray(r.limitedProviders) &&
+    r.limitedProviders.length > 0 &&
+    r.limitedProviders.every(isAgentProvider)
+      ? r.limitedProviders
+      : undefined
+  const choice = r.usageChoice
+  const usageChoice =
+    r.status === 'paused' && r.pauseKind === 'usage' && usageWait
+      ? choice === 'stay' || choice === 'resume'
+        ? choice
+        : choice &&
+            typeof choice === 'object' &&
+            !Array.isArray(choice) &&
+            typeof choice.wakeId === 'string' &&
+            /^[a-f0-9]{32}$/.test(choice.wakeId)
+          ? { wakeId: choice.wakeId }
+          : undefined
+      : undefined
   const trigger = r.resumeTrigger
   const scheduled =
     !finished &&
@@ -94,13 +115,16 @@ export function restoredAuto(value: unknown): AutoRun | null {
     ((trigger.kind === 'time' && r.pauseKind === 'scheduled') ||
       (trigger.kind === 'usage' &&
         r.pauseKind === 'usage' &&
-        r.resumeOnUsageReset === true &&
+        usageChoice !== 'stay' &&
+        (r.resumeOnUsageReset === true || !!usageChoice) &&
+        trigger.atMs === usageWait?.atMs &&
         usageWait))
       ? trigger
       : undefined
   const restoredPause =
     r.status === 'paused' &&
-    ((r.pauseKind === 'usage' && usageWait) || (r.pauseKind === 'scheduled' && scheduled))
+    ((r.pauseKind === 'usage' && (usageWait || limitedProviders)) ||
+      (r.pauseKind === 'scheduled' && scheduled))
       ? r.pauseKind
       : pauseKind
   return {
@@ -131,6 +155,8 @@ export function restoredAuto(value: unknown): AutoRun | null {
     usageWait:
       !finished && r.status === 'paused' && r.pauseKind === 'usage' ? usageWait : undefined,
     resumeTrigger: scheduled,
+    limitedProviders,
+    usageChoice: scheduled || usageChoice === 'stay' ? usageChoice : undefined,
     runId: r.runId,
     ...(typeof r.ownershipId === 'string' ? { ownershipId: r.ownershipId } : {}),
     stage: r.stage,

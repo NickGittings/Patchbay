@@ -54,3 +54,8 @@ Changing a model field or command means updating both sides.
 
 - `git::Review.uncommitted` ↔ `Review.uncommitted` groups working changes by component. `git_discard_change` ↔ `gitDiscardChange` takes the project, selected worktree and `ChangedFile`. Omitting `confirmed` inspects the change. Supplying the returned fingerprint requests the write.
 - `agent_models::AgentModel` ↔ `AgentModel` includes optional description and contextWindow, reported reasoningLevels and the builtIn flag for aliases.
+
+- Desktop-only `sync_auto_wakes(desired, setup)` ↔ `lib/autoWake.ts` sends registration IDs
+  mapped to epoch milliseconds. The reply has `registered` deadlines and per-ID `errors`.
+  `auto_wake_helper(remove)` returns ready, approval, absent, unsupported or native.
+  Both commands belong to the main window. `usageChoice` stays in opaque workspace UI state.

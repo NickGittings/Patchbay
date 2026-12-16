@@ -675,3 +675,10 @@ can point to a failed assignment, the relevant Auto run, or a lead-state refresh
 Lead reviews, councils, lead stages and Chat's next-step prompt wait while an agent's background work runs, unless the stage's result already exists; messages still reach its prompt ([core modules](core-modules.md)).
 
 Chat Changes uses the same worktree-specific Undo and Delete actions as Review. See [Discarding a change](data-flow.md#discarding-a-change). Settings → Agent roles stages Chat agent, model, council and sub-builder choices until Save. Direct controls in the Chat composer still apply immediately.
+
+### Auto wake offers
+
+Chat and the regular views use the same Auto panel, Attention entry and notification for a
+usage pause. Only the user can authorize a computer wake. The lead's automatic usage resume
+option grants no power permissions. Standalone recipients retain their existing limit tray.
+See [Scheduler](scheduler.md#waking-for-a-usage-reset).

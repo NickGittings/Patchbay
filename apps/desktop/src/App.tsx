@@ -1,4 +1,5 @@
 import MergeCleanupDialog from './components/MergeCleanupDialog'
+import { followAutoWake } from './lib/autoWake'
 import { followAutoPower } from './lib/autoPower'
 import WorktreeSetupStatus from './components/tasks/WorktreeSetupStatus'
 import { watchProviderRuns } from './lib/orchestration'
@@ -391,6 +392,7 @@ function AppWorkspace() {
     const stopPlaces = followRecentPlaces()
     const stopAuto = followAuto()
     const stopPower = followAutoPower()
+    const stopWake = followAutoWake()
     const stopQueues = followQueuedPrompts()
     const stopNotifications = followNotifications()
     const stopUsage = followUsage()
@@ -405,6 +407,7 @@ function AppWorkspace() {
       stopPlaces()
       stopAuto()
       stopPower()
+      stopWake()
       stopQueues()
       stopNotifications()
       stopUsage()

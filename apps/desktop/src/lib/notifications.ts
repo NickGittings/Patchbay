@@ -15,7 +15,7 @@ import {
 } from '../types'
 import { planTerminals } from './plan'
 import { autoAttentionItems, recordTask, revealTerminal, sessionOwner } from './attention'
-import { autoRuns } from './autoState'
+import { autoRuns, offersUsageWake } from './autoState'
 import { finished } from './autoSettings'
 import { terminalStatus } from './display'
 import { distinctLabels } from './sessionList'
@@ -154,7 +154,14 @@ function trackingRuns(s: Snapshot, sid: string) {
 }
 
 const autoSignature = (run: AutoRun) =>
-  [run.runId, run.status, run.stage, run.waitingFor ?? '', run.pauseKind ?? ''].join('|')
+  [
+    run.runId,
+    run.status,
+    run.stage,
+    run.waitingFor ?? '',
+    run.pauseKind ?? '',
+    ...(offersUsageWake(run) ? [run.pausedMs, 'wake'] : []),
+  ].join('|')
 const autoSid = (projectId: string, task: string | null) => `auto:${projectId}:${task ?? ''}`
 
 /** The Auto runs of open projects that want the user, from `attention.ts`'s own list. */
@@ -612,8 +619,9 @@ export function followNotifications() {
           sid,
           owner: item.owner,
           label: `${item.owner} · ${worktree}`,
-          title:
-            run.status === 'failed'
+          title: offersUsageWake(run)
+            ? 'Schedule a wake for Auto?'
+            : run.status === 'failed'
               ? 'Auto mode failed'
               : run.stage === 'mergeGate'
                 ? 'Auto mode asks to merge'

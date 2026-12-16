@@ -23,6 +23,7 @@ import { revealTerminal } from '../../lib/attention'
 import { useClockNow } from '../../lib/clock'
 import { agentDevices } from '../../lib/plan'
 import { presetExhausted, useUsage } from '../../lib/usage'
+import { UsageWake } from './UsageWake'
 import AutoDialog from './AutoDialog'
 import type { HookProvider } from '../../lib/agentHooks'
 import {
@@ -449,12 +450,22 @@ export default function AutoPanel({
         {(!finished || run.resumeTrigger) && (
           <section className="auto-group" aria-label="Resume">
             {run.status === 'paused' && run.pauseKind === 'usage' && (
-              <ResumeOnAgent
-                disabled={blocked('resumeAuto') || stopping}
-                onChoose={(device) =>
-                  act('resumeAuto', (id, task) => resumeAutoWithAgent(id, task, device))
-                }
-              />
+              <>
+                {projectId && (
+                  <UsageWake
+                    projectId={projectId}
+                    task={task}
+                    run={run}
+                    disabled={blocked('resumeAuto') || stopping}
+                  />
+                )}
+                <ResumeOnAgent
+                  disabled={blocked('resumeAuto') || stopping}
+                  onChoose={(device) =>
+                    act('resumeAuto', (id, task) => resumeAutoWithAgent(id, task, device))
+                  }
+                />
+              </>
             )}
             {!finished && (
               <label className="auto-toggle">
@@ -466,7 +477,7 @@ export default function AutoPanel({
                     projectId && setAutoUsageResume(projectId, task, e.target.checked)
                   }
                 />
-                Resume when usage resets
+                {run.usageChoice ? 'Resume on future usage resets' : 'Resume when usage resets'}
               </label>
             )}
             {run.resumeTrigger && (

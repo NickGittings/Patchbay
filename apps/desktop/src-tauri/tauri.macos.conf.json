@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "macOS": {
+      "files": {
+        "MacOS/PatchbayWake": "binaries/PatchbayWake",
+        "Library/LaunchDaemons/dev.patchbay.desktop.wake.plist": "wake/dev.patchbay.desktop.wake.plist"
+      }
+    }
+  }
+}
