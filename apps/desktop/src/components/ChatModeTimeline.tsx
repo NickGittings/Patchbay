@@ -10,7 +10,7 @@ import type { SimpleDiff, SimpleUi } from '../lib/simpleUi'
 import type { SessionRecord } from '../types'
 import SimpleAgent from './SimpleAgent'
 import ChatQuestion from './ChatQuestion'
-import ChatFiles from './ChatFiles'
+import ChatFiles, { ChatMediaProvider } from './ChatFiles'
 import type { chatInputRequests } from '../lib/chat'
 
 interface TimelineProps {
@@ -94,7 +94,9 @@ export default function ChatModeTimeline({
               ]
             : [],
         )
-      : [],
+      : item.kind === 'files'
+        ? [{ id: `files:${item.taskId}`, atMs: item.atMs }]
+        : [],
   )
   const contentKey = JSON.stringify([
     items.map((i) =>
@@ -123,8 +125,11 @@ export default function ChatModeTimeline({
       useStore.getState().setRevealed(null)
     }
   }, [revealed, key, contentKey, threadRef])
+  const fileOrder = items
+    .filter((i): i is Extract<TimelineItem, { kind: 'files' }> => i.kind === 'files')
+    .map((i) => `files:${i.taskId}`)
   return (
-    <>
+    <ChatMediaProvider key={key} order={fileOrder}>
       <div className="simple-thread" ref={threadRef} onScroll={onScroll}>
         {empty && (
           <div className="chat-empty-state">
@@ -171,7 +176,15 @@ export default function ChatModeTimeline({
               )
             }
             if (item.kind === 'files') {
-              return <ChatFiles key={item.id} paths={item.paths} />
+              return (
+                <ChatFiles
+                  key={item.id}
+                  entryId={`files:${item.taskId}`}
+                  paths={item.paths}
+                  atMs={item.atMs}
+                  summary={item.summary}
+                />
+              )
             }
             // Chat shows no stage cards; the lead reports plans, reviews and merges.
             return null
@@ -217,6 +230,6 @@ export default function ChatModeTimeline({
           </button>
         </div>
       )}
-    </>
+    </ChatMediaProvider>
   )
 }

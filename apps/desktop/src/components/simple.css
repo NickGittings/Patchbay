@@ -128,7 +128,7 @@
 }
 /* New replies settle in instead of popping; reduced motion keeps only the fade. */
 /* Only the open section and pending questions: opening a folded earlier stage stays still. */
-.simple-thread > div > :is(.simple-agent, .simple-narration),
+.simple-thread > div > :is(.simple-agent, .simple-narration, .chat-files),
 .simple-thread > .chat-question {
   animation: chat-entry-in var(--dur-base) var(--ease-out);
 }
@@ -139,7 +139,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .simple-thread > div > :is(.simple-agent, .simple-narration),
+  .simple-thread > div > :is(.simple-agent, .simple-narration, .chat-files),
   .simple-thread > .chat-question,
   .chat-terminal-panel,
   .chat-terminal-panel[data-closing],
@@ -1709,39 +1709,14 @@ p.simple-turn-time,
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
-/* Structured output file cards in Chat. */
-.chat-files {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 10px 0;
+/* Task outputs share the chat reply column. */
+.chat-output {
+  margin-top: 0.75rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.chat-file-card {
-  /* Never shrink to a pre-load height: media that loads later must grow the card. */
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  /* Media keeps its own size instead of stretching into a black letterbox. */
-  align-items: flex-start;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  max-width: min(520px, 100%);
-  overflow: hidden;
-}
-/* Image and video cards hug the media; the caption and buttons wrap to its width. */
-.chat-file-card:is(.chat-file-card-image, .chat-file-card-video) {
-  width: fit-content;
-  min-width: min(220px, 100%);
-}
-.chat-file-card:is(.chat-file-card-image, .chat-file-card-video) > .chat-file-footer {
-  width: 0;
-  min-width: 100%;
-}
-.chat-file-card > :not(.chat-file-image-trigger, .chat-file-video) {
-  align-self: stretch;
+.chat-output:first-child {
+  margin-top: 0;
 }
 .chat-file-image-trigger {
   padding: 0;
@@ -1771,11 +1746,13 @@ p.simple-turn-time,
   border-radius: var(--radius-sm);
   object-fit: contain;
 }
-.chat-file-pdf-wrap {
+.chat-file-media-wrap {
   position: relative;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 4px;
+  max-width: 100%;
 }
 .chat-file-pdf {
   width: 100%;
@@ -1784,70 +1761,77 @@ p.simple-turn-time,
   border-radius: var(--radius-sm);
   background: #fff;
 }
-.chat-file-pdf-expand {
-  align-self: flex-end;
+.chat-file-media-expand {
   font-size: var(--text-sm);
 }
-.chat-file-text-preview {
-  margin: 0;
-  padding: 8px;
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  font-family: var(--mono);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-  max-height: 240px;
-  overflow: auto;
-  white-space: pre;
-}
-.chat-file-other-body,
-.chat-file-missing-body {
+.chat-media-bundle-header {
   display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.chat-file-badge {
-  flex: none;
-  padding: 4px 7px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg);
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
   color: var(--muted);
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
+  font-size: var(--text-xs);
 }
-.chat-file-meta {
-  display: flex;
-  flex-direction: column;
+.chat-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.chat-media-tile {
   min-width: 0;
 }
-.chat-file-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.chat-media-tile .chat-file-image,
+.chat-media-tile .chat-file-video {
+  max-height: 180px;
 }
-.chat-file-size,
+.chat-media-tile .chat-file-pdf {
+  height: 180px;
+}
+.chat-file-prose,
+.chat-file-data {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-file-data {
+  font: var(--text-sm)/1.45 var(--mono);
+}
+.chat-file-expand {
+  display: block;
+  margin-top: 4px;
+}
+.chat-file-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.chat-file-options,
 .chat-file-missing-note {
   color: var(--muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
 }
-.chat-file-footer {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
-}
-.chat-file-caption {
+.chat-file-options {
+  display: block;
   max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-sm);
-  color: var(--muted);
+  margin-top: 2px;
+}
+.chat-file-options summary {
+  display: inline-block;
+  cursor: pointer;
+  list-style: none;
+  padding: 3px 5px 3px 0;
+}
+.chat-file-options summary::-webkit-details-marker {
+  display: none;
+}
+.chat-file-options summary:hover {
+  color: var(--text);
 }
 .chat-file-actions {
   display: flex;
@@ -1886,18 +1870,64 @@ p.simple-turn-time,
   flex: 1;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   overflow: auto;
 }
-.chat-file-lightbox-image {
+.chat-file-lightbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  min-height: 0;
+}
+.chat-file-lightbox-media {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chat-file-lightbox-nav {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 1.25rem;
+  line-height: 1;
+}
+.chat-file-lightbox-nav:hover:not([aria-disabled='true']) {
+  background: var(--hover);
+  border-color: var(--border-hover);
+}
+.chat-file-lightbox-nav[aria-disabled='true'] {
+  opacity: 0.35;
+  cursor: default;
+}
+.chat-file-lightbox-image,
+.chat-file-lightbox-video {
   display: block;
+  min-width: 0;
   max-width: 100%;
   max-height: calc(92vh - var(--lightbox-chrome));
   margin: 0 auto;
   object-fit: contain;
 }
 .chat-file-lightbox-pdf {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   height: calc(92vh - var(--lightbox-chrome));
   border: 1px solid var(--border);

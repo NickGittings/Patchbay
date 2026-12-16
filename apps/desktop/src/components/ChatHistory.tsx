@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import Dialog from './Dialog'
 import SimpleAgent from './SimpleAgent'
-import ChatFiles from './ChatFiles'
+import ChatFiles, { ChatMediaProvider } from './ChatFiles'
 import { useStore } from '../store'
 import {
   chatTitle,
@@ -458,25 +458,36 @@ function ChatPreview({
           Continue this chat
         </button>
       </header>
-      <div className="simple-thread chat-history-transcript">
-        {!items.length && <p className="simple-narration">This chat has no saved messages.</p>}
-        {items.map((item) =>
-          item.kind === 'agent' ? (
-            <SimpleAgent
-              key={item.id}
-              record={records.find((r) => r.id === item.sessionId)}
-              sessionId={item.sessionId}
-              entries={item.entries}
-              latest={false}
-              working={false}
-              isLead
-              openFile={openDiff}
-            />
-          ) : item.kind === 'files' ? (
-            <ChatFiles key={item.id} paths={item.paths} />
-          ) : null,
-        )}
-      </div>
+      <ChatMediaProvider
+        key={chat.id}
+        order={items.filter((i) => i.kind === 'files').map((i) => i.id)}
+      >
+        <div className="simple-thread chat-history-transcript">
+          {!items.length && <p className="simple-narration">This chat has no saved messages.</p>}
+          {items.map((item) =>
+            item.kind === 'agent' ? (
+              <SimpleAgent
+                key={item.id}
+                record={records.find((r) => r.id === item.sessionId)}
+                sessionId={item.sessionId}
+                entries={item.entries}
+                latest={false}
+                working={false}
+                isLead
+                openFile={openDiff}
+              />
+            ) : item.kind === 'files' ? (
+              <ChatFiles
+                key={item.id}
+                entryId={item.id}
+                paths={item.paths}
+                atMs={item.atMs}
+                summary={item.summary}
+              />
+            ) : null,
+          )}
+        </div>
+      </ChatMediaProvider>
     </>
   )
 }

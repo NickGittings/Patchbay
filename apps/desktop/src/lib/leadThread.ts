@@ -43,7 +43,7 @@ function liveTaskFiles({
 }
 
 /**
- * Chat's timeline: the user's messages, the lead's replies, and completed task file cards from the
+ * Chat's timeline: the user's messages, the lead's replies, and completed task responses from the
  * project folder's conversation. Chat shows no stage cards (plans, reviews, merges, next steps) or
  * narration; the lead reports each step and its result. Other agents' own replies stay in their
  * terminals and the Agents view; the lead relays them. The conversation reads the same whichever

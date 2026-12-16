@@ -3508,7 +3508,6 @@ struct ChatOutputFile {
 }
 
 const CHAT_OUTPUT_TEXT_LIMIT: u64 = 64 * 1024;
-const CHAT_OUTPUT_PREVIEW_LINES: usize = 20;
 
 fn is_image_magic(bytes: &[u8]) -> bool {
     // PNG
@@ -3534,7 +3533,7 @@ fn classify_output_extension(ext: &str) -> ChatOutputKind {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" => ChatOutputKind::Image,
         "mp4" | "mov" | "m4v" | "webm" => ChatOutputKind::Video,
         "pdf" => ChatOutputKind::Pdf,
-        "txt" | "md" | "csv" | "json" | "log" => ChatOutputKind::Text,
+        "txt" | "md" | "markdown" | "csv" | "json" | "log" => ChatOutputKind::Text,
         _ => ChatOutputKind::Other,
     }
 }
@@ -3608,16 +3607,16 @@ fn stat_chat_output(
             }
         }
         ChatOutputKind::Text => {
-            if size > CHAT_OUTPUT_TEXT_LIMIT {
+            let mut bytes = Vec::new();
+            if size > CHAT_OUTPUT_TEXT_LIMIT
+                || std::fs::File::open(&canon)
+                    .and_then(|f| f.take(CHAT_OUTPUT_TEXT_LIMIT + 1).read_to_end(&mut bytes))
+                    .map_or(true, |n| n as u64 > CHAT_OUTPUT_TEXT_LIMIT)
+                || bytes.contains(&0)
+            {
                 kind = ChatOutputKind::Other;
-            } else if let Ok(bytes) = std::fs::read(&canon) {
-                if bytes.contains(&0) {
-                    kind = ChatOutputKind::Other;
-                } else {
-                    let text = String::from_utf8_lossy(&bytes);
-                    let lines: Vec<_> = text.lines().take(CHAT_OUTPUT_PREVIEW_LINES).collect();
-                    preview = Some(lines.join("\n"));
-                }
+            } else {
+                preview = Some(String::from_utf8_lossy(&bytes).into_owned());
             }
         }
         ChatOutputKind::Video | ChatOutputKind::Pdf | ChatOutputKind::Other => {}
@@ -5902,7 +5901,13 @@ mod chat_output_tests {
         std::fs::write(&txt, &lines).unwrap();
         let (info, _) = stat_chat_output(&txt.display().to_string(), &allowed_roots, &recorded);
         assert_eq!(info.kind, ChatOutputKind::Text);
-        assert_eq!(info.preview.as_deref().unwrap().lines().count(), 20);
+        assert_eq!(info.preview.as_deref(), Some(lines.as_str()));
+
+        let report = dir.join("report.markdown");
+        let body = format!("# Report\n{lines}\n\n**Conclusion**\n");
+        std::fs::write(&report, &body).unwrap();
+        let (info, _) = stat_chat_output(&report.display().to_string(), &allowed_roots, &recorded);
+        assert_eq!(info.preview.as_deref(), Some(body.as_str()));
 
         let large_txt = dir.join("big.log");
         std::fs::write(&large_txt, vec![b'a'; 65 * 1024]).unwrap();
