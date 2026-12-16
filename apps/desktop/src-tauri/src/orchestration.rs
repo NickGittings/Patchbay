@@ -1,26 +1,22 @@
 //! Desktop boundary for persistent provider runs. Core owns records, scopes and Git operations.
 use crate::{AppState, CmdResult, Project, blocking, err, service, task_repo};
-use patchbay_core::orchestration::{self, Control, Draft, Run};
+use patchbay_core::orchestration::{self, Control, Draft, Restoring, Run};
 use patchbay_core::session::Request;
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{State, WebviewWindow};
 
 pub(crate) static RESTORED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 #[tauri::command]
-pub async fn provider_runs(
-    app: AppHandle,
-    project_id: String,
-    state: State<'_, AppState>,
-) -> CmdResult<Vec<Run>> {
+pub async fn provider_runs(project_id: String, state: State<'_, AppState>) -> CmdResult<Vec<Run>> {
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let mut restored = RESTORED.lock().unwrap();
-        let mode = crate::restoring_mode(&app.state::<AppState>(), !restored.contains(&project_id));
+        let mode = Restoring::from(!restored.contains(&project_id));
         let runs = orchestration::reconcile_at(&root, &project_id, &records, mode, sampled_ms)
             .map_err(err)?;
         restored.insert(project_id);
@@ -40,7 +36,6 @@ pub async fn provider_run_create(
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
-    let app = window.app_handle().clone();
     blocking(move || {
         access.trust(&mut project).map_err(err)?;
         let project = access.restrict(project, &draft.components).map_err(err)?;
@@ -48,9 +43,14 @@ pub async fn provider_run_create(
         let mut restored = RESTORED.lock().unwrap();
         if !restored.contains(&project_id) {
             let sampled_ms = orchestration::now_ms();
-            let mode = crate::restoring_mode(&app.state::<AppState>(), true);
-            orchestration::reconcile_at(&root, &project_id, &bridge.list()?, mode, sampled_ms)
-                .map_err(err)?;
+            orchestration::reconcile_at(
+                &root,
+                &project_id,
+                &bridge.list()?,
+                Restoring::Interrupted,
+                sampled_ms,
+            )
+            .map_err(err)?;
             restored.insert(project_id.clone());
         }
         drop(restored);

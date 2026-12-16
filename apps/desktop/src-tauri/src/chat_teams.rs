@@ -3,13 +3,13 @@ use crate::orchestration::RESTORED;
 use crate::{AppState, CmdResult, blocking, err, task_repo};
 use patchbay_core::{
     orchestration::{
-        self,
+        self, Restoring,
         chat::{self, Control, Team},
     },
     session::{Record, Request},
 };
 use std::path::{Path, PathBuf};
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{State, WebviewWindow};
 
 fn target(root: &Path, task: Option<&str>) -> CmdResult<PathBuf> {
     let path = match task {
@@ -34,13 +34,12 @@ pub async fn chat_teams(
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
-    let app = window.app_handle().clone();
     blocking(move || {
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let mut restored = RESTORED.lock().unwrap();
         let restoring = !restored.contains(&project_id);
-        let mode = crate::restoring_mode(&app.state::<AppState>(), restoring);
+        let mode = Restoring::from(restoring);
         orchestration::reconcile_at(&root, &project_id, &records, mode, sampled_ms).map_err(err)?;
         let teams = chat::reconcile(&root, &project_id, &records, mode).map_err(err)?;
         restored.insert(project_id.clone());
@@ -109,15 +108,19 @@ pub async fn chat_team_initialize(
     crate::main_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
-    let app = window.app_handle().clone();
     blocking(move || {
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let mut restored = RESTORED.lock().unwrap();
         if !restored.contains(&project_id) {
-            let mode = crate::restoring_mode(&app.state::<AppState>(), true);
-            orchestration::reconcile_at(&root, &project_id, &records, mode, sampled_ms)
-                .map_err(err)?;
+            orchestration::reconcile_at(
+                &root,
+                &project_id,
+                &records,
+                Restoring::Interrupted,
+                sampled_ms,
+            )
+            .map_err(err)?;
             restored.insert(project_id.clone());
         }
         drop(restored);
@@ -193,18 +196,19 @@ fn apply_control(
         }
     }
     let stopping = matches!(control, Control::Stop);
-    let discarding = match &control {
-        Control::Discard { assignment } => Some(assignment.clone()),
+    let stop_single = match &control {
+        Control::Discard { assignment } => Some((assignment.clone(), "Job discarded")),
+        Control::Cancel { assignment } => Some((assignment.clone(), "Job stopped")),
         _ => None,
     };
     let result = chat::control(root, project_id, id, control, &records).map_err(err)?;
-    // Only once the discard is saved: a refused one leaves the agent at work.
-    if let Some(assignment) = discarding {
+    // Only once the discard or cancel is saved: a refused one leaves the agent at work.
+    if let Some((assignment, label)) = stop_single {
         let mut failures = Vec::new();
         stop_workers(Some(&assignment), &mut failures)?;
         if let Some(error) = failures.into_iter().next() {
             return Err(format!(
-                "Job discarded, but its agent could not be stopped: {error}"
+                "{label}, but its agent could not be stopped: {error}"
             ));
         }
     }
@@ -690,6 +694,32 @@ mod tests {
             stopped.borrow_mut().push(id);
             Ok(())
         })
+        .unwrap();
+        assert_eq!(*stopped.borrow(), ["worker"]);
+    }
+
+    #[test]
+    fn a_cancel_stops_the_running_jobs_agent() {
+        let (repo, team, records) = team_with_failed_job(JobState::Running);
+        let file = repo.0.join(".patchbay/orchestration.json");
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        store["runs"][0]["jobs"][0]["state"] = serde_json::json!("running");
+        std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+        let stopped = RefCell::new(vec![]);
+        apply_control(
+            &repo.0,
+            "p",
+            &team,
+            Control::Cancel {
+                assignment: "a".into(),
+            },
+            &|| Ok(records.clone()),
+            &|id| {
+                stopped.borrow_mut().push(id);
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(*stopped.borrow(), ["worker"]);
     }

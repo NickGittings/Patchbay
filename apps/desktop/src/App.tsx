@@ -2,6 +2,7 @@ import MergeCleanupDialog from './components/MergeCleanupDialog'
 import { followAutoPower } from './lib/autoPower'
 import WorktreeSetupStatus from './components/tasks/WorktreeSetupStatus'
 import { watchProviderRuns } from './lib/orchestration'
+import { watchTeamAutoResume } from './lib/teamAutoResume'
 import StoryBoard from './components/stories/StoryBoard'
 import {
   SimpleChangesContext,
@@ -355,6 +356,7 @@ function WorktreeReader({ children }: { children: ReactNode }) {
 
 function AppWorkspace() {
   useEffect(() => watchProviderRuns(), [])
+  useEffect(() => watchTeamAutoResume(), [])
   const view = useStore((s) => s.view)
   const simple = useStore((s) => s.chatMode)
   const setupScope = useStore((s) => `${s.project?.id}/${s.activeTask}`)

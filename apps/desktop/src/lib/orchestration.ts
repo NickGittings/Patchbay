@@ -47,6 +47,8 @@ export interface ProviderJob {
   reportedMs?: number | null
   /** A failed chat assignment the user discarded or the lead closed. */
   discarded?: boolean
+  /** A chat assignment the user stopped from the Agents canvas. */
+  stopped?: boolean
   integratedHead: string | null
 }
 export interface ProviderRun {

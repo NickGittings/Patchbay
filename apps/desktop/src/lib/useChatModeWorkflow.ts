@@ -32,7 +32,7 @@ const pendingActions = new Set<string>()
  * is pending is refused (resolves false), and the scope's `pendingWorkflow` disables the controls
  * meanwhile.
  */
-async function withWorkLock(scope: string, fn: () => Promise<void>) {
+export async function withWorkLock(scope: string, fn: () => Promise<void>) {
   if (pendingActions.has(scope)) return false
   pendingActions.add(scope)
   useSimpleUi.getState().patch(scope, { pendingWorkflow: true })

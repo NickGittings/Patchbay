@@ -1,11 +1,11 @@
 import { getViewportForBounds, type Viewport } from '@xyflow/react'
 import type { SessionRecord, SessionState } from '../types'
 import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
-import { abandonedJobs, failedJob, workerSession, workerStatus } from './chatProgress'
+import { abandonedJobs, failedJob, stoppedJob, workerSession, workerStatus } from './chatProgress'
 import { chatIdentity, ROLE_LABELS, type ChatRoleKey } from './chatIdentity'
 import { terminalStatus } from './display'
 import type { ChatTeam } from './chatTeams'
-import { leadLaunches } from './leadStageRun'
+import { autoJobSessions, autoSessions, leadLaunches } from './leadStageRun'
 import type { ProviderJob, ProviderRun } from './orchestration'
 import { foreignPlanner, relatedSession, type SimpleState, type SimpleWorktree } from './simple'
 
@@ -31,6 +31,10 @@ export interface AgentCard {
   working?: boolean
   /** The team's lead whose session has ended: its card stays so the team keeps its shape. */
   ended?: boolean
+  /** Stopped individually by the user from the canvas: stays visible as "Stopped" until dismissed. */
+  stopped?: boolean
+  /** Belongs to an unfinished Auto run in its worktree. */
+  auto?: boolean
   /** The team's lead started or took on its work, so its line comes from the lead. */
   led?: boolean
 }
@@ -54,6 +58,7 @@ export function chatAgentCards({
   includeSharedPlanners = false,
   project = false,
   autoOf,
+  stoppedSessions,
   worktreeOf,
   placeOf = () => '',
 }: {
@@ -75,22 +80,43 @@ export function chatAgentCards({
   placeOf?: (task: string | null) => string
   /** Each worktree's Auto run, so runs the lead follows after a pause stay its (`leadLaunches`). */
   autoOf?: (task: string | null) => import('../types').AutoRun | null | undefined
+  /** Non-job sessions the user stopped from the canvas (sessionId → stopped generation). */
+  stoppedSessions?: ReadonlyMap<string, number | undefined>
 }): AgentCard[] {
   const identity = (record: SessionRecord | undefined) => chatIdentity(record, teams, runs)
   const launches = leadLaunches(team, autoOf)
   const isLead = (record: SessionRecord) => record.id === team?.lead.sessionId
   // Before the live session map fills, the record's last snapshot says whether it runs.
   const leadRunning = (record: SessionRecord) => !!(sessions[record.id] ?? record.snapshot)?.running
+  const isAutoSession = (record: SessionRecord, task: string | null) => {
+    const run = autoOf?.(task)
+    return (
+      !!run &&
+      (autoSessions(run).includes(record.id) ||
+        autoJobSessions(run, runs ?? []).includes(record.id))
+    )
+  }
+  const isStoppedCard = (record: SessionRecord) => {
+    if (!stoppedSessions?.has(record.id)) return false
+    const live = sessions[record.id]
+    if (live?.running) return false
+    const gen = stoppedSessions.get(record.id)
+    return gen === undefined || live?.generation === undefined || live.generation === gen
+  }
   const sessionCard = (record: SessionRecord): AgentCard => {
     const { role, roleKey, detail } = identity(record)
     const task = worktreeOf(record)
     const session = sessions[record.id]
     const lead = isLead(record)
+    const stopped = !lead && isStoppedCard(record)
+    const auto = !lead && !stopped && isAutoSession(record, task)
     return {
       worktree: task,
       place: placeOf(task),
       working: !!session?.running && session.status?.agent?.state === 'working',
-      ended: lead && !leadRunning(record) ? true : undefined,
+      ended: (lead && !leadRunning(record)) || stopped ? true : undefined,
+      stopped: stopped ? true : undefined,
+      auto: auto ? true : undefined,
       // An Auto run the lead started owns its worktree's workflow agents, not its plain terminals.
       led:
         !lead &&
@@ -122,7 +148,7 @@ export function chatAgentCards({
         // their link; a finished or stopped team's ended lead leaves.
         (isLead(record) &&
           (leadRunning(record) || team?.state === 'running' || team?.state === 'paused')) ||
-        (sessions[record.id]?.running &&
+        ((sessions[record.id]?.running || isStoppedCard(record)) &&
           !jobSessions.has(record.id) &&
           (project
             ? record.metadata.projectId === worktree.projectId && record.metadata.kind === 'agent'
@@ -136,10 +162,13 @@ export function chatAgentCards({
     const known = record && identity(record)
     const task = (record && worktreeOf(record)) ?? job.task ?? null
     const session = record && sessions[record.id]
+    const stopped = stoppedJob(job)
     return {
       worktree: task,
       place: placeOf(task),
       working: !!session?.running && session.status?.agent?.state === 'working',
+      ended: stopped ? true : undefined,
+      stopped: stopped ? true : undefined,
       led: true,
       id: `job:${job.id}`,
       sessionId: record?.id,
@@ -158,9 +187,13 @@ export function chatAgentCards({
   ]
 }
 
-/** Finished or failed work the user can clear from the canvas; coordination keeps the record. */
-export const agentDismissible = ({ job, row }: Pick<AgentCard, 'job' | 'row'>) =>
-  !!job && (row === 'finished' || failedJob(job))
+/** Finished, failed, or user-stopped work the user can clear from the canvas. */
+export const agentDismissible = ({
+  job,
+  row,
+  stopped,
+}: Pick<AgentCard, 'job' | 'row' | 'stopped'>) =>
+  (!!job && (row === 'finished' || failedJob(job) || stoppedJob(job))) || (!job && !!stopped)
 
 /** What an assignment's card says its state is. */
 export function assignmentStatus(
@@ -209,7 +242,7 @@ function firstLine(text: string | null | undefined) {
 
 /** What a card says the agent is doing, most relevant line first. */
 export function agentSnippet(
-  { job, record }: Pick<AgentCard, 'job' | 'record'>,
+  { job, record, stopped }: Pick<AgentCard, 'job' | 'record' | 'stopped'>,
   session: SessionState | undefined,
 ): string[] {
   const agent = session?.running ? session.status?.agent : undefined
@@ -219,7 +252,9 @@ export function agentSnippet(
         firstLine(agent.questions?.[0]?.question) ??
         'Waiting for your input',
     ]
+  if (job && stoppedJob(job)) return [firstLine(job.error) ?? 'Stopped by you']
   if (job && failedJob(job)) return [firstLine(job.error) ?? 'Failed']
+  if (stopped && !session?.running) return ['Stopped by you']
   if (agent?.state === 'working') {
     // As in Chat: the plan's progress on one line, then the newest grouped actions.
     const plan = planSummary(turnProgress(session, agent.turnId ?? null)?.plan)
@@ -287,6 +322,8 @@ export interface AgentLane {
   y: number
   /** Label width: full card width unless truncated before a single-agent lane's top-entry line. */
   width: number
+  /** Ids of the cards in this lane, in layout order. */
+  cardIds: string[]
 }
 
 export interface AgentEdgeData extends Record<string, unknown> {
@@ -380,6 +417,7 @@ export function agentLayout(cards: readonly AgentCard[]) {
       x: cardX,
       y: rowTop,
       width: hasTopDrop ? AGENT_CARD_WIDTH / 2 - LABEL_LINE_GAP : AGENT_CARD_WIDTH,
+      cardIds: lane.map((card) => card.id),
     })
     placedLanes.push({
       worktree: lane[0].worktree,

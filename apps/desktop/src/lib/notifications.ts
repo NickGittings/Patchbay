@@ -329,6 +329,15 @@ export async function sendUsageNotification(body: string, stillNeeded: () => boo
   }
 }
 
+/** Team lifecycle notices (such as post-restart auto-resume) share permission handling and smoke sink. */
+export async function sendTeamNotification(title: string, body: string) {
+  try {
+    if (!!smokeLog() || (await notificationPermission())) await send({ title, body, events: [] })
+  } catch {
+    forgetNotificationPermission()
+  }
+}
+
 export type TestNotificationResult =
   | { status: 'granted' }
   | { status: 'denied' }

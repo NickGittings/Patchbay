@@ -70,57 +70,6 @@
   flex-shrink: 0;
   gap: 0.25rem;
 }
-/* The agent team's power switch: a capsule pill in the composer bar. */
-.coordination-toggle {
-  --toggle-divider: var(--border);
-  display: inline-flex;
-  align-items: stretch;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  color: var(--muted);
-  white-space: nowrap;
-}
-.coordination-toggle[data-on] {
-  --toggle-divider: color-mix(in srgb, var(--ok) 35%, var(--border));
-  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
-  background: color-mix(in srgb, var(--ok) 8%, transparent);
-  color: var(--text);
-}
-.coordination-toggle > .menu {
-  display: inline-flex;
-}
-.coordination-toggle .coordination-power,
-.coordination-toggle .coordination-options {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 2px 7px 2px 9px;
-  border: 0;
-  border-radius: var(--radius-pill) 0 0 var(--radius-pill);
-  background: transparent;
-  color: inherit;
-  font-size: var(--text-sm);
-}
-.coordination-toggle .coordination-options {
-  padding: 2px 8px 2px 5px;
-  border-left: 1px solid var(--toggle-divider);
-  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
-}
-.coordination-toggle[data-on] .coordination-power svg {
-  color: var(--ok);
-}
-.coordination-toggle .coordination-power:hover:not(:disabled),
-.coordination-toggle .coordination-options:hover:not(:disabled),
-.coordination-toggle .coordination-options[aria-expanded='true'] {
-  color: var(--text);
-  background: var(--hover);
-  border-left-color: var(--toggle-divider);
-}
-.coordination-toggle .coordination-power:active:not(:disabled),
-.coordination-toggle .coordination-options:active:not(:disabled) {
-  background: var(--active);
-  border-left-color: var(--toggle-divider);
-}
 .chat-header-icon {
   display: inline-flex;
   align-items: center;
@@ -1328,6 +1277,15 @@
 .agent-team-status p {
   margin: 0;
 }
+.agent-team-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.agent-team-restart {
+  color: var(--text);
+}
 .agent-details {
   position: absolute;
   top: 52px;
@@ -1445,7 +1403,7 @@
 }
 .agent-card header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   min-width: 0;
 }
@@ -1464,6 +1422,41 @@
   color: var(--muted);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.agent-card-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+  transform: scale(0.94);
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+.agent-card:is(:hover, :focus-within) .agent-card-stop,
+.react-flow__node.selected .agent-card-stop {
+  opacity: 1;
+  transform: scale(1);
+}
+.agent-card-stop:hover:not(:disabled) {
+  color: var(--fail);
+  background: color-mix(in srgb, var(--fail) 12%, transparent);
+  border-color: color-mix(in srgb, var(--fail) 30%, transparent);
+}
+.agent-card-stop:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 0s;
 }
 /* Agents of the worktree in focus stand out; the others stay readable around them. */
 .agent-card[data-focus] {
@@ -1504,7 +1497,16 @@
   visibility: hidden;
 }
 /* A lane's worktree, above its agents. */
+.agent-lane-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
 .agent-lane-label {
+  flex: 0 1 auto;
+  min-width: 0;
   margin: 0;
   overflow: hidden;
   color: var(--muted);
@@ -1512,6 +1514,85 @@
   line-height: 20px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.agent-lane-stop-wrap {
+  flex: none;
+}
+.agent-lane-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+  transform: scale(0.94);
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+.agent-lane-header:is(:hover, :focus-within) .agent-lane-stop,
+.agent-lane-stop[aria-expanded='true'] {
+  opacity: 1;
+  transform: scale(1);
+}
+.agent-lane-stop:hover:not(:disabled),
+.agent-lane-stop[aria-expanded='true'] {
+  color: var(--fail);
+  background: color-mix(in srgb, var(--fail) 12%, transparent);
+  border-color: color-mix(in srgb, var(--fail) 30%, transparent);
+}
+.agent-lane-stop:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 0s;
+}
+.agent-lane-confirm {
+  min-width: 220px;
+  max-width: 300px;
+  padding: 10px 12px;
+}
+.agent-lane-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--text-xs);
+}
+.agent-lane-confirm-title {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+.agent-lane-confirm-roles {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--muted);
+}
+.agent-lane-confirm-note {
+  margin: 0;
+  color: var(--muted);
+}
+.agent-lane-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-card-stop,
+  .agent-lane-stop {
+    transform: none;
+    transition: opacity var(--dur-fast) linear;
+  }
+  .agent-card-stop:active:not(:disabled),
+  .agent-lane-stop:active:not(:disabled) {
+    transform: none;
+  }
 }
 .react-flow__node-lane {
   cursor: default;

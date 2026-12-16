@@ -24,17 +24,6 @@ import {
 
 export type WorkCommand = 'pause' | 'continue' | 'stop'
 
-/** The team, when `command` applies to it in its current state. */
-export function teamSelection(command: WorkCommand, team?: ChatTeam) {
-  const applies =
-    command === 'pause'
-      ? ['running']
-      : command === 'continue'
-        ? ['paused', 'stopped']
-        : ['running', 'paused']
-  return team && applies.includes(team.state) ? team : undefined
-}
-
 export function teamResumeBlocker(team: ChatTeam, runs: ProviderRun[], session?: SessionState) {
   const refresh = { kind: 'refreshLead' as const, projectId: team.projectId }
   if (session?.generation !== undefined && session.generation !== team.lead.generation)
@@ -60,6 +49,32 @@ export function teamResumeBlocker(team: ChatTeam, runs: ProviderRun[], session?:
         name: failed.terminal.name,
         target: { projectId: team.projectId, task: team.task },
       },
+    )
+}
+
+/**
+ * Additional safety checks before auto-resuming a team paused after restart: uncertain deliveries
+ * or requests and failed lead replacements need the user to inspect them before resuming.
+ */
+export function teamAutoResumeBlocker(team: ChatTeam, runs: ProviderRun[], session?: SessionState) {
+  const base = teamResumeBlocker(team, runs, session)
+  if (base) return base
+  const refresh = { kind: 'refreshLead' as const, projectId: team.projectId }
+  if (team.reset?.phase === 'failed')
+    return new WorkBlocker(
+      team.reset.error ||
+        'The lead replacement was interrupted. Inspect the team before continuing.',
+      refresh,
+    )
+  if ((team.messages ?? []).some((m) => m.state === 'uncertain'))
+    return new WorkBlocker(
+      'A message delivery could not be confirmed after restart. Inspect the terminal before continuing.',
+      refresh,
+    )
+  if ((team.requests ?? []).some((r) => r.state === 'uncertain'))
+    return new WorkBlocker(
+      'A lead request could not be confirmed after restart. Check active agents before continuing.',
+      refresh,
     )
 }
 
@@ -92,7 +107,7 @@ export async function controlWork(
   const checkWorktree = () => {
     const current = useStore.getState()
     if (!tree || current.project?.id !== projectId || worktreeIdentity(target) !== tree)
-      throw new Error('The worktree changed. Open the intended worktree and try again.')
+      throw new Error('The worktree changed. Check it and try again.')
   }
   const apply = async () => {
     checkWorktree()
@@ -115,33 +130,15 @@ export async function controlWork(
 }
 
 /**
- * The agent team's power toggle: on while the team runs (a click pauses), off while it is paused
- * or stopped (a click continues or starts it). Undefined when no click applies, such as a
- * complete team. It never touches Auto, which the Auto panel and the lead control.
- */
-export function coordinationToggle(team: ChatTeam | undefined, restartNotice: boolean) {
-  if (team?.state === 'running')
-    return { on: true, command: 'pause' as const, label: 'Agent team on. Click to pause it.' }
-  if (team?.state === 'paused')
-    return {
-      on: false,
-      command: 'continue' as const,
-      label: restartNotice
-        ? 'Agent team paused after restart. Click to continue.'
-        : 'Agent team paused. Click to continue.',
-    }
-  if (team?.state === 'stopped')
-    return { on: false, command: 'continue' as const, label: 'Agent team stopped. Click to start.' }
-  return undefined
-}
-
-/**
  * Continue a paused or stopped team as Continue work does: its checks first, and a refusal names
  * what holds the worktree.
  */
-async function continueTeam(live: ChatTeam) {
+export async function continueTeam(
+  live: ChatTeam,
+  blockerCheck: typeof teamResumeBlocker = teamResumeBlocker,
+) {
   const { projectId, task } = live
-  const blocker = teamResumeBlocker(
+  const blocker = blockerCheck(
     live,
     useChatTeams.getState().runs[projectId] ?? [],
     useStore.getState().sessions[live.lead.sessionId],

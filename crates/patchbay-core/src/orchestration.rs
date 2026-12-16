@@ -46,8 +46,6 @@ pub enum Restoring {
     No,
     /// A restart: pause the Chat teams whose work it interrupted; an idle team keeps running.
     Interrupted,
-    /// A restart: pause every running Chat team (the `pauseCoordinationAfterRestart` setting).
-    All,
 }
 impl From<bool> for Restoring {
     fn from(restoring: bool) -> Self {
@@ -137,6 +135,10 @@ pub struct Job {
     /// A failed chat assignment the user discarded or the lead closed. It holds nothing back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discarded: bool,
+    /// A chat assignment the user stopped from the Agents canvas. Stays visible as Stopped until
+    /// dismissed or retried, while still unblocking its round like a discarded job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,6 +178,7 @@ impl Job {
             observed_working: false,
             launched_ms: 0,
             discarded: false,
+            stopped: false,
         }
     }
 }
@@ -625,7 +628,7 @@ pub fn reconcile_at(
     modify(root, |store| {
         // Teams a restart left running keep their rounds running too.
         let kept = if restoring {
-            chat::restore(store, project_id, mode == Restoring::All)
+            chat::restore(store, project_id)
         } else {
             HashSet::new()
         };

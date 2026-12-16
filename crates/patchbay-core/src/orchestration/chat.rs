@@ -626,6 +626,12 @@ pub enum Control {
     Discard {
         assignment: String,
     },
+    /// The user stopped an active assignment from the Agents canvas. Its session is ended by the
+    /// desktop adapter, the job is marked given up and stopped, its round stops waiting, and the
+    /// lead hears "Stopped by you".
+    Cancel {
+        assignment: String,
+    },
     Settings {
         workers: Vec<TerminalSpec>,
         limit: usize,
@@ -2972,8 +2978,12 @@ pub fn control(
                     .find(|r| {
                         r.project_id == project
                             && r.chat_team.as_deref() == Some(&t.id)
-                            && !matches!(r.state, State::Complete | State::Stopped)
-                            && r.jobs.iter().any(|j| j.id == assignment)
+                            && r.state != State::Complete
+                            && r.jobs.iter().any(|j| {
+                                j.id == assignment
+                                    && (r.state != State::Stopped
+                                        || (j.stopped && t.state != State::Stopped))
+                            })
                     })
                     .ok_or_else(|| anyhow!("Unknown assignment"))?;
                 let j = r
@@ -3006,6 +3016,7 @@ pub fn control(
                 j.observed_working = false;
                 j.error = None;
                 j.discarded = false;
+                j.stopped = false;
                 r.state = State::Running;
                 r.error = None;
                 t.error = None;
@@ -3029,7 +3040,7 @@ pub fn control(
                 );
                 ensure!(
                     !round_active(r),
-                    "Other assignments in this round are unfinished. Retry this one, or use Stop work to end them all"
+                    "Other assignments in this round are unfinished. Retry this one, or stop them on the Agents canvas"
                 );
                 let request = r.jobs[index].request_id.clone();
                 discard_job(r, &mut t, index);
@@ -3041,6 +3052,77 @@ pub fn control(
                         "Assignment {assignment}: failed. The user discarded it; don't start it again unless they ask."
                     ),
                 )?;
+            }
+            Control::Cancel { assignment } => {
+                let (r, index) = s
+                    .runs
+                    .iter_mut()
+                    .filter(|r| {
+                        r.chat_team.as_deref() == Some(&t.id)
+                            && !matches!(r.state, State::Complete | State::Stopped)
+                    })
+                    .find_map(|r| {
+                        let index = r.jobs.iter().position(|j| j.id == assignment)?;
+                        Some((r, index))
+                    })
+                    .ok_or_else(|| anyhow!("Unknown assignment"))?;
+                ensure!(
+                    matches!(
+                        r.jobs[index].state,
+                        JobState::Pending
+                            | JobState::Launching
+                            | JobState::Running
+                            | JobState::Integrating
+                    ),
+                    "Only an active assignment can be stopped"
+                );
+                let request = r.jobs[index].request_id.clone();
+                let j = &mut r.jobs[index];
+                j.state = JobState::Failed;
+                j.error = Some("Stopped by you".into());
+                j.stopped = true;
+                discard_job(r, &mut t, index);
+                // Work that needs a stopped job can never start.
+                while let Some((dep_index, needed)) =
+                    r.jobs.iter().enumerate().find_map(|(i, j)| {
+                        let needed = j.dependencies.iter().find(|id| {
+                            r.jobs
+                                .iter()
+                                .any(|dependency| &dependency.id == *id && dependency.discarded)
+                        })?;
+                        (j.state == JobState::Pending).then(|| (i, needed.clone()))
+                    })
+                {
+                    let j = &mut r.jobs[dep_index];
+                    j.state = JobState::Failed;
+                    j.error = Some(format!("Needs {needed}, which was stopped"));
+                    j.stopped = true;
+                    let (id, dep_request) = (j.id.clone(), j.request_id.clone());
+                    discard_job(r, &mut t, dep_index);
+                    append_passive(
+                        &mut t,
+                        format!("cancelled-{dep_request}"),
+                        format!(
+                            "Assignment {id}: can't start, because it needs {needed}, which was stopped by the user."
+                        ),
+                    )?;
+                }
+                append_passive(
+                    &mut t,
+                    format!("cancelled-{request}"),
+                    format!(
+                        "Assignment {assignment}: Stopped by you. Don't start it again unless the user asks."
+                    ),
+                )?;
+                if t.state == State::Running
+                    && !r
+                        .jobs
+                        .iter()
+                        .any(|j| j.state == JobState::Launching && j.error.is_some())
+                {
+                    resume_after_submission(r);
+                }
+                settle_round(r);
             }
             Control::Settings { workers, limit } => {
                 ensure!(
@@ -3296,7 +3378,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
   - Fix: fix review findings with `startFix`, only when the user asks.
   - Merge: merge with `startMerge`, only when the user asks for it. A clean review is not permission to merge.
   - A complete plan → build → review → merge pipeline goes to `startAuto`.
-- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto, stopAuto, closeAgent and setWorktreeCleanup; tell the user and wait for them to turn the agent team back on (the Team toggle in Chat's composer). Never re-request held work: the user resumes or discards it in Chat.
+- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto, stopAuto, closeAgent and setWorktreeCleanup; tell the user and wait for them to continue the agent team (in Chat or the Agents tab). Never re-request held work: the user resumes or discards it in Chat.
 - For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
 - Chat shows no plan, review, merge or next-step cards: only your replies. After each stage result, tell the user what happened, summarized, and what the next step is.
 - Do not use provider-native subagents. Use only Patchbay-managed workers and configured presets.
@@ -3819,7 +3901,7 @@ fn team_active(s: &Store, t: &Team) -> bool {
 const RESUME_RULE: &str = "This handoff is context, not a request. Continue only rounds and stages still running. Held workflow requests wait for the user to resume or discard them in Chat: never request them again yourself. Start no new plan, stage or Auto run until the user asks in a new message.";
 /// Why the lead can't start new work: work is paused (by the user, or by Patchbay after a restart)
 /// or stopped.
-pub const WORK_HELD: &str = "Work is paused or stopped, by the user or by Patchbay after a restart. Tell the user, and start nothing until they turn the agent team back on with the Team toggle in Chat's composer. pauseAuto, stopAuto, closeAgent and setWorktreeCleanup still work.";
+pub const WORK_HELD: &str = "Work is paused or stopped, by the user or by Patchbay after a restart. Tell the user, and start nothing until they continue the agent team in Chat or the Agents tab. pauseAuto, stopAuto, closeAgent and setWorktreeCleanup still work.";
 /// Why the lead can't request held work again under its id.
 pub const REQUEST_HELD: &str = "This request is held from when work paused or stopped. The user resumes or discards it in Chat's Leftover work: tell them, and don't request it again.";
 /// A lead stage's result when the user's Stop work ended its agent.
@@ -4242,18 +4324,16 @@ fn interrupted(s: &Store, t: &Team) -> bool {
             .as_ref()
             .is_some_and(|r| r.phase == ResetPhase::Launching)
 }
-/// Whether a restart pauses this running team: always with `pause_all`, otherwise only when it
-/// interrupted the team's work.
-fn restart_pauses(s: &Store, t: &Team, pause_all: bool) -> bool {
-    t.state == State::Running && (pause_all || interrupted(s, t))
+/// Whether a restart pauses this running team: only when it interrupted the team's work.
+fn restart_pauses(s: &Store, t: &Team) -> bool {
+    t.state == State::Running && interrupted(s, t)
 }
-/// Pauses the teams a restart interrupted (every running one with `pause_all`) and returns the
-/// ids of those left running.
-pub(super) fn restore(s: &mut Store, project: &str, pause_all: bool) -> HashSet<String> {
+/// Pauses the teams a restart interrupted and returns the ids of those left running.
+pub(super) fn restore(s: &mut Store, project: &str) -> HashSet<String> {
     let pausing: HashSet<_> = s
         .teams
         .iter()
-        .filter(|t| t.project_id == project && restart_pauses(s, t, pause_all))
+        .filter(|t| t.project_id == project && restart_pauses(s, t))
         .map(|t| t.id.clone())
         .collect();
     let mut kept = HashSet::new();
@@ -4282,7 +4362,7 @@ pub(super) fn restore(s: &mut Store, project: &str, pause_all: bool) -> HashSet<
     kept
 }
 /// Reconciliation runs outside Chat's lifecycle. Restarts pause interrupted work before
-/// launching or delivering; an idle team keeps running unless `Restoring::All`.
+/// launching or delivering; an idle team keeps running.
 pub fn reconcile(
     root: &Path,
     project: &str,
@@ -4298,7 +4378,7 @@ pub fn reconcile(
                 continue;
             }
             if restoring {
-                let pause = restart_pauses(s, &t, mode == Restoring::All);
+                let pause = restart_pauses(s, &t);
                 for request in &mut t.requests {
                     if request.state == WorkflowState::Starting {
                         request.state = WorkflowState::Uncertain;
@@ -7566,15 +7646,25 @@ mod tests {
         assert_eq!(f.state().error.as_deref(), Some(RESTART_NOTICE));
     }
     #[test]
-    fn a_restart_pauses_every_running_team_when_the_setting_asks() {
+    fn a_restart_leaves_an_idle_team_running() {
         let f = Fixture::new();
-        super::super::reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), Restoring::All)
-            .unwrap();
-        assert_eq!(f.state().state, State::Paused);
-        let restored =
-            reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), Restoring::All).unwrap();
-        assert_eq!(restored[0].state, State::Paused);
-        assert_eq!(restored[0].error.as_deref(), Some(RESTART_NOTICE));
+        super::super::reconcile(
+            &f.dir,
+            "p",
+            std::slice::from_ref(&f.lead),
+            Restoring::Interrupted,
+        )
+        .unwrap();
+        assert_eq!(f.state().state, State::Running);
+        let restored = reconcile(
+            &f.dir,
+            "p",
+            std::slice::from_ref(&f.lead),
+            Restoring::Interrupted,
+        )
+        .unwrap();
+        assert_eq!(restored[0].state, State::Running);
+        assert_eq!(restored[0].error, None);
     }
     #[test]
     fn a_restart_pauses_a_team_with_a_round_under_way() {
@@ -7592,8 +7682,19 @@ mod tests {
     #[test]
     fn stopping_a_restored_team_clears_the_restart_notice() {
         let f = Fixture::new();
-        let restored =
-            reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), Restoring::All).unwrap();
+        f.cmd(Command::DelegateShared {
+            id: "round1".into(),
+            assignments: vec![assignment("a", ResultKind::Code, &[])],
+            worktree: None,
+        })
+        .unwrap();
+        let restored = reconcile(
+            &f.dir,
+            "p",
+            std::slice::from_ref(&f.lead),
+            Restoring::Interrupted,
+        )
+        .unwrap();
         assert_eq!(restored[0].error.as_deref(), Some("Paused after restart"));
         control(
             &f.dir,
@@ -10591,6 +10692,87 @@ mod tests {
         );
         assert_eq!(round(&f).state, State::Paused);
         assert!(discard(&f, "missing").is_err());
+    }
+
+    fn cancel(f: &Fixture, id: &str) -> Result<Team> {
+        ctl(
+            f,
+            Control::Cancel {
+                assignment: id.into(),
+            },
+        )
+    }
+
+    #[test]
+    fn cancelling_a_running_assignment_marks_it_stopped_and_unblocks_its_round() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Task, &[])]);
+        f.launch("a");
+
+        let team = cancel(&f, "a").unwrap();
+        assert_eq!(team.state, State::Running);
+        let note = team.messages.last().unwrap();
+        assert!(note.passive && note.text.contains("Stopped by you"));
+        let r = round(&f);
+        assert_eq!(r.state, State::Stopped);
+        assert_eq!(r.jobs[0].state, JobState::Failed);
+        assert!(r.jobs[0].discarded);
+        assert!(r.jobs[0].stopped);
+        assert_eq!(r.jobs[0].error.as_deref(), Some("Stopped by you"));
+        // Unblocks Auto ownership and cannot be cancelled a second time.
+        auto_ownership(&f.dir, "p", &f.dir, "auto", true).unwrap();
+        auto_ownership(&f.dir, "p", &f.dir, "auto", false).unwrap();
+        assert!(cancel(&f, "a").is_err());
+    }
+
+    #[test]
+    fn cancelling_one_assignment_keeps_siblings_running_and_cascades_dependents() {
+        let f = Fixture::new();
+        f.delegate(vec![
+            assignment("a", ResultKind::Task, &[]),
+            assignment("b", ResultKind::Task, &[]),
+            assignment("c", ResultKind::Task, &["a"]),
+        ]);
+        f.launch("a");
+        f.launch("b");
+
+        cancel(&f, "a").unwrap();
+        let r = round(&f);
+        assert_eq!(r.state, State::Running);
+        assert!(r.jobs[0].stopped && r.jobs[0].discarded);
+        assert_eq!(r.jobs[1].state, JobState::Running);
+        assert_eq!(r.jobs[2].state, JobState::Failed);
+        assert!(r.jobs[2].stopped && r.jobs[2].discarded);
+        assert!(
+            r.jobs[2]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Needs a, which was stopped"))
+        );
+    }
+
+    #[test]
+    fn retrying_a_cancelled_assignment_reopens_its_settled_round() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Task, &[])]);
+        f.launch("a");
+        cancel(&f, "a").unwrap();
+        assert_eq!(round(&f).state, State::Stopped);
+
+        ctl(
+            &f,
+            Control::Retry {
+                assignment: "a".into(),
+                terminal: None,
+            },
+        )
+        .unwrap();
+        let r = round(&f);
+        assert_eq!(r.state, State::Running);
+        assert_eq!(r.jobs[0].state, JobState::Pending);
+        assert!(!r.jobs[0].discarded);
+        assert!(!r.jobs[0].stopped);
+        assert_eq!(r.jobs[0].error, None);
     }
 
     #[test]

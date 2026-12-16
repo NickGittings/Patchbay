@@ -44,16 +44,22 @@ import {
   type AgentCard,
   type AgentEdgeData,
 } from '../lib/chatAgents'
-import { DISCARD_JOB_HINT, failedJob, workerStatus } from '../lib/chatProgress'
+import { DISCARD_JOB_HINT, failedJob, stoppedJob, workerStatus } from '../lib/chatProgress'
 import { discardJob } from '../lib/discardJob'
-import { RESTART_NOTICE, type ChatTeam } from '../lib/chatTeams'
+import { LEAD_HOME_TASK, RESTART_NOTICE, type ChatTeam } from '../lib/chatTeams'
+import { controlWork } from '../lib/chatWork'
 import type { Health } from '../lib/display'
 import type { ProviderJob } from '../lib/orchestration'
+import { simpleKey, useSimpleUi } from '../lib/simpleUi'
+import { cardStoppable, stopCard, stopLane, useStoppedCards } from '../lib/stopAgents'
+import { resumedSummary, useTeamAutoResume } from '../lib/teamAutoResume'
 import { useChatAgents } from '../lib/useChatAgents'
+import { withWorkLock } from '../lib/useChatModeWorkflow'
 import { useReducedMotion } from '../lib/useReducedMotion'
 import { CANVAS_GESTURES } from '../lib/canvasGestures'
 import { DETAILS_TRANSITIONING, transitionPanels } from '../lib/panelTransition'
 import { useTeamAction, type TeamWork } from '../lib/useTeamWork'
+import { worktreeIdentity } from '../lib/workBlocker'
 import {
   AssignmentReport,
   Instructions,
@@ -64,20 +70,39 @@ import {
 import CanvasMinimap, { MinimapToggle } from './CanvasMinimap'
 import EmptyState from './EmptyState'
 import Markdown from './findings/Markdown'
+import { CloseMenu } from './menuContext'
+import Popover from './Popover'
 import SimpleStatus from './SimpleStatus'
+import StopTeamDialog from './StopTeamDialog'
 import { SimpleWorktreeContext } from './stories/simpleChanges'
 import { StoryViewTabs } from './stories/StoryBoard'
 
 type AgentNodeData = { card: AgentCard } & Record<string, unknown>
 type AgentFlowNode = Node<AgentNodeData, 'agent'>
-type LaneFlowNode = Node<{ place: string }, 'lane'>
+type LaneFlowNode = Node<{ place: string; stoppable: AgentCard[] }, 'lane'>
 type AgentTreeEdge = Edge<AgentEdgeData, 'agentTree'>
 
 const AgentActions = createContext<{
   select: (id: string) => void
   openTerminal: (card: AgentCard) => void
-  dismiss: (job: ProviderJob) => void
-}>({ select: () => {}, openTerminal: () => {}, dismiss: () => {} })
+  dismiss: (card: AgentCard) => void
+  stop: (card: AgentCard) => void
+  stopMany: (cards: readonly AgentCard[]) => void
+}>({
+  select: () => {},
+  openTerminal: () => {},
+  dismiss: () => {},
+  stop: () => {},
+  stopMany: () => {},
+})
+
+function StopSquareIcon() {
+  return (
+    <svg aria-hidden="true" width={9} height={9} viewBox="0 0 10 10" fill="currentColor">
+      <rect x="1.5" y="1.5" width="7" height="7" rx="1.2" />
+    </svg>
+  )
+}
 
 const nameOf = ({ role, detail }: AgentCard) => (detail ? `${role} ${detail}` : role)
 
@@ -100,7 +125,12 @@ function minimapColor(node: Node) {
 }
 
 function AgentStatus({ card, session }: { card: AgentCard; session: SessionState | undefined }) {
-  if (!card.job) return <SimpleStatus sessions={[session]} />
+  if (!card.job) {
+    if (card.stopped && !session?.running) {
+      return <span className="status-label health-waiting">Stopped</span>
+    }
+    return <SimpleStatus sessions={[session]} />
+  }
   const status = assignmentStatus({ job: card.job, sessionId: card.sessionId }, session)
   return (
     <span className={`status-label health-${(status && JOB_HEALTH[status]) ?? 'waiting'}`}>
@@ -111,14 +141,17 @@ function AgentStatus({ card, session }: { card: AgentCard; session: SessionState
 
 const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProps<AgentFlowNode>) {
   const session = useStore((s) => (card.sessionId ? s.sessions[card.sessionId] : undefined))
-  const { select, openTerminal, dismiss } = useContext(AgentActions)
+  const { select, openTerminal, dismiss, stop } = useContext(AgentActions)
   const name = nameOf(card)
+  const canStop = cardStoppable(card, session)
+  const stopLabel = card.auto ? `Stop the Auto run in ${card.place}` : `Stop ${name}`
   return (
     <article
       className="agent-card"
       data-card={card.id}
       data-focus={card.focused || undefined}
       data-ended={card.ended || undefined}
+      data-stopped={card.stopped || undefined}
       data-row={card.row}
       data-role={card.roleKey}
       data-session={card.sessionId}
@@ -142,6 +175,20 @@ const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProp
           {card.role}
         </button>
         {card.detail && <span className="agent-card-detail">{card.detail}</span>}
+        {canStop && (
+          <button
+            type="button"
+            className="agent-card-stop nodrag nopan"
+            aria-label={stopLabel}
+            title={stopLabel}
+            onClick={(e) => {
+              e.stopPropagation()
+              stop(card)
+            }}
+          >
+            <StopSquareIcon />
+          </button>
+        )}
       </header>
       <div className="agent-card-snippet">
         {agentSnippet(card, session).map((line, index) => (
@@ -163,12 +210,12 @@ const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProp
           >
             Terminal
           </button>
-          {card.job && agentDismissible(card) && (
+          {agentDismissible(card) && (
             <button
               aria-label={`Dismiss ${name}`}
               onClick={(e) => {
                 e.stopPropagation()
-                dismiss(card.job!)
+                dismiss(card)
               }}
             >
               Dismiss
@@ -186,12 +233,89 @@ const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProp
   )
 })
 
-/** The worktree a lane of agents works in, above the lane. */
-function LaneNode({ data: { place } }: NodeProps<LaneFlowNode>) {
+function LaneStopConfirm({
+  place,
+  cards,
+  onConfirm,
+}: {
+  place: string
+  cards: readonly AgentCard[]
+  onConfirm: () => void
+}) {
+  const close = useContext(CloseMenu)
+  const hasAuto = cards.some((card) => card.auto)
   return (
-    <p className="agent-lane-label" title={place}>
-      {place}
-    </p>
+    <div className="agent-lane-confirm-body">
+      <p className="agent-lane-confirm-title">
+        Stop {cards.length === 1 ? '1 agent' : `${cards.length} agents`} in {place}?
+      </p>
+      <ul className="agent-lane-confirm-roles">
+        {cards.map((card) => (
+          <li key={card.id}>{nameOf(card)}</li>
+        ))}
+      </ul>
+      {hasAuto && <p className="agent-lane-confirm-note">Stops the worktree’s Auto run too.</p>}
+      <div className="agent-lane-confirm-actions">
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="danger"
+          data-lane-confirm="stop"
+          onClick={() => {
+            close()
+            onConfirm()
+          }}
+        >
+          Stop
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** The worktree a lane of agents works in, above the lane, with a hover/focus Stop control. */
+function LaneNode({ data: { place, stoppable } }: NodeProps<LaneFlowNode>) {
+  const { stopMany } = useContext(AgentActions)
+  if (!stoppable.length) {
+    return (
+      <p className="agent-lane-label" title={place}>
+        {place}
+      </p>
+    )
+  }
+  const label = `Stop agents in ${place}`
+  return (
+    <div className="agent-lane-header" onClick={(e) => e.stopPropagation()}>
+      <p className="agent-lane-label" title={place}>
+        {place}
+      </p>
+      <Popover
+        portal
+        caret={false}
+        label={<StopSquareIcon />}
+        title={label}
+        triggerLabel={label}
+        className="agent-lane-stop-wrap nodrag nopan"
+        triggerClassName="agent-lane-stop nodrag nopan"
+        listClassName="agent-lane-confirm"
+        initialFocus={(list) =>
+          list.querySelector<HTMLElement>('[data-lane-confirm="stop"]') ?? undefined
+        }
+        onOpenKeyDown={(e, { close }) => {
+          if (e.key !== 'Enter') return
+          const target = e.target as HTMLElement | null
+          if (target?.tagName === 'BUTTON' && !target.dataset.laneConfirm) return
+          e.preventDefault()
+          e.stopPropagation()
+          close(true)
+          stopMany(stoppable)
+        }}
+      >
+        <LaneStopConfirm place={place} cards={stoppable} onConfirm={() => stopMany(stoppable)} />
+      </Popover>
+    </div>
   )
 }
 
@@ -210,19 +334,27 @@ function AgentTreeEdgeView({ id, style, data }: EdgeProps<AgentTreeEdge>) {
 
 const edgeTypes = { agentTree: AgentTreeEdgeView }
 
-/** The team's overall state and its dismissed results, under the tabs. */
+/** The team's overall state, settings, stop controls, and dismissed results, under the tabs. */
 function TeamStatus({
   team,
   cards,
   work,
   undo,
   restore,
+  workBusy,
+  workError,
+  onContinue,
+  onStopTeam,
 }: {
-  team: ChatTeam
+  team: ChatTeam | undefined
   cards: readonly AgentCard[]
   work: TeamWork
   undo: ProviderJob | undefined
   restore: (job: ProviderJob) => void
+  workBusy: boolean
+  workError?: string
+  onContinue: () => void
+  onStopTeam: () => void
 }) {
   const { sessions, jobs, dismissed } = work
   // The last dismissal; its button takes focus from the card that went away.
@@ -230,27 +362,52 @@ function TeamStatus({
   useEffect(() => {
     if (undo) undoButton.current?.focus()
   }, [undo])
+  const restartState = useTeamAutoResume((s) => (team ? s.notices[team.projectId] : undefined))
+  const notice =
+    restartState && restartState.teamId === team?.id && !restartState.dismissed
+      ? restartState
+      : undefined
   // Read live, like each card's own status: `work.sessions` skips some of what that depends on.
   const counts = Object.entries(useStore(useShallow((s) => agentCounts(cards, s.sessions)))).filter(
     ([, count]) => count > 0,
   )
   const active = counts.length > 0 || jobs.some((job) => workerStatus(job, sessions) !== 'complete')
+  const canStopTeam = !!team && (team.state === 'running' || team.state === 'paused')
   return (
     <div className="agent-team-status">
-      <p role="status">
-        {team.state === 'running'
-          ? active
-            ? counts.map(([status, count]) => `${count} ${status}`).join(' · ')
-            : 'Ready'
-          : team.state === 'paused'
-            ? work.restartNotice
-              ? RESTART_NOTICE
-              : 'Paused'
-            : team.state === 'stopped'
-              ? 'Stopped'
-              : 'Complete'}
-        {team.reset && !team.reset.error && ' · Restoring context…'}
-      </p>
+      {team && (
+        <p role="status">
+          {team.state === 'running'
+            ? active
+              ? counts.map(([status, count]) => `${count} ${status}`).join(' · ')
+              : 'Ready'
+            : team.state === 'paused'
+              ? work.restartNotice
+                ? RESTART_NOTICE
+                : 'Paused'
+              : team.state === 'stopped'
+                ? 'Stopped'
+                : 'Complete'}
+          {team.reset && !team.reset.error && ' · Restoring context…'}
+        </p>
+      )}
+      {team && notice?.kind === 'resumed' && (
+        <p role="status" className="agent-team-restart">
+          {resumedSummary(notice.activeCount)}{' '}
+          <button
+            type="button"
+            onClick={() => useTeamAutoResume.getState().dismiss(team.projectId)}
+          >
+            Dismiss
+          </button>
+        </p>
+      )}
+      {team && notice?.kind === 'refused' && team.state === 'paused' && notice.reason && (
+        <p role="alert" className="agent-team-restart">
+          {notice.reason}
+        </p>
+      )}
+      {workError && <p role="alert">{workError}</p>}
       {undo && dismissed.some((job) => job.id === undo.id) && (
         <p role="status">
           Dismissed {undo.terminal.name}.{' '}
@@ -265,14 +422,36 @@ function TeamStatus({
           <ul>
             {dismissed.map((job) => (
               <li key={job.id}>
-                {job.terminal.name} · {failedJob(job) ? 'failed' : workerStatus(job, sessions)}{' '}
+                {job.terminal.name} ·{' '}
+                {stoppedJob(job)
+                  ? 'stopped'
+                  : failedJob(job)
+                    ? 'failed'
+                    : workerStatus(job, sessions)}{' '}
                 <button onClick={() => restore(job)}>Restore</button>
               </li>
             ))}
           </ul>
         </details>
       )}
-      <button onClick={showSessions}>Open Sessions</button>
+      <div className="agent-team-status-actions">
+        {team?.state === 'paused' && (
+          <button type="button" disabled={workBusy} onClick={onContinue}>
+            Continue
+          </button>
+        )}
+        {canStopTeam && (
+          <button type="button" disabled={workBusy} onClick={onStopTeam}>
+            Stop team…
+          </button>
+        )}
+        <button type="button" onClick={showSettings}>
+          Agent settings
+        </button>
+        <button type="button" onClick={showSessions}>
+          Open Sessions
+        </button>
+      </div>
     </div>
   )
 }
@@ -288,9 +467,10 @@ function JobDetails({
   job: ProviderJob
   done: boolean
   dismissible: boolean
-  dismiss: (job: ProviderJob) => void
+  dismiss: () => void
 }) {
   const { act, run, busy, error } = useTeamAction(team)
+  const retryable = failedJob(job) || stoppedJob(job)
   return (
     <>
       {job.summary && <p>{job.summary}</p>}
@@ -298,13 +478,13 @@ function JobDetails({
       {job.report && <AssignmentReport report={job.report} />}
       {job.error && <p>{job.error}</p>}
       <div className="chat-workers-actions">
-        {failedJob(job) && (
+        {retryable && (
           <>
             <button disabled={busy} onClick={() => void act({ kind: 'retry', assignment: job.id })}>
               Retry work
             </button>
             <RetryOnAgent team={team} job={job} busy={busy} run={run} />
-            {job.state === 'failed' && (
+            {job.state === 'failed' && !job.stopped && (
               <button
                 disabled={busy}
                 title={DISCARD_JOB_HINT}
@@ -316,7 +496,7 @@ function JobDetails({
             <button onClick={showSettings}>Agent settings</button>
           </>
         )}
-        {dismissible && <button onClick={() => dismiss(job)}>Dismiss</button>}
+        {dismissible && <button onClick={dismiss}>Dismiss</button>}
       </div>
       {error && <p role="alert">{error}</p>}
     </>
@@ -332,7 +512,7 @@ function AgentDetails({
   card: AgentCard
   team: ChatTeam | undefined
   close: () => void
-  dismiss: (job: ProviderJob) => void
+  dismiss: (card: AgentCard) => void
 }) {
   const session = useStore((s) => (card.sessionId ? s.sessions[card.sessionId] : undefined))
   const working = session?.status?.agent?.state === 'working'
@@ -379,10 +559,18 @@ function AgentDetails({
           job={card.job}
           done={card.row === 'finished'}
           dismissible={agentDismissible(card)}
-          dismiss={dismiss}
+          dismiss={() => dismiss(card)}
         />
       ) : (
-        reply && <Markdown text={reply} />
+        <>
+          {card.stopped && !session?.running && <p>Stopped by you</p>}
+          {reply && <Markdown text={reply} />}
+          {agentDismissible(card) && (
+            <div className="chat-workers-actions">
+              <button onClick={() => dismiss(card)}>Dismiss</button>
+            </div>
+          )}
+        </>
       )}
     </aside>
   )
@@ -406,6 +594,8 @@ const graphKey = (cards: AgentCard[]) =>
         focused,
         working,
         ended,
+        stopped,
+        auto,
         led,
         sessionId,
         job,
@@ -420,10 +610,13 @@ const graphKey = (cards: AgentCard[]) =>
         focused,
         working,
         ended,
+        stopped,
+        auto,
         led,
         sessionId,
         job?.requestId,
         job?.state,
+        job?.stopped,
         job?.error,
         job?.summary,
       ],
@@ -432,8 +625,18 @@ const graphKey = (cards: AgentCard[]) =>
 
 function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord) => void }) {
   const worktree = useContext(SimpleWorktreeContext)
-  const { cards, team, work } = useChatAgents(worktree)
+  const { cards, team, work, autoOf, projectBranch } = useChatAgents(worktree)
+  const tasks = useStore((s) => s.tasks)
+  const projectId = worktree?.projectId ?? ''
+  const chatKey = simpleKey(projectId, LEAD_HOME_TASK)
+  const pendingWorkflow = useSimpleUi((u) => !!u.worktrees[chatKey]?.pendingWorkflow)
   const [selected, setSelected] = useState<string>()
+  const [workError, setWorkError] = useState<string>()
+  const [confirmStop, setConfirmStop] = useState<{
+    team: ChatTeam
+    tree?: string
+    branch?: string | null
+  }>()
   // The open details' card, read by the stable actions to tell an open from a switch.
   const selectedRef = useRef<string>(undefined)
   const [undo, setUndo] = useState<ProviderJob>()
@@ -465,18 +668,28 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
         }
       : layout
   }, [shown.cards, reducedMotion])
-  const nodes = useMemo(
-    () => [
-      ...lanes.map(({ worktree, place, x, y, width }): LaneFlowNode => ({
-        id: `lane:${worktree ?? ''}`,
-        type: 'lane',
-        position: { x, y },
-        width,
-        height: AGENT_LANE_LABEL_HEIGHT,
-        selectable: false,
-        focusable: false,
-        data: { place },
-      })),
+  const nodes = useMemo(() => {
+    const byId = new Map<string, AgentCard>(shown.cards.map((card) => [card.id, card]))
+    return [
+      ...lanes.map(({ worktree: laneTask, place, x, y, width, cardIds }): LaneFlowNode => {
+        const stoppable = cardIds
+          .map((id) => byId.get(id))
+          .filter(
+            (card): card is AgentCard =>
+              !!card &&
+              cardStoppable(card, card.sessionId ? work.sessions[card.sessionId] : undefined),
+          )
+        return {
+          id: `lane:${laneTask ?? ''}`,
+          type: 'lane',
+          position: { x, y },
+          width,
+          height: AGENT_LANE_LABEL_HEIGHT,
+          selectable: false,
+          focusable: false,
+          data: { place, stoppable },
+        }
+      }),
       ...positions.map(({ card, x, y }): AgentFlowNode => ({
         id: card.id,
         type: 'agent',
@@ -486,9 +699,8 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
         selected: card.id === selected,
         data: { card },
       })),
-    ],
-    [lanes, positions, selected],
-  )
+    ]
+  }, [lanes, positions, selected, shown.cards, work.sessions])
   const { getViewport, setViewport } = useReactFlow()
   const topology = positions.map(({ card, x, y }) => `${card.id}:${x}:${y}`).join('|')
   // Once the person pans or zooms, agents starting and finishing no longer move their view; the
@@ -519,12 +731,42 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   }, [topology, size, reducedMotion])
   const { setDismissed } = work
   const dismiss = useCallback(
-    (job: ProviderJob) => {
-      setDismissed(job, true)
-      setUndo(job)
-      setSelected((id) => (id === `job:${job.id}` ? undefined : id))
+    (card: AgentCard) => {
+      if (card.job) {
+        setDismissed(card.job, true)
+        setUndo(card.job)
+      } else if (card.sessionId && projectId) {
+        useStoppedCards.getState().dismiss(projectId, card.sessionId)
+      }
+      setSelected((id) => (id === card.id ? undefined : id))
     },
-    [setDismissed],
+    [setDismissed, projectId],
+  )
+  const autoOfRef = useRef(autoOf)
+  useEffect(() => {
+    autoOfRef.current = autoOf
+  })
+  const teamRef = useRef(team)
+  useEffect(() => {
+    teamRef.current = team
+  })
+  const stop = useCallback(
+    (card: AgentCard) => {
+      if (!projectId) return
+      void stopCard(card, teamRef.current, { projectId, autoOf: autoOfRef.current }).catch((e) =>
+        setWorkError(String(e)),
+      )
+    },
+    [projectId],
+  )
+  const stopMany = useCallback(
+    (laneCards: readonly AgentCard[]) => {
+      if (!projectId) return
+      void stopLane(laneCards, teamRef.current, { projectId, autoOf: autoOfRef.current }).catch(
+        (e) => setWorkError(String(e)),
+      )
+    },
+    [projectId],
   )
   const actions = useMemo(
     () => ({
@@ -549,9 +791,31 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
         if (record) onOpenTerminal(record)
       },
       dismiss,
+      stop,
+      stopMany,
     }),
-    [onOpenTerminal, positions, getViewport, setViewport, reducedMotion, dismiss],
+    [onOpenTerminal, positions, getViewport, setViewport, reducedMotion, dismiss, stop, stopMany],
   )
+  const teamBranch = (targetTeam: ChatTeam) =>
+    targetTeam.task === LEAD_HOME_TASK
+      ? projectBranch
+      : tasks.find((t) => t.id === targetTeam.task)?.branch
+  const runTeamWork = (
+    command: 'continue' | 'stop',
+    targetTeam: ChatTeam,
+    confirmedTree?: string,
+  ) => {
+    setWorkError(undefined)
+    void withWorkLock(chatKey, async () => {
+      const target = { projectId, task: targetTeam.task }
+      const identity = confirmedTree ?? worktreeIdentity(target)
+      const outcome = await controlWork(command, target, identity, targetTeam)
+      if (outcome.result instanceof Error) setWorkError(outcome.result.message)
+    })
+  }
+  const confirmBranch = confirmStop ? teamBranch(confirmStop.team) : undefined
+  const confirmBranchChanged =
+    !!confirmStop && confirmStop.branch !== undefined && confirmBranch !== confirmStop.branch
   const details = cards.find((card) => card.id === selected)
   useEffect(() => {
     selectedRef.current = details?.id
@@ -677,19 +941,38 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
         </ReactFlow>
         <div className="agent-canvas-top">
           <StoryViewTabs />
-          {team && (
-            <TeamStatus
-              team={team}
-              cards={cards}
-              work={work}
-              undo={undo}
-              restore={(job) => {
-                work.setDismissed(job, false)
-                setUndo(undefined)
-              }}
-            />
-          )}
+          <TeamStatus
+            team={team}
+            cards={cards}
+            work={work}
+            undo={undo}
+            restore={(job) => {
+              work.setDismissed(job, false)
+              setUndo(undefined)
+            }}
+            workBusy={pendingWorkflow}
+            workError={workError}
+            onContinue={() => team && runTeamWork('continue', team)}
+            onStopTeam={() =>
+              team &&
+              setConfirmStop({
+                team,
+                tree: worktreeIdentity({ projectId, task: team.task }),
+                branch: teamBranch(team),
+              })
+            }
+          />
         </div>
+        {confirmStop && (
+          <StopTeamDialog
+            projectId={projectId}
+            team={confirmStop.team}
+            disabled={pendingWorkflow}
+            branchChanged={confirmBranchChanged}
+            onCancel={() => setConfirmStop(undefined)}
+            onConfirm={() => runTeamWork('stop', confirmStop.team, confirmStop.tree)}
+          />
+        )}
         {details && (
           <AgentDetails
             key={details.id}

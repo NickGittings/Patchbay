@@ -100,17 +100,20 @@
       document.querySelector('.chat-question-title')?.textContent.includes('Second agent'),
     )
     // The ••• menu holds chat actions only: Auto opens from its panel, and Agent settings from
-    // the Team switch's options.
+    // the Agents canvas's status bar.
     click(document.querySelector('[aria-label="Chat menu"]'))
     const menu = await until('chat menu open', () => document.querySelector('[role="menu"]'))
     for (const gone of ['Hand off to Auto…', 'Agent settings', 'Clear chat'])
       assert(!button(gone, menu), `Chat menu still offers ${gone}`)
     click(document.querySelector('[aria-label="Chat menu"]'))
     await until('chat menu closed', () => !document.querySelector('[role="menu"]'))
-    click(document.querySelector('[aria-label="Agent team options"]'))
+    assert(
+      !document.querySelector('[data-switch="team"]'),
+      'Team switch still rendered in composer',
+    )
     click(
-      await until('team options offer Agent settings', () =>
-        button('Agent settings', document.querySelector('[role="menu"]') ?? document),
+      await until('Agents status bar offers Agent settings', () =>
+        button('Agent settings', document.querySelector('.agent-team-status') ?? document),
       ),
     )
     await until('Agent settings opened', () => smoke.rail.getState().settings === 'roles')

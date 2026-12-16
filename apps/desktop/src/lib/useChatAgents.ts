@@ -1,10 +1,11 @@
-import { useContext } from 'react'
+import { useContext, useEffect, useMemo } from 'react'
 import { useStore } from '../store'
 import { WorktreeReaderContext } from './useStageModel'
 import { recordWorktree } from './attention'
 import { chatAgentCards } from './chatAgents'
 import { LEAD_HOME_TASK, useChatTeams } from './chatTeams'
 import type { SimpleWorktree } from './simple'
+import { stoppedSessionMap, useStoppedCards } from './stopAgents'
 import { useTeamWork, useWorkSessions } from './useTeamWork'
 import { worktreeChip } from './worktreeLabel'
 
@@ -28,6 +29,15 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
   const runs = useChatTeams((s) => (worktree ? s.runs[worktree.projectId] : undefined))
   const team = teams?.find((t) => t.task === LEAD_HOME_TASK)
   const work = useTeamWork(team)
+  const stoppedEntries = useStoppedCards((s) => s.entries)
+  const projectId = worktree?.projectId
+  useEffect(() => {
+    if (projectId) useStoppedCards.getState().prune(projectId, sessions)
+  }, [projectId, sessions])
+  const stoppedSessions = useMemo(
+    () => (projectId ? stoppedSessionMap(stoppedEntries, projectId) : undefined),
+    [stoppedEntries, projectId],
+  )
   const worktrees = useContext(WorktreeReaderContext)?.worktrees ?? []
   // The project folder is the worktree the project is open in, which may be a linked one.
   const projectBranch = worktrees.find((w) => w.current)?.branch
@@ -45,9 +55,10 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
         allJobs: work.allJobs,
         project: true,
         autoOf,
+        stoppedSessions,
         worktreeOf: (record) => recordWorktree(record, tasks, worktrees),
         placeOf: (task) => worktreeChip(tasks, task, projectBranch, worktrees).label,
       }).map((card) => ({ ...card, focused: card.worktree === focus }))
     : []
-  return { cards, team, work }
+  return { cards, team, work, autoOf, projectBranch }
 }

@@ -6,13 +6,12 @@ import { pauseAuto, resumeAuto, stopAuto } from './auto'
 import { controlTeam, readChatTeams, teamFor, type ChatTeam } from './chatTeams'
 import {
   controlWork,
-  coordinationToggle,
   heldRequests,
   leadAutoControl,
   releasableHeld,
   resumeHeld,
+  teamAutoResumeBlocker,
   teamResumeBlocker,
-  teamSelection,
 } from './chatWork'
 import type { ProviderRun } from './orchestration'
 import { worktreeIdentity } from './workBlocker'
@@ -59,15 +58,6 @@ beforeEach(() => {
     activeTask: 'feature',
     tasks: [{ id: 'feature', branch: 'feature', worktree: '/feature' } as Task],
   })
-})
-
-test('a team command applies only in the states it can change', () => {
-  const states = ['running', 'paused', 'stopped', 'complete'] as const
-  const applies = (command: 'pause' | 'continue' | 'stop') =>
-    states.filter((state) => teamSelection(command, team(state)))
-  expect(applies('pause')).toEqual(['running'])
-  expect(applies('continue')).toEqual(['paused', 'stopped'])
-  expect(applies('stop')).toEqual(['running', 'paused'])
 })
 
 test('team controls leave the worktree’s Auto run alone', async () => {
@@ -151,7 +141,9 @@ test('Stop refuses a changed checkout', async () => {
   useStore.setState((s) => ({ tasks: s.tasks.map((task) => ({ ...task, branch: 'moved' })) }))
   expect(await controlWork('stop', target, tree, team('running'))).toEqual({
     target: 'Chat coordination',
-    result: expect.objectContaining({ message: expect.stringContaining('worktree changed') }),
+    result: expect.objectContaining({
+      message: 'The worktree changed. Check it and try again.',
+    }),
   })
   expect(controlTeam).not.toHaveBeenCalled()
 })
@@ -183,23 +175,55 @@ test('Continue moves on any run continuable names, never one waiting on an agent
   expect(canContinueAuto(auto('failed'), 'lead')).toBe(false)
 })
 
-test('the power toggle pauses a running team and continues a paused or stopped one', () => {
-  expect(coordinationToggle(team('running'), false)).toMatchObject({ on: true, command: 'pause' })
-  expect(coordinationToggle(team('paused'), false)).toMatchObject({
-    on: false,
-    command: 'continue',
-    label: 'Agent team paused. Click to continue.',
-  })
-  expect(coordinationToggle(team('paused'), true)?.label).toBe(
-    'Agent team paused after restart. Click to continue.',
-  )
-  expect(coordinationToggle(team('stopped'), false)).toMatchObject({
-    on: false,
-    command: 'continue',
-    label: 'Agent team stopped. Click to start.',
-  })
-  expect(coordinationToggle(team('complete'), false)).toBeUndefined()
-  expect(coordinationToggle(undefined, false)).toBeUndefined()
+test('auto-resume blocks on uncertain deliveries, uncertain requests, and failed lead replacement', () => {
+  const paused = team('paused')
+  expect(teamAutoResumeBlocker(paused, [])).toBeUndefined()
+  expect(
+    teamAutoResumeBlocker(
+      {
+        ...paused,
+        reset: {
+          id: 'r',
+          nextSession: 'lead',
+          phase: 'failed',
+          clearHistory: false,
+          error: 'Replacement interrupted',
+        },
+      },
+      [],
+    )?.message,
+  ).toContain('Replacement interrupted')
+  expect(
+    teamAutoResumeBlocker(
+      {
+        ...paused,
+        messages: [
+          {
+            id: 'm',
+            sequence: 1,
+            sender: 'u',
+            recipient: 'lead',
+            assignment: null,
+            text: 'hi',
+            state: 'uncertain',
+            generation: 1,
+          },
+        ],
+      },
+      [],
+    )?.message,
+  ).toContain('message delivery could not be confirmed')
+  expect(
+    teamAutoResumeBlocker(
+      {
+        ...paused,
+        requests: [
+          { id: 'req', action: 'startPlan', settings: {}, state: 'uncertain', result: null },
+        ],
+      },
+      [],
+    )?.message,
+  ).toContain('lead request could not be confirmed')
 })
 
 test('held requests resume only after work continues, and only those chosen', async () => {
