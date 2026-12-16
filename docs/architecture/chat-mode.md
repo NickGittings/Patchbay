@@ -381,7 +381,11 @@ confirmed, raises a fixed notice with Open Sessions.
 **Agents** sits beside Map / Stories in Navigation and beside Map / Stories / Changes in Chat, and shows every worktree's agents (see One lead per project)
 (`AgentCanvas` has its own React Flow store and preserves the map's viewport).
 `chatAgents.ts` `chatAgentCards` lists the team's undismissed
-assignments and every other running agent of this chat, `agentSnippet` picks each card's line (input
+assignments and every other running agent of this chat. If a worker session arrives while its
+assignment still reads as pending, `matchesWorker` links it by the project's `@worker` terminal ID,
+which core sets to the launch request ID. The assignment keeps its card and role and shows Starting
+once the session runs. The recorded session ID takes precedence as soon as the run refreshes.
+`agentSnippet` picks each card's line (input
 wait, failure, recent steps, summary, instructions, last reply) and `agentLayout` places the lead on
 top and each worktree's agents in a lane of their own beneath it, all lanes side by side in one row
 under their worktree's label (project folder first, then in order of appearance; no wrapping into

@@ -1,5 +1,5 @@
 import type { ProviderJob, ProviderRun } from './orchestration'
-import type { SessionRecord, SessionState } from '../types'
+import { WORKER_SCOPE, type SessionRecord, type SessionState } from '../types'
 
 export function teamJobs(runs: ProviderRun[], teamId: string): ProviderJob[] {
   return runs.filter((run) => run.chatTeam === teamId).flatMap((run) => run.jobs)
@@ -33,12 +33,16 @@ export const abandonedJobs = (runs: readonly ProviderRun[], teamId: string) =>
         ),
       ),
   )
-export function workerStatus(job: ProviderJob, sessions: Record<string, SessionState>) {
+export function workerStatus(
+  job: ProviderJob,
+  sessions: Record<string, SessionState>,
+  sessionId: string | null = job.sessionId,
+) {
   if (
     activeJob(job) &&
-    job.sessionId &&
-    sessions[job.sessionId]?.running &&
-    sessions[job.sessionId]?.status?.agent?.state === 'needsInput'
+    sessionId &&
+    sessions[sessionId]?.running &&
+    sessions[sessionId]?.status?.agent?.state === 'needsInput'
   )
     return 'awaiting input'
   switch (job.state) {
@@ -58,8 +62,23 @@ export function workerStatus(job: ProviderJob, sessions: Record<string, SessionS
       return 'complete'
   }
 }
-export function workerSession(job: ProviderJob, records: SessionRecord[], projectId: string) {
-  return records.find(
-    (record) => record.id === job.sessionId && record.metadata.projectId === projectId,
+// Core sets the worker's terminal ID to the job's request ID before dispatch. The session
+// can reach the desktop while the cached run still shows the job as pending.
+export function matchesWorker(job: ProviderJob, record: SessionRecord, projectId: string) {
+  if (record.metadata.projectId !== projectId) return false
+  if (job.sessionId) return record.id === job.sessionId
+  return (
+    job.state === 'pending' &&
+    !!job.requestId &&
+    record.metadata.componentId === WORKER_SCOPE &&
+    record.metadata.terminalId === job.requestId
   )
+}
+
+export function workerSession(
+  job: ProviderJob,
+  records: readonly SessionRecord[],
+  projectId: string,
+) {
+  return records.find((record) => matchesWorker(job, record, projectId))
 }

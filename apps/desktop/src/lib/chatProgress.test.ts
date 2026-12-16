@@ -53,3 +53,26 @@ test('worker terminal resolves only its exact session in this project', () => {
   expect(workerSession(job('pending'), records, 'p')).toBeUndefined()
   expect(workerSession(job('running', { sessionId: 'worker' }), records, 'other')).toBeUndefined()
 })
+
+test('only a pending worker in this project can match by launch request', () => {
+  const worker = {
+    id: 'live',
+    metadata: { projectId: 'p', componentId: '@worker', terminalId: 'launch' },
+  } as SessionRecord
+  const pending = job('pending', { requestId: 'launch' })
+  expect(workerSession(pending, [worker], 'p')).toBe(worker)
+  expect(workerSession(pending, [worker], 'other')).toBeUndefined()
+  const planner = { ...worker, metadata: { ...worker.metadata, componentId: '@plan' } }
+  expect(workerSession(pending, [planner], 'p')).toBeUndefined()
+  expect(workerSession({ ...pending, sessionId: 'different' }, [worker], 'p')).toBeUndefined()
+  expect(workerSession({ ...pending, state: 'failed' }, [worker], 'p')).toBeUndefined()
+  expect(
+    workerStatus(
+      pending,
+      {
+        live: { running: true, status: { agent: { state: 'needsInput' } } },
+      } as unknown as Record<string, SessionState>,
+      worker.id,
+    ),
+  ).toBe('awaiting input')
+})

@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { useStore } from '../store'
 import type { SessionState } from '../types'
 import { controlTeam, RESTART_NOTICE, useChatTeams, type ChatTeam } from './chatTeams'
-import { abandonedJobs, failedJob, teamJobs, workerStatus } from './chatProgress'
+import { abandonedJobs, failedJob, teamJobs, workerSession, workerStatus } from './chatProgress'
 import type { ProviderJob } from './orchestration'
 import { simpleKey, useSimpleUi } from './simpleUi'
 
@@ -31,6 +31,7 @@ export function useWorkSessions() {
  */
 export function useTeamWork(team: ChatTeam | undefined) {
   const runs = useChatTeams((s) => (team ? s.runs[team.projectId] : undefined))
+  const records = useStore((s) => s.sessionRecords)
   const sessions = useWorkSessions()
   const key = simpleKey(team?.projectId, team?.task ?? null)
   const dismissedKeys = useSimpleUi((s) => s.worktrees[key]?.dismissedAssignments)
@@ -71,7 +72,14 @@ export function useTeamWork(team: ChatTeam | undefined) {
     jobs,
     dismissed: current.filter(isDismissed),
     failures: jobs.filter(failedJob),
-    asking: jobs.filter((job) => workerStatus(job, sessions) === 'awaiting input'),
+    asking: jobs.filter(
+      (job) =>
+        workerStatus(
+          job,
+          sessions,
+          team ? (workerSession(job, records, team.projectId)?.id ?? job.sessionId) : job.sessionId,
+        ) === 'awaiting input',
+    ),
     restartNotice,
     issues,
     setDismissed,

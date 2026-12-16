@@ -219,7 +219,9 @@ export async function driveProviderRuns(projectId: string): Promise<ProviderRun[
       await Promise.allSettled(toLaunch.map((job) => startProviderJob(project, run.id, job.id)))
     }
     if (runs.some((run) => readyJobs(run).length)) await reconcileFreshSessions().catch(() => {})
-    return await providerRuns(projectId)
+    const updated = await providerRuns(projectId)
+    useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: updated } }))
+    return updated
   } finally {
     driving.delete(projectId)
   }

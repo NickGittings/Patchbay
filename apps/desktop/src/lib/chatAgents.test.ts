@@ -3,6 +3,7 @@ import {
   MERGE_SCOPE,
   PLAN_SCOPE,
   REVIEW_SCOPE,
+  WORKER_SCOPE,
   type SessionRecord,
   type SessionState,
   type Task,
@@ -87,10 +88,69 @@ const cards = (
     worktree,
     team: withTeam ? team : undefined,
     teams: withTeam ? [team] : [],
-    runs: [{ chatTeam: 'team', jobs: allJobs } as ProviderRun],
+    runs: [{ projectId: 'p', chatTeam: 'team', jobs: allJobs } as ProviderRun],
     jobs,
     allJobs,
   })
+
+test('a quick task keeps one card when its worker arrives before the run refresh', () => {
+  const pending = job('quick', 'pending', { resultKind: 'task', requestId: 'launch' })
+  const worker = record('live', { componentId: WORKER_SCOPE, terminalId: 'launch' })
+  const sessions = { live: running() }
+  for (const [state, status] of [
+    ['pending', 'queued'],
+    ['pending', 'starting'],
+    ['launching', 'starting'],
+    ['running', 'working'],
+  ] as const) {
+    const jobs = [{ ...pending, state, sessionId: state === 'pending' ? null : worker.id }]
+    const result = cards(status === 'queued' ? [] : [worker], sessions, jobs)
+    expect(result.map((c) => [c.id, c.role, c.sessionId])).toEqual([
+      ['job:quick', 'Task', status === 'queued' ? undefined : worker.id],
+    ])
+    const counts = agentCounts(result, sessions)
+    expect(counts[status]).toBe(1)
+    expect(Object.values(counts).reduce((a, b) => a + b)).toBe(1)
+  }
+})
+
+test('concurrent launches match by request even with a previous attempt still running', () => {
+  const worker = (id: string) => record(id, { componentId: WORKER_SCOPE, terminalId: id })
+  const result = cards(
+    [worker('old'), worker('second'), worker('retry'), worker('build')],
+    { old: running(), second: running(), retry: running(), build: running() },
+    [
+      job('first', 'pending', { resultKind: 'task', requestId: 'retry' }),
+      job('second', 'pending', { resultKind: 'task', requestId: 'second' }),
+      job('build', 'pending', { resultKind: 'code', requestId: 'build' }),
+    ],
+  )
+  expect(result.map((c) => [c.id, c.role, c.sessionId])).toEqual([
+    ['job:first', 'Task', 'retry'],
+    ['job:second', 'Task', 'second'],
+    ['job:build', 'Sub-builder', 'build'],
+    ['session:old', 'Sub-builder', 'old'],
+  ])
+})
+
+test('a pending quick task whose matched worker asks for input counts as awaiting input and stays suppressed when omitted from jobs', () => {
+  const pending = job('quick', 'pending', { resultKind: 'task', requestId: 'launch' })
+  const worker = record('live', { componentId: WORKER_SCOPE, terminalId: 'launch' })
+  const sessions = {
+    live: running({
+      status: { agent: { state: 'needsInput', sinceMs: 1 } },
+    } as Partial<SessionState>),
+  }
+  const shown = cards([worker], sessions, [pending])
+  expect(agentCounts(shown, sessions)).toEqual({
+    queued: 0,
+    starting: 0,
+    working: 0,
+    integrating: 0,
+    'awaiting input': 1,
+  })
+  expect(cards([worker], sessions, [], [pending])).toEqual([])
+})
 
 test('shows running agents of this chat and every undismissed assignment', () => {
   const worker = record('worker', { task: 'isolated-worker-task' })
@@ -147,7 +207,7 @@ test('a running agent whose job was given up on appears as an ordinary agent', (
       worktree,
       team,
       teams: [team],
-      runs: [{ chatTeam: 'team', state: runState, jobs } as ProviderRun],
+      runs: [{ projectId: 'p', chatTeam: 'team', state: runState, jobs } as ProviderRun],
       jobs: [],
       allJobs: jobs,
     })

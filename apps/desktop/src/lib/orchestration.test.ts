@@ -7,6 +7,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { taskWorkspace, useStore } from '../store'
 import { setModel } from './agentModels'
+import { useChatTeams } from './chatTeams'
 import type { AutoRun } from '../types'
 import { reconcileFreshSessions } from './sessions'
 import { restoredAuto } from './autoRestore'
@@ -104,6 +105,7 @@ test('a partial scan launch failure preserves the successful launch and does not
     throw new Error(String(command))
   })
   await driveProviderRuns('p')
+  expect(useChatTeams.getState().runs.p?.[0]?.jobs.every((j) => j.state === 'running')).toBe(true)
   await driveProviderRuns('p')
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'provider_job_start')).toHaveLength(
     2,

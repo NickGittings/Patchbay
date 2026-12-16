@@ -139,26 +139,16 @@ export function chatAgentCards({
   // A job given up on has no card, so an agent still running from it stands on its own.
   const abandoned = team ? abandonedJobs(runs ?? [], team.id) : undefined
   const jobSessions = new Set(
-    allJobs.filter((job) => !abandoned?.has(job)).flatMap((job) => job.sessionId ?? []),
+    allJobs
+      .filter((job) => !abandoned?.has(job))
+      .flatMap((job) => {
+        const matched = workerSession(job, records, worktree.projectId)?.id
+        return [job.sessionId, matched].filter((id): id is string => !!id)
+      }),
   )
-  const sessionCards = records
-    .filter(
-      (record) =>
-        // The team's lead stays after its session ends while the team goes on, so its agents keep
-        // their link; a finished or stopped team's ended lead leaves.
-        (isLead(record) &&
-          (leadRunning(record) || team?.state === 'running' || team?.state === 'paused')) ||
-        ((sessions[record.id]?.running || isStoppedCard(record)) &&
-          !jobSessions.has(record.id) &&
-          (project
-            ? record.metadata.projectId === worktree.projectId && record.metadata.kind === 'agent'
-            : relatedSession(record, worktree, sessions[record.id]?.generation, simple) &&
-              (includeSharedPlanners || !foreignPlanner(record, sessions, simple)))),
-    )
-    .toSorted((a, b) => started(a) - started(b) || a.id.localeCompare(b.id))
-    .map(sessionCard)
   const jobCards = jobs.map((job): AgentCard => {
-    const record = workerSession(job, records as SessionRecord[], worktree.projectId)
+    const record = workerSession(job, records, worktree.projectId)
+    if (record) jobSessions.add(record.id)
     const known = record && identity(record)
     const task = (record && worktreeOf(record)) ?? job.task ?? null
     const session = record && sessions[record.id]
@@ -180,6 +170,22 @@ export function chatAgentCards({
       detail: known?.detail || job.terminal.name,
     }
   })
+  const sessionCards = records
+    .filter(
+      (record) =>
+        // The team's lead stays after its session ends while the team goes on, so its agents keep
+        // their link; a finished or stopped team's ended lead leaves.
+        (isLead(record) &&
+          (leadRunning(record) || team?.state === 'running' || team?.state === 'paused')) ||
+        ((sessions[record.id]?.running || isStoppedCard(record)) &&
+          !jobSessions.has(record.id) &&
+          (project
+            ? record.metadata.projectId === worktree.projectId && record.metadata.kind === 'agent'
+            : relatedSession(record, worktree, sessions[record.id]?.generation, simple) &&
+              (includeSharedPlanners || !foreignPlanner(record, sessions, simple)))),
+    )
+    .toSorted((a, b) => started(a) - started(b) || a.id.localeCompare(b.id))
+    .map(sessionCard)
   return [
     ...sessionCards.filter((c) => c.row === 'lead'),
     ...jobCards,
@@ -200,9 +206,14 @@ export function assignmentStatus(
   { job, sessionId }: { job: ProviderJob; sessionId?: string },
   session: SessionState | undefined,
 ) {
-  return failedJob(job)
-    ? 'failed'
-    : workerStatus(job, sessionId && session ? { [sessionId]: session } : {})
+  if (failedJob(job)) return 'failed'
+  const status = workerStatus(
+    job,
+    sessionId && session ? { [sessionId]: session } : {},
+    sessionId ?? job.sessionId,
+  )
+  if (status === 'queued' && sessionId && session?.running) return 'starting'
+  return status
 }
 
 /**

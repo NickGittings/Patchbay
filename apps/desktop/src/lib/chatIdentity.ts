@@ -9,6 +9,7 @@ import {
 } from '../types'
 import { profileHookProvider } from './agentProfiles'
 import { baseProvider, providerLabel as label } from './providers'
+import { matchesWorker } from './chatProgress'
 import { useChatTeams, type ChatTeam } from './chatTeams'
 import type { ProviderRun } from './orchestration'
 import { sessionRole } from './sessionList'
@@ -69,7 +70,7 @@ export function teamTaskWorker(
     runs.some(
       (r) =>
         teams.some((t) => t.id === r.chatTeam) &&
-        r.jobs.some((j) => j.sessionId === record.id && j.resultKind === 'task'),
+        r.jobs.some((j) => j.resultKind === 'task' && matchesWorker(j, record, r.projectId)),
     )
   )
 }
@@ -85,7 +86,8 @@ export function teamWorker(
     (teams.some((t) => Object.hasOwn(t.scopes ?? {}, record.id)) ||
       runs.some(
         (r) =>
-          teams.some((t) => t.id === r.chatTeam) && r.jobs.some((j) => j.sessionId === record.id),
+          teams.some((t) => t.id === r.chatTeam) &&
+          r.jobs.some((j) => matchesWorker(j, record, r.projectId)),
       ))
   )
 }

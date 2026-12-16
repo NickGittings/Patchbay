@@ -30,7 +30,7 @@ const team = {
   lead: { sessionId: 'lead' },
   scopes: {},
 } as ChatTeam
-const run = { chatTeam: 'team', jobs: [{ sessionId: 'worker' }] } as ProviderRun
+const run = { projectId: 'p', chatTeam: 'team', jobs: [{ sessionId: 'worker' }] } as ProviderRun
 
 test('role follows durable team membership; a preset named after its provider is omitted', () => {
   expect(chatIdentity(record('lead'), [team], [run])).toEqual({
@@ -114,6 +114,23 @@ test('quick-task worker jobs are labelled Task', () => {
     role: 'Task',
     roleKey: 'task',
   })
+  const pendingTaskRun = {
+    ...run,
+    jobs: [{ state: 'pending', sessionId: null, requestId: 'launch', resultKind: 'task' }],
+  } as ProviderRun
+  const pendingWorker: SessionRecord = {
+    ...record('live'),
+    metadata: { ...record('live').metadata, componentId: WORKER_SCOPE, terminalId: 'launch' },
+  }
+  expect(chatIdentity(pendingWorker, [team], [pendingTaskRun])).toMatchObject({
+    role: 'Task',
+    roleKey: 'task',
+  })
+  const otherProject: SessionRecord = {
+    ...pendingWorker,
+    metadata: { ...pendingWorker.metadata, projectId: 'other' },
+  }
+  expect(chatIdentity(otherProject, [team], [pendingTaskRun]).roleKey).toBe('subBuilder')
 })
 
 test('an agent’s model follows its preset', () => {
