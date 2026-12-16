@@ -1,4 +1,5 @@
 //! Real helper lifecycle: disconnect clients, reconnect to the same process, then restart service.
+#![allow(clippy::disallowed_methods)]
 #[cfg(unix)]
 #[test]
 fn independent_service_survives_clients_and_serializes_startup() {

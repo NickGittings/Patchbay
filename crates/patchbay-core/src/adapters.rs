@@ -358,19 +358,20 @@ fn resolve_home_env(
             .context("Cannot locate provider executable")?;
         let read_home =
             crate::context::quote_argument(&format!("printf '\\0%s\\0' \"{_unix_expr}\""));
-        let mut child =
-            std::process::Command::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()))
-                .args([
-                    "-ilc",
-                    &format!("{} /bin/sh -c {read_home}", &_command[..range.start]),
-                ])
-                .current_dir(cwd)
-                .envs(env)
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .with_context(|| format!("Cannot resolve {variable}"))?;
+        let mut child = crate::process::background_command(
+            std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
+        )
+        .args([
+            "-ilc",
+            &format!("{} /bin/sh -c {read_home}", &_command[..range.start]),
+        ])
+        .current_dir(cwd)
+        .envs(env)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Cannot resolve {variable}"))?;
         let stdout = child.stdout.take();
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -446,8 +447,9 @@ pub fn require_executable(
     let program = &words[index];
     #[cfg(unix)]
     let mut probe = {
-        let mut shell =
-            std::process::Command::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()));
+        let mut shell = crate::process::background_command(
+            std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
+        );
         // Keep assignments active for executable paths containing shell variables, too.
         let probe = format!("command -v {}", &command[range.clone()]);
         shell.args([

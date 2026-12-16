@@ -1,0 +1,5 @@
+# GUI processes that start a console program without CREATE_NO_WINDOW give it a visible
+# console window on Windows. Background work goes through `process::background_command`.
+disallowed-methods = [
+  { path = "std::process::Command::new", reason = "use crate::process::background_command, so Windows opens no console window; allow it only for Unix-only, GUI-program, PTY or test spawns" },
+]

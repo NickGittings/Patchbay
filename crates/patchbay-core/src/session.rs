@@ -1108,6 +1108,8 @@ fn spawn_helper(dir: &Path, helper: &Path) -> Result<()> {
         "Session helper missing at {}. Build/install patchbay-sessiond alongside Patchbay.",
         helper.display()
     );
+    // Sets its own creation flags below.
+    #[allow(clippy::disallowed_methods)]
     let mut command = std::process::Command::new(helper);
     command.arg(dir);
     let log_path = dir.join("service.log");
@@ -1133,7 +1135,13 @@ fn spawn_helper(dir: &Path, helper: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0000_0008 | 0x0800_0000);
+        // A windowless console of its own rather than DETACHED_PROCESS, which Windows lets
+        // override CREATE_NO_WINDOW: a helper with no console at all gives every console
+        // program it starts without the flag a new visible window. Its own process group
+        // keeps the desktop's Ctrl events away from it.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().context("Starting session helper")?;
     std::thread::spawn(move || {

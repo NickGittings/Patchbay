@@ -1395,21 +1395,19 @@ fn chain_shell() -> (std::ffi::OsString, &'static [&'static str]) {
 
 /// Ends the shell and everything it started, since descendants may outlive it.
 pub(crate) fn kill_tree(child: &mut std::process::Child) {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     #[cfg(unix)]
-    let _ = Command::new("kill")
+    let _ = crate::process::background_command("kill")
         .args(["-KILL", "--", &format!("-{}", child.id())])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt as _;
-        let _ = Command::new("taskkill.exe")
+        let _ = crate::process::background_command("taskkill.exe")
             .args(["/T", "/F", "/PID", &child.id().to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
             .status();
     }
     let _ = child.kill();

@@ -1,5 +1,8 @@
 //! Thin Tauri adapter over patchbay-core: commands in, terminal events out.
 
+// Tests spawn helpers directly; shipped code starts no console programs of its own.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 use patchbay_core::TerminalSpec;
 use patchbay_core::access::{Access, AccessSnapshot, external_candidates};
 use patchbay_core::actions::{ActionPlan, ActionReport, ActionRequest};
@@ -3754,6 +3757,8 @@ async fn quick_look(
     {
         blocking(move || {
             let canon = allowed_chat_output(&allowed, &path)?;
+            // macOS only: no console windows to hide.
+            #[allow(clippy::disallowed_methods)]
             let mut child = std::process::Command::new("qlmanage")
                 .arg("-p")
                 .arg(&canon)

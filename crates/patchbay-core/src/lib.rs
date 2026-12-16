@@ -2,6 +2,9 @@
 //! agent context and terminal presets. Has no UI dependency so it can be driven
 //! by the desktop app, the CLI, or a future server.
 
+// Tests spawn helpers directly; shipped code uses `process::background_command`.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 pub mod access;
 pub mod actions;
 pub mod agent_context;

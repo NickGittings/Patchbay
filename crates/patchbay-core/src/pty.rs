@@ -164,7 +164,7 @@ impl Process {
             if self.reap_workers {
                 kill_session_workers(pid);
             }
-            let _ = std::process::Command::new("kill")
+            let _ = crate::process::background_command("kill")
                 .args(["-KILL", "--", &format!("-{pid}")])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -180,14 +180,11 @@ impl Process {
     /// so terminating it alone would leave the real program running.
     #[cfg(windows)]
     fn kill_tree(&self) {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if let Some(pid) = self.pid {
-            let _ = std::process::Command::new("taskkill.exe")
+            let _ = crate::process::background_command("taskkill.exe")
                 .args(["/T", "/F", "/PID", &pid.to_string()])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
                 .status();
         }
     }

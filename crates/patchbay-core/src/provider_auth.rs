@@ -70,7 +70,7 @@ impl Login {
         let _ = self.killer.kill();
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            let _ = std::process::Command::new("kill")
+            let _ = crate::process::background_command("kill")
                 .args(["-KILL", "--", &format!("-{pid}")])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

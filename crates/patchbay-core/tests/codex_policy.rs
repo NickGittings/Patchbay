@@ -1,4 +1,5 @@
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods)]
 
 use patchbay_core::context::{self, Kickoff};
 use patchbay_core::policy::{Policy, Scope};

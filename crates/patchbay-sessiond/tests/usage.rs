@@ -1,4 +1,5 @@
 //! Exercise the real status-line executable without changing provider settings.
+#![allow(clippy::disallowed_methods)]
 use serde_json::json;
 use std::io::Write;
 use std::path::PathBuf;

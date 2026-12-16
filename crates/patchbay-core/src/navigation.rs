@@ -127,7 +127,7 @@ fn probe_login_path(
         .open(&output_path)
         .ok()?;
     let result = (|| {
-        let mut child = Command::new(shell)
+        let mut child = crate::process::background_command(shell)
             .args(["-ilc", "printf '\\0PATCHBAY_EDITOR_PATH\\0%s\\0' \"$PATH\""])
             .stdin(Stdio::null())
             .stdout(output)
@@ -353,6 +353,8 @@ pub fn open(prefs: &EditorPreferences, roots: &[PathBuf], target: &EditorTarget)
         .context("Editor unavailable: Install its command-line launcher or set a custom executable in Preferred editor")?;
     let resolved = crate::model::launch_dir(&resolved);
     let args = arguments(prefs, target, &resolved)?;
+    // The editor is the user's own program and may need its window, so it is not hidden.
+    #[allow(clippy::disallowed_methods)]
     let mut child = Command::new(program)
         .args(args)
         .env("PATH", &path)

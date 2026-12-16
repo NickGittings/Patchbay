@@ -292,7 +292,7 @@ fn run(
     #[cfg(unix)]
     let mut process = {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        let mut process = std::process::Command::new(shell);
+        let mut process = crate::process::background_command(shell);
         process.args(["-ilc", command]);
         process
     };

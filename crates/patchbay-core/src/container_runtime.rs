@@ -5,7 +5,7 @@
 //! commands may know better (a Linux daemon, Podman, a remote context, `colima start`).
 use std::ffi::OsString;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// How long starting the runtime and waiting for Docker to answer may take.
@@ -55,7 +55,7 @@ impl Shell {
 
     /// Run `script`; its success and output, or `None` if it didn't finish by `timeout`.
     fn run(&self, script: &str, timeout: Duration) -> Option<(bool, String)> {
-        let mut command = Command::new(&self.program);
+        let mut command = crate::process::background_command(&self.program);
         command
             .args([self.flag, script])
             .stdin(Stdio::null())

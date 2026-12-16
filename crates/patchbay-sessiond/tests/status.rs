@@ -1,4 +1,5 @@
 //! Exercise the packaged reporter as a separate process, including its inherited environment.
+#![allow(clippy::disallowed_methods)]
 use patchbay_core::adapters::Adapter;
 use patchbay_core::agent_hooks::{
     GENERATION_ENV, HookEvent, JOURNAL_ENV, PROVIDER_ENV, SECRET_GUARD_ENV, SESSION_ENV,
