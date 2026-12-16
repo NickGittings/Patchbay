@@ -358,18 +358,25 @@
     const remountedThread = document.querySelector('.simple-thread')
     remountedThread.scrollTop = 0
     remountedThread.dispatchEvent(new Event('scroll'))
-    await until('away before scope change', () => document.querySelector('.simple-jump'))
+    await until('away before focus change', () => document.querySelector('.simple-jump'))
+    // Chat is one conversation whichever worktree is in focus: moving the focus keeps the
+    // reader's place.
     await smoke.createTask({ title: 'Follow scope', branch: 'follow-scope', components: ['app'] })
     await until(
-      'other follow scope',
+      'other worktree in focus',
       () => state().activeTask && document.querySelector('.simple-chat'),
     )
-    assert(!document.querySelector('.simple-jump'), 'worktree inherited unread state')
+    assert(document.querySelector('.simple-jump'), 'focus change lost the reader’s place')
     state().setActiveTask(null)
-    await until('returning scope follows latest', () => {
+    await until('project folder back in focus', () => !state().activeTask)
+    click(
+      await until('reader’s place kept on return', () =>
+        document.querySelector('.simple-jump button'),
+      ),
+    )
+    await until('jump follows latest', () => {
       const el = document.querySelector('.simple-thread')
       return (
-        !state().activeTask &&
         el &&
         !document.querySelector('.simple-jump') &&
         el.scrollHeight - el.scrollTop - el.clientHeight < 5
@@ -447,7 +454,7 @@
     state().setChatMode(true)
     await until('chat restored to Navigation', () => document.querySelector('.simple-chat'))
     await smoke.report(
-      'PASS chat controls: chat menu and team options, follow/unread and remount/worktree resets, exact message/code copying and clipboard errors, semantic Markdown, keyboard/IME/mouse mentions, visible clearing, narrow panels, resize/hide/show and project tabs',
+      'PASS chat controls: chat menu and team options, follow/unread, remount reset and kept place across focus moves, exact message/code copying and clipboard errors, semantic Markdown, keyboard/IME/mouse mentions, visible clearing, narrow panels, resize/hide/show and project tabs',
     )
   } catch (e) {
     await smoke.report(
