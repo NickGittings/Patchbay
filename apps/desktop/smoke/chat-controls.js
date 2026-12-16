@@ -400,7 +400,8 @@
     )
     // Chat's resize handle must receive pointer hits even while Inspector is hidden.
     const { width: chatWidth, drag: dragChat } = smoke.chatPanel
-    await dragChat(-160)
+    // End well above Chat's 28rem minimum, so the narrower group beside Inspector doesn't clamp it.
+    await dragChat(-240)
     await dragChat(70)
     const rootChatWidth = chatWidth()
     // Chat can't be hidden: a layout that shuts it (a drag or a restored layout) opens it again.
