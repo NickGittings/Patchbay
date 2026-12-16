@@ -50,3 +50,10 @@ export function subscribeConfirm(listener: () => void) {
 }
 
 export const pendingConfirm = (): PendingConfirm | null => current
+
+export const discardSettings = () =>
+  confirmAction({
+    title: 'Discard changes?',
+    message: 'Your unsaved settings will be lost.',
+    confirmLabel: 'Discard',
+  })

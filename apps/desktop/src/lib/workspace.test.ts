@@ -376,3 +376,17 @@ test('agent models are saved with the workspace settings', () => {
     agentModels: { review: { codex: 'gpt-5' } },
   })
 })
+
+test('explicit settings saves roll back a failed write and can be retried', async () => {
+  const { saveWorkspaceSettings } = await import('./workspace')
+  const { workspaceSave } = await import('./ipc')
+  useStore.setState({ restoring: false })
+  const before = useStore.getState().notifications
+  const draft = { ...before, enabled: !before.enabled }
+  const apply = () => useStore.getState().setNotifications(draft)
+  vi.mocked(workspaceSave).mockRejectedValueOnce(new Error('disk full'))
+  await expect(saveWorkspaceSettings(apply)).rejects.toThrow('disk full')
+  expect(useStore.getState().notifications).toEqual(before)
+  await saveWorkspaceSettings(apply)
+  expect(workspaceDocument().settings?.notifications).toEqual(draft)
+})

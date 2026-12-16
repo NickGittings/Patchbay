@@ -17,19 +17,16 @@ import { useState } from 'react'
 function ApprovedHosts({
   extension,
   busy,
-  perform,
+  update,
+  draft,
+  setDraft,
 }: {
   extension: Extension
   busy: boolean
-  perform: (work: () => Promise<unknown>) => Promise<void>
+  draft: string
+  setDraft: (value: string) => void
+  update: (hosts: string[]) => void
 }) {
-  const [draft, setDraft] = useState('')
-  const save = (hosts: string[], onSaved?: () => void) =>
-    perform(async () => {
-      const registry = await setExtensionHosts(extension.id, hosts)
-      onSaved?.()
-      await refreshExtensions(registry)
-    })
   return (
     <div className="extension-hosts">
       <small>
@@ -41,7 +38,7 @@ function ApprovedHosts({
           <button
             disabled={busy}
             aria-label={`Remove ${host}`}
-            onClick={() => void save(extension.approvedHosts.filter((h) => h !== host))}
+            onClick={() => update(extension.approvedHosts.filter((h) => h !== host))}
           >
             Remove
           </button>
@@ -53,20 +50,19 @@ function ApprovedHosts({
           e.preventDefault()
           const submitted = draft
           if (!submitted.trim()) return
-          void save([...extension.approvedHosts, submitted.trim()], () =>
-            setDraft((current) => (current === submitted ? '' : current)),
-          )
+          update([...extension.approvedHosts, submitted.trim()])
+          setDraft('')
         }}
       >
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder="https://tracker.example.com"
-          aria-label={`Approve another server for ${extension.id}`}
+          aria-label={`Add another server for ${extension.id}`}
           spellCheck={false}
         />
         <button type="submit" disabled={busy || !draft.trim()}>
-          Approve server
+          Add server
         </button>
       </form>
     </div>
@@ -75,6 +71,19 @@ function ApprovedHosts({
 
 export default function ExtensionsPanel() {
   const open = useStore((s) => s.extensionsPanelOpen)
+  if (!open) return null
+  return <ExtensionSettings />
+}
+function ExtensionSettings() {
+  const [draft, setDraft] = useState<
+    Record<string, Partial<Pick<Extension, 'enabled' | 'approvedHosts'>>>
+  >({})
+  const [servers, setServers] = useState<Record<string, string>>({})
+  const staged = (e: Extension) => {
+    const d = draft[e.id]
+    const server = servers[e.id]?.trim()
+    return server ? { ...d, approvedHosts: [...(d?.approvedHosts ?? e.approvedHosts), server] } : d
+  }
   const registry = useStore((s) => s.extensions)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -92,12 +101,40 @@ export default function ExtensionsPanel() {
       setBusy(false)
     }
   }
-  if (!open) return null
+  const edit = (id: string, patch: Partial<Pick<Extension, 'enabled' | 'approvedHosts'>>) =>
+    setDraft((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }))
+  const changes = registry.extensions.filter((e) => {
+    const d = staged(e)
+    return (
+      d &&
+      ((d.enabled ?? e.enabled) !== e.enabled ||
+        JSON.stringify(d.approvedHosts ?? e.approvedHosts) !== JSON.stringify(e.approvedHosts))
+    )
+  })
+  const save = async () => {
+    for (const e of changes) {
+      const d = staged(e)
+      if (d.approvedHosts && JSON.stringify(d.approvedHosts) !== JSON.stringify(e.approvedHosts)) {
+        const result = await setExtensionHosts(e.id, d.approvedHosts)
+        setServers((prev) => ({ ...prev, [e.id]: '' }))
+        edit(e.id, {
+          approvedHosts:
+            result.extensions.find((item) => item.id === e.id)?.approvedHosts ?? d.approvedHosts,
+        })
+        await refreshExtensions(result)
+      }
+      if (d.enabled !== undefined && d.enabled !== e.enabled)
+        await refreshExtensions(await setExtensionEnabled(e.id, d.enabled))
+    }
+  }
   return (
     <SettingsDialog
       title="Extensions"
       subtitle="Local extensions across projects"
-      behavior="Enablement changes apply immediately. Installation and reload run when selected."
+      dirty={!!changes.length}
+      busy={busy}
+      onSave={save}
+      behavior="Save to apply server and enablement changes. Installation, approval and reload run immediately."
       onClose={() => useStore.getState().setExtensionsPanelOpen(false)}
       footer={
         <>
@@ -154,55 +191,59 @@ export default function ExtensionsPanel() {
         {!registry.extensions.length && (
           <p className="panel-empty">No local extensions installed.</p>
         )}
-        {registry.extensions.map((extension, i) => (
-          <div className="extension-entry" key={`${extension.dir}-${i}`}>
-            <div className="row">
-              <strong title={`${extension.id} · ${extension.dir}`}>
-                {extension.manifest.displayName || extension.id}
-              </strong>
-              <span>{extension.manifest.version}</span>
-              <span className="spacer" />
-              <label className="settings-toggle">
-                <input
-                  type="checkbox"
-                  aria-label={`Enable ${extension.id}`}
-                  checked={extension.enabled}
-                  disabled={busy || !!extension.errors.length || !!extension.approval}
-                  onChange={(e) =>
-                    void perform(async () =>
-                      refreshExtensions(await setExtensionEnabled(extension.id, e.target.checked)),
-                    )
-                  }
-                />
-                Enabled
-              </label>
-            </div>
-            <div>{extension.id}</div>
-            {extension.approval && !extension.errors.length && (
+        {registry.extensions
+          .map((e) => ({ ...e, ...draft[e.id] }))
+          .map((extension, i) => (
+            <div className="extension-entry" key={`${extension.dir}-${i}`}>
               <div className="row">
-                <SettingsFeedback>Needs approval: {extension.approval}</SettingsFeedback>
-                <button disabled={busy} onClick={() => setReviewing(extension.id)}>
-                  Review…
-                </button>
+                <strong title={`${extension.id} · ${extension.dir}`}>
+                  {extension.manifest.displayName || extension.id}
+                </strong>
+                <span>{extension.manifest.version}</span>
+                <span className="spacer" />
+                <label className="settings-toggle">
+                  <input
+                    type="checkbox"
+                    aria-label={`Enable ${extension.id}`}
+                    checked={extension.enabled}
+                    disabled={busy || !!extension.errors.length || !!extension.approval}
+                    onChange={(e) => edit(extension.id, { enabled: e.target.checked })}
+                  />
+                  Enabled
+                </label>
               </div>
-            )}
-            <small title={extension.dir}>Local folder: {extension.dir}</small>
-            {extension.manifest.permissions.length > 0 && (
-              <small>
-                Can:{' '}
-                {extension.manifest.permissions.map((p) => PERMISSION_LABELS[p] ?? p).join(' · ')}
-              </small>
-            )}
-            {extension.manifest.permissions.includes('network') && !extension.errors.length && (
-              <ApprovedHosts extension={extension} busy={busy} perform={perform} />
-            )}
-            {extension.errors.map((message) => (
-              <SettingsFeedback error key={message}>
-                {message}
-              </SettingsFeedback>
-            ))}
-          </div>
-        ))}
+              <div>{extension.id}</div>
+              {extension.approval && !extension.errors.length && (
+                <div className="row">
+                  <SettingsFeedback>Needs approval: {extension.approval}</SettingsFeedback>
+                  <button disabled={busy} onClick={() => setReviewing(extension.id)}>
+                    Review…
+                  </button>
+                </div>
+              )}
+              <small title={extension.dir}>Local folder: {extension.dir}</small>
+              {extension.manifest.permissions.length > 0 && (
+                <small>
+                  Can:{' '}
+                  {extension.manifest.permissions.map((p) => PERMISSION_LABELS[p] ?? p).join(' · ')}
+                </small>
+              )}
+              {extension.manifest.permissions.includes('network') && !extension.errors.length && (
+                <ApprovedHosts
+                  extension={extension}
+                  draft={servers[extension.id] ?? ''}
+                  setDraft={(value) => setServers((prev) => ({ ...prev, [extension.id]: value }))}
+                  busy={busy}
+                  update={(approvedHosts) => edit(extension.id, { approvedHosts })}
+                />
+              )}
+              {extension.errors.map((message) => (
+                <SettingsFeedback error key={message}>
+                  {message}
+                </SettingsFeedback>
+              ))}
+            </div>
+          ))}
       </SettingsSection>
     </SettingsDialog>
   )

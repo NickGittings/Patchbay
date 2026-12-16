@@ -29,22 +29,22 @@
     const toggles = [...panel.querySelectorAll('input[type="checkbox"]')]
     assert(toggles.length === 5, 'Missing notification settings')
     toggles[0].click()
-    await until('notifications disabled', () => !state().notifications.enabled)
+    await until('notifications disabled', () => !toggles[0].checked)
     assert(
       toggles.slice(1).every((input) => input.matches(':disabled')),
       'Event controls remain enabled',
     )
     toggles[0].click()
-    await until('notifications enabled', () => state().notifications.enabled)
+    await until('notifications enabled', () => toggles[0].checked)
     for (const [index, key] of ['finished', 'needsInput', 'failed', 'usageLimits'].entries()) {
       toggles[index + 1].click()
-      await until(`${key} disabled`, () => !state().notifications[key])
+      await until(`${key} disabled`, () => !toggles[index + 1].checked)
       assert(
-        smoke.workspaceDocument().settings.notifications[key] === false,
-        'Setting not persisted',
+        smoke.workspaceDocument().settings.notifications[key] === true,
+        'Unsaved setting was persisted',
       )
       toggles[index + 1].click()
-      await until(`${key} enabled`, () => state().notifications[key])
+      await until(`${key} enabled`, () => toggles[index + 1].checked)
     }
     ;[...panel.querySelectorAll('button')]
       .find((b) => b.textContent === 'Send test notification')

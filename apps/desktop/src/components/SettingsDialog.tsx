@@ -1,4 +1,5 @@
-import { useId, type ReactNode } from 'react'
+import { discardSettings } from '../lib/confirm'
+import { useState, useId, type ReactNode } from 'react'
 import Dialog from './Dialog'
 
 export default function SettingsDialog({
@@ -8,24 +9,68 @@ export default function SettingsDialog({
   onClose,
   children,
   footer,
+  dirty,
+  onSave,
+  busy = false,
+  invalid = false,
 }: {
   title: string
   subtitle: string
   behavior: string
   onClose: () => void
   children: ReactNode
+  dirty: boolean
+  onSave: () => void | Promise<void>
+  busy?: boolean
+  invalid?: boolean
   footer?: ReactNode
 }) {
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const locked = busy || saving
+  const save = async () => {
+    if (locked || !dirty || invalid) return
+    setSaving(true)
+    setError('')
+    try {
+      await onSave()
+      onClose()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
   return (
     <Dialog
       title={title}
       subtitle={subtitle}
-      onClose={onClose}
+      dismissible={!saving}
+      onClose={async () => {
+        if (!dirty || (await discardSettings())) onClose()
+      }}
       className="settings-dialog"
-      footer={footer}
+      footer={
+        <>
+          {error && <SettingsFeedback error>{error}</SettingsFeedback>}
+          <button disabled={saving} onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            className="primary"
+            disabled={locked || !dirty || invalid}
+            onClick={() => void save()}
+          >
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        </>
+      }
     >
       <p className="settings-description">{behavior}</p>
-      {children}
+      <fieldset disabled={saving} className="settings-form">
+        {children}
+        {footer && <div className="settings-actions">{footer}</div>}
+      </fieldset>
     </Dialog>
   )
 }

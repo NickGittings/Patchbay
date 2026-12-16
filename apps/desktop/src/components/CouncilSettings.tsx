@@ -1,3 +1,4 @@
+import { useRoleSettings } from './RoleDraft'
 import { useState } from 'react'
 import { useStore } from '../store'
 import { councilSettings, cancelCouncil, savedCouncil } from '../lib/council'
@@ -11,8 +12,7 @@ import ReviewerPicker from './ReviewerPicker'
 import { SettingsSection } from './SettingsDialog'
 
 export default function CouncilSettings() {
-  const settings = useStore((s) => s.workspaceSettings)
-  const roles = useStore((s) => s.agentRoles)
+  const { roles, settings, setSettings, models } = useRoleSettings()
   const devices = useStore((s) => s.devices)
   const projectId = useStore((s) => s.project?.id)
   const teams = useChatTeams((s) => s.teams)
@@ -24,12 +24,10 @@ export default function CouncilSettings() {
   const valid =
     value.members.length >= 2 && value.members.every((id) => agents.some((a) => a.id === id))
   const update = (next: typeof value) =>
-    useStore.setState((s) => ({
-      workspaceSettings: {
-        ...s.workspaceSettings,
-        reviewCouncil: { ...next, enabled: next.enabled && next.members.length >= 2 },
-      },
-    }))
+    setSettings({
+      ...settings,
+      reviewCouncil: { ...next, enabled: next.enabled && next.members.length >= 2 },
+    })
   const team = teams[projectId ?? '']?.find((t) => t.task === LEAD_HOME_TASK)
   const running =
     team?.requests?.filter(
@@ -71,7 +69,7 @@ export default function CouncilSettings() {
             const provider = commandProfile(agent.command)?.openRouter
               ? 'OpenRouter'
               : (agent.adapter ?? 'profile')
-            const model = modelFor('review', agent) ?? ownModel(agent) ?? 'provider default'
+            const model = modelFor('review', agent, models) ?? ownModel(agent) ?? 'provider default'
             return `${agent.name} · ${provider} · ${model}`
           }}
           onChange={(members) => update({ ...value, members })}

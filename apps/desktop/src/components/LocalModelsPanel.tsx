@@ -1,3 +1,4 @@
+import { discardSettings } from '../lib/confirm'
 import { useEffect, useState } from 'react'
 import SettingsDialog, { SettingsFeedback, SettingsSection } from './SettingsDialog'
 import {
@@ -17,10 +18,6 @@ import { useStore } from '../store'
 import type { DeviceManifest, TerminalKind } from '../types'
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/
-const SAVED_NOTE =
-  'Saved. Terminals made from this model use the new settings when they next start; running sessions keep their old command until restarted.'
-const PRESET_NOTE = 'Saved. New terminals use this preset; existing ones keep their own command.'
-
 const emptyModel = (): LocalModel => ({
   id: '',
   name: '',
@@ -57,13 +54,23 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
   const [model, setModel] = useState<LocalModel>(emptyModel)
   const [devices, setDevices] = useState<DeviceManifest[]>([])
   const [device, setDevice] = useState<DeviceManifest>(emptyDevice)
-  const [busy, setBusy] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [message, setMessage] = useState('')
-  const [isError, setIsError] = useState(false)
+  const [refreshPending, setRefreshPending] = useState(false)
+  const [deleteModel, setDeleteModel] = useState(false)
+  const [deleteDevice, setDeleteDevice] = useState(false)
   // Set only by choosing an entry, so typing a taken id into a new one can't turn it into an edit.
   const [editingModel, setEditingModel] = useState('')
   const [editingDevice, setEditingDevice] = useState('')
+  const modelDirty =
+    deleteModel ||
+    JSON.stringify(model) !==
+      JSON.stringify(models.find((m) => m.id === editingModel) ?? emptyModel())
+  const deviceDirty =
+    deleteDevice ||
+    JSON.stringify(device) !==
+      JSON.stringify(devices.find((d) => d.id === editingDevice) ?? emptyDevice())
+  const [loading, setLoading] = useState(true)
+  const [message, setMessage] = useState('')
+  const [isError, setIsError] = useState(false)
   const fail = (e: unknown) => {
     setIsError(true)
     setMessage(String(e))
@@ -86,6 +93,9 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
       setDevice(emptyDevice())
       setEditingModel('')
       setEditingDevice('')
+      setDeleteModel(false)
+      setDeleteDevice(false)
+      setRefreshPending(false)
       setIsError(false)
       setMessage('Local models and presets changed by Import settings.')
       void load().catch(fail)
@@ -100,23 +110,28 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
     [...useStore.getState().devices, ...models, ...devices].some((x) => x.id === id)
   const update = (patch: Partial<LocalModel>) => setModel((m) => ({ ...m, ...patch }))
   const updateDevice = (patch: Partial<DeviceManifest>) => setDevice((d) => ({ ...d, ...patch }))
-  const run = async (action: () => Promise<void>, done: string) => {
-    setBusy(true)
-    setMessage('')
-    setIsError(false)
-    try {
-      await action()
-      await load()
-      await linkWorkspaceTerminals()
-      setMessage(done)
-    } catch (e) {
-      fail(e)
-    } finally {
-      setBusy(false)
+  const save = async () => {
+    const modelId = model.id || slug(model.name)
+    if (
+      modelDirty &&
+      deviceDirty &&
+      !deleteDevice &&
+      !deleteModel &&
+      modelId === (device.id || slug(device.name))
+    )
+      throw new Error('Choose different IDs for the model and preset.')
+    if (deviceDirty && !existingDevice) {
+      const id = device.id || slug(device.name)
+      if (!ID_PATTERN.test(id))
+        throw new Error('Enter a preset id of lowercase letters, digits and dashes')
+      if (taken(id)) throw new Error('The preset id is already used')
     }
-  }
-  const saveModel = () =>
-    run(async () => {
+    if (deleteModel) {
+      setModels(await removeLocalModel(model.id))
+      setDeleteModel(false)
+      setModel(emptyModel())
+      setEditingModel('')
+    } else if (modelDirty) {
       const id = model.id || slug(model.name)
       if (!existingModel && !ID_PATTERN.test(id))
         throw new Error('Enter an id of lowercase letters, digits and dashes')
@@ -125,40 +140,54 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
       await saveLocalModel(saved)
       setModel(saved)
       setEditingModel(id)
-    }, SAVED_NOTE)
-  const saveCustom = () =>
-    run(async () => {
+      setModels((prev) => [...prev.filter((m) => m.id !== id), saved])
+    }
+    if (deleteDevice) {
+      await removeDevice(device.id)
+      setDevices((prev) => prev.filter((d) => d.id !== device.id))
+      setDeleteDevice(false)
+      setDevice(emptyDevice())
+      setEditingDevice('')
+    } else if (deviceDirty) {
       const id = device.id || slug(device.name)
-      if (!existingDevice && !ID_PATTERN.test(id))
-        throw new Error('Enter an id of lowercase letters, digits and dashes')
-      if (!existingDevice && taken(id)) throw new Error(`The id ${id} is already used`)
       const saved = { ...device, id }
       await saveDevice(saved)
       setDevice(saved)
       setEditingDevice(id)
-    }, PRESET_NOTE)
+      setDevices((prev) => [...prev.filter((d) => d.id !== id), saved])
+    }
+    setRefreshPending(true)
+    await load()
+    await linkWorkspaceTerminals()
+  }
   return (
     <SettingsDialog
       title="Local models and presets"
       subtitle="Agents on your own model server, and custom terminal presets, saved in config.json"
       behavior="Changes apply when you save. Terminals made from a local model use its current settings each time they start; custom presets apply to new terminals."
       onClose={onClose}
+      onSave={save}
+      busy={loading}
+      dirty={refreshPending || modelDirty || deviceDirty}
       footer={
-        <button disabled={busy} onClick={() => void revealConfig().catch(fail)}>
+        <button disabled={loading} onClick={() => void revealConfig().catch(fail)}>
           Show config.json
         </button>
       }
     >
       {loading && <SettingsFeedback>Loading…</SettingsFeedback>}
-      <fieldset disabled={busy || loading} className="settings-form">
+      <fieldset disabled={loading} className="settings-form">
         <SettingsSection title="Local models">
           <label className="settings-field">
             Model
             <select
               value={editingModel}
-              onChange={(e) => {
-                setModel(models.find((m) => m.id === e.target.value) ?? emptyModel())
-                setEditingModel(e.target.value)
+              onChange={async (e) => {
+                const id = e.target.value
+                if (modelDirty && !(await discardSettings())) return
+                setDeleteModel(false)
+                setModel(models.find((m) => m.id === id) ?? emptyModel())
+                setEditingModel(id)
                 setMessage('')
               }}
             >
@@ -282,20 +311,9 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
             Archived (hidden from new-agent selectors)
           </label>
           <div className="row">
-            <button className="primary" onClick={() => void saveModel()}>
-              {busy ? 'Working…' : 'Save local model'}
-            </button>
             {existingModel && (
-              <button
-                onClick={() =>
-                  void run(async () => {
-                    await removeLocalModel(model.id)
-                    setModel(emptyModel())
-                    setEditingModel('')
-                  }, 'Removed. Terminals made from it keep running their last command.')
-                }
-              >
-                Remove
+              <button onClick={() => setDeleteModel(!deleteModel)}>
+                {deleteModel ? 'Undo removal' : 'Remove on save'}
               </button>
             )}
           </div>
@@ -305,9 +323,12 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
             Preset
             <select
               value={editingDevice}
-              onChange={(e) => {
-                setDevice(devices.find((d) => d.id === e.target.value) ?? emptyDevice())
-                setEditingDevice(e.target.value)
+              onChange={async (e) => {
+                const id = e.target.value
+                if (deviceDirty && !(await discardSettings())) return
+                setDeleteDevice(false)
+                setDevice(devices.find((d) => d.id === id) ?? emptyDevice())
+                setEditingDevice(id)
                 setMessage('')
               }}
             >
@@ -367,20 +388,9 @@ export default function LocalModelsPanel({ onClose }: { onClose: () => void }) {
             />
           </label>
           <div className="row">
-            <button className="primary" onClick={() => void saveCustom()}>
-              {busy ? 'Working…' : 'Save preset'}
-            </button>
             {existingDevice && (
-              <button
-                onClick={() =>
-                  void run(async () => {
-                    await removeDevice(device.id)
-                    setDevice(emptyDevice())
-                    setEditingDevice('')
-                  }, 'Removed. Terminals made from it keep running their last command.')
-                }
-              >
-                Remove
+              <button onClick={() => setDeleteDevice(!deleteDevice)}>
+                {deleteDevice ? 'Undo removal' : 'Remove on save'}
               </button>
             )}
           </div>

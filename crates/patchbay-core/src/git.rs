@@ -4,7 +4,7 @@
 
 use crate::model::{PROJECT_SCOPE, Project, launch_dir, normalize, relative_path};
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -98,7 +98,7 @@ pub struct GitStatus {
 }
 
 /// How a file differs from `HEAD`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChangeKind {
     Modified,
@@ -111,7 +111,7 @@ pub enum ChangeKind {
 }
 
 /// One uncommitted change, as listed for review.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
     /// Relative to the project root (`../billing/…` for a sibling repo), like
@@ -694,6 +694,8 @@ pub struct Affected {
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     pub ahead: bool,
+    /// Original working changes, before any comparison against a branch.
+    pub uncommitted: HashMap<String, Vec<ChangedFile>>,
     pub changes: HashMap<String, Vec<ChangedFile>>,
     pub affected: Vec<Affected>,
 }
@@ -736,6 +738,12 @@ pub fn review(
         changes: changes_in(&root, &groups, None),
         ..Review::default()
     };
+    review.uncommitted = review
+        .changes
+        .iter()
+        .filter(|(_, files)| !files.is_empty())
+        .map(|(id, files)| (id.clone(), files.clone()))
+        .collect();
     let Some(base) = base else {
         review.affected = affected_components(project, &review.changes);
         return Ok(review);
@@ -780,6 +788,128 @@ pub fn review(
     Ok(review)
 }
 
+/// Inspect one listed change, or discard it if the previously confirmed fingerprint still matches.
+/// Paths used for writes always come from fresh Git status, never from the caller.
+///
+/// # Errors
+/// Fails on stale selections, unsafe paths, unavailable worktrees or Git errors.
+pub fn discard_change(
+    root: &Path,
+    components: Vec<(String, PathBuf)>,
+    worktree: Option<&str>,
+    expected: &ChangedFile,
+    confirmed: Option<&str>,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let (root, components) = in_worktree(root, components, worktree)?;
+    let allowed = with_project_scope(&root, &components);
+    for group in group_by_repo(&allowed) {
+        let repo = &group.root;
+        let entries =
+            changed_entries(repo, &group.pathspecs()).context("Cannot verify Git status")?;
+        let Some(entry) = entries
+            .into_iter()
+            .find(|e| relative_path(&root, &repo.join(&e.path)) == expected.path)
+        else {
+            continue;
+        };
+        let file = repo.join(&entry.path);
+        let old = entry.old_path.as_ref().map(|p| repo.join(p));
+        let stale = "This change has moved or been edited. Refresh and try again.";
+        anyhow::ensure!(
+            entry.kind == expected.kind
+                && (entry.kind == ChangeKind::Deleted
+                    || modified_ms(&file) == expected.modified_ms)
+                && !entry.path.contains(char::REPLACEMENT_CHARACTER)
+                && !entry
+                    .old_path
+                    .as_ref()
+                    .is_some_and(|p| p.contains(char::REPLACEMENT_CHARACTER))
+                && old.as_ref().map(|p| relative_path(&root, p)) == expected.old_path,
+            "{stale}"
+        );
+        let mut digest = Sha256::new();
+        digest.update(repo.as_os_str().as_encoded_bytes());
+        let head = base_tree(repo)?;
+        let tree = if head == "HEAD" {
+            run(git(repo).args(["rev-parse", "HEAD"]))?
+        } else {
+            head
+        };
+        digest.update(&tree);
+        for path in std::iter::once(&file).chain(old.iter()) {
+            let mut parent = path.parent().context("Invalid path")?;
+            while !parent.try_exists()? {
+                parent = parent.parent().context("Missing repository")?;
+            }
+            anyhow::ensure!(
+                parent.canonicalize()? == parent
+                    && nearest_repo(parent).as_ref() == Some(repo)
+                    && allowed
+                        .iter()
+                        .any(|(_, dir)| path.starts_with(dir) && path != dir),
+                "Path outside the selected folders"
+            );
+            digest.update(path.as_os_str().as_encoded_bytes());
+            match path.symlink_metadata() {
+                Ok(meta) => {
+                    anyhow::ensure!(path == &file, "The original rename path is occupied");
+                    anyhow::ensure!(
+                        meta.is_file() || meta.is_symlink(),
+                        "Cannot discard a directory or special file"
+                    );
+                    digest.update([u8::from(meta.is_symlink())]);
+                    digest.update(meta.len().to_le_bytes());
+                    if meta.is_symlink() {
+                        digest.update(path.read_link()?.as_os_str().as_encoded_bytes())
+                    } else {
+                        std::io::copy(&mut File::open(path)?, &mut digest)?;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    digest.update(b"missing");
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let paths = std::iter::once(&entry.path).chain(entry.old_path.iter());
+        let index = run(git(repo)
+            .args(["ls-files", "--stage", "-z", "--"])
+            .args(paths.clone()))?;
+        // A literal Git pathspec can still match descendants. Never let a file/directory
+        // replacement restore an entire tree or remove another staged path.
+        let head_files = run(git(repo)
+            .args(["ls-tree", "-z", &tree, "--"])
+            .args(paths.clone()))?;
+        for record in index
+            .split_terminator('\0')
+            .chain(head_files.split_terminator('\0'))
+        {
+            let (mode, name) = record.split_once('\t').context("Invalid Git file record")?;
+            anyhow::ensure!(
+                !mode.starts_with("040000")
+                    && !mode.starts_with("160000")
+                    && paths.clone().any(|p| p == name),
+                "Cannot discard a directory or submodule"
+            );
+        }
+        digest.update(index.as_bytes());
+        let fingerprint = format!("{:x}", digest.finalize());
+        if let Some(previous) = confirmed {
+            anyhow::ensure!(previous == fingerprint, "{stale}");
+            if entry.kind == ChangeKind::Untracked {
+                anyhow::ensure!(index.is_empty(), "{stale}");
+                std::fs::remove_file(file)?;
+            } else {
+                run(git(repo)
+                    .args(["restore", "--staged", "--worktree", "--source", &tree, "--"])
+                    .args(paths))?;
+            }
+        }
+        return Ok(fingerprint);
+    }
+    bail!("The selected uncommitted change is no longer available")
+}
 /// One net tracked comparison, with untracked and unresolved paths from status.
 fn comparison_entries(repo: &Path, pathspecs: &[String], base: &str) -> Result<Vec<Entry>> {
     let names = run(git(repo)
@@ -2467,6 +2597,125 @@ mod tests {
         );
     }
 
+    fn selected(root: &Path, name: &str) -> ChangedFile {
+        changes(root, &[])
+            .into_values()
+            .flatten()
+            .find(|f| f.path == name)
+            .unwrap()
+    }
+    fn discard(root: &Path, name: &str) {
+        let change = selected(root, name);
+        let token = discard_change(root, vec![], None, &change, None).unwrap();
+        discard_change(root, vec![], None, &change, Some(&token)).unwrap();
+    }
+
+    #[test]
+    fn discard_restores_index_and_worktree_without_touching_other_files() {
+        let f = Fixture::new();
+        if !f.repo(".") {
+            return;
+        }
+        f.write("README", "staged");
+        f.write("keep", "preserve");
+        assert!(run_git(&f.0, &["add", "."]));
+        f.write("README", "later edit");
+        discard(&f.0, "README");
+        assert_eq!(std::fs::read_to_string(f.0.join("README")).unwrap(), "hi");
+        assert_eq!(selected(&f.0, "keep").kind, ChangeKind::Added);
+        std::fs::remove_file(f.0.join("README")).unwrap();
+        discard(&f.0, "README");
+        assert_eq!(std::fs::read_to_string(f.0.join("README")).unwrap(), "hi");
+        discard(&f.0, "keep");
+        assert!(!f.0.join("keep").exists());
+        assert!(changes(&f.0, &[]).values().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn discard_rename_refuses_an_occupied_source_and_restores_both_paths() {
+        let f = Fixture::new();
+        if !f.repo(".") {
+            return;
+        }
+        assert!(run_git(&f.0, &["mv", "README", "moved"]));
+        let change = selected(&f.0, "moved");
+        assert_eq!(change.kind, ChangeKind::Renamed);
+        f.write("README", "independent");
+        assert!(discard_change(&f.0, vec![], None, &change, None).is_err());
+        assert_eq!(
+            std::fs::read_to_string(f.0.join("README")).unwrap(),
+            "independent"
+        );
+        std::fs::remove_file(f.0.join("README")).unwrap();
+        discard(&f.0, "moved");
+        assert!(!f.0.join("moved").exists());
+        assert!(changes(&f.0, &[]).values().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn discard_matches_literal_untracked_file_and_rejects_intervening_writes() {
+        let f = Fixture::new();
+        if !f.repo(".") {
+            return;
+        }
+        f.write("[a]", "one");
+        f.write("a", "other");
+        let mut change = selected(&f.0, "[a]");
+        let token = discard_change(&f.0, vec![], None, &change, None).unwrap();
+        f.write("[a]", "two");
+        assert!(discard_change(&f.0, vec![], None, &change, Some(&token)).is_err());
+        change.path = "../a".into();
+        assert!(discard_change(&f.0, vec![], None, &change, None).is_err());
+        discard(&f.0, "[a]");
+        assert!(f.0.join("a").exists());
+        assert!(!f.0.join("[a]").exists());
+    }
+
+    #[test]
+    fn discard_rejects_a_directory_replaced_by_one_file() {
+        let f = Fixture::new();
+        if !f.repo(".") {
+            return;
+        }
+        f.write("dir/keep", "saved");
+        assert!(run_git(&f.0, &["add", "."]));
+        assert!(run_git(&f.0, &["commit", "-qm", "tree"]));
+        assert!(run_git(&f.0, &["rm", "-r", "dir"]));
+        f.write("dir", "replacement");
+        assert!(run_git(&f.0, &["add", "dir"]));
+        let change = selected(&f.0, "dir");
+        assert!(discard_change(&f.0, vec![], None, &change, None).is_err());
+        assert_eq!(fs::read_to_string(f.0.join("dir")).unwrap(), "replacement");
+    }
+
+    #[test]
+    fn discard_is_confined_to_the_reviewed_worktree() {
+        let f = Fixture::new();
+        if !f.repo("main") {
+            return;
+        }
+        let root = f.0.join("main");
+        let linked = f.0.join("linked");
+        assert!(run_git(
+            &root,
+            &["worktree", "add", "--detach", "../linked"]
+        ));
+        f.write("linked/README", "linked");
+        f.write("main/README", "main");
+        let change = selected(&linked, "README");
+        let path = linked.to_str();
+        let token = discard_change(&root, vec![], path, &change, None).unwrap();
+        discard_change(&root, vec![], path, &change, Some(&token)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(linked.join("README")).unwrap(),
+            "hi"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("README")).unwrap(),
+            "main"
+        );
+    }
+
     #[test]
     fn review_accepts_a_commit_id_as_base() {
         let f = Fixture::new();
@@ -2487,6 +2736,10 @@ mod tests {
         assert!(run_git(&f.0, &["commit", "-qam", "work"]));
         let r = review(&project, vec![], None, Some(&start)).unwrap();
         assert!(r.ahead);
+        assert!(r.uncommitted.is_empty());
+        f.write("file.txt", "pending");
+        let r = review(&project, vec![], None, Some(&start)).unwrap();
+        assert_eq!(r.uncommitted[PROJECT_SCOPE][0].path, "file.txt");
     }
 
     #[test]

@@ -673,3 +673,5 @@ team identity are checked again. Each target gets its own result, and a refused 
 can point to a failed assignment, the relevant Auto run, or a lead-state refresh.
 
 Lead reviews, councils, lead stages and Chat's next-step prompt wait while an agent's background work runs, unless the stage's result already exists; messages still reach its prompt ([core modules](core-modules.md)).
+
+Chat Changes uses the same worktree-specific Undo and Delete actions as Review. See [Discarding a change](data-flow.md#discarding-a-change). Settings → Agent roles stages Chat agent, model, council and sub-builder choices until Save. Direct controls in the Chat composer still apply immediately.

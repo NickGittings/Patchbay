@@ -501,6 +501,8 @@ export default function ReviewView() {
                       task={validationTask}
                     >
                       <ChangeList
+                        uncommitted={review?.uncommitted?.[g.id]}
+                        refresh={() => setRefresh((n) => n + 1)}
                         files={g.files}
                         base={g.base}
                         selected={

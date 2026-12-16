@@ -51,3 +51,6 @@ Additional topic interfaces belong to this same mirror contract:
 - `service_retire` ↔ `lib/ipc.ts::serviceRetire`; preserve the service's `Hello` / `Shutdown` retirement wire format. See [data flow](data-flow.md).
 
 Changing a model field or command means updating both sides.
+
+- `git::Review.uncommitted` ↔ `Review.uncommitted` groups working changes by component. `git_discard_change` ↔ `gitDiscardChange` takes the project, selected worktree and `ChangedFile`. Omitting `confirmed` inspects the change. Supplying the returned fingerprint requests the write.
+- `agent_models::AgentModel` ↔ `AgentModel` includes optional description and contextWindow, reported reasoningLevels and the builtIn flag for aliases.

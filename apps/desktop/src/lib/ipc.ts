@@ -192,6 +192,19 @@ export const gitDiff = (
   base?: string,
 ) => invoke<FileDiff>('git_diff', { components, componentId, path, oldPath, worktree, base })
 /** `worktree` is a path `gitWorktrees` returned; omitted for the open one. */
+export const gitDiscardChange = (
+  project: Project,
+  file: ChangedFile,
+  worktree?: string,
+  confirmed?: string,
+) =>
+  invoke<string>('git_discard_change', {
+    projectId: project.projectId,
+    project,
+    file,
+    worktree,
+    confirmed,
+  })
 export const gitReview = (project: Project, worktree?: string, base?: string) =>
   invoke<Review>('git_review', { project, projectId: project.projectId, worktree, base })
 export const gitWorktrees = (projectId = useStore.getState().project?.id) =>

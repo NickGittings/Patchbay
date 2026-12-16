@@ -1,0 +1,104 @@
+import { saveWorkspaceSettings } from '../lib/workspace'
+import { createContext, useContext, useState } from 'react'
+import { useStore } from '../store'
+import {
+  AGENT_MODELS,
+  restoredAgentModels,
+  sameAgentModels,
+  type ModelRole,
+  validModel,
+} from '../lib/agentModels'
+import { LEAD_HOME_TASK, updateTeamSettings, useChatTeams } from '../lib/chatTeams'
+import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
+import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
+import { AGENT_ROLES } from '../types'
+
+export function useRoleDraft() {
+  const [base] = useState(() => {
+    const s = useStore.getState()
+    const team = useChatTeams
+      .getState()
+      .teams[s.project?.id ?? '']?.find((t) => t.task === LEAD_HOME_TASK)
+    const settings = s.workspaceSettings
+    return {
+      team,
+      roles: s.agentRoles,
+      models: restoredAgentModels(settings[AGENT_MODELS]),
+      settings: {
+        chatAgent: settings.chatAgent,
+        reviewCouncil: settings.reviewCouncil,
+        [CHAT_WORKFLOW]: settings[CHAT_WORKFLOW] === true,
+        [AUTO_WORKTREE_CLEANUP]: settings[AUTO_WORKTREE_CLEANUP] === true,
+      },
+    }
+  })
+  const [roles, setRoles] = useState(base.roles)
+  const [settings, setSettings] = useState(base.settings)
+  const [limit, setLimit] = useState(String(base.team?.limit ?? 1))
+  const [models, setModels] = useState(base.models)
+  const setModel = (role: ModelRole, id: string, model: string) =>
+    setModels((prev) => {
+      const next = { ...prev[role] }
+      if (model) next[id] = model
+      else delete next[id]
+      return { ...prev, [role]: next }
+    })
+  const limitChanged = !!base.team && Number(limit) !== base.team.limit
+  const rolesChanged = AGENT_ROLES.filter(
+    (key) => JSON.stringify(roles[key] ?? []) !== JSON.stringify(base.roles[key] ?? []),
+  )
+  const changes = Object.fromEntries(
+    Object.entries(settings).filter(
+      ([key, value]) =>
+        JSON.stringify(value) !== JSON.stringify(base.settings[key as keyof typeof settings]),
+    ),
+  )
+  const modelsChanged = !sameAgentModels(base.models, models)
+  const dirty = !!(
+    limitChanged ||
+    rolesChanged.length ||
+    Object.keys(changes).length ||
+    modelsChanged
+  )
+  const invalid =
+    !Number.isInteger(Number(limit)) ||
+    Number(limit) < 1 ||
+    Number(limit) > 8 ||
+    Object.values(models).some((group) => Object.values(group).some((m) => !validModel(m)))
+  const save = async () => {
+    if (limitChanged && base.team) await updateTeamSettings(base.team, { limit: Number(limit) })
+    await saveWorkspaceSettings(() =>
+      useStore.setState((s) => {
+        const agentRoles = { ...s.agentRoles }
+        for (const key of rolesChanged) {
+          if (roles[key]?.length) agentRoles[key] = roles[key]
+          else delete agentRoles[key]
+        }
+        return {
+          agentRoles,
+          workspaceSettings: {
+            ...s.workspaceSettings,
+            ...changes,
+            ...(modelsChanged ? { [AGENT_MODELS]: restoredAgentModels(models) } : {}),
+          },
+        }
+      }),
+    )
+  }
+  return {
+    roles,
+    setRoles,
+    settings,
+    setSettings,
+    models,
+    setModel,
+    limit,
+    setLimit,
+    team: base.team,
+    dirty,
+    invalid,
+    save,
+  }
+}
+export const RoleDraft = createContext<ReturnType<typeof useRoleDraft> | null>(null)
+export const useRoleSettings = () => useContext(RoleDraft)!

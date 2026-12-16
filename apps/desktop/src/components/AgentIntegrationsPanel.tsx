@@ -1,3 +1,5 @@
+import { discardSettings } from '../lib/confirm'
+import { saveWorkspaceSettings } from '../lib/workspace'
 import ProviderAuthSection from './ProviderAuthSection'
 import type { AuthRequest } from '../lib/providerAuth'
 import { useStore } from '../store'
@@ -17,6 +19,7 @@ export default function AgentIntegrationsPanel({
   onClose: () => void
 }) {
   const [provider, setProvider] = useState<HookProvider>(initialProvider ?? 'claude')
+  const [original, setOriginal] = useState('')
   const [source, setSource] = useState('')
   const [result, setResult] = useState<AgentIntegration>()
   const [error, setError] = useState('')
@@ -33,6 +36,7 @@ export default function AgentIntegrationsPanel({
         if (!current()) return
         setResult(value)
         setSource(value.source)
+        setOriginal(value.source)
         rememberAgentHooks(provider, chosen, value)
       })
       .catch((e) => {
@@ -40,6 +44,7 @@ export default function AgentIntegrationsPanel({
         setError(String(e))
         // A remembered source stays in the field even while it can't be read.
         setSource(chosen ?? '')
+        setOriginal(chosen ?? '')
       })
       .finally(() => {
         if (current()) setBusy(false)
@@ -61,15 +66,7 @@ export default function AgentIntegrationsPanel({
         setResult(value)
         setSource(value.source)
       }
-      // The response carries the default path, even when inspecting a custom source.
-      if (value.defaultSource !== null)
-        setHookSource(
-          provider,
-          value.source !== value.defaultSource ? value.source : undefined,
-          value,
-        )
-      else if (token === request.current)
-        setError('The default hook source couldn’t be read, so Chat and Auto keep their source.')
+      if (source === original) rememberAgentHooks(provider, hookSource(provider), value)
     } catch (e) {
       if (token === request.current) setError(String(e))
     } finally {
@@ -90,14 +87,31 @@ export default function AgentIntegrationsPanel({
       subtitle="CLI sign-in and status hooks across projects"
       behavior="Sign-in and hook actions apply when selected."
       onClose={onClose}
+      busy={busy}
+      dirty={source !== original}
+      onSave={async () => {
+        const checked = await agentHooksCheck(provider, source || undefined)
+        if (checked.defaultSource === null)
+          throw new Error('Cannot determine the default hook source.')
+        await saveWorkspaceSettings(() =>
+          setHookSource(
+            provider,
+            checked.source === checked.defaultSource ? undefined : checked.source,
+            checked,
+          ),
+        )
+      }}
     >
       <label className="settings-field">
         Provider{' '}
         <select
           value={provider}
           disabled={busy}
-          onChange={(e) => {
-            setProvider(e.target.value as HookProvider)
+          onChange={async (e) => {
+            const next = e.target.value as HookProvider
+            if (source !== original && !(await discardSettings())) return
+            setOriginal('')
+            setProvider(next)
             setResult(undefined)
             setSource('')
             setError('')

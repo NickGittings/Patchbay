@@ -1637,6 +1637,41 @@ async fn git_diff(
     .await
 }
 
+#[tauri::command]
+async fn git_discard_change(
+    window: WebviewWindow,
+    project_id: String,
+    state: State<'_, AppState>,
+    mut project: Project,
+    worktree: Option<String>,
+    file: git::ChangedFile,
+    confirmed: Option<String>,
+) -> CmdResult<String> {
+    main_only(&window)?;
+    let access = state.project(&project_id)?.access.snapshot();
+    blocking(move || {
+        let root = access.trust(&mut project).map_err(err)?;
+        let folders = project
+            .components
+            .into_iter()
+            .map(|c| ComponentPath {
+                id: c.id,
+                path: c.path,
+            })
+            .collect();
+        let components = readable_components(&access, folders);
+        git::discard_change(
+            &root,
+            components,
+            worktree.as_deref(),
+            &file,
+            confirmed.as_deref(),
+        )
+        .map_err(err)
+    })
+    .await
+}
+
 /// Changes across the map, in `worktree` or the open one, plus the components
 /// that depend on changed ones.
 #[tauri::command]
@@ -4154,6 +4189,7 @@ pub fn run() {
                 git_sync_status,
                 git_sync,
                 git_review,
+                git_discard_change,
                 git_worktrees,
                 git_branches,
                 git_branch_action,

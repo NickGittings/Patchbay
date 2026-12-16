@@ -184,7 +184,7 @@ function reapply(publish = false) {
 
 /** Save and apply a choice; other windows follow when `THEME_COLORS_KEY` changes. */
 export function setTheme(choice: ThemeChoice) {
-  write(THEME_KEY, choice)
+  globalThis.localStorage?.setItem(THEME_KEY, choice)
   useTheme.setState({ choice })
   reapply(true)
 }

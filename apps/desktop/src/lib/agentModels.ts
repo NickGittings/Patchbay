@@ -13,6 +13,7 @@ import {
 } from '../types'
 import type { ProviderJob, ProviderRun } from './orchestration'
 import { commandProfile } from './agentProfiles'
+import { checkProviderAuth } from './providerAuth'
 import { agentModels as readModels } from './ipc'
 import { LOCAL_SOURCE, localModelId } from './localModels'
 import { commandProvider, providerLabel } from './providers'
@@ -197,7 +198,10 @@ export async function loadModels(provider: AgentProvider, refresh = false) {
   if (known?.loading || (known && !refresh)) return
   useModelLists.setState({ [provider]: { ...known, loading: true } })
   try {
-    useModelLists.setState({ [provider]: { models: await readModels(provider) } })
+    const auth = await checkProviderAuth({ provider }, refresh)
+    if (auth.state === 'cliMissing' || auth.state === 'signedOut') throw new Error(auth.message)
+    const models = await readModels(provider)
+    useModelLists.setState({ [provider]: { models } })
   } catch (e) {
     useModelLists.setState({ [provider]: { models: known?.models, error: String(e) } })
   }

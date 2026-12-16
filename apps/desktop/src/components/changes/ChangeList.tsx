@@ -1,3 +1,4 @@
+import DiscardChange from './DiscardChange'
 import { useEffect, useRef } from 'react'
 import { stepKey } from '../../lib/changeNav'
 import { navigationError, openInEditor, revealLabel } from '../../lib/navigation'
@@ -10,6 +11,8 @@ import ChangeRowLabel from './ChangeRowLabel'
 /** A component's changed files; `base` is its folder, so paths show relative to it. */
 export default function ChangeList({
   files,
+  uncommitted,
+  refresh,
   base,
   selected,
   onSelect,
@@ -17,6 +20,8 @@ export default function ChangeList({
   worktree,
   task,
 }: {
+  uncommitted?: ChangedFile[]
+  refresh?: () => void
   files: ChangedFile[]
   base: string
   selected: string | undefined
@@ -48,6 +53,7 @@ export default function ChangeList({
     )
       row.focus()
   }, [selected])
+  const pending = new Map(uncommitted?.map((f) => [f.path, f]))
   return (
     <div
       ref={list}
@@ -61,6 +67,7 @@ export default function ChangeList({
       }}
     >
       {files.map((f) => {
+        const change = pending.get(f.path)
         const name = splitPath(pathWithin(f.path, base))[1]
         return (
           <div className="change-file-row" key={f.path}>
@@ -81,6 +88,17 @@ export default function ChangeList({
             >
               <ChangeRowLabel file={f} base={base} />
             </button>
+            {refresh &&
+              (change && projectId ? (
+                <DiscardChange
+                  file={change}
+                  worktree={worktree}
+                  projectId={projectId}
+                  refresh={refresh}
+                />
+              ) : (
+                <span className="change-file-action" aria-hidden />
+              ))}
             {f.kind !== 'deleted' && projectId && (
               <>
                 <button

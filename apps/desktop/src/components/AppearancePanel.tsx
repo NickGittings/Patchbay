@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import SettingsDialog, { SettingsSection } from './SettingsDialog'
 import { useStore } from '../store'
 import {
@@ -9,7 +10,8 @@ import {
 } from '../lib/themes'
 
 export default function AppearancePanel({ onClose }: { onClose: () => void }) {
-  const choice = useTheme((s) => s.choice)
+  const [original] = useState(() => useTheme.getState().choice)
+  const [choice, edit] = useState(original)
   const loaded = useTheme((s) => s.extensionsLoaded)
   const extensions = useStore((s) => s.extensions.extensions)
   const contributed = extensionThemes(extensions)
@@ -20,13 +22,15 @@ export default function AppearancePanel({ onClose }: { onClose: () => void }) {
     <SettingsDialog
       title="Appearance"
       subtitle="Theme for every window"
-      behavior="Changes apply immediately. Extensions can add themes; they appear here once enabled."
+      behavior="Extensions can add themes; they appear here once enabled."
       onClose={onClose}
+      dirty={choice !== original}
+      onSave={() => setTheme(choice)}
     >
       <SettingsSection title="Theme">
         <label className="settings-field">
           Theme
-          <select value={choice} onChange={(e) => setTheme(e.target.value as ThemeChoice)}>
+          <select value={choice} onChange={(e) => edit(e.target.value as ThemeChoice)}>
             {BUILT_IN_THEMES.map((theme) => (
               <option key={theme.choice} value={theme.choice}>
                 {theme.label}

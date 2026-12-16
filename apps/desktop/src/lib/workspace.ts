@@ -491,3 +491,24 @@ export function initializeWorkspace() {
   })()
   return initialized
 }
+
+/** Flush an explicit settings save and roll back only the state this edit published on failure. */
+export async function saveWorkspaceSettings(apply: () => void) {
+  const before = useStore.getState()
+  apply()
+  const applied = useStore.getState()
+  try {
+    await flushWorkspace(true)
+  } catch (error) {
+    useStore.setState((current) => ({
+      ...(current.notifications === applied.notifications
+        ? { notifications: before.notifications }
+        : {}),
+      ...(current.agentRoles === applied.agentRoles ? { agentRoles: before.agentRoles } : {}),
+      ...(current.workspaceSettings === applied.workspaceSettings
+        ? { workspaceSettings: before.workspaceSettings }
+        : {}),
+    }))
+    throw error
+  }
+}

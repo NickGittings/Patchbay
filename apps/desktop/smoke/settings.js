@@ -21,6 +21,8 @@
     smoke.acceptOpened(await smoke.openProject())
     await smoke.resizeWindow(1000, 800)
     for (const [setting, title] of [
+      ['appearance', 'Appearance'],
+      ['local-models', 'Local models and presets'],
       ['roles', 'Agent roles'],
       ['notifications', 'Notifications'],
       ['profiles', 'Agent profiles'],
@@ -68,6 +70,13 @@
           .join(', ')}`,
       )
       const footer = card.querySelector('.settings-footer')
+      const save = footer?.querySelector('button.primary')
+      assert(
+        save?.disabled &&
+          save.textContent === 'Save' &&
+          footer.querySelector('button').textContent === 'Cancel',
+        title + ' needs a clean Save and Cancel footer',
+      )
       if (footer) {
         body.scrollTop = body.scrollHeight
         assert(
@@ -79,18 +88,28 @@
         const enabled = card.querySelector('input[type="checkbox"]')
         const before = smoke.store.getState().notifications.enabled
         enabled.click()
+        await until('draft edit', () => !save.disabled)
+        assert(smoke.store.getState().notifications.enabled === before, 'Draft leaked')
+        key(card, 'Escape')
+        const cancel = await until('discard prompt', () =>
+          document.querySelector('.confirm-dialog .settings-footer button'),
+        )
+        cancel.click()
         await until(
-          'immediate preference',
+          'draft retained',
+          () => !document.querySelector('.confirm-dialog') && !save.disabled,
+        )
+        save.click()
+        await until(
+          'notifications saved',
           () => smoke.store.getState().notifications.enabled !== before,
         )
-        enabled.click()
-      }
-      key(card, 'Escape')
+      } else key(card, 'Escape')
       await until('closed dialog', () => !dialog())
       assert(document.activeElement === trigger, `${title}: focus was not restored`)
       await smoke.resizeWindow(1000, 800)
     }
-    smoke.report('PASS settings dialogs: shared shell, focus, narrow layout, immediate preferences')
+    smoke.report('PASS settings dialogs: shared shell, focus, narrow layout, draft and save')
   } catch (e) {
     smoke.report(`FAIL ${e?.message ?? e}`)
   }

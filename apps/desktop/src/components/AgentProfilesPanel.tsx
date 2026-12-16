@@ -1,3 +1,4 @@
+import { discardSettings } from '../lib/confirm'
 import { useEffect, useState } from 'react'
 import SettingsDialog, { SettingsFeedback, SettingsSection } from './SettingsDialog'
 import { listAgentProfiles, saveAgentProfile, type AgentProfile } from '../lib/agentProfiles'
@@ -53,7 +54,15 @@ export default function AgentProfilesPanel({ onClose }: { onClose: () => void })
     window.addEventListener(SETTINGS_IMPORTED_EVENT, reload)
     return () => window.removeEventListener(SETTINGS_IMPORTED_EVENT, reload)
   }, [])
-  const select = (next: AgentProfile) => {
+  const original = profiles.find((p) => p.id === profile.id) ?? empty()
+  const dirty =
+    !!key ||
+    clearKey ||
+    JSON.stringify(original) !== JSON.stringify(profile) ||
+    environment !== JSON.stringify(original.environment, null, 2)
+  const select = async (next: AgentProfile) => {
+    if (dirty && !(await discardSettings())) return
+
     setProfile(next)
     setKey('')
     setClearKey(false)
@@ -63,35 +72,21 @@ export default function AgentProfilesPanel({ onClose }: { onClose: () => void })
   }
   const update = (patch: Partial<AgentProfile>) => setProfile((p) => ({ ...p, ...patch }))
   const save = async () => {
-    setBusy(true)
-    setMessage('')
-    setIsError(false)
-    try {
-      const variables: unknown = JSON.parse(environment)
-      if (
-        !variables ||
-        typeof variables !== 'object' ||
-        Array.isArray(variables) ||
-        Object.values(variables).some((v) => typeof v !== 'string')
-      )
-        throw new Error('Environment must be a JSON object with string values')
-      const saved = await saveAgentProfile(
-        { ...profile, environment: variables as Record<string, string> },
-        key || undefined,
-        clearKey,
-      )
-      select(saved)
-      setProfiles(await listAgentProfiles())
-      useStore.getState().setDevices(await listDevices())
-      setMessage(
-        'Saved. New sessions use these settings; existing sessions retain their launch settings.',
-      )
-    } catch (e) {
-      setIsError(true)
-      setMessage(String(e))
-    } finally {
-      setBusy(false)
-    }
+    const variables: unknown = JSON.parse(environment)
+    if (
+      !variables ||
+      typeof variables !== 'object' ||
+      Array.isArray(variables) ||
+      Object.values(variables).some((v) => typeof v !== 'string')
+    )
+      throw new Error('Environment must be a JSON object with string values')
+    const saved = await saveAgentProfile(
+      { ...profile, environment: variables as Record<string, string> },
+      key || undefined,
+      clearKey,
+    )
+    setProfile(saved)
+    useStore.getState().setDevices(await listDevices())
   }
   const hooks = async (install: boolean) => {
     setBusy(true)
@@ -121,6 +116,9 @@ export default function AgentProfilesPanel({ onClose }: { onClose: () => void })
       subtitle="Reusable Claude Code configurations across projects"
       behavior="Changes apply when you save the profile. Hook actions apply immediately."
       onClose={onClose}
+      dirty={dirty}
+      busy={busy || loading}
+      onSave={save}
       footer={
         <>
           <button
@@ -148,9 +146,6 @@ export default function AgentProfilesPanel({ onClose }: { onClose: () => void })
               </button>
             </>
           )}
-          <button className="primary" disabled={busy || loading} onClick={() => void save()}>
-            {busy ? 'Working…' : 'Save profile'}
-          </button>
         </>
       }
     >

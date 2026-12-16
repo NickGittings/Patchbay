@@ -146,3 +146,5 @@
   fixture, checks contributions, palette launches, context, badges, views, iframe IPC denial
   (fetch and forged postMessage) and `terminals.run` reuse.
   Existing pop-out and view smoke checks must continue passing. Smoke handles stay debug-only.
+
+Extension settings stage enablement and additional server origins until Save. Adding or removing a server edits the draft. Installation, approval and reload are immediate actions. Cancel discards pending settings while preserving completed actions.

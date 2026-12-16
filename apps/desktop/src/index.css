@@ -2210,11 +2210,11 @@ button.tile-icon[aria-pressed='true'] {
   padding: 8px 12px 8px 6px;
   background: var(--panel);
 }
-/* Right-aligns the group's totals with its files' counts, which sit left of the row's two
+/* Right-aligns the group's totals with its files' counts, which sit left of the row's three
    actions, their gaps and its end padding. */
 .review-group-header > .diff-stat:last-child {
   margin-right: calc(
-    2 * var(--change-action-width) + 2 * var(--change-row-gap) + var(--change-row-end-padding)
+    3 * var(--change-action-width) + 3 * var(--change-row-gap) + var(--change-row-end-padding)
   );
 }
 .review-group.affected {

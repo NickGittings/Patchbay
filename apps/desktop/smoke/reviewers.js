@@ -163,12 +163,12 @@
       'Missing presets inflate the reviewer hint',
     )
     removed.querySelector('input').click()
-    await until('missing reviewer removed', () => state().agentRoles.review?.join(',') === 'a')
+    await until('missing reviewer removed', () => !removed.isConnected)
     panel.querySelector('.reviewer-options input[value="a"]').click()
-    await until('default reviewers restored', () => !state().agentRoles.review)
+    await until('default reviewers restored', () => roleTrigger.textContent.includes('Default:'))
     assert(roleTrigger.textContent.includes('Default:'), 'Global default summary is missing')
     panel.querySelector('.reviewer-options input[value="a"]').click()
-    await until('reviewer saved', () => state().agentRoles.review?.join(',') === 'a')
+    await until('reviewer selected', () => !roleTrigger.textContent.includes('Default:'))
     escape(document.activeElement)
     await until(
       'roles dropdown closed',
@@ -181,7 +181,12 @@
       'global role settings stay open across projects',
       () =>
         document.querySelector('[aria-label="Agent roles"]') === panel &&
-        state().agentRoles.review?.join(',') === 'a',
+        state().agentRoles.review?.join(',') === 'a,removed',
+    )
+    panel.querySelector('.settings-footer button.primary').click()
+    await until(
+      'saved role',
+      () => !panel.isConnected && state().agentRoles.review?.join(',') === 'a',
     )
     const saved = smoke.workspaceDocument()
     assert(saved.settings.agentRoles.review.join(',') === 'a', 'Global roles were not saved')
@@ -191,9 +196,9 @@
     )
     state().closeProject(one.id)
     state().closeProject(two.id)
-    await until(
-      'role settings available without projects',
-      () => document.querySelector('[aria-label="Agent roles"]') === panel,
+    smoke.rail.setState({ settings: 'roles' })
+    await until('role settings available without projects', () =>
+      document.querySelector('[aria-label="Agent roles"]'),
     )
     assert(
       smoke.workspaceDocument().settings.agentRoles.review.join(',') === 'a',

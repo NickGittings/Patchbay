@@ -42,13 +42,21 @@
     })
     select.value = profile.id
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    const save = await until('save button', () =>
-      [...document.querySelectorAll('button')].find((b) => b.textContent === 'Save profile'),
+    const panel = select.closest('[role="dialog"]')
+    const name = await until('loaded profile', () =>
+      [...panel.querySelectorAll('input')].find((i) => i.value === profile.name),
+    )
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(
+      name,
+      'Edited router',
+    )
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    const save = await until('enabled save', () =>
+      panel.querySelector('.settings-footer button.primary:enabled'),
     )
     save.click()
-    await until('saved settings', () =>
-      document.querySelector('[role="status"]')?.textContent.includes('Saved.'),
-    )
+    await until('profile saved', () => !panel.isConnected)
+    assert((await smoke.listAgentProfiles())[0].name === 'Edited router', 'Edit did not persist')
     const installed = await smoke.agentHooksConfigure(
       'claude',
       true,

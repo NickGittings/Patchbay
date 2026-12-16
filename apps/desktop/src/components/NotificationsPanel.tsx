@@ -1,3 +1,4 @@
+import { saveWorkspaceSettings } from '../lib/workspace'
 import SettingsDialog, { SettingsFeedback, SettingsSection } from './SettingsDialog'
 import { useEffect, useState } from 'react'
 import { isPermissionGranted } from '@tauri-apps/plugin-notification'
@@ -14,7 +15,8 @@ const POSITION_LABELS: Record<ToastPosition, string> = {
 }
 
 export default function NotificationsPanel({ onClose }: { onClose: () => void }) {
-  const settings = useStore((s) => s.notifications)
+  const [original] = useState(() => useStore.getState().notifications)
+  const [settings, edit] = useState(original)
   const setNotifications = useStore((s) => s.setNotifications)
   const [permission, setPermission] = useState('Checking…')
   const [testing, setTesting] = useState(false)
@@ -37,7 +39,9 @@ export default function NotificationsPanel({ onClose }: { onClose: () => void })
     <SettingsDialog
       title="Notifications"
       subtitle="Agent alerts across all projects"
-      behavior="Changes apply immediately."
+      behavior="Test notifications are sent immediately."
+      dirty={JSON.stringify(settings) !== JSON.stringify(original)}
+      onSave={() => saveWorkspaceSettings(() => setNotifications(settings))}
       onClose={onClose}
     >
       <p>
@@ -45,7 +49,7 @@ export default function NotificationsPanel({ onClose }: { onClose: () => void })
           <input
             type="checkbox"
             checked={settings.enabled}
-            onChange={(e) => setNotifications({ ...settings, enabled: e.target.checked })}
+            onChange={(e) => edit({ ...settings, enabled: e.target.checked })}
           />{' '}
           Enable notifications
         </label>
@@ -69,7 +73,7 @@ export default function NotificationsPanel({ onClose }: { onClose: () => void })
               <input
                 type="checkbox"
                 checked={settings[key]}
-                onChange={(e) => setNotifications({ ...settings, [key]: e.target.checked })}
+                onChange={(e) => edit({ ...settings, [key]: e.target.checked })}
               />{' '}
               {label}
             </label>
@@ -82,9 +86,7 @@ export default function NotificationsPanel({ onClose }: { onClose: () => void })
           Toast position
           <select
             value={settings.toastPosition}
-            onChange={(e) =>
-              setNotifications({ ...settings, toastPosition: e.target.value as ToastPosition })
-            }
+            onChange={(e) => edit({ ...settings, toastPosition: e.target.value as ToastPosition })}
           >
             {TOAST_POSITIONS.map((value) => (
               <option key={value} value={value}>

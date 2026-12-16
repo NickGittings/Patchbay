@@ -20,7 +20,7 @@ function PreferredEditorDialog() {
   const [launchers, setLaunchers] = useState<EditorLauncher[]>([])
   const [argumentsText, setArgumentsText] = useState('[]')
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [original, setOriginal] = useState<EditorPreferences>()
   useEffect(() => {
     const show = (e: Event) => {
       setExplanation((e as CustomEvent<string>).detail ?? '')
@@ -44,6 +44,7 @@ function PreferredEditorDialog() {
       .then(([prefs, available]) => {
         if (disposed) return
         setPreferences(prefs)
+        setOriginal(prefs)
         setArgumentsText(JSON.stringify(prefs.arguments, null, 2))
         setLaunchers(available)
       })
@@ -57,36 +58,22 @@ function PreferredEditorDialog() {
   if (!open) return null
   const save = async () => {
     if (!preferences) return
-    setBusy(true)
-    try {
-      const args: unknown = JSON.parse(argumentsText)
-      if (!Array.isArray(args) || !args.every((a) => typeof a === 'string'))
-        throw new Error('Arguments must be a JSON array of strings.')
-      await editorSavePreferences({ ...preferences, arguments: args })
-      setOpen(false)
-    } catch (e) {
-      setError(String(e))
-    } finally {
-      setBusy(false)
-    }
+    const args: unknown = JSON.parse(argumentsText)
+    if (!Array.isArray(args) || !args.every((a) => typeof a === 'string'))
+      throw new Error('Arguments must be a JSON array of strings.')
+    await editorSavePreferences({ ...preferences, arguments: args })
   }
   return (
     <SettingsDialog
       title="Preferred editor"
       subtitle="Editor used to open folders and files across projects"
       behavior="Changes apply when you save."
-      onClose={() => {
-        if (!busy) setOpen(false)
-      }}
-      footer={
-        <>
-          <button disabled={busy} onClick={() => setOpen(false)}>
-            Cancel
-          </button>
-          <button className="primary" disabled={busy || !preferences} onClick={() => void save()}>
-            {busy ? 'Saving…' : 'Save'}
-          </button>
-        </>
+      onClose={() => setOpen(false)}
+      onSave={save}
+      dirty={
+        !!preferences &&
+        (JSON.stringify(preferences) !== JSON.stringify(original) ||
+          argumentsText !== JSON.stringify(original?.arguments, null, 2))
       }
     >
       {explanation && <SettingsFeedback>{explanation}</SettingsFeedback>}

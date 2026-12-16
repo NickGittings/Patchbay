@@ -1,4 +1,5 @@
 import { beforeEach, expect, test, vi } from 'vitest'
+vi.mock('./providerAuth', () => ({ checkProviderAuth: vi.fn(async () => ({ state: 'signedIn' })) }))
 vi.mock('./ipc', async (original) => ({
   ...(await original<typeof import('./ipc')>()),
   agentModels: vi.fn(),
@@ -210,4 +211,17 @@ test('OpenCode keeps its local model, named as its server names it', () => {
   expect(rejectionMessage('Builder', 'qwen/coder', 'opencode', 'model not found.')).toBe(
     "Builder can't use model ‘qwen/coder’ (OpenCode): model not found. Start its server, or correct its model or Server URL in Settings → Local models and presets.",
   )
+})
+
+test('a signed-out provider reports why without losing the saved model', async () => {
+  const { checkProviderAuth } = await import('./providerAuth')
+  vi.mocked(checkProviderAuth).mockResolvedValueOnce({
+    provider: 'codex',
+    state: 'signedOut',
+    message: 'Sign in to Codex',
+  })
+  setModel('chat', 'codex', 'my-model')
+  await loadModels('codex', true)
+  expect(useModelLists.getState().codex?.error).toContain('Sign in')
+  expect(modelFor('chat', preset('codex'))).toBe('my-model')
 })

@@ -126,6 +126,8 @@ function ChangesContent({ scopeKey, selection, reader }: Props) {
                 task={task}
               >
                 <ChangeList
+                  uncommitted={reader.data?.review?.uncommitted?.[g.id]}
+                  refresh={reader.retry}
                   files={g.files}
                   base={g.base}
                   selected={!history && g.id === selected?.componentId ? selected.path : undefined}

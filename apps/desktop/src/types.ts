@@ -695,6 +695,7 @@ export interface Affected {
 
 /** Changes per component plus their dependents (`git::Review`). */
 export interface Review {
+  uncommitted?: Record<string, ChangedFile[]>
   ahead?: boolean
   changes: Record<string, ChangedFile[]>
   affected: Affected[]
@@ -715,6 +716,10 @@ export interface DeviceManifest {
 }
 /** `agent_models::AgentModel`: a model a provider offers. */
 export interface AgentModel {
+  description?: string
+  contextWindow?: number
+  reasoningLevels?: string[]
+  builtIn?: boolean
   id: string
   name: string
 }

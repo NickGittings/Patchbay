@@ -1,3 +1,4 @@
+import { useRoleSettings } from './RoleDraft'
 import { useEffect, useId, useState } from 'react'
 import {
   listsModels,
@@ -5,8 +6,6 @@ import {
   modelFor,
   modelProvider,
   ownModel,
-  setModel,
-  useAgentModels,
   useModelLists,
   validModel,
   type ModelPreset,
@@ -31,33 +30,22 @@ export default function ModelPicker({
   roleName: string
   preset: ModelPreset & { name: string }
 }) {
-  useAgentModels()
+  const { models: choices, setModel } = useRoleSettings()
   const provider = modelProvider(preset)
   const listed = listsModels(preset)
   const list = useModelLists((s) => (provider && listed ? s[provider] : undefined))
-  const [typed, setTyped] = useState<string>()
-  const [invalid, setInvalid] = useState(false)
+  const [typing, setTyping] = useState(false)
+
   const hintId = useId()
   useEffect(() => {
     if (provider && listed) void loadModels(provider)
   }, [provider, listed])
   if (!provider) return null
-  const saved = modelFor(role, preset) ?? ''
+  const saved = modelFor(role, preset, choices) ?? ''
+  const invalid = !!saved && !validModel(saved)
   const own = ownModel(preset)
   const models = list?.models ?? []
-  const choose = (model: string) => {
-    setTyped(undefined)
-    setInvalid(false)
-    setModel(role, preset.id, model)
-  }
-  const commit = () => {
-    const model = typed?.trim() ?? ''
-    if (!model) {
-      setTyped(undefined)
-      setInvalid(false)
-    } else if (validModel(model)) choose(model)
-    else setInvalid(true)
-  }
+  const detail = models.find((m) => m.id === saved)
   const label = `${roleName} model for ${preset.name}`
   return (
     <div className="settings-field model-picker">
@@ -65,10 +53,10 @@ export default function ModelPicker({
       <div>
         <select
           aria-label={label}
-          value={typed === undefined ? saved : OTHER}
+          value={typing || invalid ? OTHER : saved}
           onChange={(e) => {
-            if (e.target.value === OTHER) setTyped(saved)
-            else choose(e.target.value)
+            setTyping(e.target.value === OTHER)
+            if (e.target.value !== OTHER) setModel(role, preset.id, e.target.value)
           }}
         >
           <option value="">Default{own ? ` (${own})` : ''}</option>
@@ -80,7 +68,7 @@ export default function ModelPicker({
           ))}
           <option value={OTHER}>Other…</option>
         </select>
-        {typed !== undefined && (
+        {(typing || invalid) && (
           <input
             autoFocus
             aria-label={`${label}, ID`}
@@ -88,23 +76,30 @@ export default function ModelPicker({
             aria-describedby={invalid ? hintId : undefined}
             placeholder="Model ID"
             spellCheck={false}
-            value={typed}
-            onChange={(e) => {
-              setTyped(e.target.value)
-              setInvalid(false)
-            }}
-            onBlur={commit}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                commit()
-              }
-            }}
+            value={saved}
+            onChange={(e) => setModel(role, preset.id, e.target.value)}
           />
         )}
         {invalid && (
           <p id={hintId} className="hint" role="alert">
             Enter a model ID without spaces or quotes.
+          </p>
+        )}
+        {!listed && <p className="hint">Enter a model ID with Other.</p>}
+        {list?.loading && <p className="hint">Checking models…</p>}
+        {models[0]?.builtIn && (
+          <p className="hint">Built-in aliases are included. Use Other for a model ID.</p>
+        )}
+        {detail && (
+          <p className="hint">
+            {[
+              detail.id,
+              detail.description,
+              detail.contextWindow && detail.contextWindow.toLocaleString() + ' context tokens',
+              detail.reasoningLevels?.length && 'Reasoning: ' + detail.reasoningLevels.join(', '),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </p>
         )}
         {list?.error && (
