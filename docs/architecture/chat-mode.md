@@ -37,7 +37,8 @@ rather than the moving caret (`caretPoint.ts`: a mirror measures the position; `
 puts it above the line, else below, else on the roomier side with its height capped, inside the
 composer). It keeps focus in the textarea and exposes its selected option through
 combobox/listbox semantics; moving the pointer over an option selects it. Up and Down wrap the selection, Escape dismisses the current query,
-and changing the query reopens it. Shift+Enter and IME composition retain their input behavior.
+and changing the query reopens it. Tab completes the selected option like Enter, except that a command is
+filled in with a trailing space (`completedCommand`) without running, so `/compact` can take instructions; Enter runs it. Shift+Enter and IME composition retain their input behavior.
 
 `useChatFollow` accepts typed reply markers and owns layout-change detection. On mount, remount,
 worktree changes and visible-history or conversation replacement boundaries, Chat follows the

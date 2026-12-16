@@ -54,6 +54,9 @@ export function commandCandidates(draft: string, caret: number) {
   return COMPOSER_COMMANDS.filter((c) => c.command.startsWith(typed))
 }
 
+/** The draft Tab leaves for a command: filled in with room for arguments, and not run. */
+export const completedCommand = (command: ComposerCommand) => `${command} `
+
 const KIND_NAMES: Record<Story['kind'], string> = {
   epic: 'Epic',
   feature: 'Feature',

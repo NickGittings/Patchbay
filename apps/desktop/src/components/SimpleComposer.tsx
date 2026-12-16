@@ -47,6 +47,7 @@ import {
   CLEAR_COMMAND,
   COMPACT_COMMAND,
   commandCandidates,
+  completedCommand,
   compactSettleAt,
   composerCommand,
   composerSendAction,
@@ -675,8 +676,17 @@ export default function SimpleComposer({
       patch({ pendingAction: false })
     }
   }
-  const mention = ({ id, label, story, command }: MentionCandidate) => {
+  const mention = ({ id, label, story, command }: MentionCandidate, run = true) => {
     if (command) {
+      if (!run) {
+        // Tab only completes a command, so `/compact` can take summary instructions first.
+        const draft = completedCommand(command)
+        patch({ draft, mentions: [] })
+        setCaret(draft.length)
+        input.current?.focus()
+        requestAnimationFrame(() => input.current?.setSelectionRange(draft.length, draft.length))
+        return
+      }
       // Picking a control command runs it, as the providers' own menus do.
       patch({ draft: command, mentions: [] })
       setCaret(command.length)
@@ -887,6 +897,18 @@ export default function SimpleComposer({
                   setSelection({ key: queryKey, ...navigation })
                   return
                 }
+                if (
+                  e.key === 'Tab' &&
+                  candidates.length &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  !e.metaKey &&
+                  !e.ctrlKey
+                ) {
+                  e.preventDefault()
+                  mention(candidates[selectedIndex], false)
+                  return
+                }
                 if (e.key !== 'Enter') return
                 if (forceAvailable && e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
                   e.preventDefault()
@@ -966,7 +988,7 @@ export default function SimpleComposer({
                 ))}
                 {typedCommands.length > 0 && (
                   <div className="mention-footer" aria-hidden="true">
-                    Paste or drop images · Shift+Enter for newline
+                    Tab to complete · Paste or drop images · Shift+Enter for newline
                   </div>
                 )}
               </div>

@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import {
   commandCandidates,
+  completedCommand,
   compactSettleAt,
   composerCommand,
   composerSendAction,
@@ -317,6 +318,13 @@ test('composer commands match only the exact command and complete from a leading
   expect(commandCandidates('/x', 2)).toEqual([])
   expect(commandCandidates('a /c', 4)).toEqual([])
   expect(commandCandidates('/c more', 2)).toEqual([])
+})
+test('Tab completion leaves a command ready for arguments with the menu closed', () => {
+  const draft = completedCommand('/compact')
+  expect(draft).toBe('/compact ')
+  expect(commandCandidates(draft, draft.length)).toEqual([])
+  expect(composerCommand(draft)).toBe('/compact')
+  expect(composerCommand(completedCommand('/clear'))).toBe('/clear')
 })
 test.each(['projectId', 'task', 'recipient', 'generation'] as const)(
   'a changed %s after authority claim cancels before writing',

@@ -28,5 +28,7 @@ test('component arrows wrap, Escape dismisses, Enter and Shift+Enter remain inpu
   expect(mentionKey('ArrowDown', 2, 3)).toEqual({ index: 0, dismissed: false })
   expect(mentionKey('Escape', 1, 3)).toEqual({ index: 1, dismissed: true })
   expect(mentionKey('Enter', 1, 3)).toBeUndefined()
+  // Tab picks an option, so the composer handles it alongside Enter.
+  expect(mentionKey('Tab', 1, 3)).toBeUndefined()
   expect(mentionKey('ArrowDown', 0, 0)).toBeUndefined()
 })
