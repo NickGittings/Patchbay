@@ -249,19 +249,26 @@ const PATH_FIELDS: &[&str] = &["Path", "TargetFile", "AbsolutePath"];
 
 /// What Antigravity will stop to confirm in its terminal before running this raw
 /// `PreToolUse` call, as Chat's approval text, or `None` when it runs on its own. In its
-/// `auto` mode it confirms a command run outside its sandbox (`BypassSandbox`) and a
-/// write outside every workspace folder. It sends no hook for either confirmation, so the
-/// reporter asks in Chat first. Stricter modes confirm more, which this can't see.
+/// `auto` mode (macOS and Linux only) it confirms a command run outside its sandbox
+/// (`BypassSandbox`) and a write outside every workspace folder. It sends no hook for
+/// either confirmation, so the reporter asks in Chat first. On Windows nothing is
+/// predicted, and stricter modes confirm more than this can see; those confirmations show
+/// as the quiet input wait (`status::TERMINAL_CONFIRM_QUIET_MS` /
+/// `status::TERMINAL_CONFIRM_MESSAGE`).
 pub(super) fn confirmation(raw: &Value) -> Option<String> {
     predict(raw, cfg!(windows), Rules::read)
 }
 
 /// [`confirmation`] with the platform and Antigravity's permission rules given. The
 /// prediction models `auto` mode, which Antigravity offers only on macOS and Linux
-/// (its 1.5.22 changelog: "Windows support coming later"). On Windows the model marks
-/// nearly every command `BypassSandbox`, so predicting there would raise a card for
-/// each one; a confirmation from the mode it does run in shows as the input wait.
+/// (its 1.5.22 changelog: "Windows support coming later"). On Windows nothing is
+/// predicted — neither `BypassSandbox` commands nor writes outside the workspace — and a
+/// real confirmation from the mode Antigravity runs in shows as the quiet input wait
+/// (`status::TERMINAL_CONFIRM_QUIET_MS` / `status::TERMINAL_CONFIRM_MESSAGE`).
 fn predict(raw: &Value, windows: bool, rules: impl FnOnce() -> Rules) -> Option<String> {
+    if windows {
+        return None;
+    }
     if raw.get("hookEventName")?.as_str()? != hook_event::PRE_TOOL_USE {
         return None;
     }
@@ -269,7 +276,7 @@ fn predict(raw: &Value, windows: bool, rules: impl FnOnce() -> Rules) -> Option<
     let name = call.get("name")?.as_str()?;
     let args = call.get("args")?;
     if name == "run_command" {
-        if windows || args.get("BypassSandbox").and_then(Value::as_bool) != Some(true) {
+        if args.get("BypassSandbox").and_then(Value::as_bool) != Some(true) {
             return None;
         }
         let command = args.get("CommandLine")?.as_str()?.trim();
@@ -708,36 +715,54 @@ mod tests {
     #[test]
     fn confirmations_are_predicted_for_sandbox_bypass_and_writes_outside_the_workspace() {
         let outside = capture("pre-tool-use-outside-write");
-        assert_eq!(
-            confirmation(&outside).as_deref(),
-            Some("Write outside the workspace: /workspace/elsewhere/x.txt")
-        );
-        let with_path = |name: &str, path: &str| {
-            let mut call = outside.clone();
-            call["toolCall"] = json!({"name": name, "args": {"Path": path}});
-            confirmation(&call)
-        };
-        // Inside a workspace folder, or the conversation's artifacts, it writes on its own.
-        assert_eq!(
-            with_path("edit_file", "/workspace/patchbay-fixture/a.rs"),
-            None
-        );
-        assert_eq!(with_path("write_file", "src/a.rs"), None);
-        let artifacts = format!(
-            "{}/plan.md",
-            outside["artifactDirectoryPath"].as_str().unwrap()
-        );
-        assert_eq!(with_path("write_file", &artifacts), None);
-        // `..` can't hide a write outside, and a sibling with the same prefix is outside.
-        assert!(with_path("edit_file", "/workspace/patchbay-fixture/../other/a.rs").is_some());
-        assert!(with_path("edit_file", "/workspace/patchbay-fixture-2/a.rs").is_some());
-        assert!(with_path("replace_file_content", "../a.rs").is_some());
-        // Reads never ask.
-        assert_eq!(with_path("view_file", "/etc/hosts"), None);
-        // Without workspace folders nothing can be told.
-        let mut unknown = outside.clone();
-        unknown["workspacePaths"] = json!([]);
-        assert_eq!(confirmation(&unknown), None);
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                confirmation(&outside).as_deref(),
+                Some("Write outside the workspace: /workspace/elsewhere/x.txt")
+            );
+            let with_path = |name: &str, path: &str| {
+                let mut call = outside.clone();
+                call["toolCall"] = json!({"name": name, "args": {"Path": path}});
+                confirmation(&call)
+            };
+            // Inside a workspace folder, or the conversation's artifacts, it writes on its own.
+            assert_eq!(
+                with_path("edit_file", "/workspace/patchbay-fixture/a.rs"),
+                None
+            );
+            assert_eq!(with_path("write_file", "src/a.rs"), None);
+            let artifacts = format!(
+                "{}/plan.md",
+                outside["artifactDirectoryPath"].as_str().unwrap()
+            );
+            assert_eq!(with_path("write_file", &artifacts), None);
+            // `..` can't hide a write outside, and a sibling with the same prefix is outside.
+            assert!(with_path("edit_file", "/workspace/patchbay-fixture/../other/a.rs").is_some());
+            assert!(with_path("edit_file", "/workspace/patchbay-fixture-2/a.rs").is_some());
+            assert!(with_path("replace_file_content", "../a.rs").is_some());
+            // Reads never ask.
+            assert_eq!(with_path("view_file", "/etc/hosts"), None);
+            // Without workspace folders nothing can be told.
+            let mut unknown = outside.clone();
+            unknown["workspacePaths"] = json!([]);
+            assert_eq!(confirmation(&unknown), None);
+            // Blank paths never resolve to cwd and confirm, while alternate path fields still do.
+            let mut blank_path = outside.clone();
+            blank_path["cwd"] = json!("/workspace/elsewhere");
+            blank_path["toolCall"] = json!({"name": "write_file", "args": {"Path": "  "}});
+            assert_eq!(confirmation(&blank_path), None);
+            let mut target_file = outside.clone();
+            target_file["toolCall"] = json!({"name": "write_to_file", "args": {"TargetFile": "/workspace/elsewhere/y.txt"}});
+            assert_eq!(
+                confirmation(&target_file).as_deref(),
+                Some("Write outside the workspace: /workspace/elsewhere/y.txt")
+            );
+            let mut multi_workspace = target_file;
+            multi_workspace["workspacePaths"] =
+                json!(["/workspace/patchbay-fixture", "/workspace/elsewhere"]);
+            assert_eq!(confirmation(&multi_workspace), None);
+        }
         // Only a command run outside the sandbox asks.
         let command = |args: Value| {
             let mut call = outside.clone();
@@ -758,40 +783,49 @@ mod tests {
             command(json!({"CommandLine": "   ", "BypassSandbox": true})),
             None
         );
-        // Blank paths never resolve to cwd and confirm, while alternate path fields still do.
-        let mut blank_path = outside.clone();
-        blank_path["cwd"] = json!("/workspace/elsewhere");
-        blank_path["toolCall"] = json!({"name": "write_file", "args": {"Path": "  "}});
-        assert_eq!(confirmation(&blank_path), None);
-        let mut target_file = outside.clone();
-        target_file["toolCall"] =
-            json!({"name": "write_to_file", "args": {"TargetFile": "/workspace/elsewhere/y.txt"}});
-        assert_eq!(
-            confirmation(&target_file).as_deref(),
-            Some("Write outside the workspace: /workspace/elsewhere/y.txt")
-        );
-        let mut multi_workspace = target_file;
-        multi_workspace["workspacePaths"] =
-            json!(["/workspace/patchbay-fixture", "/workspace/elsewhere"]);
-        assert_eq!(confirmation(&multi_workspace), None);
         // Only before the tool runs.
-        let mut after = outside;
-        after["hookEventName"] = json!("PostToolUse");
-        assert_eq!(confirmation(&after), None);
+        #[cfg(unix)]
+        {
+            let mut after = outside.clone();
+            after["hookEventName"] = json!("PostToolUse");
+            assert_eq!(confirmation(&after), None);
+        }
+        let mut after_command = outside;
+        after_command["hookEventName"] = json!("PostToolUse");
+        after_command["toolCall"] = json!({
+            "name": "run_command",
+            "args": {"CommandLine": "git worktree remove ../x", "BypassSandbox": true}
+        });
+        assert_eq!(predict(&after_command, false, Rules::default), None);
     }
 
     #[test]
-    fn sandbox_bypass_is_not_predicted_on_windows_or_for_a_denied_command() {
+    fn confirmations_are_not_predicted_on_windows_or_for_a_denied_command() {
         let mut call = capture("pre-tool-use-outside-write");
         let command = "/opt/bin/patchbay-cli agent status";
         call["toolCall"] = json!({"name": "run_command",
             "args": {"CommandLine": command, "BypassSandbox": true}});
         let card = Some(format!("Run outside the sandbox: {command}"));
         assert_eq!(predict(&call, false, Rules::default), card);
-        // Windows has no `auto` mode to predict, and needs no settings to say so.
+        // Windows has no `auto` mode to predict, so neither commands nor writes predict
+        // there and no settings are read.
         assert_eq!(predict(&call, true, || panic!("settings read")), None);
-        // Writes outside the workspace are still predicted on Windows.
-        assert!(predict(&capture("pre-tool-use-outside-write"), true, Rules::default).is_some());
+        assert_eq!(
+            predict(&capture("pre-tool-use-outside-write"), true, || panic!(
+                "settings read"
+            )),
+            None
+        );
+        #[cfg(windows)]
+        {
+            let mut win_write = capture("pre-tool-use-outside-write");
+            win_write["cwd"] = json!(r"C:\workspace\patchbay-fixture");
+            win_write["workspacePaths"] = json!([r"C:\workspace\patchbay-fixture"]);
+            win_write["toolCall"]["args"]["Path"] = json!(r"C:\workspace\elsewhere\x.txt");
+            assert!(predict(&win_write, false, Rules::default).is_some());
+            assert_eq!(confirmation(&win_write), None);
+            assert_eq!(confirmation(&call), None);
+        }
         let with = |cli: Value, others: Vec<Value>| {
             predict(&call, false, || Rules {
                 cli: Some(cli),
