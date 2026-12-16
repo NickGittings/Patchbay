@@ -1137,11 +1137,11 @@ fn spawn_helper(dir: &Path, helper: &Path) -> Result<()> {
         use std::os::windows::process::CommandExt;
         // A windowless console of its own rather than DETACHED_PROCESS, which Windows lets
         // override CREATE_NO_WINDOW: a helper with no console at all gives every console
-        // program it starts without the flag a new visible window. Its own process group
-        // keeps the desktop's Ctrl events away from it.
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        // program it starts without the flag a new visible window. Being its own console
+        // already keeps the desktop's Ctrl events away; CREATE_NEW_PROCESS_GROUP would also
+        // disable Ctrl+C for every terminal program it starts.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().context("Starting session helper")?;
     std::thread::spawn(move || {
