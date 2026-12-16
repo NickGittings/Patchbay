@@ -423,8 +423,10 @@
       'shut chat reopens above its minimum',
       () => document.querySelector('.simple-chat') && chatWidth() >= 20,
     )
-    state().setPanelLayout('App-simple', besideInspector)
+    // Give Chat its room back before its width: a 28rem minimum can't fit beside a 70% Inspector.
     state().setPanelLayout('Workspace-panels', workspaceBesideInspector)
+    await until('Inspector restored', () => chatWidth() < 80)
+    state().setPanelLayout('App-simple', besideInspector)
     await until(
       'chat width restored after minimum check',
       () => Math.abs(chatWidth() - rootChatWidth) < 0.1,
