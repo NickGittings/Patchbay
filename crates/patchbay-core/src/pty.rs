@@ -3284,6 +3284,7 @@ printf '{"session":"activity-final","generation":%s,"provider":"codex","sequence
                 conversation: "conversation".into(),
                 turn: Some("turn".into()),
                 tool: (event == "PreToolUse").then(|| "Read".into()),
+                tool_call_id: None,
                 file_target: true,
                 usage_limit: false,
                 interrupt: false,

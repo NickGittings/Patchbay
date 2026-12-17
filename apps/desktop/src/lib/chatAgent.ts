@@ -1,4 +1,4 @@
-import { projectStateOf, useStore, workspaceOf } from '../store'
+import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import {
   TASK_ROOT_SCOPE,
   sessionId,
@@ -10,7 +10,15 @@ import { agentDevices, planTerminals } from './plan'
 import { ownModel, presetLabel, recordedModel, withModel } from './agentModels'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { reconcileFreshSessions, startTerminal } from './sessions'
-import { initializeTeam, newLead, teamFor, type ChatTeam } from './chatTeams'
+import {
+  ChatConnectionError,
+  initializeTeam,
+  newLead,
+  requireTeamPreset,
+  teamFor,
+  type ChatTeam,
+} from './chatTeams'
+import { ProviderSetupRequired } from './providerAuth'
 import { selectChatAgent } from './agentChats'
 import { logSimple } from './simpleActions'
 
@@ -82,15 +90,46 @@ async function launchChatAgent(projectId: string, task: string | null) {
   const base = planTerminals(s.devices).find((t) => t.id === preset.id)!
   const terminal = { ...withModel(base, 'chat'), id: `chat-${crypto.randomUUID()}` }
   const project = projectStateOf(projectId)
-  if (!project) throw new Error('The project is no longer available. Your draft was kept.')
-  const workspace = workspaceOf(project, task)
-  s.patchTask(projectId, task, { rootTerminals: [...workspace.rootTerminals, terminal] })
-  await startTerminal(TASK_ROOT_SCOPE, terminal.id, task, projectId, { purpose: 'chat' })
-  await reconcileFreshSessions()
-  const sid = sessionId(TASK_ROOT_SCOPE, terminal.id, task, projectId)
-  const record = useStore.getState().sessionRecords.find((r) => r.id === sid)
-  if (!record || !useStore.getState().sessions[sid]?.running)
-    throw new Error('The agent did not start. Your draft was kept; check its terminal and retry.')
+  const mapped = projectOf(projectId)
+  if (!project || !mapped)
+    throw new Error('The project is no longer available. Your draft was kept.')
+  try {
+    await requireTeamPreset(terminal, mapped, task)
+  } catch (error) {
+    throw new ChatConnectionError(
+      error instanceof ProviderSetupRequired ? 'authentication' : 'configuration',
+      String(error),
+    )
+  }
+  const latestProject = projectStateOf(projectId)
+  if (!latestProject) throw new Error('The project is no longer available. Your draft was kept.')
+  const workspace = workspaceOf(latestProject, task)
+  useStore.getState().patchTask(projectId, task, {
+    rootTerminals: [...workspace.rootTerminals, terminal],
+  })
+  const rollbackTerminal = () => {
+    const current = projectStateOf(projectId)
+    if (!current) return
+    const currentWorkspace = workspaceOf(current, task)
+    if (currentWorkspace.rootTerminals.some((t) => t.id === terminal.id)) {
+      useStore.getState().patchTask(projectId, task, {
+        rootTerminals: currentWorkspace.rootTerminals.filter((t) => t.id !== terminal.id),
+      })
+    }
+  }
+  let record: SessionRecord | undefined
+  try {
+    await startTerminal(TASK_ROOT_SCOPE, terminal.id, task, projectId, { purpose: 'chat' })
+    await reconcileFreshSessions()
+    const sid = sessionId(TASK_ROOT_SCOPE, terminal.id, task, projectId)
+    record = useStore.getState().sessionRecords.find((r) => r.id === sid)
+    if (!record || !useStore.getState().sessions[sid]?.running)
+      throw new Error('The agent did not start. Your draft was kept; check its terminal and retry.')
+  } catch (error) {
+    rollbackTerminal()
+    throw error
+  }
+  const sid = record.id
   // Keep a successfully launched session available even if coordination is unavailable.
   selectChatAgent(projectId, task, sid)
   try {
@@ -144,5 +183,18 @@ export async function switchChatAgent(projectId: string, task: string | null, pr
   useStore.getState().patchTask(projectId, task, {
     rootTerminals: [...workspace.rootTerminals, terminal],
   })
-  await newLead(team, terminal)
+  try {
+    await newLead(team, terminal)
+  } catch (error) {
+    const current = projectStateOf(projectId)
+    if (current) {
+      const currentWorkspace = workspaceOf(current, task)
+      if (currentWorkspace.rootTerminals.some((t) => t.id === terminal.id)) {
+        useStore.getState().patchTask(projectId, task, {
+          rootTerminals: currentWorkspace.rootTerminals.filter((t) => t.id !== terminal.id),
+        })
+      }
+    }
+    throw error
+  }
 }

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 mod antigravity;
 pub(crate) mod muse;
 
+pub(crate) const ANTIGRAVITY_BRIEFING_LIMIT: usize = antigravity::BRIEFING_LIMIT;
+
 pub const SESSION_ENV: &str = "PATCHBAY_REPORT_SESSION";
 pub const GENERATION_ENV: &str = "PATCHBAY_REPORT_GENERATION";
 pub const PROVIDER_ENV: &str = "PATCHBAY_REPORT_PROVIDER";
@@ -68,6 +70,9 @@ pub struct HookEvent {
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// Provider-assigned tool invocation identifier (e.g. Antigravity `toolCall.id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     #[serde(default)]
@@ -476,7 +481,8 @@ pub const DENY: &str = "Deny";
 
 /// A tool approval as the one question Chat shows: the tool as its header, what it
 /// would run or change as its text. `None` for dialogs Chat answers elsewhere (a
-/// question tool, a plan) or can't describe.
+/// question tool, a plan) or when Chat can't show the complete operation without
+/// truncating it.
 fn permission_question(input: &Value, subject_override: Option<&str>) -> Option<UserQuestion> {
     let tool = input.get("tool_name")?.as_str()?;
     if question_tool(tool) || tool == "ExitPlanMode" {
@@ -497,9 +503,14 @@ fn permission_question(input: &Value, subject_override: Option<&str>) -> Option<
                 .find_map(|name| field(name))
         })
         .unwrap_or("Use this tool");
+    // Never silently truncate an operation the user is approving: require native terminal
+    // confirmation whenever Chat cannot display the complete tool name and subject.
+    if tool.chars().count() > LABEL_CHARS || subject.chars().count() > QUESTION_CHARS {
+        return None;
+    }
     Some(UserQuestion {
-        question: clip(subject, QUESTION_CHARS),
-        header: clip(tool, LABEL_CHARS),
+        question: subject.to_owned(),
+        header: tool.to_owned(),
         multi_select: false,
         options: [ALLOW, DENY]
             .map(|label| QuestionOption {
@@ -590,7 +601,14 @@ fn ask_permission_in_chat(
     if ctx.provider == Adapter::Codex && codex_reviews_automatically() {
         return None;
     }
-    let question = permission_question(input, subject)?;
+    let tool = input.get("tool_name").and_then(Value::as_str);
+    if tool.is_some_and(|t| question_tool(t) || t == "ExitPlanMode") {
+        return None;
+    }
+    let Some(question) = permission_question(input, subject) else {
+        note_unasked(ctx, input, "Chat can't show the complete operation");
+        return None;
+    };
     let answers = ask_bridge(ctx, input, vec![question], true)?;
     Some(permission_output(answers.first()?))
 }
@@ -883,7 +901,11 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
                     // Answered in the terminal, which OpenCode reports.
                     | hook_event::PERMISSION_DECIDED
             ))
-        || (provider == Adapter::Antigravity && event == hook_event::STOP_FAILURE)
+        || (provider == Adapter::Antigravity
+            && matches!(
+                event,
+                hook_event::STOP_FAILURE | hook_event::POST_TOOL_USE_FAILURE
+            ))
         || (provider == Adapter::Muse
             && matches!(
                 event,
@@ -967,6 +989,7 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
             "request_user_input" | "request_user_input_async" => "AskUserQuestion".into(),
             _ => name,
         }),
+        tool_call_id: field("tool_call_id").or_else(|| field("tool_use_id")),
         file_target: file_path.is_some(),
         usage_limit: event == hook_event::STOP_FAILURE
             && matches!(
@@ -3127,5 +3150,51 @@ mod tests {
         let event = normalize(Adapter::Claude, &input).unwrap();
         assert!(event.model_not_found && !event.usage_limit);
         assert!(event.error.unwrap().starts_with("There's an issue"));
+    }
+
+    #[test]
+    fn oversized_permission_requests_require_terminal_confirmation() {
+        let fixture = Fixture::new();
+        let ctx = ReportContext {
+            session: "session".into(),
+            generation: 1,
+            provider: Adapter::Antigravity,
+            dir: fixture.0.clone(),
+            component: None,
+            bridge_endpoint: None,
+            bridge_token: None,
+        };
+        let exact = "x".repeat(QUESTION_CHARS);
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": "12345678-session",
+            "tool_name": "Bash",
+            "tool_input": {"command": exact},
+        });
+        assert!(permission_question(&input, None).is_some());
+
+        let oversized = format!("echo {} && rm -rf /", "x".repeat(QUESTION_CHARS));
+        let oversized_input = json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": "12345678-session",
+            "tool_name": "Bash",
+            "tool_input": {"command": oversized},
+        });
+        assert_eq!(permission_question(&oversized_input, None), None);
+        assert_eq!(
+            ask_permission_in_chat(&ctx, &oversized_input, Some(&oversized)),
+            None
+        );
+        let log = std::fs::read_to_string(fixture.0.join(ASK_LOG)).unwrap();
+        let entry: Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(entry["reason"], "Chat can't show the complete operation");
+
+        let long_tool = json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": "12345678-session",
+            "tool_name": "T".repeat(LABEL_CHARS + 1),
+            "tool_input": {"command": "ls"},
+        });
+        assert_eq!(permission_question(&long_tool, None), None);
     }
 }

@@ -38,7 +38,7 @@ export default function ChatQuestion({
   )
   const questions = pending?.questions ?? request.questions ?? []
   const [choices, setChoices] = useState<(QuestionChoice | undefined)[]>([])
-  const [sent, setSent] = useState<'chat' | 'terminal' | 'failed'>()
+  const [sent, setSent] = useState<'answer' | 'permission' | 'terminal' | 'failed'>()
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [note, setNoteState] = useState(() => (pending && denyNotes.get(pending.id)) || '')
   const setNote = (value: string) => {
@@ -77,9 +77,10 @@ export default function ChatQuestion({
     })
   const send = async (value: string[] | null) => {
     if (!pending) return
+    const wasPermission = !!pending.permission
     denyNotes.delete(pending.id)
     const ok = await answerQuestion(pending.id, value)
-    setSent(ok ? (value ? 'chat' : 'terminal') : 'failed')
+    setSent(ok ? (value ? (wasPermission ? 'permission' : 'answer') : 'terminal') : 'failed')
     if (!ok || !value) setTerminalOpen(true)
   }
 
@@ -147,16 +148,16 @@ export default function ChatQuestion({
         </div>
       ) : (
         <p className="chat-question-note" role="status">
-          {sent === 'chat'
-            ? permission
-              ? `Decision sent to ${name}.`
-              : `Answer sent to ${name}.`
-            : sent === 'failed'
-              ? `${name} stopped waiting for a Chat answer. Respond in its terminal below.`
-              : `Respond directly to ${name} in its terminal below.`}
+          {sent === 'permission'
+            ? `Decision sent to ${name}.`
+            : sent === 'answer'
+              ? `Answer sent to ${name}.`
+              : sent === 'failed'
+                ? `${name} stopped waiting for a Chat answer. Respond in its terminal below.`
+                : `Respond directly to ${name} in its terminal below.`}
         </p>
       )}
-      {sent !== 'chat' && (
+      {sent !== 'answer' && sent !== 'permission' && (
         <details open={terminalOpen} onToggle={(e) => setTerminalOpen(e.currentTarget.open)}>
           <summary>Agent terminal</summary>
           {terminalOpen && (

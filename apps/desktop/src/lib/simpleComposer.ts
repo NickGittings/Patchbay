@@ -16,6 +16,7 @@ import { persistReplies } from './simpleReplies'
 import type { SimpleStage } from './simple'
 import { simpleKey, useSimpleUi, type Mention, type SimpleUi } from './simpleUi'
 import { sessionReportedHooks, type HooksCheck } from './agentHooks'
+import { bootstrapFailed } from './chat'
 import { providerLabel } from './providers'
 
 /** Opens the lead's context reset confirmation; it never reaches a terminal. */
@@ -370,6 +371,7 @@ export type HooksNotice = 'missing' | 'failed' | 'unsupported'
 export const COMPOSER_STATUS = {
   disconnected: 'Session service disconnected',
   startingLeadPrefix: 'Starting Lead',
+  startupFailed: 'Lead startup failed',
   waitingForPrompt: 'Waiting for ready prompt…',
   ready: 'Ready',
   unsupportedAgent: 'Chat can’t message this agent',
@@ -414,22 +416,7 @@ export function composerStatus({
 }): { label: string; sendable: boolean; action: 'send' | 'queue' | 'none'; notice?: HooksNotice } {
   if (!connected || (session?.running && (session.disconnected || session.interrupted)))
     return { label: COMPOSER_STATUS.disconnected, sendable: false, action: 'none' }
-  if (session?.running && session.chatStartup === 'pending')
-    return {
-      label: `${COMPOSER_STATUS.startingLeadPrefix} · ${providerLabel(provider ?? 'codex')}…`,
-      sendable: false,
-      action: 'none',
-    }
-  if (pending) return { label: COMPOSER_STATUS.waitingForPrompt, sendable: false, action: 'none' }
   const running = !!session?.running
-  if (running && ready) return { label: COMPOSER_STATUS.ready, sendable: true, action: 'send' }
-  if (provider === null)
-    return {
-      label: COMPOSER_STATUS.unsupportedAgent,
-      sendable: false,
-      action: 'none',
-      notice: 'unsupported',
-    }
   const agent = session?.status?.agent
   const reporting = sessionReportedHooks(session) || (running && !!agent?.authoritative)
   const notice = reporting
@@ -439,6 +426,26 @@ export function composerStatus({
       : installed === 'failed'
         ? 'failed'
         : undefined
+  if (running && session.chatStartup === 'pending') {
+    if (notice)
+      return { label: COMPOSER_STATUS.needsHooks, sendable: false, action: 'none', notice }
+    if (bootstrapFailed(session))
+      return { label: COMPOSER_STATUS.startupFailed, sendable: false, action: 'none' }
+    return {
+      label: `${COMPOSER_STATUS.startingLeadPrefix} · ${providerLabel(provider ?? 'codex')}…`,
+      sendable: false,
+      action: 'none',
+    }
+  }
+  if (pending) return { label: COMPOSER_STATUS.waitingForPrompt, sendable: false, action: 'none' }
+  if (running && ready) return { label: COMPOSER_STATUS.ready, sendable: true, action: 'send' }
+  if (provider === null)
+    return {
+      label: COMPOSER_STATUS.unsupportedAgent,
+      sendable: false,
+      action: 'none',
+      notice: 'unsupported',
+    }
   if (!running) {
     if (provider === undefined || installed === undefined)
       return { label: COMPOSER_STATUS.checkingHooks, sendable: false, action: 'none' }
@@ -579,6 +586,14 @@ export async function waitForPrompt(
       throw new Error('The worktree or session changed. Your draft was kept.')
     if (session.status?.agent?.state === 'needsInput')
       throw new Error('The agent needs input in its terminal.')
+    if (bootstrapFailed(session)) {
+      const reason = session.status?.modelRejected ?? session.status?.agent?.message
+      throw new Error(
+        reason
+          ? `Lead startup failed: ${reason}`
+          : 'Lead startup failed. Check its terminal or restart the agent.',
+      )
+    }
     if (promptReady(session)) return
     if (
       port.allowWorking &&
@@ -801,7 +816,8 @@ export function composerStatusSeverity(
   label: string | undefined,
 ): 'normal' | 'info' | 'warning' | 'error' {
   if (normalStatus(label)) return 'normal'
-  if (label === COMPOSER_STATUS.disconnected) return 'error'
+  if (label === COMPOSER_STATUS.disconnected || label === COMPOSER_STATUS.startupFailed)
+    return 'error'
   if (label?.startsWith(COMPOSER_STATUS.startingLeadPrefix) || (label && INFO_STATUSES.has(label)))
     return 'info'
   return 'warning'
@@ -815,6 +831,8 @@ export function idleComposerStatus({
   hasPreset,
   pending,
   connected,
+  provider,
+  installed,
 }: {
   autoActive: boolean
   hasTeam: boolean
@@ -822,16 +840,45 @@ export function idleComposerStatus({
   hasPreset: boolean
   pending: boolean
   connected: boolean
-}) {
+  /** Selected preset's provider when starting or reconnecting; `null` for unsupported. */
+  provider?: import('../types').AgentProvider | null
+  installed?: HooksCheck
+}): { label: string; sendable: boolean; action: 'send' | 'queue' | 'none'; notice?: HooksNotice } {
+  if (autoActive)
+    return { label: COMPOSER_STATUS.pauseAuto, sendable: false, action: 'none', notice: undefined }
+  if (!hasTeam && !(hasProject && hasPreset))
+    return {
+      label: COMPOSER_STATUS.chooseAgent,
+      sendable: false,
+      action: 'none',
+      notice: undefined,
+    }
+  if (hasProject && (hasTeam || hasPreset)) {
+    if (provider === null)
+      return {
+        label: COMPOSER_STATUS.unsupportedAgent,
+        sendable: false,
+        action: 'none',
+        notice: 'unsupported',
+      }
+    if (installed === false || installed === 'failed')
+      return {
+        label: COMPOSER_STATUS.needsHooks,
+        sendable: false,
+        action: 'none',
+        notice: installed === false ? 'missing' : 'failed',
+      }
+    if (provider !== undefined && installed === undefined)
+      return {
+        label: COMPOSER_STATUS.checkingHooks,
+        sendable: false,
+        action: 'none',
+        notice: undefined,
+      }
+  }
   return {
-    label: autoActive
-      ? COMPOSER_STATUS.pauseAuto
-      : hasTeam
-        ? COMPOSER_STATUS.sendToReconnect
-        : hasProject && hasPreset
-          ? COMPOSER_STATUS.readyToStart
-          : COMPOSER_STATUS.chooseAgent,
-    sendable: !autoActive && !pending && hasProject && connected && (hasTeam || hasPreset),
+    label: hasTeam ? COMPOSER_STATUS.sendToReconnect : COMPOSER_STATUS.readyToStart,
+    sendable: !pending && hasProject && connected && (hasTeam || hasPreset),
     action: 'none' as const,
     notice: undefined,
   }

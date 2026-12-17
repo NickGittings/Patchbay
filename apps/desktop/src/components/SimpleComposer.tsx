@@ -10,7 +10,7 @@ import {
 } from '../lib/chat'
 import { useClockNow } from '../lib/clock'
 import { exhaustedWindows, useUsage } from '../lib/usage'
-import { chatPreset, startChatAgent } from '../lib/chatAgent'
+import { chatPreset, defaultChatPreset, startChatAgent } from '../lib/chatAgent'
 import { chatWorkflowEnabled, setChatWorkflow } from '../lib/chatWorkflowSettings'
 import {
   continueChat,
@@ -78,7 +78,8 @@ import { saveChatAttachment } from '../lib/ipc'
 import { logLaunch, logSimple } from '../lib/simpleActions'
 import { enqueuePrompt, flushQueued } from '../lib/simpleQueue'
 import { refreshSession, reconcileFreshSessions } from '../lib/sessions'
-import { useAgentHooksInstalled } from '../lib/agentHooks'
+import { useAgentHooksInstalled, usePresetProviders } from '../lib/agentHooks'
+import { pendingQuestion, useAgentQuestions } from '../lib/agentQuestions'
 import { boardOrder } from '../lib/stories'
 import { warnAfterResume } from '../lib/reservedWorktree'
 import type { StoryKind } from '../types'
@@ -263,8 +264,16 @@ export default function SimpleComposer({
   }, [compactSettle])
   const ready = promptReady(state, lastSubmit)
   const running = !!state?.running
+  const autoActive = !team && chatAutoActive(s.autoStatus)
+  const selectedPreset =
+    s.project && !recipient && !autoActive
+      ? (team?.lead.preset ??
+        defaultChatPreset(s.devices, s.agentRoles, ui.chatPreset ?? s.chatAgent))
+      : undefined
+  const [presetProvider] = usePresetProviders(selectedPreset ? [selectedPreset] : [])
   // No recipient yet (before Send starts the planner) has no provider, so no usage warning.
   const provider = recipient ? recipientProvider(recipient) : null
+  const hookProvider = recipient ? provider : selectedPreset ? presetProvider : undefined
   // A team send always goes to the lead, so the lead must be the recipient checked here.
   const leadSelected = !!team && (!recipient || recipient.id === team.lead.sessionId)
   // Only Claude reports compaction, which `/compact`'s readiness waits on.
@@ -283,9 +292,9 @@ export default function SimpleComposer({
     if (usageKnown && !spentNow && useSimpleUi.getState().worktrees[scopeKey]?.limitTried)
       useSimpleUi.getState().patch(scopeKey, { limitTried: null })
   }, [usageKnown, spentNow, scopeKey])
-  const hooks = useAgentHooksInstalled(provider ? [provider] : [])
+  const hooks = useAgentHooksInstalled(hookProvider ? [hookProvider] : [])
   // Installed hooks, not `authoritative`, which lapses on Esc and is unset until the first hook.
-  const installed = provider ? hooks[provider] : undefined
+  const installed = hookProvider ? hooks[hookProvider] : undefined
   const deliveryStatus = composerStatus({
     pending,
     connected: s.serviceConnected,
@@ -294,7 +303,6 @@ export default function SimpleComposer({
     session: state,
     ready: ready || awaiting,
   })
-  const autoActive = !team && chatAutoActive(s.autoStatus)
   const status =
     !recipient || autoActive
       ? idleComposerStatus({
@@ -304,6 +312,8 @@ export default function SimpleComposer({
           hasPreset: !!(s.project && chatPreset(s.project.id, task)),
           pending,
           connected: s.serviceConnected,
+          provider: hookProvider === undefined ? undefined : baseProvider(hookProvider),
+          installed,
         })
       : deliveryStatus
   const query = ui.mentions.some((m) => caret > m.start && caret <= m.end)
@@ -708,7 +718,11 @@ export default function SimpleComposer({
       input.current?.setSelectionRange(start + token.length, start + token.length),
     )
   }
-  const canInterrupt = !autoActive && s.serviceConnected && interruptible(state, ready || awaiting)
+  const activeQuestion = useAgentQuestions((q) =>
+    recipient ? pendingQuestion(q.pending, recipient.id, state?.generation) : undefined,
+  )
+  const canInterrupt =
+    !autoActive && !activeQuestion && s.serviceConnected && interruptible(state, ready || awaiting)
   const interrupt = async () => {
     if (!recipient || state?.generation === undefined) return
     setError('')

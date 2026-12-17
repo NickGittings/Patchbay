@@ -7,6 +7,7 @@ import {
   composerSendAction,
   composerStatus,
   composerStatusSeverity,
+  idleComposerStatus,
   COMPACT_MAX_MS,
   COMPACT_SETTLE_MS,
   normalStatus,
@@ -911,5 +912,90 @@ test('composerSendAction switches cleanly between send, queue, and stop', () => 
   expect(composerSendAction({ ...base, action: 'queue', attaching: true })).toEqual({
     mode: 'queue',
     disabled: true,
+  })
+})
+
+test('failed bootstrap rejects waitForPrompt immediately and surfaces hooks or startup errors', async () => {
+  const failed = {
+    ...ready(),
+    chatStartup: 'pending' as const,
+    status: {
+      ...ready().status!,
+      agent: {
+        ...ready().status!.agent!,
+        state: 'idle' as const,
+        provider: 'antigravity' as const,
+        message: 'HTTP 429: Resource exhausted',
+      },
+    },
+  }
+  const p = { ...port(), session: () => failed }
+  await expect(waitForPrompt(context, { ...p, allowWorking: true })).rejects.toThrow(
+    'Lead startup failed: HTTP 429: Resource exhausted',
+  )
+  expect(
+    composerStatus({
+      pending: false,
+      connected: true,
+      provider: 'antigravity',
+      installed: true,
+      session: failed,
+      ready: false,
+    }),
+  ).toMatchObject({ label: 'Lead startup failed', sendable: false })
+  expect(composerStatusSeverity('Lead startup failed')).toBe('error')
+  // Missing hooks are never hidden behind "Starting Lead…".
+  const startingNoHooks = {
+    running: true,
+    generation: 1,
+    chatStartup: 'pending' as const,
+    status: { lastOutputMs: 1, active: false } as SessionState['status'],
+  }
+  expect(
+    composerStatus({
+      pending: false,
+      connected: true,
+      provider: 'antigravity',
+      installed: false,
+      session: startingNoHooks,
+      ready: false,
+    }),
+  ).toMatchObject({
+    label: 'Chat needs agent status integration',
+    sendable: false,
+    notice: 'missing',
+  })
+  // Pre-start idle composer also gates on missing/unsupported hooks.
+  expect(
+    idleComposerStatus({
+      autoActive: false,
+      hasTeam: false,
+      hasProject: true,
+      hasPreset: true,
+      pending: false,
+      connected: true,
+      provider: 'antigravity',
+      installed: false,
+    }),
+  ).toMatchObject({
+    label: 'Chat needs agent status integration',
+    sendable: false,
+    notice: 'missing',
+  })
+  expect(
+    idleComposerStatus({
+      autoActive: false,
+      hasTeam: false,
+      hasProject: true,
+      hasPreset: true,
+      pending: false,
+      connected: true,
+      provider: null,
+      installed: undefined,
+    }),
+  ).toMatchObject({
+    label: 'Chat can’t message this agent',
+    sendable: false,
+    notice: 'unsupported',
   })
 })

@@ -158,8 +158,12 @@ export function restoredChats(value: unknown): SavedChat[] {
           c.entries.filter(isEntry).map((e) => {
             if (e.kind === 'prompt') return { ...e, mentions: e.mentions ?? [] }
             if (e.kind === 'reply') {
-              const { turn, ...rest } = e
-              return typeof turn === 'string' && turn ? { ...rest, turn } : rest
+              const { turn, failed, ...rest } = e
+              return {
+                ...rest,
+                ...(typeof turn === 'string' && turn ? { turn } : {}),
+                ...(failed === true ? { failed: true as const } : {}),
+              }
             }
             return e
           }),
@@ -321,6 +325,7 @@ export function liveEntries(
               sequence: reply.sequence,
               text: reply.text,
               ...(reply.turn ? { turn: reply.turn } : {}),
+              ...(reply.failed ? { failed: true as const } : {}),
             },
           ]
         : [],

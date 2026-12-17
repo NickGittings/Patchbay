@@ -131,6 +131,16 @@ export function terminalStatus(
           attention: 0,
         }
       case 'idle':
+        if (agent.message) {
+          const unseen = seenMs < agent.sinceMs
+          return {
+            health: 'fail',
+            label: 'Turn failed',
+            detail: join(agent.message, ago(agent.sinceMs, now)),
+            attention: unseen ? 3 : 0,
+            unseenSince: unseen ? agent.sinceMs : undefined,
+          }
+        }
         return {
           health: 'waiting',
           label: 'Idle',

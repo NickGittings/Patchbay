@@ -759,6 +759,7 @@ export interface Reply {
   atMs: number
   turn: string | null
   text: string
+  failed?: boolean
 }
 export type TerminalEvent = (
   | {

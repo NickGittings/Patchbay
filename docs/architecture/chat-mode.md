@@ -178,8 +178,12 @@ The lead launches with Chat's own model for its preset and Sub-builders and quic
 
 `AgentReport.limitStoppedMs` records a turn ended by a usage limit: Codex's `task_complete` with
 `usage_limit_exceeded` (read by `agent_context::CodexReader`, accepted only at or after the current
-turn's prompt) or Claude's `StopFailure` with `rate_limit` or `billing_error`. The next turn clears
-it. The agent reads Idle, and lead replacement stays allowed. Coordination is held
+turn's prompt), Claude's `StopFailure` with `rate_limit` or `billing_error`, or Antigravity's
+`Stop` error classified as `rate_limit` or `billing_error`. Non-bootstrap `StopFailure` turns also
+preserve `AgentReport.message` and emit a `Reply { failed: true }` so failed turns stay visible in
+the timeline (and surface as "Turn failed" in `terminalStatus`). The next turn clears it. The agent
+reads Idle, and lead replacement stays allowed (including when a `ChatStartup::Pending` bootstrap
+turn fails with an error, limit, or model rejection: `chat::bootstrap_failed` ↔ `chat.ts::bootstrapFailed`). Coordination is held
 (`chat::limit_held`) for 15 minutes and for as long as the subscription has a spent window, then
 retries, so a brief rate limit does not stall a team. OpenRouter profiles and local models
 (`PATCHBAY_LOCAL_MODEL`) spend no subscription window, so only the 15-minute hold applies to them. Held messages never hold the user's prompt, which
@@ -208,10 +212,13 @@ Ordinary implementation/planning launches keep their existing handoff behavior. 
 resumes and conversation resets retain the launch purpose.
 
 The briefing ends with `## Lead role` (`chat::LEAD_ROLE_HEADING`): `chat::lead_instructions`, the
-structured coordination instructions. A handoff repeats them only for a lead whose standing
+structured coordination instructions. When Antigravity's `SessionStart` hook truncates a briefing
+above `ANTIGRAVITY_BRIEFING_LIMIT` (256 KiB), it reserves space for `## Lead role` at the end and
+`context::decorate_agent` leaves `briefing_inlined` false so recovery still knows the full briefing
+was not inlined. A handoff repeats them only for a lead whose standing
 instructions lack them. `chat::role_briefed` requires `SessionSpec::briefing_inlined`, which the
 launch sets only when it injected the briefing's full text. An adopted conversation, an older
-briefing, a Codex briefing too long to inline (Codex reads it once from a file), and a command
+briefing, a Codex or Antigravity briefing too long to inline, and a command
 Patchbay could not decorate (shell operators or `--`, a wrapper or local-model launcher, an
 unsupported Codex subcommand) all get the full role; a lead briefed with its role gets a one-line
 pointer instead. A replacement lead's briefing carries the role, a note and (for forgotten-lead
@@ -332,6 +339,8 @@ the recorded committed baseline even when the target contains local changes. Cod
 refuses dirty targets without committing or stashing user changes. Dependencies wait for submitted
 reports or integrated code, and launch reservations enforce the team-wide sub-builder limit (default two,
 excluding the lead).
+Retrying a round ID requires the same execution mode (shared or isolated) and target worktree.
+Changing either requires a new round ID.
 
 The authenticated `agent team*` CLI derives membership from persisted session and task identities,
 including isolated sub-builder tasks. Session protocol 21 returns the authenticated process generation;
@@ -461,7 +470,12 @@ The lead requests progress, findings, blockers and dependencies from existing ag
 `team.informationRequests` tracks questions and responses durably. Busy recipients receive questions
 at their next ready prompt and answer with `agent team-reply --id <request-id> --text <response>`.
 Requests and replies deduplicate by ID and authenticate the recipient’s membership and generation.
+The lead may address an assigned worker by session ID or assignment ID. Both route to the
+assignment, which keeps its reporting rights even when the lead also coordinates the session's
+scope. Generated inbox IDs have room for prefixes on full-length (80-character) request IDs.
 Exited or superseded recipients produce a durable failure notice without launching a replacement sub-builder.
+Pending questions are retired on failure or reply. Delivery checks the original generation
+again so a replacement session cannot receive a stale question before reconciliation.
 The lead synthesizes reported results and validation for the user and follows up on outstanding requests.
 
 Provider-native compaction remains in control of context size. An observed compaction, provider

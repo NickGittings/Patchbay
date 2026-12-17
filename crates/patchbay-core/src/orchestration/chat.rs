@@ -787,9 +787,26 @@ fn limit_held(
     now_ms.saturating_sub(stopped_ms) < LIMIT_RETRY_MS
         || limit_usage_provider(r, now_ms).is_some_and(exhausted)
 }
-/// No turn is left to protect: the process ended, its turn finished, or a limit ended it.
+/// Its internal chat bootstrap turn ended in an error, usage limit, or model rejection.
+fn bootstrap_failed(r: &Record) -> bool {
+    r.snapshot.as_ref().is_some_and(|s| {
+        s.running
+            && s.chat_startup == Some(crate::status::ChatStartup::Pending)
+            && (s.status.model_rejected.is_some()
+                || s.status.agent.as_ref().is_some_and(|a| {
+                    a.authoritative
+                        && a.state == crate::status::AgentState::Idle
+                        && (a.message.is_some() || a.limit_stopped_ms.is_some())
+                }))
+    })
+}
+/// No turn is left to protect: the process ended, its turn finished, a limit ended it, or its
+/// startup bootstrap failed.
 fn replaceable(r: &Record) -> bool {
-    !r.snapshot.as_ref().is_some_and(|s| s.running) || ready(r) || limit_stopped(r)
+    !r.snapshot.as_ref().is_some_and(|s| s.running)
+        || ready(r)
+        || limit_stopped(r)
+        || bootstrap_failed(r)
 }
 pub(super) fn supported(t: &TerminalSpec) -> bool {
     t.kind == crate::TerminalKind::Agent
@@ -1159,6 +1176,10 @@ pub fn list(root: &Path, project: &str) -> Result<Vec<Team>> {
             .collect())
     })
 }
+// Generated inbox keys include a prefix in addition to the caller's full ID.
+const MESSAGE_ID_LIMIT: usize = ID_LIMIT + 32;
+const ASK_PREFIX: &str = "ask-";
+
 fn append(
     t: &mut Team,
     id: String,
@@ -1167,7 +1188,7 @@ fn append(
     assignment: Option<String>,
     text: String,
 ) -> Result<()> {
-    valid_id(&id)?;
+    validate_id_length_and_chars(&id, MESSAGE_ID_LIMIT)?;
     ensure!(
         !text.trim().is_empty() && text.len() <= MESSAGE_LIMIT,
         "Message must contain 1–65536 bytes"
@@ -1277,6 +1298,28 @@ fn note_updated_role(t: &mut Team) -> Result<()> {
     );
     append_passive(t, id, text)
 }
+fn assigned_worker<'a>(s: &'a Store, t: &Team, record: &Record) -> Option<&'a Job> {
+    s.runs
+        .iter()
+        .filter(|run| run.chat_team.as_deref() == Some(&t.id))
+        .flat_map(|run| &run.jobs)
+        .find(|job| {
+            job.session_id.as_deref() == Some(&record.id)
+                && job.task == record.metadata.task
+                && record.request_ids.last() == Some(&job.request_id)
+        })
+}
+
+fn recipient_id(s: &Store, t: &Team, records: &[Record], to: String) -> String {
+    if to == LEAD_RECIPIENT || member(s, t, &to).is_some() {
+        return to;
+    }
+    record(records, &t.project_id, &to)
+        .ok()
+        .and_then(|r| assigned_worker(s, t, r))
+        .map_or(to, |job| job.id.clone())
+}
+
 fn actor(s: &Store, launch: &LaunchContext, records: &[Record]) -> Result<(usize, String)> {
     let r = record(records, &launch.project_id, &launch.agent_session)?;
     ensure!(
@@ -1302,6 +1345,12 @@ fn actor(s: &Store, launch: &LaunchContext, records: &[Record]) -> Result<(usize
         );
         return Ok((i, LEAD_RECIPIENT.into()));
     }
+    // A session may also have a scope from coordination or an older session-addressed ask.
+    for (i, t) in teams() {
+        if let Some(job) = assigned_worker(s, t, r) {
+            return Ok((i, job.id.clone()));
+        }
+    }
     for (i, t) in teams() {
         if t.scopes
             .get(&launch.agent_session)
@@ -1309,19 +1358,6 @@ fn actor(s: &Store, launch: &LaunchContext, records: &[Record]) -> Result<(usize
             && reaches(t, r)
         {
             return Ok((i, launch.agent_session.clone()));
-        }
-        if let Some(j) = s
-            .runs
-            .iter()
-            .filter(|r| r.chat_team.as_deref() == Some(&t.id))
-            .flat_map(|r| &r.jobs)
-            .find(|j| {
-                j.session_id.as_deref() == Some(&launch.agent_session)
-                    && j.task == launch.task
-                    && r.request_ids.last() == Some(&j.request_id)
-            })
-        {
-            return Ok((i, j.id.clone()));
         }
     }
     Err(anyhow!("Session is not a current member of a chat team"))
@@ -1373,9 +1409,11 @@ pub fn command(
                     !text.trim().is_empty() && text.len() <= 32000,
                     "Invalid question"
                 );
+                let to = recipient_id(s, &t, records, to);
                 if let Some(previous) = t.information_requests.iter().find(|r| r.id == id) {
                     ensure!(
-                        previous.recipient == to && previous.question == text,
+                        recipient_id(s, &t, records, previous.recipient.clone()) == to
+                            && previous.question == text,
                         "Information request ID already used"
                     );
                 } else {
@@ -1423,7 +1461,7 @@ pub fn command(
                     });
                     append(
                         &mut t,
-                        format!("ask-{id}"),
+                        format!("{ASK_PREFIX}{id}"),
                         LEAD_RECIPIENT,
                         &to,
                         Some(to.clone()),
@@ -1447,7 +1485,8 @@ pub fn command(
                     .find(|r| r.id == id)
                     .ok_or_else(|| anyhow!("Unknown information request"))?;
                 ensure!(
-                    request.recipient == who && Some(request.generation) == launch.generation,
+                    recipient_id(s, &s.teams[index], records, request.recipient.clone()) == who
+                        && Some(request.generation) == launch.generation,
                     "Information request belongs to another agent generation"
                 );
                 ensure!(
@@ -1766,6 +1805,14 @@ pub fn command(
                         existing.chat_team.as_deref() == Some(&t.id),
                         "Round identity belongs to another team"
                     );
+                    ensure!(
+                        existing.task.as_deref() == worktree.as_deref().or(t.task.as_deref())
+                            && existing
+                                .jobs
+                                .iter()
+                                .all(|job| job.shared_worktree == shared),
+                        "Round identity already used with a different execution mode or worktree"
+                    );
                     let mut copy = existing.clone();
                     let count = copy.jobs.len();
                     add_assignments(&mut copy, assignments)?;
@@ -1889,6 +1936,8 @@ pub fn command(
                 s.runs.push(r);
             }
             Command::Send { id, to, text } => {
+                valid_id(&id)?;
+                let to = recipient_id(s, &t, records, to);
                 ensure!(
                     lead || to == LEAD_RECIPIENT,
                     "Workers communicate only with their owning lead"
@@ -3362,6 +3411,7 @@ pub fn side_message(
             member(s, &t, assignment).is_some(),
             "Sub-builder is outside this team"
         );
+        valid_id(&message_id)?;
         let t = team(s, project, id)?;
         append(
             t,
@@ -4460,6 +4510,7 @@ pub fn reconcile(
                     ),
                 )?;
             }
+            retire_closed_questions(&mut t);
             for record in records
                 .iter()
                 .filter(|r| {
@@ -4871,7 +4922,7 @@ fn lead_launch(
     let launched = crate::config::resolve_terminal(terminal)?;
     let metadata: crate::session::Metadata = serde_json::from_value(serde_json::json!({
         "projectId":project_id, "projectName":project.name, "projectRoot":project.root, "componentId":crate::model::TASK_ROOT_SCOPE,
-        "terminalId":launched.id, "task":t.task, "name":launched.name, "kind":"agent", "adapter":launched.adapter, "command":launched.command,
+        "terminalId":launched.id, "task":t.task, "name":launched.name, "kind":"agent", "adapter":crate::context::agent_provider(&launched), "command":launched.command,
         "device":launched.device, "model":crate::session::launched_model(&launched)
     }))?;
     spec.id = crate::model::task_session_id(
@@ -5344,6 +5395,25 @@ pub fn deliver(
         call,
     )
 }
+fn message_question<'a>(
+    requests: &'a [InformationRequest],
+    m: &Message,
+) -> Option<&'a InformationRequest> {
+    let id = m.id.strip_prefix(ASK_PREFIX)?;
+    requests
+        .iter()
+        .find(|q| q.id == id && q.recipient == m.recipient && m.sender == LEAD_RECIPIENT)
+}
+
+// Also retire questions left pending by older builds or returned to pending by delivery recovery.
+fn retire_closed_questions(t: &mut Team) {
+    t.messages.retain(|m| {
+        m.state != DeliveryState::Pending
+            || message_question(&t.information_requests, m)
+                .is_none_or(|q| q.error.is_none() && q.response.is_none())
+    });
+}
+
 fn deliver_at(
     root: &Path,
     project: &str,
@@ -5418,6 +5488,7 @@ fn deliver_at(
             }
             t.recovery = false;
         }
+        retire_closed_questions(&mut t);
         let recipients: HashSet<_> = t
             .messages
             .iter()
@@ -5493,8 +5564,16 @@ fn deliver_at(
             let mut messages: Vec<_> = t
                 .messages
                 .iter()
-                .filter(|m| m.recipient == recipient && m.state == DeliveryState::Pending)
+                .filter(|m| {
+                    m.recipient == recipient
+                        && m.state == DeliveryState::Pending
+                        && message_question(&t.information_requests, m)
+                            .is_none_or(|q| q.generation == generation)
+                })
                 .collect();
+            if messages.is_empty() {
+                continue;
+            }
             // A lead reads its handoff before the messages that piled up while it was replaced.
             messages.sort_by_key(|m| !is_handoff(m));
             let messages: Vec<_> = messages.into_iter().take(32).cloned().collect();
@@ -9312,6 +9391,187 @@ mod tests {
             std::slice::from_ref(&f.lead),
         )
         .unwrap();
+    }
+    #[test]
+    fn session_addressed_question_preserves_assignment_reply_and_report() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Report, &[])]);
+        let (_, w) = f.launch("a");
+        command(
+            &f.dir,
+            &f.project,
+            &f.auth(),
+            &[f.lead.clone(), w.clone()],
+            Command::Ask {
+                id: "progress".into(),
+                to: w.id.clone(),
+                text: "Status?".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(f.state().information_requests[0].recipient, "a");
+        command(
+            &f.dir,
+            &f.project,
+            &f.auth(),
+            &[f.lead.clone(), w.clone()],
+            Command::Coordinate {
+                session: w.id.clone(),
+                components: vec![],
+                paths: vec![],
+            },
+        )
+        .unwrap();
+        f.worker_cmd(
+            &w,
+            Command::Reply {
+                id: "progress".into(),
+                text: "Done".into(),
+            },
+        )
+        .unwrap();
+        f.worker_cmd(
+            &w,
+            Command::Report {
+                summary: "Done".into(),
+                outputs: vec![],
+            },
+        )
+        .unwrap();
+    }
+    #[test]
+    fn maximum_length_question_id_allows_failure_notice() {
+        let f = Fixture::new();
+        let w = session(&f.dir, "existing");
+        command(
+            &f.dir,
+            &f.project,
+            &f.auth(),
+            &[f.lead.clone(), w.clone()],
+            Command::Ask {
+                id: "a".repeat(80),
+                to: w.id.clone(),
+                text: "Status?".into(),
+            },
+        )
+        .unwrap();
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        assert!(f.state().information_requests[0].error.is_some());
+    }
+    #[test]
+    fn round_retry_rejects_changed_execution_mode() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Report, &[])]);
+        assert!(
+            f.cmd(Command::DelegateShared {
+                id: "round1".into(),
+                assignments: vec![assignment("a", ResultKind::Report, &[])],
+                worktree: None
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn failed_question_never_reaches_replacement_session() {
+        for reconcile_first in [true, false] {
+            let f = Fixture::new();
+            let mut w = session(&f.dir, "existing");
+            command(
+                &f.dir,
+                &f.project,
+                &f.auth(),
+                &[f.lead.clone(), w.clone()],
+                Command::Ask {
+                    id: "progress".into(),
+                    to: w.id.clone(),
+                    text: "Old question?".into(),
+                },
+            )
+            .unwrap();
+            w.snapshot.as_mut().unwrap().generation += 1;
+            let records = [f.lead.clone(), w.clone()];
+            if reconcile_first {
+                reconcile(&f.dir, "p", &records, false).unwrap();
+                assert!(f.state().information_requests[0].error.is_some());
+            }
+            command(
+                &f.dir,
+                &f.project,
+                &f.auth(),
+                &records,
+                Command::Send {
+                    id: "fresh".into(),
+                    to: w.id.clone(),
+                    text: "New message".into(),
+                },
+            )
+            .unwrap();
+            let mut received = String::new();
+            deliver(&f.dir, "p", &f.team.id, &records, |req| {
+                if let Request::Prompt { id, text, .. } = req
+                    && id == w.id
+                {
+                    received = text;
+                }
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            assert!(received.contains("New message"));
+            assert!(!received.contains("Old question?"), "{received}");
+        }
+    }
+
+    #[test]
+    fn maximum_length_workflow_id_allows_completion_notice() {
+        let f = Fixture::new();
+        let id = "a".repeat(80);
+        f.cmd(Command::Request {
+            id: id.clone(),
+            action: "startTask".into(),
+            settings: serde_json::json!({"instructions":"Export CSV"}),
+        })
+        .unwrap();
+        for state in [WorkflowState::Starting, WorkflowState::Completed] {
+            ctl(
+                &f,
+                Control::RequestState {
+                    id: id.clone(),
+                    state,
+                    result: None,
+                    passive: false,
+                    follow: None,
+                    chat_id: None,
+                    chat_title: None,
+                },
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn quick_task_retry_requires_the_original_worktree() {
+        let f = Fixture::new();
+        let task = crate::tasks::create(
+            &f.dir,
+            crate::tasks::TaskDraft {
+                title: "Reports".into(),
+                branch: "feat/reports".into(),
+                base: None,
+                components: vec![],
+            },
+        )
+        .unwrap();
+        let delegate = |worktree| {
+            f.cmd(Command::DelegateShared {
+                id: "round1".into(),
+                assignments: vec![assignment("a", ResultKind::Task, &[])],
+                worktree,
+            })
+        };
+        delegate(Some(task.id.clone())).unwrap();
+        delegate(Some(task.id)).unwrap();
+        assert!(delegate(None).is_err());
     }
     #[test]
     fn information_requests_reach_busy_existing_agents_once_and_accept_authenticated_replies() {
@@ -13401,5 +13661,52 @@ mod tests {
         next.metadata = launch.metadata;
         reconcile(&f.dir, "p", &[f.lead.clone(), next], false).unwrap();
         assert_eq!(f.state().lead.preset.model.as_deref(), Some("lead-model"));
+    }
+
+    #[test]
+    fn lead_launch_infers_adapter_and_replaceable_accepts_failed_bootstrap() {
+        let f = Fixture::new();
+        let mut terminal = preset();
+        terminal.id = "custom-agy".into();
+        terminal.command = "agy".into();
+        terminal.adapter = None;
+        let queued = new_lead(
+            &f.dir,
+            &f.project,
+            "p",
+            &f.team.id,
+            terminal,
+            "infer-adapter".into(),
+            &[],
+        )
+        .unwrap();
+        let launch = queued.reset.unwrap().launch.unwrap();
+        assert_eq!(
+            launch.metadata.adapter,
+            Some(crate::adapters::Adapter::Antigravity)
+        );
+        if let Some(path) = context::owned_briefing(&launch.spec) {
+            context::remove_owned_briefing_file(&path);
+        }
+
+        let mut pending = f.lead.clone();
+        let snap = pending.snapshot.as_mut().unwrap();
+        snap.chat_startup = Some(crate::status::ChatStartup::Pending);
+        snap.status.agent.as_mut().unwrap().state = crate::status::AgentState::Idle;
+        snap.status.agent.as_mut().unwrap().message = None;
+        snap.status.agent.as_mut().unwrap().limit_stopped_ms = None;
+        snap.status.model_rejected = None;
+        assert!(!replaceable(&pending));
+
+        pending
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .message = Some("upstream timeout".into());
+        assert!(replaceable(&pending));
     }
 }

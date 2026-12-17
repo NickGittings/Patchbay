@@ -21,10 +21,22 @@ export function awaitsForgottenLead(team: ChatTeam | undefined, records: readonl
   )
 }
 
+/** Mirrors core `bootstrap_failed`: its internal chat bootstrap turn ended in an error or limit. */
+export function bootstrapFailed(session: SessionState | undefined) {
+  if (!session?.running || session.chatStartup !== 'pending') return false
+  if (session.status?.modelRejected) return true
+  const agent = session.status?.agent
+  return (
+    !!agent?.authoritative &&
+    agent.state === 'idle' &&
+    (!!agent.message || agent.limitStoppedMs != null)
+  )
+}
+
 /** Mirrors core `replaceable`: no turn is left to protect on this session. */
 function replaceableSession(session: SessionState | undefined) {
   if (!session?.running) return true
-  if (limitStopped(session)) return true
+  if (limitStopped(session) || bootstrapFailed(session)) return true
   const agent = session.status?.agent
   return (
     !session.disconnected &&
@@ -113,7 +125,7 @@ export function chatInputRequests(
     const old = previous.find(
       (r) => r.sessionId === record.id && r.generation === session.generation,
     )
-    if (old && !report?.authoritative) return [old]
+    if (old && !report?.authoritative && report?.state !== 'idle') return [old]
     if (report?.state !== 'needsInput') return []
     const request: ChatInputRequest = {
       sessionId: record.id,

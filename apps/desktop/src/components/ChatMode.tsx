@@ -23,6 +23,7 @@ import {
   type SimpleUi,
 } from '../lib/simpleUi'
 import { chatRolePresets } from '../lib/agentRoles'
+import { defaultChatPreset } from '../lib/chatAgent'
 import { sessionReportedHooks, usePresetProviders } from '../lib/agentHooks'
 import {
   awaitsMessage,
@@ -68,6 +69,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       taskWorkspaces: s.taskWorkspaces,
       devices: s.devices,
       agentRoles: s.agentRoles,
+      chatAgent: s.workspaceSettings.chatAgent,
       revealed: s.revealed,
     })),
   )
@@ -228,7 +230,15 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     ? s.sessionRecords.find((r) => r.id === chatUi.terminalSession?.id)
     : recipient
   const drawerShown = chatUi.terminal !== 'closed' && !!drawerRecord
-  const roleProviders = usePresetProviders(chatRolePresets(s.devices, s.agentRoles))
+  const selectedPreset = defaultChatPreset(
+    s.devices,
+    s.agentRoles,
+    chatUi.chatPreset ?? s.chatAgent,
+  )
+  const rolePresets = selectedPreset
+    ? [...new Set([...chatRolePresets(s.devices, s.agentRoles), selectedPreset])]
+    : chatRolePresets(s.devices, s.agentRoles)
+  const roleProviders = usePresetProviders(rolePresets)
   const running = chatModel.records.filter((r) => s.sessions[r.id]?.running)
   const hookProviders = [
     ...running.map((r) => profileHookProvider(r.spec.command) ?? r.metadata.adapter),

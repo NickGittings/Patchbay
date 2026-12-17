@@ -26,6 +26,8 @@ const APPROVAL_QUIET_MS: u64 = 3_000;
 /// is taken to wait on a confirmation Antigravity sends no hook for. Its commands go to
 /// the background after at most 10 seconds and finish their tool call then.
 const TERMINAL_CONFIRM_QUIET_MS: u64 = 15_000;
+/// Maximum number of concurrent Antigravity tool calls tracked for terminal confirmation.
+const TERMINAL_WAIT_LIMIT: usize = 64;
 /// The input wait shown for such a confirmation.
 const TERMINAL_CONFIRM_MESSAGE: &str = "Antigravity may be waiting for approval in its terminal";
 /// A reported `working` with no output for this long is treated as idle: an
@@ -63,7 +65,7 @@ pub enum AgentState {
     Ended,
 }
 
-/// An accepted final assistant message for one process generation.
+/// An accepted final assistant message (or failed turn error) for one process generation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
@@ -71,6 +73,9 @@ pub struct Reply {
     pub at_ms: u64,
     pub turn: Option<String>,
     pub text: String,
+    /// Whether the turn ended in a provider error rather than an assistant reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 /// What a tool does, for grouping a turn's steps. Mirrored in desktop `types.ts`.
@@ -210,7 +215,7 @@ pub struct AgentReport {
     pub state: AgentState,
     /// When it entered `state`, in Unix milliseconds.
     pub since_ms: u64,
-    /// Why it needs input, when it does.
+    /// Why it needs input, or why a turn failed.
     pub message: Option<String>,
     /// The prompt it is working on, or last worked on.
     pub prompt: Option<String>,
@@ -638,9 +643,9 @@ pub struct Tracker {
     report: Option<AgentReport>,
     /// PermissionRequest may be answered by an automatic reviewer, not the user.
     approval_pending: Option<PendingApproval>,
-    /// When an Antigravity command or write started that may stop on a confirmation
-    /// in its terminal, until its tool call ends or the user types.
-    terminal_wait: Option<u64>,
+    /// Outstanding Antigravity commands or writes that may stop on a confirmation
+    /// in the terminal, tracked by `tool_call_id` until each call ends or the user types.
+    terminal_waits: Vec<(Option<String>, u64)>,
     /// Text activity excludes cursor redraws and Codex's blinking OSC window title,
     /// which continue even while a real approval dialog waits for input.
     last_text_output_ms: Option<u64>,
@@ -800,7 +805,7 @@ impl Tracker {
         report.background_work = false;
         report.limit_stopped_ms = stop.limit.then_some(stop.at_ms);
         self.approval_pending = None;
-        self.terminal_wait = None;
+        self.terminal_waits.clear();
         self.interrupted_ms = None;
         self.resolved = None;
         self.turn_closed = true;
@@ -935,7 +940,7 @@ impl Tracker {
             self.status.context = Default::default();
             self.conversation_boundary_ms = event.at_ms;
             self.approval_pending = None;
-            self.terminal_wait = None;
+            self.terminal_waits.clear();
             // Retain retired turn identities even when a provider reuses a conversation.
 
             self.turn_closed = false;
@@ -974,7 +979,7 @@ impl Tracker {
             self.status.model_rejected = None;
             self.report = None;
             self.approval_pending = None;
-            self.terminal_wait = None;
+            self.terminal_waits.clear();
             self.turn_started_ms = None;
             if let Some(turn) = self.hook_turn.take() {
                 self.retired_turns.insert(turn);
@@ -1036,7 +1041,7 @@ impl Tracker {
                     self.turn_started_ms = None;
                     self.turn_closed = false;
                     self.approval_pending = None;
-                    self.terminal_wait = None;
+                    self.terminal_waits.clear();
                     self.report = None;
                     self.resolved = None;
                     self.status.context = Default::default();
@@ -1149,23 +1154,40 @@ impl Tracker {
         {
             self.chat_startup = Some(ChatStartup::Ready);
         }
+        let failure_text = (event.event == hook_event::STOP_FAILURE)
+            .then(|| {
+                event
+                    .error
+                    .as_deref()
+                    .or(event.message.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .flatten();
         if !bootstrap
             && event.event == hook_event::STOP
             && state == AgentState::Review
             && let Some(text) = &event.reply
         {
-            let reply = Reply {
+            self.push_reply(Reply {
                 sequence: event.sequence,
                 at_ms: event.at_ms,
                 turn: event.turn.clone(),
                 text: text.clone(),
-            };
-            let previous = self.last_reply();
-            self.replies.push_back(reply.clone());
-            if self.replies.len() > 20 {
-                self.replies.pop_front();
-            }
-            self.pending_replies.push((previous, reply));
+                failed: false,
+            });
+        } else if !bootstrap
+            && event.event == hook_event::STOP_FAILURE
+            && let Some(text) = &failure_text
+        {
+            self.push_reply(Reply {
+                sequence: event.sequence,
+                at_ms: event.at_ms,
+                turn: event.turn.clone(),
+                text: text.clone(),
+                failed: true,
+            });
         }
         let previous = self.report.take();
         let turn = if event.event == hook_event::SESSION_START
@@ -1178,26 +1200,37 @@ impl Tracker {
         let same_turn = previous.as_ref().filter(|r| {
             r.conversation_id.as_ref() == Some(&event.conversation) && r.turn_id == turn
         });
-        // Keep waiting across parallel read/status tools until the command or write finishes.
+        // Keep waiting across parallel tools until each command or write finishes.
         let confirmable_tool = event.tool.as_deref().is_some_and(|tool| {
             matches!(
                 ActivityKind::of(tool),
                 ActivityKind::Command | ActivityKind::Edit
             )
         });
-        if event.provider == crate::adapters::Adapter::Antigravity
-            && event.event == hook_event::PRE_TOOL_USE
-            && state == AgentState::Working
-            && confirmable_tool
-        {
-            self.terminal_wait = Some(event.at_ms);
-        } else if !matches!(
-            event.event.as_str(),
-            hook_event::PRE_TOOL_USE | hook_event::POST_TOOL_USE
-        ) || confirmable_tool
-            || state != AgentState::Working
-        {
-            self.terminal_wait = None;
+        match event.event.as_str() {
+            hook_event::PRE_TOOL_USE if state == AgentState::Working => {
+                if event.provider == crate::adapters::Adapter::Antigravity && confirmable_tool {
+                    self.track_terminal_wait(event.tool_call_id.clone(), event.at_ms);
+                }
+            }
+            hook_event::PRE_TOOL_USE if state == AgentState::NeedsInput => {}
+            hook_event::POST_TOOL_USE | hook_event::POST_TOOL_USE_FAILURE
+                if state == AgentState::Working =>
+            {
+                if confirmable_tool {
+                    self.clear_terminal_wait(event.tool_call_id.as_deref());
+                }
+            }
+            hook_event::PERMISSION_REQUEST | hook_event::PERMISSION_DECIDED => {
+                if let Some(id) = event.tool_call_id.as_deref() {
+                    self.clear_terminal_wait(Some(id));
+                } else {
+                    self.terminal_waits.clear();
+                }
+            }
+            _ => {
+                self.terminal_waits.clear();
+            }
         }
         // Codex may hand a request to its automatic reviewer; Claude sends the hook
         // only for a dialog it shows.
@@ -1224,6 +1257,8 @@ impl Tracker {
                 .questions
                 .or_else(|| same_report.and_then(|r| r.questions.clone()));
             (event.message, questions)
+        } else if event.event == hook_event::STOP_FAILURE {
+            (failure_text.as_deref().and_then(truncate), None)
         } else {
             (None, None)
         };
@@ -1261,7 +1296,7 @@ impl Tracker {
         if !is_terminal_report(data) {
             self.last_input_ms = Some(now);
             // The user may be answering the confirmation; a hook tells what happened next.
-            self.terminal_wait = None;
+            self.terminal_waits.clear();
         }
         let Some(effect) = input_effect(data) else {
             return;
@@ -1360,7 +1395,7 @@ impl Tracker {
         report.authoritative = true;
         report.background_work = false;
         self.approval_pending = None;
-        self.terminal_wait = None;
+        self.terminal_waits.clear();
         self.last_input_ms = Some(now);
         self.heard_ms = now;
         self.turn_closed = true;
@@ -1377,7 +1412,7 @@ impl Tracker {
     /// The process failed with `output` as the end of its plain text. A provider that refuses
     /// the model as it starts (Antigravity, a native Codex review) says so only there.
     pub fn on_failed_exit(&mut self, output: &[u8]) {
-        let finished = !self.replies.is_empty()
+        let finished = self.replies.iter().any(|r| !r.failed)
             || self
                 .report
                 .as_ref()
@@ -1402,7 +1437,7 @@ impl Tracker {
     /// and seen updates must not promote a pending approval to NeedsInput.
     pub fn on_exit(&mut self, now: u64) {
         self.approval_pending = None;
-        self.terminal_wait = None;
+        self.terminal_waits.clear();
         // Background work ends with the process.
         if let Some(report) = self.report.as_mut() {
             report.background_work = false;
@@ -1571,10 +1606,55 @@ impl Tracker {
         now.saturating_sub(self.last_heard())
     }
 
+    fn push_reply(&mut self, reply: Reply) {
+        let previous = self.last_reply();
+        self.replies.push_back(reply.clone());
+        if self.replies.len() > 20 {
+            self.replies.pop_front();
+        }
+        self.pending_replies.push((previous, reply));
+    }
+
+    fn track_terminal_wait(&mut self, id: Option<String>, at_ms: u64) {
+        if let Some(ref key) = id
+            && let Some(entry) = self
+                .terminal_waits
+                .iter_mut()
+                .find(|(existing, _)| existing.as_deref() == Some(key.as_str()))
+        {
+            entry.1 = at_ms;
+            return;
+        }
+        self.terminal_waits.push((id, at_ms));
+        if self.terminal_waits.len() > TERMINAL_WAIT_LIMIT {
+            self.terminal_waits.remove(0);
+        }
+    }
+
+    fn clear_terminal_wait(&mut self, id: Option<&str>) {
+        if let Some(key) = id {
+            if let Some(pos) = self
+                .terminal_waits
+                .iter()
+                .position(|(existing, _)| existing.as_deref() == Some(key))
+            {
+                self.terminal_waits.remove(pos);
+            } else if let Some(pos) = self
+                .terminal_waits
+                .iter()
+                .position(|(existing, _)| existing.is_none())
+            {
+                self.terminal_waits.remove(pos);
+            }
+        } else if !self.terminal_waits.is_empty() {
+            self.terminal_waits.remove(0);
+        }
+    }
+
     /// Show a suspected Antigravity confirmation as an input wait once the terminal has
     /// stayed quiet long enough. It is a guess, so it isn't authoritative.
     fn confirm_terminal_wait(&mut self, now: u64) {
-        let Some(started) = self.terminal_wait else {
+        let Some(started) = self.terminal_waits.iter().map(|(_, at)| *at).min() else {
             return;
         };
         if now.saturating_sub(started.max(self.last_text_output_ms.unwrap_or(0)))
@@ -1582,7 +1662,7 @@ impl Tracker {
         {
             return;
         }
-        self.terminal_wait = None;
+        self.terminal_waits.clear();
         if let Some(report) = &mut self.report
             && report.state == AgentState::Working
         {
@@ -2089,6 +2169,7 @@ mod tests {
             provider: crate::adapters::Adapter::Codex,
             sequence,
             tool: None,
+            tool_call_id: None,
             file_target: false,
             usage_limit: false,
             interrupt: false,
@@ -3557,5 +3638,96 @@ mod tests {
         finished.on_hook(hook("Stop", Some("turn"), 3), 300);
         finished.on_failed_exit(output);
         assert_eq!(finished.status(300).model_rejected, None);
+    }
+
+    #[test]
+    fn parallel_antigravity_confirmable_tools_track_waits_by_tool_call_id() {
+        let mut tracker = Tracker::new("", false).with_identity("session", 42);
+        let agy = |event: &str, tool: Option<&str>, id: Option<&str>, seq: u64, at_ms: u64| {
+            let mut h = hook(event, Some("turn"), seq);
+            h.provider = crate::adapters::Adapter::Antigravity;
+            h.tool = tool.map(Into::into);
+            h.tool_call_id = id.map(Into::into);
+            h.at_ms = at_ms;
+            h
+        };
+        tracker.on_hook(agy("UserPromptSubmit", None, None, 1, 1_000), 1_000);
+        tracker.on_hook(agy("PreToolUse", Some("Bash"), Some("c1"), 2, 1_100), 1_100);
+        tracker.on_hook(agy("PreToolUse", Some("Edit"), Some("c2"), 3, 1_200), 1_200);
+        // Finishing c1 must not clear the pending confirmation wait for c2.
+        tracker.on_hook(
+            agy("PostToolUse", Some("Bash"), Some("c1"), 4, 2_000),
+            2_000,
+        );
+        tracker.on_output(b"c1 done\n", 2_000);
+        let quiet_at = 2_000 + TERMINAL_CONFIRM_QUIET_MS;
+        let agent = tracker.status(quiet_at).agent.unwrap();
+        assert_eq!(agent.state, AgentState::NeedsInput);
+        assert_eq!(agent.message.as_deref(), Some(TERMINAL_CONFIRM_MESSAGE));
+        assert!(!agent.authoritative);
+
+        // Once every outstanding confirmable tool finishes (including via failure), no wait fires.
+        let mut done = Tracker::new("", false).with_identity("session", 42);
+        done.on_hook(agy("UserPromptSubmit", None, None, 1, 1_000), 1_000);
+        done.on_hook(agy("PreToolUse", Some("Bash"), Some("c1"), 2, 1_100), 1_100);
+        done.on_hook(agy("PreToolUse", Some("Edit"), Some("c2"), 3, 1_200), 1_200);
+        done.on_hook(
+            agy("PostToolUseFailure", Some("Bash"), Some("c1"), 4, 2_000),
+            2_000,
+        );
+        done.on_hook(
+            agy("PostToolUse", Some("Edit"), Some("c2"), 5, 2_100),
+            2_100,
+        );
+        assert_eq!(
+            done.status(2_100 + TERMINAL_CONFIRM_QUIET_MS)
+                .agent
+                .unwrap()
+                .state,
+            AgentState::Working
+        );
+    }
+
+    #[test]
+    fn stop_failure_preserves_message_and_records_failed_reply_outside_bootstrap() {
+        let mut tracker = Tracker::new("", false)
+            .with_identity("session", 42)
+            .with_model(Some("x".into()));
+        tracker.on_hook(hook("UserPromptSubmit", Some("turn-1"), 1), 100);
+        let mut failure = hook("StopFailure", Some("turn-1"), 2);
+        failure.provider = crate::adapters::Adapter::Antigravity;
+        failure.error = Some("HTTP 429: Resource exhausted".into());
+        failure.message = Some("HTTP 429: Resource exhausted".into());
+        failure.usage_limit = true;
+        tracker.on_hook(failure, 200);
+        let agent = tracker.status(200).agent.unwrap();
+        assert_eq!(agent.state, AgentState::Idle);
+        assert_eq!(
+            agent.message.as_deref(),
+            Some("HTTP 429: Resource exhausted")
+        );
+        assert_eq!(agent.limit_stopped_ms, Some(200));
+        assert_eq!(tracker.replies().len(), 1);
+        assert!(tracker.replies()[0].failed);
+        assert_eq!(tracker.replies()[0].text, "HTTP 429: Resource exhausted");
+        // A failed reply must not suppress startup model-rejection scanning on exit.
+        tracker.on_failed_exit(b"error: invalid model selection (--model \"x\")\r\n");
+        assert!(tracker.status(300).model_rejected.is_some());
+
+        // A failed bootstrap turn preserves its message without emitting a chat reply.
+        let mut boot = Tracker::new("", false)
+            .with_identity("session", 42)
+            .with_chat_startup(true);
+        boot.on_hook(hook("UserPromptSubmit", Some("boot"), 1), 100);
+        let mut boot_fail = hook("StopFailure", Some("boot"), 2);
+        boot_fail.provider = crate::adapters::Adapter::Antigravity;
+        boot_fail.message = Some("upstream timeout".into());
+        boot.on_hook(boot_fail, 200);
+        assert_eq!(boot.chat_startup(), Some(ChatStartup::Pending));
+        assert_eq!(
+            boot.status(200).agent.unwrap().message.as_deref(),
+            Some("upstream timeout")
+        );
+        assert!(boot.replies().is_empty());
     }
 }

@@ -783,3 +783,24 @@ test('detection requiring input can open the chat drawer without becoming the de
   expect(ui.terminalSession?.id).toBe('s')
   expect(selectRecipient([r], { s: { running: true, generation: 1 } }, 'plan')).toBeUndefined()
 })
+
+test('failed replies preserve their failed flag across persistence and restoration', async () => {
+  const { restoredSimple } = await import('./simple')
+  const r = record()
+  useStore.getState().patchTask('p', 't', { simple: { startedMs: 1, log: [] } })
+  useStore.setState({ sessionRecords: [r] })
+  persistReplies('s', 1, [{ ...reply(1), text: 'HTTP 429: quota exceeded', failed: true }], r)
+  const saved = useStore.getState().taskWorkspaces.t.simple!
+  expect(saved.log[0]).toMatchObject({
+    kind: 'reply',
+    text: 'HTTP 429: quota exceeded',
+    failed: true,
+  })
+  const restored = restoredSimple(JSON.parse(JSON.stringify(saved)))!
+  expect(restored.log[0]).toMatchObject({ kind: 'reply', failed: true })
+  const normal = restoredSimple({
+    startedMs: 1,
+    log: [{ ...reply(2), kind: 'reply', id: 'r2', stage: 'build', sessionId: 's', generation: 1 }],
+  })!
+  expect(normal.log[0]).not.toHaveProperty('failed')
+})

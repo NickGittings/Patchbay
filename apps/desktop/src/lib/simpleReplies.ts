@@ -149,6 +149,7 @@ function write(
         text: reply.text,
         atMs: reply.atMs,
         ...(reply.turn ? { turn: reply.turn } : {}),
+        ...(reply.failed ? { failed: true as const } : {}),
       })
     }
   }

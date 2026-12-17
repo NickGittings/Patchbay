@@ -116,6 +116,14 @@ test('input remains mounted while typing invalidates hooks, but closes on confir
     },
   }
   expect(chatInputRequests(records, { s: typing }, requests)).toEqual(requests)
+  const escaped = {
+    ...waiting,
+    status: {
+      ...waiting.status!,
+      agent: { ...waiting.status!.agent!, state: 'idle' as const, authoritative: false },
+    },
+  }
+  expect(chatInputRequests(records, { s: escaped }, requests)).toEqual([])
   expect(chatInputRequests(records, { s: { ...typing, generation: 2 } }, requests)).toEqual([])
   expect(
     chatInputRequests(
@@ -208,6 +216,13 @@ test.each([
   ['an ended lead still running', 'paused', {}, agent('ended'), false],
   ['a lead awaiting approval', 'paused', {}, agent('review', { approvalPending: true }), false],
   ['a lead still starting', 'paused', {}, agent('review', {}, { chatStartup: 'pending' }), false],
+  [
+    'a lead whose bootstrap turn failed',
+    'paused',
+    {},
+    agent('idle', { message: 'upstream timeout' }, { chatStartup: 'pending' }),
+    true,
+  ],
   [
     'a queued switch-lead launch',
     'paused',

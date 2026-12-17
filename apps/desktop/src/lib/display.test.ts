@@ -243,3 +243,23 @@ test('foldedStatus prefers outstanding attention, then work, ignoring seen failu
   const input = terminalStatus('agent', running({ agent: agent('needsInput') }), NOW)
   expect(foldedStatus([unseenFailure, input, review])).toBe(input)
 })
+
+test('terminalStatus surfaces failed idle turns across views and Chat', () => {
+  const failedTurn = terminalStatus(
+    'agent',
+    running({ agent: { ...agent('idle'), message: 'upstream timeout' } }),
+    NOW,
+  )
+  expect(failedTurn).toMatchObject({
+    health: 'fail',
+    label: 'Turn failed',
+    detail: expect.stringContaining('upstream timeout'),
+    attention: 3,
+  })
+  const seenFailed = terminalStatus(
+    'agent',
+    running({ agent: { ...agent('idle'), message: 'upstream timeout' }, seenMs: NOW }),
+    NOW,
+  )
+  expect(seenFailed).toMatchObject({ health: 'fail', label: 'Turn failed', attention: 0 })
+})

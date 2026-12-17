@@ -1509,13 +1509,16 @@ fn decorate_agent(
         // Its spawn configuration names the briefing file as instructions.
         Agent::OpenCode => true,
         // Antigravity has no instructions flag: the status reporter injects the briefing
-        // as its `SessionStart` system message, so it arrives only with hooks installed.
+        // as its `SessionStart` system message, up to `ANTIGRAVITY_BRIEFING_LIMIT`. Record
+        // `inlined` only when hooks are installed and the complete briefing fits.
         Agent::Antigravity => {
-            crate::agent_hooks::inspect(crate::adapters::Adapter::Antigravity, None).is_ok_and(
-                |integration| {
-                    integration.installed && !integration.disabled && integration.reporter_available
-                },
-            )
+            briefing.text.len() <= crate::agent_hooks::ANTIGRAVITY_BRIEFING_LIMIT
+                && crate::agent_hooks::inspect(crate::adapters::Adapter::Antigravity, None)
+                    .is_ok_and(|integration| {
+                        integration.installed
+                            && !integration.disabled
+                            && integration.reporter_available
+                    })
         }
     };
     command.push_str(&prompt);
@@ -5741,5 +5744,46 @@ mod tests {
                     .any(|line| line == format!("ARG:{}", file.display()))
             );
         }
+    }
+
+    #[test]
+    fn antigravity_briefing_inlined_reflects_hook_size_limit() {
+        let dir =
+            std::env::temp_dir().join(format!("patchbay-agy-inline-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("briefing.md");
+        std::fs::write(&file, "short").unwrap();
+        let within_text = "a".repeat(crate::agent_hooks::ANTIGRAVITY_BRIEFING_LIMIT);
+        let within = briefing(&file, &within_text, &[]);
+        let over_text = "a".repeat(crate::agent_hooks::ANTIGRAVITY_BRIEFING_LIMIT + 1);
+        let over = briefing(&file, &over_text, &[]);
+        let hooks_ready = crate::agent_hooks::inspect(crate::adapters::Adapter::Antigravity, None)
+            .is_ok_and(|integration| {
+                integration.installed && !integration.disabled && integration.reporter_available
+            });
+        let mut cmd_within = "agy".to_string();
+        let mut env_within = BTreeMap::new();
+        assert_eq!(
+            decorate_agent(
+                &mut cmd_within,
+                Agent::Antigravity,
+                &within,
+                None,
+                Shell::current(),
+                &mut env_within,
+            ),
+            hooks_ready
+        );
+        let mut cmd_over = "agy".to_string();
+        let mut env_over = BTreeMap::new();
+        assert!(!decorate_agent(
+            &mut cmd_over,
+            Agent::Antigravity,
+            &over,
+            None,
+            Shell::current(),
+            &mut env_over,
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -66,7 +66,10 @@ vi.mock('../lib/simpleUi', async (importOriginal) => ({
 vi.mock('../lib/agentHooks', () => ({
   missingHooks: () => undefined,
   openIntegrations: vi.fn(),
+  sessionReportedHooks: () => false,
   useAgentHooksInstalled: () => ({}),
+  usePresetProviders: (presets: readonly ({ adapter?: HookProvider } | undefined)[]) =>
+    presets.map((p) => p?.adapter),
 }))
 
 vi.mock('../lib/usage', () => ({

@@ -414,10 +414,16 @@ fn target(run: &Run) -> Result<&Path> {
     );
     Ok(root)
 }
+const ID_LIMIT: usize = 80;
+
 fn valid_id(id: &str) -> Result<()> {
+    validate_id_length_and_chars(id, ID_LIMIT)
+}
+
+fn validate_id_length_and_chars(id: &str, limit: usize) -> Result<()> {
     ensure!(
         !id.is_empty()
-            && id.len() <= 80
+            && id.len() <= limit
             && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
         "Invalid run or assignment id"
     );

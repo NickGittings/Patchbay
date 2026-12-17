@@ -6,8 +6,10 @@ import {
   missingHooks,
   openIntegrations,
   useAgentHooksInstalled,
+  usePresetProviders,
   type HookProvider,
 } from '../lib/agentHooks'
+import { pendingQuestion, useAgentQuestions } from '../lib/agentQuestions'
 import { autoOf, simpleOf } from '../lib/chatHome'
 import {
   awaitsForgottenLead,
@@ -17,7 +19,7 @@ import {
   limitStopped,
   recipientProvider,
 } from '../lib/chat'
-import { chatPreset } from '../lib/chatAgent'
+import { chatPreset, defaultChatPreset } from '../lib/chatAgent'
 import type { ChatTeam } from '../lib/chatTeams'
 import type { WorkCommand, WorkOutcome } from '../lib/chatWork'
 import { useClockNow } from '../lib/clock'
@@ -156,11 +158,20 @@ export default function ChatStatusTray({
     !!ui.pendingAction ||
     (!!ui.coordinationReset && team?.reset?.clearHistory !== false && !awaiting)
   const autoActive = !team && chatAutoActive(s.autoStatus)
+  const selectedPreset =
+    s.project && !recipient && !autoActive
+      ? (team?.lead.preset ??
+        defaultChatPreset(s.devices, s.agentRoles, ui.chatPreset ?? s.chatAgent))
+      : undefined
+  const [presetProvider] = usePresetProviders(selectedPreset ? [selectedPreset] : [])
   const provider = recipient ? recipientProvider(recipient) : null
+  const hookProvider = recipient ? provider : selectedPreset ? presetProvider : undefined
 
-  const allHookProviders = provider ? [...new Set([...hookProviders, provider])] : hookProviders
+  const allHookProviders = hookProvider
+    ? [...new Set([...hookProviders, hookProvider])]
+    : hookProviders
   const hooks = useAgentHooksInstalled(allHookProviders)
-  const installed = provider ? hooks[provider] : undefined
+  const installed = hookProvider ? hooks[hookProvider] : undefined
   const deliveryStatus = composerStatus({
     pending,
     connected: s.serviceConnected,
@@ -178,6 +189,8 @@ export default function ChatStatusTray({
           hasPreset: !!(s.project && chatPreset(s.project.id, task)),
           pending,
           connected: s.serviceConnected,
+          provider: hookProvider === undefined ? undefined : baseProvider(hookProvider),
+          installed,
         })
       : deliveryStatus
 
@@ -191,8 +204,12 @@ export default function ChatStatusTray({
   const leftoverRows = useLeftoverTrayRows(team, projectBranch, conversationScope)
   const activityMissing = missingHooks(hookProviders, hooks, reporting)
 
+  const activeQuestion = useAgentQuestions((q) =>
+    recipient ? pendingQuestion(q.pending, recipient.id, session?.generation) : undefined,
+  )
   const queuedSession = ui.queued ? s.sessions[ui.queued.sessionId] : undefined
-  const canInterrupt = !autoActive && s.serviceConnected && interruptible(session, ready)
+  const canInterrupt =
+    !autoActive && !activeQuestion && s.serviceConnected && interruptible(session, ready)
   const drafted = !pending && !!ui.draft.trim()
   const activeStatusLabel = ui.connection ?? status.label
   const statusSeverity = composerStatusSeverity(activeStatusLabel)
@@ -314,10 +331,10 @@ export default function ChatStatusTray({
   }
 
   const composerHooksNoticeShown =
-    drafted && !!provider && (status.notice === 'missing' || status.notice === 'failed')
+    drafted && !!hookProvider && (status.notice === 'missing' || status.notice === 'failed')
   const composerUnsupportedShown = drafted && status.notice === 'unsupported'
 
-  if (composerHooksNoticeShown && provider) {
+  if (composerHooksNoticeShown && hookProvider) {
     rows.push({
       id: 'composer-hooks-notice',
       priority: 46,
@@ -328,7 +345,7 @@ export default function ChatStatusTray({
         status.notice === 'missing'
           ? 'Chat can message an agent only with Agent status integration.'
           : 'Agent status integration couldn’t be checked; Chat can message an agent only once its hooks report.',
-      actions: <button onClick={() => openIntegrations(provider)}>Set up…</button>,
+      actions: <button onClick={() => openIntegrations(hookProvider)}>Set up…</button>,
     })
   }
   if (composerUnsupportedShown) {
@@ -350,11 +367,31 @@ export default function ChatStatusTray({
     (statusSeverity === 'error' || statusSeverity === 'warning') &&
     !duplicateHooksStatus &&
     activeStatusLabel === COMPOSER_STATUS.needsHooks &&
-    !!provider
+    !!hookProvider
   if ((statusSeverity === 'error' || statusSeverity === 'warning') && !duplicateHooksStatus) {
     let statusActions = undefined
     if (activeStatusLabel === COMPOSER_STATUS.answerInTerminal && recipient) {
       statusActions = <button onClick={() => openTerminal(recipient)}>Open terminal</button>
+    } else if (activeStatusLabel === COMPOSER_STATUS.startupFailed && recipient) {
+      statusActions = (
+        <>
+          <button
+            disabled={pending || !!ui.unconfirmed}
+            title="Stops this agent’s process and starts it again; its conversation resumes"
+            onClick={() => {
+              patch({ composerError: undefined })
+              void restartTerminal(
+                recipient.metadata.componentId,
+                recipient.metadata.terminalId,
+                recipient.metadata.task ?? null,
+              )
+            }}
+          >
+            Restart agent
+          </button>
+          <button onClick={() => openTerminal(recipient)}>Open terminal</button>
+        </>
+      )
     } else if (
       activeStatusLabel === COMPOSER_STATUS.interruptToSend &&
       canInterrupt &&
@@ -378,8 +415,8 @@ export default function ChatStatusTray({
       )
     } else if (activeStatusLabel === COMPOSER_STATUS.chooseAgent) {
       statusActions = <button onClick={showSettings}>Agent settings</button>
-    } else if (activeStatusLabel === COMPOSER_STATUS.needsHooks && provider) {
-      statusActions = <button onClick={() => openIntegrations(provider)}>Set up…</button>
+    } else if (activeStatusLabel === COMPOSER_STATUS.needsHooks && hookProvider) {
+      statusActions = <button onClick={() => openIntegrations(hookProvider)}>Set up…</button>
     }
     rows.push({
       id: 'composer-problem-status',
@@ -405,8 +442,8 @@ export default function ChatStatusTray({
     activityMissing &&
     !(
       (composerHooksNoticeShown || problemHooksShown) &&
-      provider &&
-      activityMissing.provider === provider
+      hookProvider &&
+      activityMissing.provider === hookProvider
     )
   ) {
     rows.push({

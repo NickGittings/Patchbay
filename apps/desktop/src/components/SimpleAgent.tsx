@@ -2,6 +2,7 @@ import { useContext } from 'react'
 import { SimpleChangesContext } from './stories/simpleChanges'
 import { pinChatTerminal, simpleKey, type SimpleDiff } from '../lib/simpleUi'
 import { LEAD_HOME_TASK } from '../lib/chatHome'
+import { bootstrapFailed } from '../lib/chat'
 import { displayPromptText, type SimpleEntry } from '../lib/simple'
 import { useChatIdentity } from '../lib/chatIdentity'
 import { chatReplyId } from '../lib/chatNavigation'
@@ -45,6 +46,12 @@ export default function SimpleAgent({
   const identity = useChatIdentity(record)
   const leadAuthor = isLead ?? identity.roleKey === 'lead'
   const hasReply = entries.some((entry) => entry.kind === 'reply')
+  const startupFailure =
+    latest && bootstrapFailed(session)
+      ? (session?.status?.modelRejected ??
+        session?.status?.agent?.message ??
+        'Lead startup failed.')
+      : undefined
   // What the agent is doing now, from its hooks, so progress doesn't need its terminal. Until a
   // queued prompt's turn starts, the agent's turn id still names the finished turn: show none.
   const steps =
@@ -94,12 +101,18 @@ export default function SimpleAgent({
             <MessageMeta atMs={entry.atMs} text={displayPromptText(entry.text)} />
           </div>
         ) : entry.kind === 'reply' ? (
-          <div className="simple-reply" data-chat-entry={chatReplyId(entry)} key={entry.id}>
+          <div
+            className={`simple-reply${entry.failed ? ' simple-reply-failed' : ''}`}
+            data-chat-entry={chatReplyId(entry)}
+            role={entry.failed ? 'alert' : undefined}
+            key={entry.id}
+          >
             <ReplyActions
               session={session}
               cwd={record?.spec.cwd}
               {...replyTurn(session, entry, promptBefore(entries, index))}
             />
+            {entry.failed && <p className="simple-reply-failed-label">Turn failed</p>}
             <Markdown text={entry.text} />
             <MessageMeta atMs={entry.atMs} text={entry.text}>
               {record && (
@@ -116,6 +129,28 @@ export default function SimpleAgent({
             </MessageMeta>
           </div>
         ) : null,
+      )}
+      {startupFailure && (
+        <div className="simple-reply simple-reply-failed" role="alert">
+          <p className="simple-reply-failed-label">Lead startup failed</p>
+          <Markdown text={startupFailure} />
+          <MessageMeta
+            atMs={session?.status?.agent?.sinceMs ?? session?.startedMs ?? Date.now()}
+            text={startupFailure}
+          >
+            {record && (
+              <button
+                type="button"
+                className="message-meta-action"
+                aria-label={`View ${identity.role} terminal`}
+                title={`View ${identity.role} terminal`}
+                onClick={openAgentTerminal}
+              >
+                Terminal
+              </button>
+            )}
+          </MessageMeta>
+        </div>
       )}
       {edited && (
         <button className="simple-edited" onClick={() => openFile(edited)}>

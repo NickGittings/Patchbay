@@ -64,6 +64,8 @@ export type SimpleEntry = EntryBase &
         text: string
         /** Provider turn identity, when reported. */
         turn?: string | null
+        /** Whether the turn ended in a provider error rather than an assistant reply. */
+        failed?: boolean
       }
     | {
         kind: 'files'
@@ -500,8 +502,12 @@ export function restoredSimple(value: unknown): SimpleState | null {
       .map((entry) => {
         if (entry.kind === 'action') return restoredAction(entry)
         if (entry.kind === 'reply') {
-          const { turn, ...rest } = entry
-          return typeof turn === 'string' && turn ? { ...rest, turn } : rest
+          const { turn, failed, ...rest } = entry
+          return {
+            ...rest,
+            ...(typeof turn === 'string' && turn ? { turn } : {}),
+            ...(failed === true ? { failed: true as const } : {}),
+          }
         }
         return entry
       })
@@ -801,6 +807,7 @@ export function thread(snapshot: SimpleSnapshot, worktree: SimpleWorktree) {
         sequence: reply.sequence,
         text: reply.text,
         ...(reply.turn ? { turn: reply.turn } : {}),
+        ...(reply.failed ? { failed: true as const } : {}),
       })
     }
   }

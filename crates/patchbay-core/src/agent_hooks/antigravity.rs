@@ -24,7 +24,7 @@ pub(super) const EVENTS: &[&str] = &[
 const TOOL_EVENTS: &[&str] = &[hook_event::PRE_TOOL_USE, hook_event::POST_TOOL_USE];
 /// Prefix of each conversation's current turn id, in the session's journal folder.
 const TURN_FILE: &str = "antigravity-turn";
-const BRIEFING_LIMIT: u64 = 256 * 1024;
+pub(crate) const BRIEFING_LIMIT: usize = 256 * 1024;
 
 /// The payload as `normalize` reads it, or `None` for events Patchbay ignores. A
 /// subagent's events are kept, so the secret guard still sees its tools; [`subagent`]
@@ -55,6 +55,14 @@ pub(super) fn canonical(input: &Value) -> Option<Value> {
         hook_event::SESSION_START => hook_event::SESSION_START,
         hook_event::SESSION_END => hook_event::SESSION_END,
         hook_event::PRE_TOOL_USE => hook_event::PRE_TOOL_USE,
+        hook_event::POST_TOOL_USE
+            if input
+                .get("error")
+                .and_then(Value::as_str)
+                .is_some_and(|error| !error.trim().is_empty()) =>
+        {
+            hook_event::POST_TOOL_USE_FAILURE
+        }
         hook_event::POST_TOOL_USE => hook_event::POST_TOOL_USE,
         _ => return None,
     };
@@ -71,20 +79,74 @@ pub(super) fn canonical(input: &Value) -> Option<Value> {
     {
         out["prompt"] = json!(prompt);
     }
-    if event == hook_event::STOP_FAILURE
-        && let Some(error) = input
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|error| !error.is_empty())
+    if matches!(
+        event,
+        hook_event::STOP_FAILURE | hook_event::POST_TOOL_USE_FAILURE
+    ) && let Some(error) = input
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
     {
         out["message"] = json!(error);
+        if event == hook_event::STOP_FAILURE
+            && let Some(code) = classify_stop_error(error)
+        {
+            out["error"] = json!(code);
+        }
     }
     if let Some(call) = input.get("toolCall").filter(|call| !call.is_null()) {
         out["tool_name"] = json!(tool_name(call.get("name")?.as_str()?));
         out["tool_input"] = tool_input(call.get("args").cloned().unwrap_or_else(|| json!({})));
+        if let Some(id) = call
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            out["tool_call_id"] = json!(id);
+        }
     }
     Some(out)
+}
+
+/// Classify verified Antigravity stop errors into Patchbay's canonical failure codes so
+/// usage-limit holds and model-not-found checks apply consistently.
+fn classify_stop_error(error: &str) -> Option<&'static str> {
+    let lower = error.to_ascii_lowercase();
+    if lower == "rate_limit"
+        || lower.contains("rate_limit")
+        || lower.contains("rate limit")
+        || lower.contains("resource_exhausted")
+        || lower.contains("resource exhausted")
+        || lower.contains("too many requests")
+        || lower.contains("quota exceeded")
+        || lower.contains("quota exhausted")
+        || lower.contains("usage limit")
+        || lower.contains("http 429")
+        || lower.contains("status 429")
+        || lower.contains("error 429")
+        || lower.contains("code 429")
+    {
+        Some("rate_limit")
+    } else if lower == "billing_error"
+        || lower.contains("billing_error")
+        || lower.contains("billing")
+    {
+        Some("billing_error")
+    } else if lower == super::MODEL_NOT_FOUND
+        || lower.contains(super::MODEL_NOT_FOUND)
+        || (lower.contains("model")
+            && (lower.contains("not found")
+                || lower.contains("does not exist")
+                || lower.contains("not supported")
+                || lower.contains("invalid model")
+                || lower.contains("unknown model")))
+    {
+        Some(super::MODEL_NOT_FOUND)
+    } else {
+        None
+    }
 }
 
 /// Whether the raw payload comes from a subagent, which runs in its own conversation
@@ -164,6 +226,11 @@ fn tool_name(name: &str) -> &str {
         "read_file" | "view_file" => "Read",
         "write_file" | "write_to_file" => "Write",
         "edit_file" | "replace_file_content" | "multi_replace_file_content" => "Edit",
+        "grep_search" => "Grep",
+        "find_by_name" => "Glob",
+        "list_dir" => "LS",
+        "search_web" => "WebSearch",
+        "read_url_content" => "WebFetch",
         "ask_question" => "AskUserQuestion",
         other => other,
     }
@@ -492,37 +559,88 @@ pub(super) fn briefing() -> Option<Value> {
 }
 
 fn briefing_message(path: &Path) -> Option<Value> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let limit = u64::try_from(BRIEFING_LIMIT).ok()?;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(BRIEFING_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let truncated = bytes.len() > usize::try_from(BRIEFING_LIMIT).ok()?;
-    if truncated {
-        bytes.truncate(usize::try_from(BRIEFING_LIMIT).ok()?);
-    }
-    // The limit can cut a character in two; keep the text before it.
-    let mut text = match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(e) if e.utf8_error().error_len().is_none() => {
-            let valid = e.utf8_error().valid_up_to();
-            let mut bytes = e.into_bytes();
-            bytes.truncate(valid);
-            String::from_utf8(bytes).ok()?
+    (&file).take(limit + 1).read_to_end(&mut bytes).ok()?;
+    let truncated = bytes.len() > BRIEFING_LIMIT;
+    if !truncated {
+        let text = String::from_utf8(bytes).ok()?;
+        if text.trim().is_empty() {
+            return None;
         }
-        Err(_) => return None,
+        return Some(json!({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}));
+    }
+    bytes.truncate(BRIEFING_LIMIT);
+    let head = valid_utf8_prefix(bytes)?;
+    let notice = format!(
+        "\n\n[Briefing truncated. Read the rest at {}.]",
+        path.display()
+    );
+    // Chat lead briefings place `## Lead role` at the end. Reserve room for it so large
+    // projects never lose lead coordination instructions during SessionStart injection.
+    let total_len = file.metadata().ok()?.len();
+    let tail_start = total_len.saturating_sub(limit);
+    let lead_role = if file.seek(SeekFrom::Start(tail_start)).is_ok() {
+        let mut tail_bytes = Vec::new();
+        if (&file).take(limit).read_to_end(&mut tail_bytes).is_ok() {
+            let skip = if tail_start > 0 {
+                tail_bytes
+                    .iter()
+                    .position(|b| (b & 0b1100_0000) != 0b1000_0000)
+                    .unwrap_or(tail_bytes.len())
+            } else {
+                0
+            };
+            let tail = String::from_utf8_lossy(&tail_bytes[skip..]);
+            let marker = format!("\n{}\n", crate::orchestration::chat::LEAD_ROLE_HEADING);
+            tail.rfind(&marker).map(|pos| {
+                let section_start =
+                    tail_start.saturating_add(u64::try_from(skip + pos + 1).unwrap_or(u64::MAX));
+                (section_start, tail[pos + 1..].to_owned())
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let text = if let Some((section_start, role)) = lead_role
+        && notice.len() + 2 + role.len() <= BRIEFING_LIMIT
+    {
+        let budget = BRIEFING_LIMIT.saturating_sub(notice.len() + 2 + role.len());
+        let max_head = usize::try_from(section_start).map_or(budget, |s| budget.min(s));
+        let mut end = head.len().min(max_head);
+        while end > 0 && !head.is_char_boundary(end) {
+            end -= 1;
+        }
+        let prefix = head[..end].trim_end();
+        format!("{prefix}{notice}\n\n{role}")
+    } else {
+        if head.trim().is_empty() {
+            return None;
+        }
+        format!("{head}{notice}")
     };
     if text.trim().is_empty() {
         return None;
     }
-    if truncated {
-        text.push_str(&format!(
-            "\n\n[Briefing truncated. Read the rest at {}.]",
-            path.display()
-        ));
-    }
     Some(json!({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}))
+}
+
+/// Keep the valid UTF-8 prefix when a byte cap cuts a multibyte character in two.
+fn valid_utf8_prefix(bytes: Vec<u8>) -> Option<String> {
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(e) if e.utf8_error().error_len().is_none() => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 /// Groups of events, each listing handlers or (for tool events) matcher groups.
@@ -691,7 +809,7 @@ mod tests {
         let dir = temp_dir();
         let path = dir.join("brief.md");
         // A two-byte character straddles the limit.
-        let limit = usize::try_from(BRIEFING_LIMIT).unwrap();
+        let limit = BRIEFING_LIMIT;
         let text = format!("{}é tail", "a".repeat(limit - 1));
         std::fs::write(&path, &text).unwrap();
         let message = briefing_message(&path).unwrap();
@@ -1104,5 +1222,98 @@ mod tests {
             None
         );
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn long_briefings_preserve_lead_role_without_duplicating_it() {
+        let dir = temp_dir();
+        let path = dir.join("lead-brief.md");
+        let role = format!(
+            "{}\nFollow lead coordination instructions.",
+            crate::orchestration::chat::LEAD_ROLE_HEADING
+        );
+        let text = format!("{}\n\n{role}", "x".repeat(BRIEFING_LIMIT + 4096));
+        std::fs::write(&path, &text).unwrap();
+        let message = briefing_message(&path).unwrap();
+        let body = message["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap();
+        assert!(body.len() <= BRIEFING_LIMIT);
+        assert!(body.contains("Briefing truncated"));
+        assert!(body.ends_with(&role));
+        assert_eq!(
+            body.matches(crate::orchestration::chat::LEAD_ROLE_HEADING)
+                .count(),
+            1
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn post_tool_use_errors_tool_call_ids_stop_classifications_and_explore_tools() {
+        let journal = temp_dir();
+        let prompt = capture("pre-invocation");
+        let mut prompt_canon = canonical(&prompt).unwrap();
+        assign_turn(&journal, &mut prompt_canon);
+        let conv = prompt["conversationId"].clone();
+
+        // PostToolUse with error becomes PostToolUseFailure with tool_call_id and message.
+        let mut failed_tool = json!({
+            "hookEventName": "PostToolUse",
+            "conversationId": conv,
+            "toolCall": {"id": "call-42", "name": "run_command", "args": {"CommandLine": "false"}},
+            "error": "command exited 1",
+        });
+        let mut canon = canonical(&failed_tool).unwrap();
+        assign_turn(&journal, &mut canon);
+        let event = super::super::normalize(Adapter::Antigravity, &canon).unwrap();
+        assert_eq!(event.event, hook_event::POST_TOOL_USE_FAILURE);
+        assert_eq!(event.tool_call_id.as_deref(), Some("call-42"));
+        assert_eq!(event.message.as_deref(), Some("command exited 1"));
+
+        // PostToolUse without error stays PostToolUse and keeps tool_call_id.
+        failed_tool.as_object_mut().unwrap().remove("error");
+        let mut ok_canon = canonical(&failed_tool).unwrap();
+        assign_turn(&journal, &mut ok_canon);
+        let ok_event = super::super::normalize(Adapter::Antigravity, &ok_canon).unwrap();
+        assert_eq!(ok_event.event, hook_event::POST_TOOL_USE);
+        assert_eq!(ok_event.tool_call_id.as_deref(), Some("call-42"));
+
+        // StopFailure classifies verified quota/billing/model errors while keeping full text.
+        for (raw, usage_limit, model_not_found) in [
+            ("HTTP 429: Resource exhausted", true, false),
+            ("Billing credit exhausted for account", true, false),
+            ("Model gemini-999 not found", false, true),
+            ("upstream timeout", false, false),
+        ] {
+            let mut stop = capture("stop");
+            stop["error"] = json!(raw);
+            let mut stop_canon = canonical(&stop).unwrap();
+            assign_turn(&journal, &mut stop_canon);
+            let stop_event = super::super::normalize(Adapter::Antigravity, &stop_canon).unwrap();
+            assert_eq!(stop_event.event, hook_event::STOP_FAILURE, "{raw}");
+            assert_eq!(stop_event.usage_limit, usage_limit, "{raw}");
+            assert_eq!(stop_event.model_not_found, model_not_found, "{raw}");
+            assert_eq!(stop_event.error.as_deref(), Some(raw), "{raw}");
+            assert_eq!(stop_event.message.as_deref(), Some(raw), "{raw}");
+        }
+
+        // Explore tools canonicalize to standard names for activity classification.
+        for (raw, expected) in [
+            ("grep_search", "Grep"),
+            ("find_by_name", "Glob"),
+            ("list_dir", "LS"),
+            ("search_web", "WebSearch"),
+            ("read_url_content", "WebFetch"),
+        ] {
+            let call = canonical(&json!({
+                "hookEventName": "PreToolUse",
+                "conversationId": prompt["conversationId"],
+                "toolCall": {"id": "call-explore", "name": raw, "args": {}},
+            }))
+            .unwrap();
+            assert_eq!(call["tool_name"], expected, "{raw}");
+        }
+        std::fs::remove_dir_all(journal).unwrap();
     }
 }

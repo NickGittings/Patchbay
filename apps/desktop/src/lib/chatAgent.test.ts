@@ -1,8 +1,16 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 vi.mock('./sessions', () => ({ startTerminal: vi.fn(), reconcileFreshSessions: vi.fn() }))
 vi.mock('./chatTeams', () => ({
+  ChatConnectionError: class ChatConnectionError extends Error {
+    kind: string
+    constructor(kind: string, message: string) {
+      super(message)
+      this.kind = kind
+    }
+  },
   initializeTeam: vi.fn(),
   newLead: vi.fn(),
+  requireTeamPreset: vi.fn(),
   teamFor: vi.fn(),
   leadNotes: () => ({ text: '', ids: [] }),
   settleLeadNotes: async () => {},
@@ -18,7 +26,14 @@ import { useStore, workspaceOf } from '../store'
 import { setModel } from './agentModels'
 import { useSimpleUi, simpleKey } from './simpleUi'
 import { startTerminal, reconcileFreshSessions } from './sessions'
-import { initializeTeam, newLead, teamFor } from './chatTeams'
+import {
+  ChatConnectionError,
+  initializeTeam,
+  newLead,
+  requireTeamPreset,
+  teamFor,
+} from './chatTeams'
+import { ProviderSetupRequired } from './providerAuth'
 import { defaultChatPreset, pickerAgent, startChatAgent, switchChatAgent } from './chatAgent'
 import { sendToSession, waitForPrompt } from './simpleComposer'
 import { terminalPrompt } from './ipc'
@@ -216,4 +231,32 @@ test('the picker names a forgotten lead by its team preset, not the default agen
   const picked = pickerAgent(undefined, team, agents, agents[1])
   expect(picked).toMatchObject({ presetId: 'claude', label: 'claude' })
   expect(pickerAgent(undefined, undefined, agents, agents[1]).presetId).toBe('codex')
+})
+
+test('first-message launch enforces preset hooks/auth and rolls back rootTerminals on failure', async () => {
+  const initial = useStore.getState().rootTerminals
+  vi.mocked(requireTeamPreset).mockRejectedValueOnce(new Error('Set up hooks'))
+  await expect(startChatAgent('p', null)).rejects.toMatchObject({
+    kind: 'configuration',
+    message: expect.stringContaining('Set up hooks'),
+  })
+  expect(startTerminal).not.toHaveBeenCalled()
+  expect(useStore.getState().rootTerminals).toEqual(initial)
+
+  vi.mocked(requireTeamPreset).mockRejectedValueOnce(new ProviderSetupRequired())
+  await expect(startChatAgent('p', null)).rejects.toBeInstanceOf(ChatConnectionError)
+  vi.mocked(requireTeamPreset).mockRejectedValueOnce(new ProviderSetupRequired())
+  await expect(startChatAgent('p', null)).rejects.toMatchObject({ kind: 'authentication' })
+  expect(startTerminal).not.toHaveBeenCalled()
+  expect(useStore.getState().rootTerminals).toEqual(initial)
+
+  vi.mocked(startTerminal).mockRejectedValueOnce(new Error('spawn failed'))
+  await expect(startChatAgent('p', null)).rejects.toThrow('spawn failed')
+  expect(useStore.getState().rootTerminals).toEqual(initial)
+
+  const team = { id: 'team', projectId: 'p', task: null } as NonNullable<ReturnType<typeof teamFor>>
+  vi.mocked(teamFor).mockReturnValue(team)
+  vi.mocked(newLead).mockRejectedValueOnce(new Error('hooks missing'))
+  await expect(switchChatAgent('p', null, 'claude')).rejects.toThrow('hooks missing')
+  expect(useStore.getState().rootTerminals).toEqual(initial)
 })
