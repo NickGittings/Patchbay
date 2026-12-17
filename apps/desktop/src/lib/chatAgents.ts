@@ -3,8 +3,7 @@ import type { SessionRecord, SessionState } from '../types'
 import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
 import { abandonedJobs, failedJob, stoppedJob, workerSession, workerStatus } from './chatProgress'
 import { chatIdentity, ROLE_LABELS, type ChatRoleKey } from './chatIdentity'
-import { terminalStatus } from './display'
-import type { ChatTeam } from './chatTeams'
+import { RESTART_NOTICE, type ChatTeam } from './chatTeams'
 import { autoJobSessions, autoSessions, leadLaunches } from './leadStageRun'
 import type { ProviderJob, ProviderRun } from './orchestration'
 import { foreignPlanner, relatedSession, type SimpleState, type SimpleWorktree } from './simple'
@@ -216,28 +215,23 @@ export function assignmentStatus(
   return status
 }
 
-/**
- * How many cards show each state still in progress, the lead and agents without an assignment
- * included, so the team's summary agrees with the canvas. An agent without hooks counts as working
- * while it is active.
- */
-export function agentCounts(
-  cards: readonly Pick<AgentCard, 'job' | 'sessionId'>[],
-  sessions: Record<string, SessionState>,
-) {
-  const counts = { queued: 0, starting: 0, working: 0, integrating: 0, 'awaiting input': 0 }
-  for (const { job, sessionId } of cards) {
-    const session = sessionId ? sessions[sessionId] : undefined
-    if (job) {
-      const status = assignmentStatus({ job, sessionId }, session)
-      if (status in counts) counts[status as keyof typeof counts]++
-    } else {
-      const { health } = terminalStatus('agent', session)
-      if (health === 'working') counts.working++
-      else if (health === 'input') counts['awaiting input']++
-    }
+/** Non-idle team state shown inline beside the Agents toolbar; running/idle stays hidden. */
+export function teamStatusIndicator(
+  team: ChatTeam | undefined,
+  restartNotice: boolean,
+): { text: string; tone: 'warning' | 'muted' | 'working' } | undefined {
+  if (!team) return undefined
+  const parts: string[] = []
+  let tone: 'warning' | 'muted' | 'working' = 'working'
+  if (team.state === 'paused') {
+    parts.push(restartNotice ? RESTART_NOTICE : 'Paused')
+    tone = 'warning'
+  } else if (team.state === 'stopped') {
+    parts.push('Stopped')
+    tone = 'muted'
   }
-  return counts
+  if (team.reset && !team.reset.error) parts.push('Restoring context…')
+  return parts.length ? { text: parts.join(' · '), tone } : undefined
 }
 
 const SNIPPET_LENGTH = 180

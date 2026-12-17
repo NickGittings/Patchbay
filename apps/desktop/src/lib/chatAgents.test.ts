@@ -17,12 +17,12 @@ import {
   AGENT_FIT_MIN_ZOOM,
   AGENT_LANE_INDENT,
   AGENT_LANE_LABEL_HEIGHT,
-  agentCounts,
   agentDismissible,
   agentLayout,
   agentReveal,
   agentSnippet,
   agentViewport,
+  assignmentStatus,
   chatAgentCards,
   type AgentCard,
 } from './chatAgents'
@@ -96,7 +96,7 @@ const cards = (
 test('a quick task keeps one card when its worker arrives before the run refresh', () => {
   const pending = job('quick', 'pending', { resultKind: 'task', requestId: 'launch' })
   const worker = record('live', { componentId: WORKER_SCOPE, terminalId: 'launch' })
-  const sessions = { live: running() }
+  const sessions: Record<string, SessionState> = { live: running() }
   for (const [state, status] of [
     ['pending', 'queued'],
     ['pending', 'starting'],
@@ -108,9 +108,12 @@ test('a quick task keeps one card when its worker arrives before the run refresh
     expect(result.map((c) => [c.id, c.role, c.sessionId])).toEqual([
       ['job:quick', 'Task', status === 'queued' ? undefined : worker.id],
     ])
-    const counts = agentCounts(result, sessions)
-    expect(counts[status]).toBe(1)
-    expect(Object.values(counts).reduce((a, b) => a + b)).toBe(1)
+    expect(
+      assignmentStatus(
+        { job: result[0].job!, sessionId: result[0].sessionId },
+        result[0].sessionId ? sessions[result[0].sessionId] : undefined,
+      ),
+    ).toBe(status)
   }
 })
 
@@ -142,13 +145,9 @@ test('a pending quick task whose matched worker asks for input counts as awaitin
     } as Partial<SessionState>),
   }
   const shown = cards([worker], sessions, [pending])
-  expect(agentCounts(shown, sessions)).toEqual({
-    queued: 0,
-    starting: 0,
-    working: 0,
-    integrating: 0,
-    'awaiting input': 1,
-  })
+  expect(
+    assignmentStatus({ job: shown[0].job!, sessionId: shown[0].sessionId }, sessions.live),
+  ).toBe('awaiting input')
   expect(cards([worker], sessions, [], [pending])).toEqual([])
 })
 
@@ -864,50 +863,4 @@ test('the project’s Agents show every worktree’s agents, each saying where i
   ])
   expect(x('reviewer')).toBe(x('builder'))
   expect(new Set(['merge', 'builder', 'other-builder'].map(x)).size).toBe(3)
-})
-
-test('the summary counts every card that shows a state, the lead and plain agents included', () => {
-  const agent = (state: string) =>
-    running({ status: { agent: { state, sinceMs: 1 } } } as Partial<SessionState>)
-  const sessions = {
-    lead: agent('working'),
-    audit: agent('working'),
-    asks: agent('needsInput'),
-    review: agent('working'),
-    build: agent('needsInput'),
-    idle: agent('idle'),
-    quiet: running({ status: { active: true } } as Partial<SessionState>),
-  }
-  const jobs = [
-    job('audit', 'running', { sessionId: 'audit' }),
-    job('asks', 'running', { sessionId: 'asks' }),
-    job('next', 'pending'),
-    job('lost', 'launching', { error: 'No reply' }),
-    job('docs', 'complete', { resultKind: 'report' }),
-  ]
-  const shown = cards(
-    Object.keys(sessions).map((id) => record(id)),
-    sessions,
-    jobs,
-  )
-  expect(shown).toHaveLength(10)
-  expect(agentCounts(shown, sessions)).toEqual({
-    queued: 1,
-    starting: 0,
-    working: 4,
-    integrating: 0,
-    'awaiting input': 2,
-  })
-})
-
-test('the summary leaves out a lead whose session ended and dismissed assignments', () => {
-  const sessions = { lead: { ...running(), running: false, exitCode: 0 } }
-  const dismissed = job('audit', 'pending')
-  expect(agentCounts(cards([record('lead')], sessions, [], [dismissed]), sessions)).toEqual({
-    queued: 0,
-    starting: 0,
-    working: 0,
-    integrating: 0,
-    'awaiting input': 0,
-  })
 })

@@ -25,7 +25,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
 import type { SessionRecord, SessionState } from '../types'
 import { turnProgress, turnSteps } from '../lib/activity'
@@ -34,19 +33,19 @@ import {
   AGENT_CARD_HEIGHT,
   AGENT_CARD_WIDTH,
   AGENT_LANE_LABEL_HEIGHT,
-  agentCounts,
   agentDismissible,
   agentLayout,
   agentReveal,
   agentSnippet,
   agentViewport,
   assignmentStatus,
+  teamStatusIndicator,
   type AgentCard,
   type AgentEdgeData,
 } from '../lib/chatAgents'
-import { DISCARD_JOB_HINT, failedJob, stoppedJob, workerStatus } from '../lib/chatProgress'
+import { DISCARD_JOB_HINT, failedJob, stoppedJob } from '../lib/chatProgress'
 import { discardJob } from '../lib/discardJob'
-import { LEAD_HOME_TASK, RESTART_NOTICE, type ChatTeam } from '../lib/chatTeams'
+import { LEAD_HOME_TASK, type ChatTeam } from '../lib/chatTeams'
 import { controlWork } from '../lib/chatWork'
 import type { Health } from '../lib/display'
 import type { ProviderJob } from '../lib/orchestration'
@@ -58,20 +57,15 @@ import { withWorkLock } from '../lib/useChatModeWorkflow'
 import { useReducedMotion } from '../lib/useReducedMotion'
 import { CANVAS_GESTURES } from '../lib/canvasGestures'
 import { DETAILS_TRANSITIONING, transitionPanels } from '../lib/panelTransition'
-import { useTeamAction, type TeamWork } from '../lib/useTeamWork'
+import { useTeamAction } from '../lib/useTeamWork'
 import { worktreeIdentity } from '../lib/workBlocker'
-import {
-  AssignmentReport,
-  Instructions,
-  RetryOnAgent,
-  showSessions,
-  showSettings,
-} from './ChatCoordination'
+import { AssignmentReport, Instructions, RetryOnAgent, showSettings } from './ChatCoordination'
 import CanvasMinimap, { MinimapToggle } from './CanvasMinimap'
 import EmptyState from './EmptyState'
 import Markdown from './findings/Markdown'
 import { CloseMenu } from './menuContext'
 import Popover from './Popover'
+import RailIcon from './RailIcon'
 import SimpleStatus from './SimpleStatus'
 import StopTeamDialog from './StopTeamDialog'
 import { SimpleWorktreeContext } from './stories/simpleChanges'
@@ -96,10 +90,18 @@ const AgentActions = createContext<{
   stopMany: () => {},
 })
 
-function StopSquareIcon() {
+function StopSquareIcon({ size = 9 }: { size?: number }) {
   return (
-    <svg aria-hidden="true" width={9} height={9} viewBox="0 0 10 10" fill="currentColor">
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 10 10" fill="currentColor">
       <rect x="1.5" y="1.5" width="7" height="7" rx="1.2" />
+    </svg>
+  )
+}
+
+function PlayTriangleIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 12 12" fill="currentColor">
+      <path d="M3.2 2.2a.7.7 0 0 1 1.05-.6l5.6 3.8a.7.7 0 0 1 0 1.2l-5.6 3.8a.7.7 0 0 1-1.05-.6V2.2Z" />
     </svg>
   )
 }
@@ -334,66 +336,85 @@ function AgentTreeEdgeView({ id, style, data }: EdgeProps<AgentTreeEdge>) {
 
 const edgeTypes = { agentTree: AgentTreeEdgeView }
 
-/** The team's overall state, settings, stop controls, and dismissed results, under the tabs. */
-function TeamStatus({
+/** Compact symbol toolbar for team controls and settings, with on-demand status and notices. */
+export function TeamStatus({
   team,
-  cards,
-  work,
-  undo,
-  restore,
+  restartNotice,
   workBusy,
   workError,
+  onDismissError,
   onContinue,
   onStopTeam,
 }: {
   team: ChatTeam | undefined
-  cards: readonly AgentCard[]
-  work: TeamWork
-  undo: ProviderJob | undefined
-  restore: (job: ProviderJob) => void
+  restartNotice: boolean
   workBusy: boolean
   workError?: string
+  onDismissError?: () => void
   onContinue: () => void
   onStopTeam: () => void
 }) {
-  const { sessions, dismissed } = work
-  // The last dismissal; its button takes focus from the card that went away.
-  const undoButton = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    if (undo) undoButton.current?.focus()
-  }, [undo])
   const restartState = useTeamAutoResume((s) => (team ? s.notices[team.projectId] : undefined))
   const notice =
     restartState && restartState.teamId === team?.id && !restartState.dismissed
       ? restartState
       : undefined
-  // Read live, like each card's own status: `work.sessions` skips some of what that depends on.
-  const counts = Object.entries(useStore(useShallow((s) => agentCounts(cards, s.sessions)))).filter(
-    ([, count]) => count > 0,
-  )
+  const status = teamStatusIndicator(team, restartNotice)
   const canStopTeam = !!team && (team.state === 'running' || team.state === 'paused')
   return (
     <div className="agent-team-status">
-      {team && (
-        <p role="status">
-          {team.state === 'running'
-            ? // Stopped and failed jobs count nowhere: with nothing else under way the team is Ready.
-              counts.length > 0
-              ? counts.map(([status, count]) => `${count} ${status}`).join(' · ')
-              : 'Ready'
-            : team.state === 'paused'
-              ? work.restartNotice
-                ? RESTART_NOTICE
-                : 'Paused'
-              : team.state === 'stopped'
-                ? 'Stopped'
-                : 'Complete'}
-          {team.reset && !team.reset.error && ' · Restoring context…'}
-        </p>
-      )}
+      <div className="agent-team-toolbar" role="group" aria-label="Team controls">
+        {status && (
+          <>
+            <span
+              className="agent-team-state"
+              data-tone={status.tone}
+              role="status"
+              title={status.text}
+            >
+              <span className="agent-team-state-dot" aria-hidden="true" />
+              <span className="agent-team-state-text">{status.text}</span>
+            </span>
+            <span className="agent-team-divider" aria-hidden="true" />
+          </>
+        )}
+        {(team?.state === 'paused' || team?.state === 'stopped') && (
+          <button
+            type="button"
+            className="agent-team-icon agent-team-continue"
+            disabled={workBusy}
+            aria-label="Continue"
+            title="Continue team"
+            onClick={onContinue}
+          >
+            <PlayTriangleIcon />
+          </button>
+        )}
+        {canStopTeam && (
+          <button
+            type="button"
+            className="agent-team-icon agent-team-stop"
+            disabled={workBusy}
+            aria-label="Stop team…"
+            title="Stop team…"
+            onClick={onStopTeam}
+          >
+            <StopSquareIcon size={11} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="agent-team-icon"
+          aria-label="Agent settings"
+          title="Agent settings"
+          onClick={showSettings}
+        >
+          <RailIcon name="settings" size={14} />
+        </button>
+      </div>
       {team && notice?.kind === 'resumed' && (
-        <p role="status" className="agent-team-restart">
-          {resumedSummary(notice.activeCount)}{' '}
+        <p role="status" className="agent-team-notice">
+          <span>{resumedSummary(notice.activeCount)}</span>
           <button
             type="button"
             onClick={() => useTeamAutoResume.getState().dismiss(team.projectId)}
@@ -403,55 +424,20 @@ function TeamStatus({
         </p>
       )}
       {team && notice?.kind === 'refused' && team.state === 'paused' && notice.reason && (
-        <p role="alert" className="agent-team-restart">
+        <p role="alert" className="agent-team-notice" data-tone="alert">
           {notice.reason}
         </p>
       )}
-      {workError && <p role="alert">{workError}</p>}
-      {undo && dismissed.some((job) => job.id === undo.id) && (
-        <p role="status">
-          Dismissed {undo.terminal.name}.{' '}
-          <button ref={undoButton} onClick={() => restore(undo)}>
-            Undo
-          </button>
+      {workError && (
+        <p role="alert" className="agent-team-notice" data-tone="alert">
+          <span>{workError}</span>
+          {onDismissError && (
+            <button type="button" onClick={onDismissError}>
+              Dismiss
+            </button>
+          )}
         </p>
       )}
-      {dismissed.length > 0 && (
-        <details className="chat-workers-dismissed">
-          <summary>Dismissed ({dismissed.length})</summary>
-          <ul>
-            {dismissed.map((job) => (
-              <li key={job.id}>
-                {job.terminal.name} ·{' '}
-                {stoppedJob(job)
-                  ? 'stopped'
-                  : failedJob(job)
-                    ? 'failed'
-                    : workerStatus(job, sessions)}{' '}
-                <button onClick={() => restore(job)}>Restore</button>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      <div className="agent-team-status-actions">
-        {(team?.state === 'paused' || team?.state === 'stopped') && (
-          <button type="button" disabled={workBusy} onClick={onContinue}>
-            Continue
-          </button>
-        )}
-        {canStopTeam && (
-          <button type="button" disabled={workBusy} onClick={onStopTeam}>
-            Stop team…
-          </button>
-        )}
-        <button type="button" onClick={showSettings}>
-          Agent settings
-        </button>
-        <button type="button" onClick={showSessions}>
-          Open Sessions
-        </button>
-      </div>
     </div>
   )
 }
@@ -639,7 +625,6 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   }>()
   // The open details' card, read by the stable actions to tell an open from a switch.
   const selectedRef = useRef<string>(undefined)
-  const [undo, setUndo] = useState<ProviderJob>()
   const key = graphKey(cards)
   const [shown, setShown] = useState({ key, cards })
   if (shown.key !== key) setShown({ key, cards })
@@ -729,18 +714,17 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
     })
     return () => cancelAnimationFrame(frame)
   }, [topology, size, reducedMotion])
-  const { setDismissed } = work
+  const { dismissAssignment } = work
   const dismiss = useCallback(
     (card: AgentCard) => {
       if (card.job) {
-        setDismissed(card.job, true)
-        setUndo(card.job)
+        dismissAssignment(card.job)
       } else if (card.sessionId && projectId) {
         useStoppedCards.getState().dismiss(projectId, card.sessionId)
       }
       setSelected((id) => (id === card.id ? undefined : id))
     },
-    [setDismissed, projectId],
+    [dismissAssignment, projectId],
   )
   const autoOfRef = useRef(autoOf)
   useEffect(() => {
@@ -753,6 +737,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   const stop = useCallback(
     (card: AgentCard) => {
       if (!projectId) return
+      setWorkError(undefined)
       void stopCard(card, teamRef.current, { projectId, autoOf: autoOfRef.current }).catch((e) =>
         setWorkError(String(e)),
       )
@@ -762,6 +747,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   const stopMany = useCallback(
     (laneCards: readonly AgentCard[]) => {
       if (!projectId) return
+      setWorkError(undefined)
       void stopLane(laneCards, teamRef.current, { projectId, autoOf: autoOfRef.current }).catch(
         (e) => setWorkError(String(e)),
       )
@@ -943,15 +929,10 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           <StoryViewTabs />
           <TeamStatus
             team={team}
-            cards={cards}
-            work={work}
-            undo={undo}
-            restore={(job) => {
-              work.setDismissed(job, false)
-              setUndo(undefined)
-            }}
+            restartNotice={work.restartNotice}
             workBusy={pendingWorkflow}
             workError={workError}
+            onDismissError={() => setWorkError(undefined)}
             onContinue={() => team && runTeamWork('continue', team)}
             onStopTeam={() =>
               team &&

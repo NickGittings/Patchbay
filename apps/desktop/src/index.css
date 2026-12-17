@@ -5568,7 +5568,8 @@ kbd {
   .extensions-panel,
   .node-extension-menu,
   .search-results,
-  .agent-team-status,
+  .agent-team-toolbar,
+  .agent-team-notice,
   .agent-details {
     border: 1px solid var(--border-hover);
   }

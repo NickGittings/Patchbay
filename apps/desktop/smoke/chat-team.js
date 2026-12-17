@@ -195,18 +195,24 @@
     )
     // The worker may still be finishing a turn; its card then shows that before its summary.
     await until('code awaiting integration', () => agentCard(results, 'Implemented worker file'))
-    agentCard(results, 'Inspected the committed baseline')
-      .querySelector('[aria-label^="Dismiss "]')
-      .click()
-    await until(
-      'dismissed from card',
-      () => !agentCard(results, 'Inspected the committed baseline'),
+    assert(
+      !teamStatus().textContent.includes('Ready') && !button('Open Sessions', teamStatus()),
+      'Agents controls still rendered Ready or Open Sessions',
     )
-    assert(jobs().length === 2, 'Dismissal removed a coordination record')
-    button('Undo', results).click()
-    await until('undone dismissal', () => agentCard(results, 'Inspected the committed baseline'))
+    assert(
+      agentCard(results, 'Inspected the committed baseline').querySelector(
+        '[aria-label^="Dismiss "]',
+      ),
+      'Completed assignment card missing Dismiss action',
+    )
     await dismissCard(results, 'Inspected the committed baseline')
-    await until('dismissed again', () => button('Restore', results))
+    assert(jobs().length === 2, 'Dismissal removed a coordination record')
+    assert(
+      !button('Undo', results) &&
+        !button('Restore', results) &&
+        !teamStatus().textContent.includes('Dismissed'),
+      'Agents controls still rendered Undo or Dismissed list',
+    )
     button('Map', results).click()
     await until('Agents canvas closed', () => !document.querySelector('.agent-canvas'))
     assert(!button('Open side thread'), 'Side-thread controls remain in Chat')
@@ -258,6 +264,7 @@
     assert(team().state === 'paused', 'Lead messaging resumed worker scheduling')
     {
       const pane = await openAgents()
+      assert(teamStatus().textContent.includes('Paused'), 'Paused team missing inline status')
       ;(await teamControl('Continue')).click()
       await until('resumed team', () => team().state === 'running')
       button('Map', pane).click()
@@ -334,6 +341,7 @@
     await until('stopped team', () => team().state === 'stopped')
     // A stopped team can continue from the Agents canvas, which offers no second Stop.
     await teamControl('Continue')
+    assert(teamStatus().textContent.includes('Stopped'), 'Stopped team missing inline status')
     assert(!button('Stop team…', teamStatus()), 'Stopped team still offered Stop team')
     button('Map', stopPane).click()
     await until('Agents canvas closed', () => !document.querySelector('.agent-canvas'))

@@ -26,8 +26,8 @@ export function useWorkSessions() {
 }
 
 /**
- * The team's assignments, split by whether the user dismissed their current result. Failed ones
- * given up on (discarded, closed or ended by Stop work) appear only in `allJobs`.
+ * The team's undismissed assignments. Failed ones given up on (discarded, closed or ended by
+ * Stop work) appear only in `allJobs`.
  */
 export function useTeamWork(team: ChatTeam | undefined) {
   const runs = useChatTeams((s) => (team ? s.runs[team.projectId] : undefined))
@@ -54,15 +54,15 @@ export function useTeamWork(team: ChatTeam | undefined) {
   }
   // Reads the store at click time, so quick successive dismissals never overwrite each other,
   // and keeps only keys for current results, so the persisted list cannot grow without bound.
-  const setDismissed = useCallback(
-    (job: ProviderJob, dismissed: boolean) => {
+  const dismissAssignment = useCallback(
+    (job: ProviderJob) => {
       const ui = useSimpleUi.getState()
       const live = new Set(allJobs.map(dismissalKey))
       const id = dismissalKey(job)
       const kept = (ui.worktrees[key]?.dismissedAssignments ?? []).filter(
         (k) => live.has(k) && k !== id,
       )
-      ui.patch(key, { dismissedAssignments: dismissed ? [...kept, id] : kept })
+      ui.patch(key, { dismissedAssignments: [...kept, id] })
     },
     [allJobs, key],
   )
@@ -70,7 +70,6 @@ export function useTeamWork(team: ChatTeam | undefined) {
     sessions,
     allJobs,
     jobs,
-    dismissed: current.filter(isDismissed),
     failures: jobs.filter(failedJob),
     asking: jobs.filter(
       (job) =>
@@ -82,7 +81,7 @@ export function useTeamWork(team: ChatTeam | undefined) {
     ),
     restartNotice,
     issues,
-    setDismissed,
+    dismissAssignment,
   }
 }
 export type TeamWork = ReturnType<typeof useTeamWork>
