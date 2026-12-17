@@ -46,11 +46,11 @@ jobs:
         working-directory: apps/desktop
       - name: Build installer
         working-directory: apps/desktop
-        run: npm run tauri build -- --bundles nsis --config "{\"version\":\"${TAG#v}\"}"
+        run: npm run tauri build -- --bundles msi --config "{\"version\":\"${TAG#v}\"}"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: target/release/bundle/nsis/*-setup.exe
+          path: target/release/bundle/msi/*.msi
           if-no-files-found: error
 
   upload:
@@ -69,4 +69,4 @@ jobs:
         run: |
           gh release view "$TAG" >/dev/null 2>&1 ||
             gh release create "$TAG" --draft --verify-tag --title "Patchbay $TAG" --generate-notes
-          gh release upload "$TAG" ./*-setup.exe --clobber
+          gh release upload "$TAG" ./*.msi --clobber

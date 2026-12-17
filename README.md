@@ -101,7 +101,7 @@ Get the installer for your computer from the
 | ------------------- | ---------------------------------- |
 | Mac (Apple Silicon) | `Patchbay_<version>_aarch64.dmg`   |
 | Mac (Intel)         | `Patchbay_<version>_x64.dmg`       |
-| Windows (x64)       | `Patchbay_<version>_x64-setup.exe` |
+| Windows (x64)       | `Patchbay_<version>_x64_en-US.msi` |
 
 The builds aren't notarized or code-signed, so your system warns you on first launch:
 
