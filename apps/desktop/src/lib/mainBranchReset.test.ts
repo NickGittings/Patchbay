@@ -66,7 +66,6 @@ const mergeJob = (sourceBranch = 'feature', destinationBranch = 'main', id = 'jo
     'merge',
     id,
     'keep',
-    false,
   )
 
 test('records the branch without resetting a chat that starts on it', async () => {

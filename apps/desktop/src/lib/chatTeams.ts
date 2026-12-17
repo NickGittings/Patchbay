@@ -1424,7 +1424,7 @@ async function driveLeadRequests(team: ChatTeam) {
         setAutoWorktreeCleanup(enabled)
         // A failed sync is left to the next refresh: the setting itself is saved.
         await syncTeamCatalog(team).catch(() => {})
-        controlled = `Auto worktree cleanup is now ${enabled ? 'on' : 'off'}`
+        controlled = `Worktree cleanup for Auto and Chat lead merges is now ${enabled ? 'on' : 'off'}`
       } else throw new Error('Unknown workflow action')
       await controlTeam(team, {
         kind: 'requestState',

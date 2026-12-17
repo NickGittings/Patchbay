@@ -242,9 +242,9 @@ alone). Core stores it as `Team.workflow` (`agent team` shows it); every effecti
 passive `mode-*` note for the lead's next delivery, cancelling an undelivered opposite change
 instead of sending a pointless note, and handoffs carry a `Mode:` line. Leads launched before Chat
 mode existed (whose briefing lacks `#### Chat mode`) receive the full `lead_instructions()` once via
-a passive `role-update-*` note (or on their next handoff). The lead reads the Auto worktree cleanup setting as `team.autoWorktreeCleanup` (synced like
+a passive `role-update-*` note (or on their next handoff). The lead reads the shared Auto and Chat lead worktree cleanup setting as `team.autoWorktreeCleanup` (synced like
 `workflow`), changes it with `setWorktreeCleanup` only when the user asks, and hears each cleanup
-Patchbay decided in a passive note (see [Worktrees](worktrees.md)). The briefing holds both modes (`chat.rs`
+Patchbay decided in a passive note (see [Worktrees](worktrees.md)). When enabled, the lead leaves cleanup after `startMerge` to Patchbay without asking for deletion approval. The briefing holds both modes (`chat.rs`
 `INSTRUCTIONS`), so new leads are never re-briefed:
 
 - **Chat mode** (default): an ordinary assistant chat. The lead answers questions and reads, searches

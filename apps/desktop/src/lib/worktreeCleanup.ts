@@ -1,7 +1,7 @@
 import { useStore } from '../store'
 import type { MergeCleanup, Story } from '../types'
 
-/** Portable workspace setting: Auto decides whether to delete a worktree it merged. Off by
+/** Portable workspace setting: automatic cleanup for Auto and Chat lead merges. Off by
  * default, and read when the cleanup happens. Reaches the Chat lead as
  * `team.autoWorktreeCleanup` through the catalog (`syncTeamCatalog`). */
 export const AUTO_WORKTREE_CLEANUP = 'autoWorktreeCleanup'
@@ -57,11 +57,13 @@ export function decideWorktreeCleanup(
     choice?: MergeCleanup
     retry?: boolean
     auto: boolean
+    lead?: boolean
     /** The source worktree's task id, null for the project folder. */
     task?: string | null
     request: { source: string }
     /** Stories unfinished there when the merge started. */
     openStories?: OpenStory[]
+    launchBoardUnreadable?: boolean
   },
   enabled: boolean,
   /** Stories unfinished there now; null when the board couldn't be read. */
@@ -70,14 +72,17 @@ export function decideWorktreeCleanup(
 ): CleanupDecision {
   if (job.retry) return { action: 'ask' }
   if (job.choice === 'keep' || job.choice === 'delete') return { action: job.choice }
-  if (!job.auto) return { action: 'ask' }
+  if (!job.auto && !(enabled && job.lead === true)) return { action: 'ask' }
   // A run that named no choice keeps its worktree while the setting is off.
   if (!enabled) return { action: job.choice === 'ask' ? 'ask' : 'keep' }
   const keep = (reason: string): CleanupDecision => ({ decided: true, action: 'keep', reason })
   if (job.task === null || job.request.source === root)
     return keep('the run worked in the project folder')
+  if (job.lead && !job.task) return keep('the source worktree could not be identified')
   const story = job.openStories?.[0] ?? linked?.[0]
   if (story) return keep(`story "${story.title}" is still unfinished there`)
+  if (job.launchBoardUnreadable || (job.lead && !job.openStories))
+    return keep('the story board could not be verified at merge launch')
   if (!linked) return keep('the story board couldn’t be read')
   return { decided: true, action: 'delete' }
 }

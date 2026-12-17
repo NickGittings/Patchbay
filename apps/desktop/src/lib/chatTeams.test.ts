@@ -819,7 +819,7 @@ test.each(['running', 'paused'] as const)(
     expect(useStore.getState().workspaceSettings.autoWorktreeCleanup).toBe(true)
     expect(saved.requests![0]).toMatchObject({
       state: 'completed',
-      result: 'Auto worktree cleanup is now on',
+      result: 'Worktree cleanup for Auto and Chat lead merges is now on',
     })
     expect(invoke).toHaveBeenCalledWith(
       'chat_team_control',

@@ -601,6 +601,7 @@ test('branch merge forwards the source changes the user agreed to commit', async
     destinationBranch: 'main',
     device,
     requestId: 'request',
+    lead: true,
     commitSource,
   })
   expect(mergeDestinationResolve).toHaveBeenCalledWith(
@@ -611,6 +612,8 @@ test('branch merge forwards the source changes the user agreed to commit', async
     commitSource,
   )
   expect(mergeAgentStart).toHaveBeenCalledWith(project, request, expect.anything(), 'request')
+  const { cleanupJobs } = await import('./mergeCleanup')
+  expect(cleanupJobs().at(-1)).toMatchObject({ lead: true, auto: false, choice: 'ask' })
 })
 
 test('branch merge pins the source HEAD its review check covered', async () => {

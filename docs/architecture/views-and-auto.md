@@ -14,7 +14,7 @@ uses Light effort and applies only the fix budget override, including when a Cha
 settings from the previous run. Clearing Fix rounds disables Start until the field has a value.
 Both modes can select either merge setting. A Chat lead's `startAuto` uses the same mode default
 unless the request explicitly sets an effort. After merge is a remembered ask/keep/delete choice;
-with **Auto decides whether to delete merged worktrees** on, it defaults to deciding (no `cleanup`)
+with **Automatically clean up worktrees after Auto and Chat lead merges** on, it defaults to deciding (no `cleanup`)
 and Keep or Delete override one run (see [Worktrees](worktrees.md)). A lead's replacement run
 carries over a Keep picked while the setting was on (`merge.keepChosen`), as does Replace in the
 dialog; an older run's default Keep goes back to deciding. Its `overrides` (`maxRounds`, `severityFloor`,

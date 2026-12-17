@@ -241,7 +241,7 @@ test('a finished planner reports whether it saved a plan', async () => {
 test('a merge goes to the default destination through the merge role', async () => {
   await startLeadStage(team, request('startMerge'))
   expect(startMerge).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ destinationBranch: 'main', commitSource: 'report' }),
+    expect.objectContaining({ lead: true, destinationBranch: 'main', commitSource: 'report' }),
   )
   expect(lastControl()).toMatchObject({ kind: 'requestState', state: 'running' })
 })

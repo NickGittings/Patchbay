@@ -1,4 +1,4 @@
-import { trackMergeCleanup } from './mergeCleanup'
+import { captureCleanupStories, trackMergeCleanup } from './mergeCleanup'
 import {
   MERGE_SCOPE,
   REVIEW_SCOPE,
@@ -204,6 +204,7 @@ interface MergeLaunch {
 export type MergeOptions = MergeLaunch &
   (
     | {
+        lead?: boolean
         source: Worktree
         destinationBranch: string
         /** Recheck ownership before resolution commits the source or prepares a checkout. */
@@ -234,20 +235,11 @@ export type MergeOptions = MergeLaunch &
  * when the launch does.
  */
 export async function startMerge(options: MergeOptions): Promise<MergeStart> {
-  const { project, device } = options
+  const { project } = options
   const requestId = options.requestId ?? crypto.randomUUID()
   if ('request' in options) {
-    const { request, auto } = options
-    const cleanup = auto ? auto.cleanup : 'ask'
-    const sessionId = await launchMerge(
-      project,
-      request,
-      device,
-      requestId,
-      auto?.brief,
-      cleanup,
-      auto?.ownershipId,
-    )
+    const { request } = options
+    const sessionId = await launchMerge(options, request, requestId)
     return { kind: 'started', request, sessionId, requestId }
   }
   const { source, destinationBranch, checkConflicts, commitSource } = options
@@ -284,31 +276,31 @@ export async function startMerge(options: MergeOptions): Promise<MergeStart> {
   }
   if (options.expectedSourceHead)
     request = { ...request, expectedSourceHead: options.expectedSourceHead }
-  options.beforeLaunch?.(request)
-  const sessionId = await launchMerge(project, request, device, requestId, undefined, 'ask')
+  const sessionId = await launchMerge(options, request, requestId)
   return { kind: 'started', request, sessionId, requestId }
 }
 
-async function launchMerge(
-  project: Project,
-  request: MergeRequest,
-  device: DeviceManifest,
-  requestId: string,
-  auto: AutoBrief | undefined,
-  cleanup: MergeCleanup | undefined,
-  autoOwnershipId?: string,
-) {
+async function launchMerge(options: MergeOptions, request: MergeRequest, requestId: string) {
+  const { project, device } = options
+  const auto = 'request' in options ? options.auto : undefined
   await listenForTerminals()
+  const origin = auto
+    ? { auto: true as const, autoOwnershipId: auto.ownershipId }
+    : 'source' in options && options.lead
+      ? { lead: true as const }
+      : undefined
+  const snapshot = origin ? await captureCleanupStories(project, request, origin) : undefined
+  if ('source' in options) options.beforeLaunch?.(request)
   const sid = await launchJob(
     mergeAgentStart,
     project,
     request,
     withModel(device, 'merge'),
     requestId,
-    auto,
+    auto?.brief,
   )
   // Retain cleanup even if refreshing the successfully launched session fails.
-  trackMergeCleanup(project, request, sid, requestId, cleanup, !!auto, autoOwnershipId)
+  trackMergeCleanup(project, request, sid, requestId, auto ? auto.cleanup : 'ask', snapshot)
   await reconcileFreshSessions()
   return sid
 }

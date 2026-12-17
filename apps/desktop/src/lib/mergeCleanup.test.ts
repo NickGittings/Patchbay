@@ -10,6 +10,7 @@ import {
   readyCleanup,
   decideCleanup,
   settleDecidedCleanup,
+  captureCleanupStories,
   trackMergeCleanup,
 } from './mergeCleanup'
 import {
@@ -93,7 +94,7 @@ test.each([false, true])(
       .mockResolvedValueOnce(tree('main'))
     refreshMainWorktree('p')
     await vi.waitFor(() => expect(useMainWorktree.getState().p?.branch).toBe('feature'))
-    trackMergeCleanup(project, request, 'session', 'merge', 'ask', false)
+    trackMergeCleanup(project, request, 'session', 'merge', 'ask')
     const failure = new Error('Original folder restored; branch deletion failed')
     if (partialFailure) vi.mocked(mergeCleanup).mockRejectedValueOnce(failure)
     else vi.mocked(mergeCleanup).mockResolvedValueOnce(true)
@@ -107,14 +108,7 @@ test.each([false, true])(
 test('a merge into main stops its agent and starts the next task with a fresh lead', async () => {
   vi.mocked(completeTeamTask).mockClear()
   vi.mocked(terminalStop).mockClear()
-  trackMergeCleanup(
-    project,
-    { ...request, source: project.root },
-    'session',
-    'merge',
-    'keep',
-    false,
-  )
+  trackMergeCleanup(project, { ...request, source: project.root }, 'session', 'merge', 'keep')
   useStore.setState({ sessions: { session: { running: true } } as never })
   expect(await completeTaskContext(cleanupJobs()[0])).toBe(true)
   expect(terminalStop).toHaveBeenCalledWith('session')
@@ -128,18 +122,11 @@ test('a merge into main stops its agent and starts the next task with a fresh le
 
 test('a cleanup decision stands while the lead completion waits for a retry', async () => {
   vi.mocked(completeTeamTask).mockRejectedValueOnce(new Error('pending'))
-  trackMergeCleanup(
-    project,
-    { ...request, source: project.root },
-    'session',
-    'merge',
-    'keep',
-    false,
-  )
+  trackMergeCleanup(project, { ...request, source: project.root }, 'session', 'merge', 'keep')
   await finishCleanup(cleanupJobs()[0])
   expect(cleanupJobs()[0]).toMatchObject({ handled: true, contextPending: true })
   // A later merge must not forget the retry.
-  trackMergeCleanup(project, { ...request, source: '/other' }, 'next', 'later', 'keep', false)
+  trackMergeCleanup(project, { ...request, source: '/other' }, 'next', 'later', 'keep')
   expect(cleanupJobs().map((j) => j.id)).toEqual(['merge', 'later'])
   await finishCleanup(cleanupJobs()[0])
   expect(cleanupJobs()[0].contextPending).toBe(false)
@@ -147,14 +134,7 @@ test('a cleanup decision stands while the lead completion waits for a retry', as
 
 test('a failed lead reset rejects so cleanup can retry it', async () => {
   vi.mocked(completeTeamTask).mockRejectedValueOnce(new Error('pending'))
-  trackMergeCleanup(
-    project,
-    { ...request, source: project.root },
-    'session',
-    'merge',
-    'keep',
-    false,
-  )
+  trackMergeCleanup(project, { ...request, source: project.root }, 'session', 'merge', 'keep')
   await expect(completeTaskContext(cleanupJobs()[0])).rejects.toThrow('pending')
 })
 
@@ -166,9 +146,8 @@ test('merges into other branches and unattached worktrees keep the lead', async 
     'session',
     'develop',
     'keep',
-    false,
   )
-  trackMergeCleanup(project, request, 'session', 'unattached', 'keep', false)
+  trackMergeCleanup(project, request, 'session', 'unattached', 'keep')
   for (const job of cleanupJobs()) expect(await completeTaskContext(job)).toBe(true)
   expect(completeTeamTask).not.toHaveBeenCalled()
 })
@@ -176,7 +155,7 @@ test('merges into other branches and unattached worktrees keep the lead', async 
 test('deleting merged work prunes its findings even when Review isn’t open', async () => {
   const { reviewPrune } = await import('./ipc')
   vi.mocked(gitWorktrees).mockResolvedValue([])
-  trackMergeCleanup(project, request, 'session', 'merge', 'delete', false)
+  trackMergeCleanup(project, request, 'session', 'merge', 'delete')
   vi.mocked(mergeCleanup).mockResolvedValueOnce(true)
   await deleteMergedWork(cleanupJobs()[0])
   expect(reviewPrune).toHaveBeenCalledWith('p')
@@ -185,14 +164,7 @@ test('deleting merged work prunes its findings even when Review isn’t open', a
 test('deleting merged work starts its Chat over only once cleanup succeeds', async () => {
   vi.mocked(forgetTeamChat).mockClear()
   vi.mocked(gitWorktrees).mockResolvedValue([])
-  trackMergeCleanup(
-    project,
-    { ...request, source: project.root },
-    'session',
-    'merge',
-    'delete',
-    false,
-  )
+  trackMergeCleanup(project, { ...request, source: project.root }, 'session', 'merge', 'delete')
   const [job] = cleanupJobs()
   vi.mocked(mergeCleanup).mockRejectedValueOnce(new Error('dirty'))
   await expect(deleteMergedWork(job)).rejects.toThrow('dirty')
@@ -206,7 +178,7 @@ test('a cleanup that fails after removing the task still starts its Chat over', 
   vi.mocked(forgetTeamChat).mockClear()
   vi.mocked(gitWorktrees).mockResolvedValue([])
   useStore.setState({ tasks: [{ id: 'task', worktree: request.source } as Task] })
-  trackMergeCleanup(project, request, 'session', 'merge', 'delete', false)
+  trackMergeCleanup(project, request, 'session', 'merge', 'delete')
   vi.mocked(mergeCleanup).mockRejectedValueOnce(new Error('branch not deleted'))
   vi.mocked(refreshTasks).mockImplementationOnce(async () => useStore.setState({ tasks: [] }))
   await expect(deleteMergedWork(cleanupJobs()[0])).rejects.toThrow('branch not deleted')
@@ -217,7 +189,7 @@ test('a cleanup that fails with the task intact keeps its Chat', async () => {
   vi.mocked(forgetTeamChat).mockClear()
   vi.mocked(gitWorktrees).mockResolvedValue([])
   useStore.setState({ tasks: [{ id: 'task', worktree: request.source } as Task] })
-  trackMergeCleanup(project, request, 'session', 'merge', 'delete', false)
+  trackMergeCleanup(project, request, 'session', 'merge', 'delete')
   vi.mocked(mergeCleanup).mockRejectedValueOnce(new Error('dirty'))
   await expect(deleteMergedWork(cleanupJobs()[0])).rejects.toThrow('dirty')
   expect(forgetTeamChat).not.toHaveBeenCalled()
@@ -227,20 +199,20 @@ test('deleting an unattached worktree has no Chat to start over', async () => {
   vi.mocked(forgetTeamChat).mockClear()
   vi.mocked(gitWorktrees).mockResolvedValue([])
   vi.mocked(mergeCleanup).mockResolvedValueOnce(true)
-  trackMergeCleanup(project, request, 'session', 'merge', 'delete', false)
+  trackMergeCleanup(project, request, 'session', 'merge', 'delete')
   await deleteMergedWork(cleanupJobs()[0])
   expect(forgetTeamChat).not.toHaveBeenCalled()
 })
 
 test('tracks cleanup independently of the visible view and remembers dismissal', () => {
-  trackMergeCleanup(project, request, 'session', 'merge', 'ask', false)
+  trackMergeCleanup(project, request, 'session', 'merge', 'ask')
   expect(cleanupJobs()[0]).toMatchObject({ choice: 'ask', projectId: 'p' })
   handledCleanup('merge')
   expect(cleanupJobs()[0].handled).toBe(true)
 })
 
 test('waits for a finished session and confirmed Git integration', async () => {
-  trackMergeCleanup(project, request, 'session', 'merge', 'ask', false)
+  trackMergeCleanup(project, request, 'session', 'merge', 'ask')
   const job = cleanupJobs()[0]
   expect(await readyCleanup(job)).toBe(false)
   useStore.setState({ sessions: { session: { running: true } } as never })
@@ -255,7 +227,7 @@ test('waits for a finished session and confirmed Git integration', async () => {
 })
 
 test('a merge agent’s background work does not hold up a confirmed merge', async () => {
-  trackMergeCleanup(project, request, 'session', 'merge', 'ask', false)
+  trackMergeCleanup(project, request, 'session', 'merge', 'ask')
   const agent = { state: 'review', authoritative: true, sinceMs: 1 }
   const show = (status: object) =>
     useStore.setState({ sessions: { session: { running: true, status } } as never })
@@ -271,7 +243,10 @@ test('a merge agent’s background work does not hold up a confirmed merge', asy
 test.each(['ask', 'delete'] as const)(
   'Auto %s cleanup survives normal completion and controller resumes',
   async (choice) => {
-    trackMergeCleanup(project, request, 'session', 'merge', choice, true, 'owner')
+    trackMergeCleanup(project, request, 'session', 'merge', choice, {
+      auto: true,
+      autoOwnershipId: 'owner',
+    })
     useStore.setState({
       sessions: { session: { running: false } } as never,
       auto: {
@@ -290,7 +265,10 @@ test.each(['ask', 'delete'] as const)(
 )
 
 test('a different Auto run cannot authorize cleanup through a reused merge session', async () => {
-  trackMergeCleanup(project, request, 'session', 'merge', 'delete', true, 'original')
+  trackMergeCleanup(project, request, 'session', 'merge', 'delete', {
+    auto: true,
+    autoOwnershipId: 'original',
+  })
   useStore.setState({
     sessions: { session: { running: false } } as never,
     auto: { runId: 'new', sessionId: 'session', status: 'done' } as never,
@@ -300,7 +278,10 @@ test('a different Auto run cannot authorize cleanup through a reused merge sessi
 })
 
 test('completed Auto cleanup follows its run in an inactive task workspace', async () => {
-  trackMergeCleanup(project, request, 'session', 'merge', 'ask', true, 'run')
+  trackMergeCleanup(project, request, 'session', 'merge', 'ask', {
+    auto: true,
+    autoOwnershipId: 'run',
+  })
   useStore.setState({
     sessions: { session: { running: false } } as never,
     auto: null,
@@ -310,13 +291,13 @@ test('completed Auto cleanup follows its run in an inactive task workspace', asy
 })
 
 test('a newer merge replaces an older pending prompt for the same branch pair', () => {
-  trackMergeCleanup(project, request, 'old-session', 'old', 'ask', false)
-  trackMergeCleanup(project, request, 'new-session', 'new', 'ask', false)
+  trackMergeCleanup(project, request, 'old-session', 'old', 'ask')
+  trackMergeCleanup(project, request, 'new-session', 'new', 'ask')
   expect(cleanupJobs().map((j) => j.id)).toEqual(['new'])
 })
 
 test('partial restoration remains available after its merge session was retired', async () => {
-  trackMergeCleanup(project, request, 'retired-session', 'merge', 'ask', false)
+  trackMergeCleanup(project, request, 'retired-session', 'merge', 'ask')
   expect(await readyCleanup(cleanupJobs()[0])).toBe(false)
   vi.mocked(mergeCleanupPreview).mockResolvedValue({
     restore: true,
@@ -361,7 +342,7 @@ function prepareChatMerge(choice: 'ask' | 'keep' | 'delete' = 'ask') {
     } as Record<string, SessionState>,
     sessionRecords: [{ id: 'lead' }, { id: 'shell' }] as SessionRecord[],
   })
-  trackMergeCleanup(project, rootMerge, 'session', 'merge', choice, false)
+  trackMergeCleanup(project, rootMerge, 'session', 'merge', choice)
   return cleanupJobs()[0]
 }
 
@@ -369,7 +350,7 @@ test.each(['ask', 'keep', 'delete'] as const)(
   'an unattached source worktree allows %s cleanup without clearing the project Chat',
   async (choice) => {
     prepareChatMerge(choice)
-    trackMergeCleanup(project, request, 'session', 'external-merge', choice, false)
+    trackMergeCleanup(project, request, 'session', 'external-merge', choice)
     const job = cleanupJobs().find((j) => j.id === 'external-merge')!
     const { simple, taskWorkspaces } = useStore.getState()
     expect(await completeMergeChat(job)).toBe(true)
@@ -447,7 +428,6 @@ test('a merge into another branch preserves Chat', async () => {
     'session',
     'integration',
     'ask',
-    false,
   )
   const simple = useStore.getState().simple
   expect(await completeMergeChat(cleanupJobs().find((j) => j.id === 'integration')!)).toBe(true)
@@ -473,7 +453,7 @@ test('completion clears only its source Chat after switching worktrees or projec
   useStore.setState({ tasks: [{ id: 'feature', worktree: '/feature' }] as never })
   useStore.getState().patchTask('p', 'feature', { simple: chat() })
   const rootChat = useStore.getState().simple
-  trackMergeCleanup(project, request, 'session', 'feature-merge', 'ask', false)
+  trackMergeCleanup(project, request, 'session', 'feature-merge', 'ask')
   const job = cleanupJobs().find((j) => j.id === 'feature-merge')!
   useStore.getState().loadProject({ ...project, projectId: 'q', root: '/q' })
   useStore.setState({ simple: chat() })
@@ -496,7 +476,7 @@ test('a superseded merge cannot clear Chat after its Git read completes', async 
       }),
   )
   const pending = completeMergeChat(job)
-  trackMergeCleanup(project, rootMerge, 'new-session', 'new-merge', 'ask', false)
+  trackMergeCleanup(project, rootMerge, 'new-session', 'new-merge', 'ask')
   resolve('merged')
   expect(await pending).toBe(false)
   expect(useStore.getState().simple).toBe(simple)
@@ -506,7 +486,7 @@ test('deleting a merged worktree still completes its task context on the project
   vi.mocked(completeTeamTask).mockClear()
   vi.mocked(gitWorktrees).mockResolvedValue([])
   useStore.setState({ tasks: [{ id: 'wt-1', worktree: '/feature' } as Task] })
-  trackMergeCleanup(project, request, 'session', 'merge-wt1', 'delete', false)
+  trackMergeCleanup(project, request, 'session', 'merge-wt1', 'delete')
   const tracked = cleanupJobs()[0]
   expect(tracked.task).toBe('wt-1')
 
@@ -544,7 +524,7 @@ test('deleting a merged worktree still completes its task context on the project
   )
 })
 
-const decidingJob = async () => {
+const decidingJob = async (lead = false) => {
   useStore.setState({
     workspaceSettings: { autoWorktreeCleanup: true },
     tasks: [{ id: 'task', worktree: request.source } as Task],
@@ -555,7 +535,12 @@ const decidingJob = async () => {
     .mockResolvedValue(undefined as never)
   vi.mocked(mergeCleanup).mockReset().mockResolvedValue(true)
   vi.mocked(gitWorktrees).mockResolvedValue([])
-  trackMergeCleanup(project, request, 'session', 'merge', undefined, true, 'owner')
+  const snapshot = await captureCleanupStories(
+    project,
+    request,
+    lead ? { lead: true } : { auto: true, autoOwnershipId: 'owner' },
+  )
+  trackMergeCleanup(project, request, 'session', 'merge', lead ? 'ask' : undefined, snapshot)
   return cleanupJobs()[0]
 }
 const settle = async () => {
@@ -623,5 +608,44 @@ test('a second story saved on the board keeps the worktree, even once it is done
   await decidingJob()
   await vi.waitFor(() => expect(cleanupJobs()[0].openStories).toHaveLength(1))
   expect(await settle()).toBe('Kept worktree feature: story "Other" is still unfinished there')
+  expect(mergeCleanup).not.toHaveBeenCalled()
+})
+
+test('a restored lead merge waits for integration and cleans up without an Auto run', async () => {
+  await decidingJob(true)
+  const workspaceSettings = JSON.parse(JSON.stringify(useStore.getState().workspaceSettings))
+  useStore.setState({ workspaceSettings, sessions: { session: { running: false } } as never })
+  const job = cleanupJobs()[0]
+  vi.mocked(mergeOutcome).mockResolvedValueOnce('notMerged')
+  expect(await readyCleanup(job)).toBe(false)
+  expect(await readyCleanup(job)).toBe(true)
+  expect(await settle()).toContain('Deleted worktree feature')
+  expect(mergeCleanup).toHaveBeenCalledExactlyOnceWith(expect.anything(), request, {
+    spare: ['session'],
+  })
+  expect(controlTeam).toHaveBeenCalledOnce()
+})
+
+test.each(['launch', 'cleanup'])('a story linked at %s protects a lead worktree', async (when) => {
+  const story = {
+    id: 's',
+    kind: 'story',
+    task: 'task',
+    title: 'Pending',
+    status: 'planned',
+  } as Story
+  vi.mocked(storyList)
+    .mockResolvedValueOnce(when === 'launch' ? [story] : [])
+    .mockResolvedValueOnce(when === 'cleanup' ? [story] : [])
+  await decidingJob(true)
+  expect(await settle()).toContain('story "Pending" is still unfinished')
+  expect(mergeCleanup).not.toHaveBeenCalled()
+  expect(controlTeam).toHaveBeenCalledOnce()
+})
+
+test('a failed launch board read keeps the worktree even if the board later appears empty', async () => {
+  vi.mocked(storyList).mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([])
+  await decidingJob(true)
+  expect(await settle()).toContain('could not be verified at merge launch')
   expect(mergeCleanup).not.toHaveBeenCalled()
 })

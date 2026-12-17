@@ -205,12 +205,12 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                 setSettings({ ...settings, [AUTO_WORKTREE_CLEANUP]: e.target.checked })
               }
             />
-            Auto decides whether to delete merged worktrees
+            Automatically clean up worktrees after Auto and Chat lead merges
           </label>
           <p className="hint">
-            After Auto’s merge, deletes the worktree and branch unless the run worked in the project
-            folder, a story is unfinished or an agent is open there, or work is uncommitted or
-            unmerged. Also available by asking the Chat lead.
+            Deletes the merged worktree and local branch when safe. Keeps the project folder and
+            worktrees with unfinished stories, other agents, or uncommitted or unmerged work. Manual
+            Review merges still ask.
           </p>
         </SettingsSection>
         <ChatWorkerSettings />

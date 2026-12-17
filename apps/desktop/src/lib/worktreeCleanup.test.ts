@@ -26,7 +26,16 @@ test('with the setting off a run asks or keeps as before', () => {
   expect(decide({}, false)).toEqual({ action: 'keep' })
 })
 
-test('a merge made outside Auto, or a failed delete, still asks', () => {
+test('lead cleanup follows the setting and requires an identified worktree', () => {
+  const lead = { auto: false, lead: true, openStories: [], choice: 'ask' as const }
+  expect(decide(lead)).toEqual({ decided: true, action: 'delete' })
+  expect(decide(lead, false)).toEqual({ action: 'ask' })
+  expect(decide({ ...lead, task: undefined })).toMatchObject({ decided: true, action: 'keep' })
+  expect(decide({ ...lead, task: null })).toMatchObject({ decided: true, action: 'keep' })
+  expect(decide(lead, true, null)).toMatchObject({ decided: true, action: 'keep' })
+})
+
+test('a manual or legacy merge, or a failed delete, still asks', () => {
   expect(decide({ auto: false, choice: 'ask' })).toEqual({ action: 'ask' })
   expect(decide({ choice: 'ask', retry: true })).toEqual({ action: 'ask' })
 })

@@ -185,6 +185,7 @@ async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<Launch
     )
   }
   const started = await startMerge({
+    lead: true,
     project,
     source,
     destinationBranch: destination,
