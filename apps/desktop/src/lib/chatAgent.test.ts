@@ -260,3 +260,13 @@ test('first-message launch enforces preset hooks/auth and rolls back rootTermina
   await expect(switchChatAgent('p', null, 'claude')).rejects.toThrow('hooks missing')
   expect(useStore.getState().rootTerminals).toEqual(initial)
 })
+
+test('a lost refresh after spawn preserves the launched terminal and selection', async () => {
+  mockAgentStartup()
+  vi.mocked(reconcileFreshSessions).mockRejectedValueOnce(new Error('connection lost'))
+  await expect(startChatAgent('p', null)).rejects.toThrow('connection lost')
+  const record = useStore.getState().sessionRecords[0]
+  expect(useStore.getState().rootTerminals.at(-1)?.id).toBe(record.metadata.terminalId)
+  expect(useStore.getState().simple?.selectedAgent).toBe(record.id)
+  expect(initializeTeam).not.toHaveBeenCalled()
+})

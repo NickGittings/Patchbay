@@ -5,6 +5,7 @@ import {
   boundedSimpleLog,
   displayPromptText,
   entryOrder,
+  restoredReply,
   visibleReply,
   type SimpleEntry,
   type SimpleState,
@@ -157,14 +158,7 @@ export function restoredChats(value: unknown): SavedChat[] {
         entries: boundedChatEntries(
           c.entries.filter(isEntry).map((e) => {
             if (e.kind === 'prompt') return { ...e, mentions: e.mentions ?? [] }
-            if (e.kind === 'reply') {
-              const { turn, failed, ...rest } = e
-              return {
-                ...rest,
-                ...(typeof turn === 'string' && turn ? { turn } : {}),
-                ...(failed === true ? { failed: true as const } : {}),
-              }
-            }
+            if (e.kind === 'reply') return restoredReply(e)
             return e
           }),
         ),
@@ -556,7 +550,7 @@ export const savedLeads = (chat: SavedChat | undefined) =>
 /** Reference text for a lead that starts a saved chat without its provider conversation. */
 export function savedContext(entries: readonly SimpleEntry[]) {
   return entries
-    .filter((e) => e.kind === 'prompt' || e.kind === 'reply')
+    .filter((e) => e.kind === 'prompt' || (e.kind === 'reply' && !e.failed))
     .slice(-20)
     .map((e) => `${e.kind === 'prompt' ? 'User' : 'Lead'}: ${'text' in e ? e.text : ''}`)
     .join('\n\n')

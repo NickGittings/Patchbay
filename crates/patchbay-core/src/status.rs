@@ -1632,22 +1632,12 @@ impl Tracker {
     }
 
     fn clear_terminal_wait(&mut self, id: Option<&str>) {
-        if let Some(key) = id {
-            if let Some(pos) = self
-                .terminal_waits
-                .iter()
-                .position(|(existing, _)| existing.as_deref() == Some(key))
-            {
-                self.terminal_waits.remove(pos);
-            } else if let Some(pos) = self
-                .terminal_waits
-                .iter()
-                .position(|(existing, _)| existing.is_none())
-            {
-                self.terminal_waits.remove(pos);
-            }
-        } else if !self.terminal_waits.is_empty() {
-            self.terminal_waits.remove(0);
+        if let Some(pos) = self
+            .terminal_waits
+            .iter()
+            .position(|(existing, _)| existing.as_deref() == id)
+        {
+            self.terminal_waits.remove(pos);
         }
     }
 
@@ -1662,7 +1652,7 @@ impl Tracker {
         {
             return;
         }
-        self.terminal_waits.clear();
+        // A guessed wait resolves no tool. Parallel hooks may return us to Working.
         if let Some(report) = &mut self.report
             && report.state == AgentState::Working
         {
@@ -3641,6 +3631,17 @@ mod tests {
     }
 
     #[test]
+    fn terminal_waits_only_clear_matching_calls() {
+        let mut tracker = Tracker::new("", false);
+        tracker.track_terminal_wait(Some("active".into()), 1);
+        tracker.track_terminal_wait(None, 2);
+        tracker.clear_terminal_wait(Some("already-decided"));
+        assert_eq!(tracker.terminal_waits.len(), 2);
+        tracker.clear_terminal_wait(None);
+        assert_eq!(tracker.terminal_waits, vec![(Some("active".into()), 1)]);
+    }
+
+    #[test]
     fn parallel_antigravity_confirmable_tools_track_waits_by_tool_call_id() {
         let mut tracker = Tracker::new("", false).with_identity("session", 42);
         let agy = |event: &str, tool: Option<&str>, id: Option<&str>, seq: u64, at_ms: u64| {
@@ -3654,13 +3655,18 @@ mod tests {
         tracker.on_hook(agy("UserPromptSubmit", None, None, 1, 1_000), 1_000);
         tracker.on_hook(agy("PreToolUse", Some("Bash"), Some("c1"), 2, 1_100), 1_100);
         tracker.on_hook(agy("PreToolUse", Some("Edit"), Some("c2"), 3, 1_200), 1_200);
+        let after_wait = 1_200 + TERMINAL_CONFIRM_QUIET_MS;
+        assert_eq!(
+            tracker.status(after_wait).agent.unwrap().state,
+            AgentState::NeedsInput
+        );
         // Finishing c1 must not clear the pending confirmation wait for c2.
         tracker.on_hook(
-            agy("PostToolUse", Some("Bash"), Some("c1"), 4, 2_000),
-            2_000,
+            agy("PostToolUse", Some("Bash"), Some("c1"), 4, after_wait + 1),
+            after_wait + 1,
         );
-        tracker.on_output(b"c1 done\n", 2_000);
-        let quiet_at = 2_000 + TERMINAL_CONFIRM_QUIET_MS;
+        tracker.on_output(b"c1 done\n", after_wait + 1);
+        let quiet_at = after_wait + 1 + TERMINAL_CONFIRM_QUIET_MS;
         let agent = tracker.status(quiet_at).agent.unwrap();
         assert_eq!(agent.state, AgentState::NeedsInput);
         assert_eq!(agent.message.as_deref(), Some(TERMINAL_CONFIRM_MESSAGE));

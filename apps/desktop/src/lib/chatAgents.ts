@@ -1,5 +1,6 @@
 import { getViewportForBounds, type Viewport } from '@xyflow/react'
 import type { SessionRecord, SessionState } from '../types'
+import { bootstrapFailureText } from './chat'
 import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
 import { abandonedJobs, failedJob, stoppedJob, workerSession, workerStatus } from './chatProgress'
 import { chatIdentity, ROLE_LABELS, type ChatRoleKey } from './chatIdentity'
@@ -251,6 +252,8 @@ export function agentSnippet(
   session: SessionState | undefined,
 ): string[] {
   const agent = session?.running ? session.status?.agent : undefined
+  const failure = firstLine(bootstrapFailureText(session))
+  if (failure) return [failure]
   if (agent?.state === 'needsInput')
     return [
       firstLine(agent.message) ??

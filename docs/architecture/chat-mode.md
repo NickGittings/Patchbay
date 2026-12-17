@@ -270,6 +270,10 @@ earlier goal and not adopted paused, starts with `recovery: false`, so the user'
 its first turn; adopted conversations, older briefings and every restart, resume, compaction or
 replacement still receive the handoff. The team's retained `originalBriefing` ends before the role.
 
+Before starting or reconnecting a lead, the composer and status tray share
+`useComposerProviders`. Send waits for provider inference and the hook check. If launch succeeds
+but refreshing the session list fails, Chat keeps the terminal and selection for recovery.
+
 Session protocol 24 bootstraps each Codex chat process with one internal CLI prompt requesting
 only “Ready”, without tools, edits, commits or delegation. The stored launch and resume commands
 exclude that prompt; the PTY appends it once per process, including resumed and reset conversations.
@@ -287,6 +291,16 @@ reply stays in the terminal and is suppressed from Chat reply history. Snapshots
 events carry readiness to the UI. Composer readiness, forced sends, coordinator delivery and the
 session service's final prompt gate all wait for startup to finish. The 30-second composer timeout
 reports that readiness could not be confirmed and leaves the user's message unsent.
+
+Protocol 38 retains failed turn messages. A startup failure appears even in an empty Chat,
+in terminal status and on the Agents canvas. A usage limit without a provider message gets a
+fallback explanation. The timeline omits the timestamp if neither the report nor the session
+has one. Later failed turns remain visible in saved chats, but `savedContext` excludes them
+when reconstructing lead dialogue without a provider conversation.
+
+Antigravity tracks parallel commands and writes by tool call ID. Inferring an approval from
+terminal silence leaves the outstanding calls intact. A tool completion clears its own wait,
+and a completion without an ID clears only an anonymous wait.
 
 Protocol 25 promotes retained legacy leads to the Chat launch purpose when Chat resumes them
 or reconstructs a conversation after missing history. Both paths run the same startup exchange;
@@ -474,7 +488,10 @@ The lead may address an assigned worker by session ID or assignment ID. Both rou
 assignment, which keeps its reporting rights even when the lead also coordinates the session's
 scope. Generated inbox IDs have room for prefixes on full-length (80-character) request IDs.
 Exited or superseded recipients produce a durable failure notice without launching a replacement sub-builder.
-Pending questions are retired on failure or reply. Delivery checks the original generation
+Questions to discarded assignments or agents whose replies would authenticate to another
+team are refused. Pending questions are retired on failure or reply. Their generated
+`ask-<id>` message IDs remain reserved for as long as the request exists.
+Delivery checks team ownership and the original generation
 again so a replacement session cannot receive a stale question before reconciliation.
 The lead synthesizes reported results and validation for the user and follows up on outstanding requests.
 

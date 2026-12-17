@@ -478,6 +478,9 @@ fn ask_in_chat(ctx: &ReportContext, input: &Value, questions: Vec<UserQuestion>)
 
 pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
+const EXIT_PLAN_MODE: &str = "ExitPlanMode";
+const RATE_LIMIT: &str = "rate_limit";
+const BILLING_ERROR: &str = "billing_error";
 
 /// A tool approval as the one question Chat shows: the tool as its header, what it
 /// would run or change as its text. `None` for dialogs Chat answers elsewhere (a
@@ -485,7 +488,7 @@ pub const DENY: &str = "Deny";
 /// truncating it.
 fn permission_question(input: &Value, subject_override: Option<&str>) -> Option<UserQuestion> {
     let tool = input.get("tool_name")?.as_str()?;
-    if question_tool(tool) || tool == "ExitPlanMode" {
+    if question_tool(tool) || tool == EXIT_PLAN_MODE {
         return None;
     }
     let field = |name: &str| {
@@ -602,7 +605,7 @@ fn ask_permission_in_chat(
         return None;
     }
     let tool = input.get("tool_name").and_then(Value::as_str);
-    if tool.is_some_and(|t| question_tool(t) || t == "ExitPlanMode") {
+    if tool.is_some_and(|t| question_tool(t) || t == EXIT_PLAN_MODE) {
         return None;
     }
     let Some(question) = permission_question(input, subject) else {
@@ -816,7 +819,7 @@ fn plan_signal(provider: Adapter, input: &Value) -> Option<PlanSignal<'_>> {
             .as_str()
             .filter(|plan| !plan.trim().is_empty() && plan.len() <= crate::plans::PLAN_LIMIT)
     };
-    let exit_plan = input.get("tool_name").and_then(Value::as_str) == Some("ExitPlanMode");
+    let exit_plan = input.get("tool_name").and_then(Value::as_str) == Some(EXIT_PLAN_MODE);
     match input.get("hook_event_name")?.as_str()? {
         hook_event::PRE_TOOL_USE | hook_event::PERMISSION_REQUEST if exit_plan => {
             plan("tool_input").map(PlanSignal::Presented)
@@ -994,7 +997,7 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
         usage_limit: event == hook_event::STOP_FAILURE
             && matches!(
                 input.get("error").and_then(Value::as_str),
-                Some("rate_limit" | "billing_error")
+                Some(RATE_LIMIT | BILLING_ERROR)
             ),
         error: (event == hook_event::STOP_FAILURE)
             .then(|| failure_text(input))

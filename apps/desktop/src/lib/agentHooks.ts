@@ -249,7 +249,7 @@ export async function inferProvider(command: string) {
     const provider = await agentProvider({ command })
     useInferredProviders.setState({ [command]: provider })
   } catch {
-    // Still unknown; a later mount asks again.
+    // Still unknown. Retry on focus or when the preset is mounted again.
   } finally {
     inferring.delete(command)
   }
@@ -269,7 +269,14 @@ export function usePresetProviders(presets: readonly (Preset | undefined)[]) {
     ...new Set(presets.flatMap((p) => (p && !p.adapter ? [p.command] : []))),
   ])
   useEffect(() => {
-    for (const command of JSON.parse(key) as string[]) void inferProvider(command)
+    const commands = JSON.parse(key) as string[]
+    if (!commands.length) return
+    const infer = () => {
+      for (const command of commands) void inferProvider(command)
+    }
+    infer()
+    window.addEventListener('focus', infer)
+    return () => window.removeEventListener('focus', infer)
   }, [key])
   return presets.map((p) => presetProvider(p, inferred))
 }

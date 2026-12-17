@@ -387,6 +387,15 @@ function restoredAction(entry: Extract<SimpleEntry, { kind: 'action' }>): Simple
   }
 }
 
+export function restoredReply(entry: Extract<SimpleEntry, { kind: 'reply' }>): SimpleEntry {
+  const { turn, failed, ...rest } = entry
+  return {
+    ...rest,
+    ...(typeof turn === 'string' && turn ? { turn } : {}),
+    ...(failed === true ? { failed: true } : {}),
+  }
+}
+
 /** Old layouts start empty. Saved histories are trimmed to the current limits. */
 export function restoredSimple(value: unknown): SimpleState | null {
   if (!value || typeof value !== 'object') return null
@@ -501,14 +510,7 @@ export function restoredSimple(value: unknown): SimpleState | null {
       })
       .map((entry) => {
         if (entry.kind === 'action') return restoredAction(entry)
-        if (entry.kind === 'reply') {
-          const { turn, failed, ...rest } = entry
-          return {
-            ...rest,
-            ...(typeof turn === 'string' && turn ? { turn } : {}),
-            ...(failed === true ? { failed: true as const } : {}),
-          }
-        }
+        if (entry.kind === 'reply') return restoredReply(entry)
         return entry
       })
       .toSorted(entryOrder),

@@ -6,16 +6,18 @@ export default function MessageMeta({
   text,
   children,
 }: {
-  atMs: number
+  atMs: number | undefined
   text: string
   children?: ReactNode
 }) {
-  const date = new Date(atMs)
+  const date = atMs === undefined ? undefined : new Date(atMs)
   return (
     <div className="message-meta">
-      <time dateTime={date.toISOString()} title={date.toLocaleString()}>
-        {date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-      </time>
+      {date && (
+        <time dateTime={date.toISOString()} title={date.toLocaleString()}>
+          {date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+        </time>
+      )}
       <CopyButton text={text} label="Copy message" icon />
       {children}
     </div>

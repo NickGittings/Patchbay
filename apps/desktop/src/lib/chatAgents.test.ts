@@ -864,3 +864,11 @@ test('the project’s Agents show every worktree’s agents, each saying where i
   expect(x('reviewer')).toBe(x('builder'))
   expect(new Set(['merge', 'builder', 'other-builder'].map(x)).size).toBe(3)
 })
+
+test('the Agents canvas explains a failed bootstrap without a reply', () => {
+  const session = running({
+    chatStartup: 'pending',
+    status: { modelRejected: 'Unknown model\nMore details' } as SessionState['status'],
+  })
+  expect(agentSnippet(card({}), session)).toEqual(['Unknown model'])
+})

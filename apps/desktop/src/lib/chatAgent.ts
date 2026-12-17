@@ -69,6 +69,16 @@ export function chatPreset(projectId: string, task: string | null) {
   return defaultChatPreset(s.devices, s.agentRoles, chosen ?? s.workspaceSettings.chatAgent)
 }
 
+function rollbackTerminal(projectId: string, task: string | null, terminalId: string) {
+  const current = projectStateOf(projectId)
+  if (!current) return
+  const { rootTerminals } = workspaceOf(current, task)
+  if (rootTerminals.some((t) => t.id === terminalId))
+    useStore.getState().patchTask(projectId, task, {
+      rootTerminals: rootTerminals.filter((t) => t.id !== terminalId),
+    })
+}
+
 const launches = new Map<string, Promise<import('../types').SessionRecord>>()
 /** One startup per worktree; callers own message delivery and navigation checks. */
 export function startChatAgent(projectId: string, task: string | null) {
@@ -107,29 +117,27 @@ async function launchChatAgent(projectId: string, task: string | null) {
   useStore.getState().patchTask(projectId, task, {
     rootTerminals: [...workspace.rootTerminals, terminal],
   })
-  const rollbackTerminal = () => {
-    const current = projectStateOf(projectId)
-    if (!current) return
-    const currentWorkspace = workspaceOf(current, task)
-    if (currentWorkspace.rootTerminals.some((t) => t.id === terminal.id)) {
-      useStore.getState().patchTask(projectId, task, {
-        rootTerminals: currentWorkspace.rootTerminals.filter((t) => t.id !== terminal.id),
-      })
-    }
-  }
+  const sid = sessionId(TASK_ROOT_SCOPE, terminal.id, task, projectId)
+  let started = false
   let record: SessionRecord | undefined
   try {
-    await startTerminal(TASK_ROOT_SCOPE, terminal.id, task, projectId, { purpose: 'chat' })
+    started = !!(await startTerminal(TASK_ROOT_SCOPE, terminal.id, task, projectId, {
+      purpose: 'chat',
+    }))
     await reconcileFreshSessions()
-    const sid = sessionId(TASK_ROOT_SCOPE, terminal.id, task, projectId)
     record = useStore.getState().sessionRecords.find((r) => r.id === sid)
     if (!record || !useStore.getState().sessions[sid]?.running)
-      throw new Error('The agent did not start. Your draft was kept; check its terminal and retry.')
+      throw new Error(
+        started
+          ? 'The agent started but could not be confirmed running. Your draft was kept. Check its terminal before retrying.'
+          : 'The agent did not start. Your draft was kept.',
+      )
   } catch (error) {
-    rollbackTerminal()
+    // A failed refresh cannot undo a successful spawn. Keep its tile and reconnect on retry.
+    if (started && projectStateOf(projectId)) selectChatAgent(projectId, task, sid)
+    else rollbackTerminal(projectId, task, terminal.id)
     throw error
   }
-  const sid = record.id
   // Keep a successfully launched session available even if coordination is unavailable.
   selectChatAgent(projectId, task, sid)
   try {
@@ -186,15 +194,7 @@ export async function switchChatAgent(projectId: string, task: string | null, pr
   try {
     await newLead(team, terminal)
   } catch (error) {
-    const current = projectStateOf(projectId)
-    if (current) {
-      const currentWorkspace = workspaceOf(current, task)
-      if (currentWorkspace.rootTerminals.some((t) => t.id === terminal.id)) {
-        useStore.getState().patchTask(projectId, task, {
-          rootTerminals: currentWorkspace.rootTerminals.filter((t) => t.id !== terminal.id),
-        })
-      }
-    }
+    rollbackTerminal(projectId, task, terminal.id)
     throw error
   }
 }

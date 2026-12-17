@@ -426,10 +426,10 @@ pub(super) fn canonical(input: &Value) -> Option<Value> {
             out.insert("message".into(), json!(error));
         }
         let lower = error.to_ascii_lowercase();
-        if lower.contains("rate limit") || lower.contains("rate_limit") {
-            out.insert("error".into(), json!("rate_limit"));
+        if lower.contains("rate limit") || lower.contains(super::RATE_LIMIT) {
+            out.insert("error".into(), json!(super::RATE_LIMIT));
         } else if lower.contains("billing") {
-            out.insert("error".into(), json!("billing_error"));
+            out.insert("error".into(), json!(super::BILLING_ERROR));
         }
     }
     if let Some(name) = out

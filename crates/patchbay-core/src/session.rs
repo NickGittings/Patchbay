@@ -51,7 +51,8 @@ pub use briefing::with_pending_briefing;
 // Protocol 36 adds `SessionStatus.model_rejected` and `Metadata.model`: an older service would
 // never report a refused model and would drop the launched one.
 // Protocol 37 adds the `opencode` adapter, which an older service can't read.
-pub const PROTOCOL: u32 = 37;
+// Protocol 38 retains failed turns and tracks parallel Antigravity confirmations by tool call.
+pub const PROTOCOL: u32 = 38;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;

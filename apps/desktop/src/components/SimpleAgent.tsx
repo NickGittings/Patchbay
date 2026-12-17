@@ -2,7 +2,7 @@ import { useContext } from 'react'
 import { SimpleChangesContext } from './stories/simpleChanges'
 import { pinChatTerminal, simpleKey, type SimpleDiff } from '../lib/simpleUi'
 import { LEAD_HOME_TASK } from '../lib/chatHome'
-import { bootstrapFailed } from '../lib/chat'
+import { bootstrapFailureText } from '../lib/chat'
 import { displayPromptText, type SimpleEntry } from '../lib/simple'
 import { useChatIdentity } from '../lib/chatIdentity'
 import { chatReplyId } from '../lib/chatNavigation'
@@ -46,12 +46,7 @@ export default function SimpleAgent({
   const identity = useChatIdentity(record)
   const leadAuthor = isLead ?? identity.roleKey === 'lead'
   const hasReply = entries.some((entry) => entry.kind === 'reply')
-  const startupFailure =
-    latest && bootstrapFailed(session)
-      ? (session?.status?.modelRejected ??
-        session?.status?.agent?.message ??
-        'Lead startup failed.')
-      : undefined
+  const startupFailure = latest ? bootstrapFailureText(session) : undefined
   // What the agent is doing now, from its hooks, so progress doesn't need its terminal. Until a
   // queued prompt's turn starts, the agent's turn id still names the finished turn: show none.
   const steps =
@@ -135,7 +130,7 @@ export default function SimpleAgent({
           <p className="simple-reply-failed-label">Lead startup failed</p>
           <Markdown text={startupFailure} />
           <MessageMeta
-            atMs={session?.status?.agent?.sinceMs ?? session?.startedMs ?? Date.now()}
+            atMs={session?.status?.agent?.sinceMs ?? session?.startedMs}
             text={startupFailure}
           >
             {record && (

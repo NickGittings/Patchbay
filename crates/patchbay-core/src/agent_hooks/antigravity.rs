@@ -114,8 +114,7 @@ pub(super) fn canonical(input: &Value) -> Option<Value> {
 /// usage-limit holds and model-not-found checks apply consistently.
 fn classify_stop_error(error: &str) -> Option<&'static str> {
     let lower = error.to_ascii_lowercase();
-    if lower == "rate_limit"
-        || lower.contains("rate_limit")
+    if lower.contains(super::RATE_LIMIT)
         || lower.contains("rate limit")
         || lower.contains("resource_exhausted")
         || lower.contains("resource exhausted")
@@ -128,14 +127,10 @@ fn classify_stop_error(error: &str) -> Option<&'static str> {
         || lower.contains("error 429")
         || lower.contains("code 429")
     {
-        Some("rate_limit")
-    } else if lower == "billing_error"
-        || lower.contains("billing_error")
-        || lower.contains("billing")
-    {
-        Some("billing_error")
-    } else if lower == super::MODEL_NOT_FOUND
-        || lower.contains(super::MODEL_NOT_FOUND)
+        Some(super::RATE_LIMIT)
+    } else if lower.contains(super::BILLING_ERROR) || lower.contains("billing") {
+        Some(super::BILLING_ERROR)
+    } else if lower.contains(super::MODEL_NOT_FOUND)
         || (lower.contains("model")
             && (lower.contains("not found")
                 || lower.contains("does not exist")

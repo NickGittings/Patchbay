@@ -263,3 +263,21 @@ test('terminalStatus surfaces failed idle turns across views and Chat', () => {
   )
   expect(seenFailed).toMatchObject({ health: 'fail', label: 'Turn failed', attention: 0 })
 })
+
+test('an entry-less lead shows bootstrap failure without an agent message', () => {
+  for (const status of [
+    { modelRejected: 'Unknown model' },
+    { agent: { state: 'idle', authoritative: true, limitStoppedMs: 10, sinceMs: 10 } },
+  ]) {
+    expect(
+      terminalStatus('agent', {
+        running: true,
+        chatStartup: 'pending',
+        status: status as SessionStatus,
+      }),
+    ).toMatchObject({
+      health: 'fail',
+      label: 'Lead startup failed',
+    })
+  }
+})

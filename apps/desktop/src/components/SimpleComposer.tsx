@@ -1,16 +1,11 @@
+import { useComposerProviders } from '../lib/useComposerProviders'
 import { mentionKey } from '../lib/chatMentions'
 import type { ChatFailureKind } from '../lib/chatTeams'
 import { useChatIdentity } from '../lib/chatIdentity'
-import {
-  awaitsMessage,
-  chatRecipient,
-  chatAutoActive,
-  limitStopped,
-  recipientProvider,
-} from '../lib/chat'
+import { awaitsMessage, chatRecipient, chatAutoActive, limitStopped } from '../lib/chat'
 import { useClockNow } from '../lib/clock'
 import { exhaustedWindows, useUsage } from '../lib/usage'
-import { chatPreset, defaultChatPreset, startChatAgent } from '../lib/chatAgent'
+import { startChatAgent } from '../lib/chatAgent'
 import { chatWorkflowEnabled, setChatWorkflow } from '../lib/chatWorkflowSettings'
 import {
   continueChat,
@@ -78,7 +73,7 @@ import { saveChatAttachment } from '../lib/ipc'
 import { logLaunch, logSimple } from '../lib/simpleActions'
 import { enqueuePrompt, flushQueued } from '../lib/simpleQueue'
 import { refreshSession, reconcileFreshSessions } from '../lib/sessions'
-import { useAgentHooksInstalled, usePresetProviders } from '../lib/agentHooks'
+import { useAgentHooksInstalled } from '../lib/agentHooks'
 import { pendingQuestion, useAgentQuestions } from '../lib/agentQuestions'
 import { boardOrder } from '../lib/stories'
 import { warnAfterResume } from '../lib/reservedWorktree'
@@ -265,15 +260,14 @@ export default function SimpleComposer({
   const ready = promptReady(state, lastSubmit)
   const running = !!state?.running
   const autoActive = !team && chatAutoActive(s.autoStatus)
-  const selectedPreset =
-    s.project && !recipient && !autoActive
-      ? (team?.lead.preset ??
-        defaultChatPreset(s.devices, s.agentRoles, ui.chatPreset ?? s.chatAgent))
-      : undefined
-  const [presetProvider] = usePresetProviders(selectedPreset ? [selectedPreset] : [])
-  // No recipient yet (before Send starts the planner) has no provider, so no usage warning.
-  const provider = recipient ? recipientProvider(recipient) : null
-  const hookProvider = recipient ? provider : selectedPreset ? presetProvider : undefined
+  const { provider, hookProvider, hasPreset } = useComposerProviders(
+    recipient,
+    team,
+    !!s.project && !autoActive,
+    s.devices,
+    s.agentRoles,
+    ui.chatPreset ?? s.chatAgent,
+  )
   // A team send always goes to the lead, so the lead must be the recipient checked here.
   const leadSelected = !!team && (!recipient || recipient.id === team.lead.sessionId)
   // Only Claude reports compaction, which `/compact`'s readiness waits on.
@@ -309,7 +303,7 @@ export default function SimpleComposer({
           autoActive,
           hasTeam: !!team,
           hasProject: !!s.project,
-          hasPreset: !!(s.project && chatPreset(s.project.id, task)),
+          hasPreset,
           pending,
           connected: s.serviceConnected,
           provider: hookProvider === undefined ? undefined : baseProvider(hookProvider),

@@ -251,3 +251,11 @@ test('native hook evidence survives Esc while legacy reports and stopped process
   expect(sessionReportedHooks(session)).toBe(false)
   expect(sessionReportedHooks(undefined)).toBe(false)
 })
+
+test('a transient inference failure leaves the preset available for another check', async () => {
+  provider.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('antigravity')
+  await inferProvider('agy')
+  expect(presetProvider({ command: 'agy' }, useInferredProviders.getState())).toBeUndefined()
+  await inferProvider('agy')
+  expect(presetProvider({ command: 'agy' }, useInferredProviders.getState())).toBe('antigravity')
+})

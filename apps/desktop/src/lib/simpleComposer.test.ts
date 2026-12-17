@@ -8,6 +8,7 @@ import {
   composerStatus,
   composerStatusSeverity,
   idleComposerStatus,
+  COMPOSER_STATUS,
   COMPACT_MAX_MS,
   COMPACT_SETTLE_MS,
   normalStatus,
@@ -998,4 +999,24 @@ test('failed bootstrap rejects waitForPrompt immediately and surfaces hooks or s
     sendable: false,
     notice: 'unsupported',
   })
+})
+
+test('first send and reconnect wait for provider inference', () => {
+  for (const hasTeam of [true, false]) {
+    const args = {
+      autoActive: false,
+      hasTeam,
+      hasProject: true,
+      hasPreset: !hasTeam,
+      pending: false,
+      connected: true,
+    }
+    expect(idleComposerStatus(args)).toMatchObject({
+      label: COMPOSER_STATUS.checkingHooks,
+      sendable: false,
+    })
+    expect(idleComposerStatus({ ...args, provider: 'antigravity', installed: true }).sendable).toBe(
+      true,
+    )
+  }
 })

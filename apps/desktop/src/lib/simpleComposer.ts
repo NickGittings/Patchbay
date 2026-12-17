@@ -868,7 +868,7 @@ export function idleComposerStatus({
         action: 'none',
         notice: installed === false ? 'missing' : 'failed',
       }
-    if (provider !== undefined && installed === undefined)
+    if (provider === undefined || installed === undefined)
       return {
         label: COMPOSER_STATUS.checkingHooks,
         sendable: false,

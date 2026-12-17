@@ -1320,6 +1320,39 @@ fn recipient_id(s: &Store, t: &Team, records: &[Record], to: String) -> String {
         .map_or(to, |job| job.id.clone())
 }
 
+// Use the same ownership order when addressing a question and authenticating its reply.
+// An assignment takes priority over an incidental scope from coordination or an older ask.
+fn membership<'a>(s: &'a Store, r: &'a Record, generation: u64) -> Option<(usize, &'a str)> {
+    let teams = || {
+        s.teams
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.project_id == r.metadata.project_id)
+    };
+    if let Some((i, _)) = teams().find(|(_, t)| t.lead.session_id == r.id) {
+        return Some((i, LEAD_RECIPIENT));
+    }
+    for (i, t) in teams() {
+        if let Some(job) = assigned_worker(s, t, r) {
+            return Some((i, &job.id));
+        }
+    }
+    teams()
+        .find(|(_, t)| {
+            reaches(t, r)
+                && t.scopes
+                    .get(&r.id)
+                    .is_some_and(|scope| scope.generation == generation)
+        })
+        .map(|(i, _)| (i, r.id.as_str()))
+}
+
+fn can_reply_to(s: &Store, team: &Team, r: &Record, generation: u64) -> bool {
+    // An unclaimed session acquires a scope when the lead asks its first question.
+    membership(s, r, generation)
+        .is_none_or(|(i, who)| s.teams[i].id == team.id && who != LEAD_RECIPIENT)
+}
+
 fn actor(s: &Store, launch: &LaunchContext, records: &[Record]) -> Result<(usize, String)> {
     let r = record(records, &launch.project_id, &launch.agent_session)?;
     ensure!(
@@ -1328,14 +1361,10 @@ fn actor(s: &Store, launch: &LaunchContext, records: &[Record]) -> Result<(usize
             && r.snapshot.as_ref().is_some_and(|s| s.running),
         "Session launch ownership changed"
     );
-    let teams = || {
-        s.teams
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.project_id == launch.project_id)
-    };
-    // A team's own lead is never another team's member, whatever scope it was given.
-    if let Some((i, t)) = teams().find(|(_, t)| t.lead.session_id == launch.agent_session) {
+    let (i, who) = membership(s, r, generation(r)?)
+        .ok_or_else(|| anyhow!("Session is not a current member of a chat team"))?;
+    if who == LEAD_RECIPIENT {
+        let t = &s.teams[i];
         ensure!(
             t.lead.generation == generation(r)?
                 && t.reset
@@ -1343,24 +1372,8 @@ fn actor(s: &Store, launch: &LaunchContext, records: &[Record]) -> Result<(usize
                     .is_none_or(|r| r.phase == ResetPhase::Queued),
             "This lead was superseded or is being replaced"
         );
-        return Ok((i, LEAD_RECIPIENT.into()));
     }
-    // A session may also have a scope from coordination or an older session-addressed ask.
-    for (i, t) in teams() {
-        if let Some(job) = assigned_worker(s, t, r) {
-            return Ok((i, job.id.clone()));
-        }
-    }
-    for (i, t) in teams() {
-        if t.scopes
-            .get(&launch.agent_session)
-            .is_some_and(|scope| Some(scope.generation) == launch.generation)
-            && reaches(t, r)
-        {
-            return Ok((i, launch.agent_session.clone()));
-        }
-    }
-    Err(anyhow!("Session is not a current member of a chat team"))
+    Ok((i, who.to_owned()))
 }
 
 /// Authorize an edit with the same live lead ownership as workflow requests, failing with
@@ -1432,7 +1445,15 @@ pub fn command(
                         "Agent is outside this worktree"
                     );
                     let generation = generation(recipient)?;
+                    ensure!(
+                        can_reply_to(s, &t, recipient, generation),
+                        "Agent belongs to another team"
+                    );
                     if let Some(job) = member(s, &t, &to) {
+                        ensure!(
+                            !job.discarded,
+                            "Assignment {to} was discarded or closed, so it can't receive questions"
+                        );
                         ensure!(
                             recipient.request_ids.last() == Some(&job.request_id),
                             "Assignment launch ownership changed"
@@ -1937,6 +1958,12 @@ pub fn command(
             }
             Command::Send { id, to, text } => {
                 valid_id(&id)?;
+                // Retiring the pending message must not release its identity for reuse.
+                ensure!(
+                    !id.strip_prefix(ASK_PREFIX)
+                        .is_some_and(|key| t.information_requests.iter().any(|q| q.id == key)),
+                    "Message identity reserved for an information request"
+                );
                 let to = recipient_id(s, &t, records, to);
                 ensure!(
                     lead || to == LEAD_RECIPIENT,
@@ -4488,6 +4515,12 @@ pub fn reconcile(
                         Ok(r) if r.snapshot.as_ref().is_none_or(|s| !s.running) => {
                             Some("Agent exited before replying")
                         }
+                        Ok(r) if !can_reply_to(s, &t, r, q.generation) => {
+                            Some("Agent belongs to another team")
+                        }
+                        Ok(_) if member(s, &t, &q.recipient).is_some_and(|j| j.discarded) => {
+                            Some("Assignment was discarded")
+                        }
                         _ => None,
                     }?;
                     Some((q.id.clone(), reason.to_string()))
@@ -5561,6 +5594,8 @@ fn deliver_at(
             }) {
                 continue;
             }
+            let can_answer = can_reply_to(s, &t, r, generation)
+                && member(s, &t, &recipient).is_none_or(|j| !j.discarded);
             let mut messages: Vec<_> = t
                 .messages
                 .iter()
@@ -5568,7 +5603,7 @@ fn deliver_at(
                     m.recipient == recipient
                         && m.state == DeliveryState::Pending
                         && message_question(&t.information_requests, m)
-                            .is_none_or(|q| q.generation == generation)
+                            .is_none_or(|q| q.generation == generation && can_answer)
                 })
                 .collect();
             if messages.is_empty() {
@@ -9393,6 +9428,52 @@ mod tests {
         .unwrap();
     }
     #[test]
+    fn questions_require_an_active_assignment_owned_by_the_asking_team() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Report, &[])]);
+        let (_, w) = f.launch("a");
+        let ask = |to| {
+            command(
+                &f.dir,
+                &f.project,
+                &f.auth(),
+                &[f.lead.clone(), w.clone()],
+                Command::Ask {
+                    id: "question".into(),
+                    to,
+                    text: "Status?".into(),
+                },
+            )
+        };
+        modify(&f.dir, |s| {
+            s.runs[0].jobs[0].discarded = true;
+            Ok(())
+        })
+        .unwrap();
+        for to in ["a".to_string(), w.id.clone()] {
+            assert!(ask(to).unwrap_err().to_string().contains("discarded"));
+        }
+        modify(&f.dir, |s| {
+            let mut other = f.team.clone();
+            other.id = "legacy".into();
+            other.task.clone_from(&w.metadata.task);
+            other.lead.session_id = "legacy-lead".into();
+            s.runs[0].jobs[0].discarded = false;
+            s.runs[0].chat_team = Some(other.id.clone());
+            s.teams.push(other);
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            ask(w.id.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("another team")
+        );
+        assert!(f.state().information_requests.is_empty());
+    }
+
+    #[test]
     fn session_addressed_question_preserves_assignment_reply_and_report() {
         let f = Fixture::new();
         f.delegate(vec![assignment("a", ResultKind::Report, &[])]);
@@ -9494,6 +9575,18 @@ mod tests {
             if reconcile_first {
                 reconcile(&f.dir, "p", &records, false).unwrap();
                 assert!(f.state().information_requests[0].error.is_some());
+                let collision = command(
+                    &f.dir,
+                    &f.project,
+                    &f.auth(),
+                    &records,
+                    Command::Send {
+                        id: "ask-progress".into(),
+                        to: w.id.clone(),
+                        text: "Replacement".into(),
+                    },
+                );
+                assert!(collision.unwrap_err().to_string().contains("reserved"));
             }
             command(
                 &f.dir,

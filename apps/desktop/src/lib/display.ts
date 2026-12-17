@@ -7,6 +7,7 @@ import {
   type TerminalKind,
   type TerminalSpec,
 } from '../types'
+import { bootstrapFailureText } from './chat'
 import { ago } from './review'
 
 export const INTERRUPTED_SESSION_DETAIL =
@@ -120,6 +121,18 @@ export function terminalStatus(
   }
   const status = session.status
   const agent = status?.agent
+  const failure = bootstrapFailureText(session)
+  if (failure) {
+    const at = agent?.sinceMs ?? session.startedMs
+    const unseen = at !== undefined && seenMs < at
+    return {
+      health: 'fail',
+      label: 'Lead startup failed',
+      detail: join(failure, at !== undefined ? ago(at, now) : undefined),
+      attention: unseen ? 3 : 0,
+      unseenSince: unseen ? at : undefined,
+    }
+  }
   if (agent) {
     const since = `for ${age(agent.sinceMs, now)}`
     switch (agent.state) {

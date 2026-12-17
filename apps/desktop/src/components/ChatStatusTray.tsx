@@ -1,3 +1,4 @@
+import { useComposerProviders } from '../lib/useComposerProviders'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
@@ -6,7 +7,6 @@ import {
   missingHooks,
   openIntegrations,
   useAgentHooksInstalled,
-  usePresetProviders,
   type HookProvider,
 } from '../lib/agentHooks'
 import { pendingQuestion, useAgentQuestions } from '../lib/agentQuestions'
@@ -17,9 +17,7 @@ import {
   chatAutoActive,
   chatRecipient,
   limitStopped,
-  recipientProvider,
 } from '../lib/chat'
-import { chatPreset, defaultChatPreset } from '../lib/chatAgent'
 import type { ChatTeam } from '../lib/chatTeams'
 import type { WorkCommand, WorkOutcome } from '../lib/chatWork'
 import { useClockNow } from '../lib/clock'
@@ -158,14 +156,14 @@ export default function ChatStatusTray({
     !!ui.pendingAction ||
     (!!ui.coordinationReset && team?.reset?.clearHistory !== false && !awaiting)
   const autoActive = !team && chatAutoActive(s.autoStatus)
-  const selectedPreset =
-    s.project && !recipient && !autoActive
-      ? (team?.lead.preset ??
-        defaultChatPreset(s.devices, s.agentRoles, ui.chatPreset ?? s.chatAgent))
-      : undefined
-  const [presetProvider] = usePresetProviders(selectedPreset ? [selectedPreset] : [])
-  const provider = recipient ? recipientProvider(recipient) : null
-  const hookProvider = recipient ? provider : selectedPreset ? presetProvider : undefined
+  const { provider, hookProvider, hasPreset } = useComposerProviders(
+    recipient,
+    team,
+    !!s.project && !autoActive,
+    s.devices,
+    s.agentRoles,
+    ui.chatPreset ?? s.chatAgent,
+  )
 
   const allHookProviders = hookProvider
     ? [...new Set([...hookProviders, hookProvider])]
@@ -186,7 +184,7 @@ export default function ChatStatusTray({
           autoActive,
           hasTeam: !!team,
           hasProject: !!s.project,
-          hasPreset: !!(s.project && chatPreset(s.project.id, task)),
+          hasPreset,
           pending,
           connected: s.serviceConnected,
           provider: hookProvider === undefined ? undefined : baseProvider(hookProvider),

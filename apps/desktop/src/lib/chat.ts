@@ -33,6 +33,16 @@ export function bootstrapFailed(session: SessionState | undefined) {
   )
 }
 
+/** Shared by the timeline, terminal status and Agents canvas, including message-less limits. */
+export function bootstrapFailureText(session: SessionState | undefined) {
+  if (!bootstrapFailed(session)) return undefined
+  return (
+    session?.status?.modelRejected ||
+    session?.status?.agent?.message ||
+    'Usage limit reached during lead startup.'
+  )
+}
+
 /** Mirrors core `replaceable`: no turn is left to protect on this session. */
 function replaceableSession(session: SessionState | undefined) {
   if (!session?.running) return true

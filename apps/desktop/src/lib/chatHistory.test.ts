@@ -13,6 +13,7 @@ import {
   renameChat,
   restoredChats,
   savedItems,
+  savedContext,
   useChatHistory,
   type SavedChat,
 } from './chatHistory'
@@ -285,4 +286,12 @@ test('chatTitle strips legacy [Quick task] prefixes from saved prompts', () => {
       entries: [prompt('p1', 1, '[Quick task] Capture home screenshot')],
     }),
   ).toBe('Capture home screenshot')
+})
+
+test('reconstructed context excludes provider failures from lead dialogue', () => {
+  const failed = reply('lead', 1, 2, 'HTTP 429')
+  if (failed.kind !== 'reply') throw new Error('expected a reply')
+  expect(
+    savedContext([prompt('p', 1, 'Hello'), { ...failed, failed: true }, reply('lead', 2, 3, 'Hi')]),
+  ).toBe('User: Hello\n\nLead: Hi')
 })
