@@ -19,6 +19,7 @@ import { listAgentProfiles, saveAgentProfile } from './agentProfiles'
 import { refreshUsage, useUsage } from './usage'
 import { usageRead, usageStatusLineCheck, usageStatusLineConfigure } from './ipc'
 import { selectPanel, selectRailView, useRail } from './rail'
+import { rememberAgentHooks } from './agentHooks'
 import {
   agentHooksCheck,
   agentHooksConfigure,
@@ -255,7 +256,15 @@ const hooks = {
   saveProject,
   reloadProject,
   agentHooksCheck,
-  agentHooksConfigure,
+  agentHooksConfigure: async (
+    provider: Parameters<typeof agentHooksConfigure>[0],
+    install: boolean,
+    source?: string,
+  ) => {
+    const value = await agentHooksConfigure(provider, install, source)
+    rememberAgentHooks(provider, source, value)
+    return value
+  },
   reviewRescan,
   applyMapReview,
   maintenance: useMaintenance,
