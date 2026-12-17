@@ -1849,19 +1849,16 @@ p.simple-turn-time,
 }
 /* Dialog's className lands on the full-window overlay, so sizing targets the card: a width on the
    overlay itself would pin the scrim to the window's left edge. The card hugs the image and grows
-   with the window, centered by `.centered`. */
+   with the window, centered by Dialog. */
 .chat-file-lightbox {
   /* Header, footer and body padding around the media. */
   --lightbox-chrome: 130px;
 }
 .chat-file-lightbox .dialog-shell {
-  display: flex;
-  flex-direction: column;
   width: fit-content;
-  min-width: min(420px, 92vw);
-  max-width: 92vw;
-  max-height: 92vh;
-  overflow: hidden;
+  min-width: min(420px, 100%);
+  max-width: min(92vw, 100%);
+  max-height: min(92vh, 100%);
 }
 .chat-file-lightbox .dialog-shell:has(.chat-file-lightbox-pdf) {
   width: min(92vw, 1100px);

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { projectStateOf, useStore } from '../../store'
 import { autoWorkspace } from '../../lib/autoState'
 import {
@@ -154,7 +155,7 @@ export default function StoryEditor({
       setBusy(false)
     }
   }
-  return (
+  return createPortal(
     <Dialog
       className="story-editor"
       title={`${item ? 'Edit' : 'New'} ${kind}`}
@@ -408,6 +409,7 @@ export default function StoryEditor({
           {error}
         </p>
       )}
-    </Dialog>
+    </Dialog>,
+    document.body,
   )
 }

@@ -13,7 +13,7 @@ export default function ConfirmHost() {
       title={request.title}
       role="alertdialog"
       returnFocus={request.returnFocus}
-      className="centered confirm-dialog"
+      className="confirm-dialog"
       onClose={cancel}
       footer={
         <>

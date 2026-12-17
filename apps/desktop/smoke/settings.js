@@ -13,6 +13,18 @@
   const assert = (value, message) => {
     if (!value) throw new Error(message)
   }
+  const assertCentered = (card, title) => {
+    const { left, right, top, bottom } = card.getBoundingClientRect()
+    const margin = innerWidth <= 560 || innerHeight <= 600 ? 12 : 24
+    assert(
+      Math.abs(left + right - innerWidth) <= 2 && Math.abs(top + bottom - innerHeight) <= 2,
+      title + ' should be centered in the window',
+    )
+    assert(
+      Math.min(left, top, innerWidth - right, innerHeight - bottom) >= margin - 1,
+      title + ' should fit inside the window margins',
+    )
+  }
   const smoke = await until('smoke hooks', () => window.__patchbaySmoke)
   const dialog = () => document.querySelector('.settings-dialog [role="dialog"]')
   const key = (element, key, shiftKey = false) =>
@@ -40,6 +52,7 @@
         title,
         () => dialog()?.getAttribute('aria-label') === title && dialog(),
       )
+      assertCentered(card, title)
       assert(card.querySelector('.settings-description'), `${title}: missing save behavior`)
       await until('initial focus', () => card.contains(document.activeElement))
       const close = card.querySelector(`button[aria-label="Close ${title}"]`)
@@ -54,6 +67,7 @@
       assert(document.activeElement === close, `${title}: forward focus trap failed`)
       await smoke.resizeWindow(520, 700)
       await new Promise((resolve) => setTimeout(resolve, 100))
+      assertCentered(card, title)
       const body = card.querySelector('.dialog-body')
       assert(
         body.scrollWidth <= body.clientWidth + 1,
@@ -94,6 +108,7 @@
         const cancel = await until('discard prompt', () =>
           document.querySelector('.confirm-dialog .settings-footer button'),
         )
+        assertCentered(cancel.closest('.dialog-shell'), 'Discard prompt')
         cancel.click()
         await until(
           'draft retained',

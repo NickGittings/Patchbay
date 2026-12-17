@@ -189,7 +189,7 @@ export default function ChatHistoryPanel({
       {editing && (
         <Dialog
           title="Rename chat"
-          className="centered confirm-dialog"
+          className="confirm-dialog"
           onClose={() => setEditing(undefined)}
           footer={
             <>
@@ -226,7 +226,7 @@ export default function ChatHistoryPanel({
       {removing && (
         <Dialog
           title="Delete chat"
-          className="centered confirm-dialog"
+          className="confirm-dialog"
           onClose={() => setRemoving(undefined)}
           footer={
             <>

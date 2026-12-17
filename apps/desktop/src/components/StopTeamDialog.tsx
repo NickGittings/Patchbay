@@ -21,7 +21,7 @@ export default function StopTeamDialog({
   return (
     <Dialog
       title="Stop team"
-      className="centered confirm-dialog"
+      className="confirm-dialog"
       onClose={onCancel}
       footer={
         <>

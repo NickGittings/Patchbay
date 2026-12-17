@@ -100,7 +100,7 @@ function Review({ request }: { request: PendingReview }) {
     <Dialog
       title={title}
       subtitle="Nothing changes until you accept"
-      className="centered extension-review"
+      className="extension-review"
       dismissible={!busy}
       onClose={reject}
       footer={

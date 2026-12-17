@@ -82,7 +82,7 @@ export default function AgentJobDialog({
     }
   }
   return (
-    <Dialog title={title} className="centered" onClose={close} dismissible={!busy}>
+    <Dialog title={title} onClose={close} dismissible={!busy}>
       <form
         className="task-dialog merge-agent-dialog"
         onSubmit={(e) => {

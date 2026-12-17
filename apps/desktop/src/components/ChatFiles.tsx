@@ -160,7 +160,7 @@ function ChatMediaLightbox({
     <Dialog
       title={current.file.name}
       subtitle={total > 1 ? `${index + 1} of ${total}` : undefined}
-      className="centered chat-file-lightbox"
+      className="chat-file-lightbox"
       onClose={() => onSelect(undefined)}
       footer={
         <>

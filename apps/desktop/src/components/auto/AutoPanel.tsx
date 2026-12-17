@@ -416,7 +416,7 @@ export default function AutoPanel({
         {stopRequest && projectId && (
           <Dialog
             title={stopRequest.configure ? 'Stop and configure new run' : 'Stop Auto run'}
-            className="centered confirm-dialog"
+            className="confirm-dialog"
             onClose={() => setStopRequest(undefined)}
             dismissible={!stopping}
             footer={

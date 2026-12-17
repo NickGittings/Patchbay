@@ -56,7 +56,7 @@ function Shell({
   return (
     <Dialog
       title={title}
-      className="centered map-maintenance-dialog"
+      className="map-maintenance-dialog"
       onClose={close}
       dismissible={!busy}
       takeFocus={false}

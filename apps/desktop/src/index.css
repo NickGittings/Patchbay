@@ -1,4 +1,5 @@
 :root {
+  --dialog-margin: 24px;
   /* Workspace chrome sizes; fixed overlays such as toast cards place themselves from these. */
   --top-bar-height: 40px;
   --rail-width: 52px;
@@ -2271,6 +2272,11 @@ button.review-name:hover:not(:disabled) {
 .review-list > :last-child {
   margin-bottom: 12px;
 }
+@media (max-width: 560px), (max-height: 600px) {
+  :root {
+    --dialog-margin: 12px;
+  }
+}
 .extension-overlay {
   position: fixed;
   inset: 0;
@@ -2278,14 +2284,8 @@ button.review-name:hover:not(:disabled) {
   background: var(--overlay);
   display: flex;
   justify-content: center;
-  align-items: flex-start;
-  padding: 10vh 24px;
-}
-.extensions-panel {
-  width: min(680px, 90vw);
-  max-height: 75vh;
-  overflow: auto;
-  padding: 16px;
+  align-items: center;
+  padding: var(--dialog-margin);
 }
 .extension-entry {
   padding: 16px 0;
@@ -2664,13 +2664,9 @@ button.stack-terminal:focus-visible {
   width: auto;
   flex: none;
 }
-.extension-overlay.centered {
-  align-items: center;
-  padding: 24px;
-}
 /* Confirmations ask one short question; keep them compact and centered. */
 .confirm-dialog .dialog-shell {
-  width: min(480px, 90vw);
+  width: 480px;
 }
 .confirm-dialog .dialog-body p {
   margin: 0 0 8px;
@@ -2686,7 +2682,7 @@ button.stack-terminal:focus-visible {
   overflow-wrap: anywhere;
 }
 .add-task-terminal-dialog .dialog-shell {
-  width: min(380px, 90vw);
+  width: 380px;
 }
 .add-task-terminal-field {
   display: flex;
@@ -3009,25 +3005,15 @@ button.stack-terminal:focus-visible {
   z-index: var(--z-system);
 }
 .map-maintenance-dialog .dialog-shell {
-  width: min(720px, 90vw);
-  max-height: 85vh;
+  width: 720px;
+  max-height: min(85vh, 100%);
 }
 .map-maintenance-dialog .dialog-body {
   padding: 16px 20px;
 }
 .stack-editor-dialog .dialog-shell {
-  display: flex;
-  flex-direction: column;
-  width: min(640px, 92vw);
-  max-height: 85vh;
-  overflow: hidden;
-}
-.stack-editor-dialog .utility-header,
-.new-stack-dialog .utility-header {
-  flex: none;
-}
-.stack-editor-dialog .utility-header h2 {
-  overflow-wrap: anywhere;
+  width: 640px;
+  max-height: min(85vh, 100%);
 }
 .stack-editor-dialog .dialog-body {
   overflow-y: auto;
@@ -3151,11 +3137,8 @@ button.stack-terminal:focus-visible {
   padding-top: 0;
 }
 .new-stack-dialog .dialog-shell {
-  display: flex;
-  flex-direction: column;
-  width: min(360px, 92vw);
-  max-height: 85vh;
-  overflow: hidden;
+  width: 360px;
+  max-height: min(85vh, 100%);
 }
 .new-stack-dialog .dialog-body {
   display: flex;
@@ -3361,9 +3344,6 @@ kbd {
 }
 
 /* Onboarding: the tutorial window and first-use hint bubbles. */
-.tutorial-dialog .dialog-shell {
-  width: min(680px, calc(100vw - 32px));
-}
 .tutorial-body {
   display: flex;
   flex-direction: column;
@@ -4164,15 +4144,23 @@ kbd {
 }
 .dialog-body {
   padding: 12px;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 .dialog-shell {
-  padding: 0;
-  /* `.panel` fills its container; a dialog sizes to its content up to the panel max-height. */
+  display: flex;
+  flex-direction: column;
+  width: 680px;
+  min-width: 0;
+  max-width: 100%;
   height: auto;
+  max-height: min(75vh, 100%);
+  overflow: hidden;
 }
 .dialog-shell .utility-header {
-  position: sticky;
-  top: 0;
+  flex: none;
+  overflow-wrap: anywhere;
   background: var(--panel);
   z-index: 1;
 }
@@ -4448,14 +4436,7 @@ kbd {
 }
 
 /* Settings share a shell and form rhythm without changing workflow dialogs. */
-.settings-dialog .dialog-shell {
-  display: flex;
-  flex-direction: column;
-  width: min(680px, 100%);
-  overflow: hidden;
-}
 .settings-dialog .utility-header {
-  flex: none;
   padding: 16px 20px;
 }
 .settings-dialog .utility-header small {
@@ -4629,11 +4610,8 @@ kbd {
   gap: 8px;
 }
 @media (max-width: 560px) {
-  .settings-dialog {
-    padding: 5vh 12px;
-  }
   .settings-dialog .dialog-shell {
-    max-height: 90vh;
+    max-height: min(90vh, 100%);
   }
   .settings-dialog .settings-field {
     grid-template-columns: minmax(0, 1fr);
@@ -5699,10 +5677,14 @@ kbd {
 /* ⌃Tab switcher: shown only while ⌃ is held, centered like an app switcher. */
 .place-switcher {
   position: fixed;
-  top: 18vh;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(640px, 90vw);
+  inset: var(--dialog-margin);
+  margin: auto;
+  width: min(640px, 100% - 2 * var(--dialog-margin));
+  height: fit-content;
+  max-height: calc(100% - 2 * var(--dialog-margin));
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
   z-index: var(--z-modal);
   padding: 8px;
 }

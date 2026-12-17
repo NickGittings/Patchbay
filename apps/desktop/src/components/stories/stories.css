@@ -213,19 +213,13 @@
   font-size: var(--text-sm);
   line-height: 1.5;
 }
-/* The editor opens as a popup over the board only: in Chat the chat stays usable beside it, and
-   app dialogs it opens (New worktree, extension commands) stack above it. */
-.story-board {
-  position: relative;
-}
+/* New worktree and extension dialogs opened by the editor stack above it. */
 .extension-overlay.story-editor {
-  position: absolute;
   z-index: calc(var(--z-modal) - 1);
 }
 .story-editor .dialog-shell {
-  width: min(560px, 90vw);
-  max-height: 85vh;
-  overflow: auto;
+  width: 560px;
+  max-height: min(85vh, 100%);
 }
 .story-editor fieldset {
   display: flex;

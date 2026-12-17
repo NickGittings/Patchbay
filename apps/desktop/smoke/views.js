@@ -367,7 +367,17 @@
     // A component's saved terminal joins the task through the Add terminal dialog, stopped.
     const openAddTerminal = async () => {
       click(query('button.add-task-terminal-button'))
-      return until('add terminal dialog', () => query('[role="dialog"][aria-label="Add terminal"]'))
+      const dialog = await until('add terminal dialog', () =>
+        query('[role="dialog"][aria-label="Add terminal"]'),
+      )
+      const rect = dialog.getBoundingClientRect()
+      const trigger = query('button.add-task-terminal-button').getBoundingClientRect()
+      assert(
+        Math.min(rect.left, rect.top, innerWidth - rect.right, innerHeight - rect.bottom) >= 11 &&
+          (rect.top >= trigger.bottom || rect.bottom <= trigger.top),
+        'Add terminal should fit beside the trigger within the window',
+      )
+      return dialog
     }
     // The dialog's fields are dropdown menus: open one, then choose the option by its key.
     const fieldOptions = async (dialog, field) => {

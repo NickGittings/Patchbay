@@ -23,7 +23,7 @@ function SecretForm({ request }: { request: PendingSecret }) {
     <Dialog
       title={`${request.extensionName}: ${request.label}`}
       subtitle="Saved in your system keychain"
-      className="centered secret-dialog"
+      className="secret-dialog"
       dismissible={!busy}
       onClose={cancel}
       footer={

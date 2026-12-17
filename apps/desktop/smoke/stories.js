@@ -115,6 +115,12 @@
         'editor',
         () => query('.story-editor h2')?.textContent === `New ${kind}` && field('Title'),
       )
+      const rect = query('.story-editor .dialog-shell').getBoundingClientRect()
+      assert(
+        Math.abs(rect.left + rect.right - innerWidth) <= 2 &&
+          Math.abs(rect.top + rect.bottom - innerHeight) <= 2,
+        'story editor should center in the window independently of board size',
+      )
       assert(!query('.story-editor .story-status'), 'new draft shows derived progress')
       assert(field('Status'), 'new draft lost its Status select')
       edit(field('Title'), title)

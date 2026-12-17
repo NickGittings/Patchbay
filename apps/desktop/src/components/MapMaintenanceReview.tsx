@@ -29,7 +29,7 @@ function ReviewDialog({
   return (
     <Dialog
       title="Review map changes"
-      className="centered map-maintenance-dialog"
+      className="map-maintenance-dialog"
       onClose={closeMapReview}
       dismissible={!busy}
       footer={

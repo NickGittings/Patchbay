@@ -206,15 +206,15 @@ function useAnchorPlacement(anchor: HTMLElement | null | undefined) {
       const above = rect.top - ANCHOR_GAP - EDGE
       const up = below < MIN_ROOM && above > below
       const end = rect.left + rect.width / 2 > window.innerWidth / 2
+      const inset = Math.max(EDGE, end ? window.innerWidth - rect.right : rect.left)
       setPlacement({
         position: 'fixed',
         ...(up
           ? { bottom: window.innerHeight - rect.top + ANCHOR_GAP }
           : { top: rect.bottom + ANCHOR_GAP }),
         maxHeight: Math.max(0, up ? above : below),
-        ...(end
-          ? { right: Math.max(EDGE, window.innerWidth - rect.right) }
-          : { left: Math.max(EDGE, rect.left) }),
+        maxWidth: Math.max(0, window.innerWidth - inset - EDGE),
+        ...(end ? { right: inset } : { left: inset }),
       })
     }
     place()
