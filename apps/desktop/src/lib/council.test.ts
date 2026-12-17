@@ -43,6 +43,7 @@ import {
   councilSettings,
   driveCouncil,
   savedCouncil,
+  showReviewInSettings,
   type CouncilRun,
 } from './council'
 import { controlTeam, requireTeamPreset, type ChatTeam } from './chatTeams'
@@ -422,4 +423,17 @@ test('a failed review does not quote an earlier round', async () => {
   expect(lastResult()).toMatchObject({ state: 'failed' })
   expect(lastResult()?.result).toContain('This review wrote no findings.')
   expect(lastResult()?.result).not.toContain('One bug in app.ts')
+})
+
+test('settings show active reviews and retryable councils without completed history', () => {
+  const council = request()
+  const lead = { ...council, action: 'startReview' as const }
+  for (const review of [lead, council]) {
+    for (const state of ['queued', 'starting', 'running', 'waiting'] as const)
+      expect(showReviewInSettings({ ...review, state })).toBe(true)
+    expect(showReviewInSettings({ ...review, state: 'completed' })).toBe(false)
+  }
+  expect(showReviewInSettings({ ...lead, state: 'failed' })).toBe(false)
+  expect(showReviewInSettings({ ...council, state: 'failed' })).toBe(true)
+  expect(showReviewInSettings({ ...lead, action: 'startBuild' })).toBe(false)
 })

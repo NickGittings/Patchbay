@@ -4493,6 +4493,49 @@ kbd {
   gap: 8px 16px;
   line-height: 1.5;
 }
+.role-models,
+.role-pair,
+.role-stack {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.role-models summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  width: fit-content;
+}
+.role-models summary:hover {
+  color: var(--text);
+}
+.role-models .settings-field > span:first-child {
+  padding-top: 6px;
+}
+.role-models .model-picker > div {
+  min-width: 0;
+}
+@media (min-width: 561px) {
+  .settings-dialog .settings-form:has(.role-models) .settings-field {
+    grid-template-columns: 160px minmax(0, 1fr);
+  }
+  .role-pair {
+    grid-template-columns: 160px repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+  .settings-dialog .role-pair > .settings-field:first-child {
+    grid-column: span 2;
+    grid-template-columns: subgrid;
+    align-items: center;
+  }
+  .settings-dialog .role-pair > .model-picker {
+    display: block;
+  }
+  .role-pair > .model-picker > span {
+    display: none;
+  }
+}
 .settings-dialog .model-picker > span {
   padding-left: 12px;
   color: var(--muted);

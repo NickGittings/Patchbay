@@ -1,14 +1,15 @@
 import { discardSettings } from '../lib/confirm'
 import { RoleDraft, useRoleDraft } from './RoleDraft'
-import { useState, Fragment, type ComponentProps } from 'react'
 import CouncilSettings from './CouncilSettings'
 import ChatWorkerSettings from './ChatWorkerSettings'
 import { useRail } from '../lib/rail'
 import SettingsDialog, { SettingsSection } from './SettingsDialog'
 import ReviewerPicker from './ReviewerPicker'
-import ModelPicker from './ModelPicker'
+import { RoleModels } from './ModelPicker'
+import { commandProfile } from '../lib/agentProfiles'
+import { councilSettings } from '../lib/council'
 import { assigned, ROLE_LABELS, roleDevice, roleDevices } from '../lib/agentRoles'
-import { loadModels, useModelLists, modelProvider, type ModelRole } from '../lib/agentModels'
+import { loadModels, useModelLists } from '../lib/agentModels'
 import { AGENT_PROVIDERS } from '../lib/providers'
 import { defaultChatPreset } from '../lib/chatAgent'
 import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
@@ -34,8 +35,9 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
   const devices = useStore((s) => s.devices)
   const draft = useRoleDraft()
   const { roles, setRoles, settings, setSettings } = draft
-  const [modelRole, setModelRole] = useState<ModelRole>('chat')
   const agents = agentDevices(devices)
+  const councilAgents = agents.filter((a) => !!(a.adapter || commandProfile(a.command)))
+  const council = councilSettings(settings.reviewCouncil, roles.review)
   const { chatAgent, chatWorkflow, autoWorktreeCleanup: worktreeCleanup } = settings
   const chatDefault = defaultChatPreset(devices, roles, chatAgent)
   const projectId = useStore((s) => s.project?.id ?? '')
@@ -69,15 +71,6 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
         : agents.filter((a, i) => agents.findIndex((b) => b.adapter === a.adapter) === i)
     return [...new Set([first, ...others])].filter(Boolean)
   }
-  const models = (role: AgentRole, presets: ComponentProps<typeof ModelPicker>['preset'][]) =>
-    presets.map((preset) => (
-      <ModelPicker
-        key={`${role}:${preset.id}`}
-        role={role}
-        roleName={ROLE_LABELS[role]}
-        preset={preset}
-      />
-    ))
   const reviewers = (
     <div key="review" className="settings-field">
       <span title="Select several agents to review independently in parallel.">Review</span>
@@ -125,64 +118,33 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
             Refresh model lists
           </button>
         </div>
-        <SettingsSection title="Provider models">
-          <label className="settings-field">
-            Choose models for
-            <select
-              autoFocus
-              value={modelRole}
-              onChange={(e) => setModelRole(e.target.value as ModelRole)}
-            >
-              <option value="chat">Chat agent</option>
-              {AGENT_ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {ROLE_LABELS[r]}
-                </option>
-              ))}
-            </select>
-          </label>
-          <p className="hint">Choices are saved per role and preset. Assignments stay the same.</p>
-          {agents.filter(modelProvider).map((preset) => (
-            <ModelPicker
-              key={modelRole + ':' + preset.id}
-              role={modelRole}
-              roleName={modelRole === 'chat' ? 'Chat agent' : ROLE_LABELS[modelRole]}
-              preset={preset}
-              scopeLabel="Provider models"
-            />
-          ))}
-        </SettingsSection>
         <SettingsSection title="Chat agent">
-          <label className="settings-field">
-            Chat agent
-            <select
-              aria-label="Chat agent"
-              value={chatDefault?.id ?? String(chatAgent ?? '')}
-              onChange={(e) => setSettings({ ...settings, chatAgent: e.target.value })}
-            >
-              {!chatDefault && (
-                <option value={String(chatAgent ?? '')}>Unavailable agent — choose another</option>
-              )}
-              {agents.map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {chatDefault && (
-            <ModelPicker
-              key={chatDefault.id}
-              role="chat"
-              roleName="Chat agent"
-              preset={chatDefault}
-            />
-          )}
+          <RoleModels role="chat" agents={agents} presets={chatDefault ? [chatDefault] : []}>
+            <label className="settings-field">
+              Agent
+              <select
+                autoFocus
+                aria-label="Chat agent"
+                value={chatDefault?.id ?? String(chatAgent ?? '')}
+                onChange={(e) => setSettings({ ...settings, chatAgent: e.target.value })}
+              >
+                {!chatDefault && (
+                  <option value={String(chatAgent ?? '')}>
+                    Unavailable agent — choose another
+                  </option>
+                )}
+                {agents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </RoleModels>
           <p className="hint">
-            A running lead keeps its model, New chat included, until you choose it again in Chat’s
-            lead picker.
+            To change a running lead’s model, reselect it in Chat’s lead picker.
           </p>
-          <label className="settings-field">
+          <label className="settings-toggle">
             <input
               type="checkbox"
               checked={chatWorkflow}
@@ -191,12 +153,10 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
             Patchbay workflow
           </label>
           <p className="hint">
-            Off: the lead answers you directly, reads the code itself and starts agents to make
-            changes. On: the lead proposes stories and runs plan → build → review stages, handing
-            all work, questions included, to agents. Also available from the Workflow toggle in the
-            Chat composer. Applies with your next message.
+            Let the lead coordinate planning, building and review. Turn off for direct answers and
+            delegated changes. Applies with your next message.
           </p>
-          <label className="settings-field">
+          <label className="settings-toggle">
             <input
               type="checkbox"
               role="switch"
@@ -213,22 +173,32 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
             Review merges still ask.
           </p>
         </SettingsSection>
-        <ChatWorkerSettings />
-        <CouncilSettings />
         <SettingsSection title="Role defaults">
           {AGENT_ROLES.map((role) => {
             if (role === 'review')
               return (
-                <Fragment key={role}>
+                <RoleModels
+                  key={role}
+                  role={role}
+                  agents={agents}
+                  presets={roleDevices(devices, roles, role)}
+                  councilMembers={council.members.filter((id) =>
+                    councilAgents.some((a) => a.id === id),
+                  )}
+                >
                   {reviewers}
-                  {models(role, roleDevices(devices, roles, role))}
-                </Fragment>
+                </RoleModels>
               )
-            // Sub-builders have their own section above.
+            // Sub-builders have their own section.
             if (role === 'worker') return null
             if (role === 'scan')
               return (
-                <Fragment key={role}>
+                <RoleModels
+                  key={role}
+                  role={role}
+                  agents={agents}
+                  presets={assigned(devices, roles, role)}
+                >
                   <div className="settings-field">
                     <span>{ROLE_LABELS[role]}</span>
                     <ReviewerPicker
@@ -241,13 +211,21 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                       onChange={(next) => setRoles({ ...roles, scan: next })}
                     />
                   </div>
-                  {models(role, assigned(devices, roles, role))}
-                </Fragment>
+                </RoleModels>
               )
             const id = roles[role]?.[0] ?? ''
             const missing = id && !agents.some((a) => a.id === id)
             return (
-              <Fragment key={role}>
+              <RoleModels
+                key={role}
+                role={role}
+                agents={agents}
+                presets={
+                  role === 'task' && !(id && !missing) && leadDefault
+                    ? [leadDefault]
+                    : launched(role)
+                }
+              >
                 <label className="settings-field">
                   {ROLE_LABELS[role]}
                   <select
@@ -267,16 +245,12 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                     ))}
                   </select>
                 </label>
-                {models(
-                  role,
-                  role === 'task' && !(id && !missing) && leadDefault
-                    ? [leadDefault]
-                    : launched(role),
-                )}
-              </Fragment>
+              </RoleModels>
             )
           })}
         </SettingsSection>
+        <ChatWorkerSettings />
+        <CouncilSettings agents={councilAgents} value={council} />
       </SettingsDialog>
     </RoleDraft.Provider>
   )

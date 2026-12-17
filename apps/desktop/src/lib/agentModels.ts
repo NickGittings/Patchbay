@@ -97,6 +97,16 @@ export function modelProvider(preset: ModelPreset): AgentProvider | null {
     : null
 }
 
+/** Exclude presets already editable inline, including council-only Review choices. */
+export function otherModelPresets<T extends ModelPreset>(
+  agents: T[],
+  inline: ModelPreset[],
+  councilMembers: string[] = [],
+) {
+  const shown = new Set([...inline.map((p) => p.device ?? p.id), ...councilMembers])
+  return agents.filter((p) => !shown.has(p.id) && modelProvider(p))
+}
+
 /** Whether the provider's own list applies: OpenRouter serves other models than Claude's. */
 export const listsModels = (preset: ModelPreset) =>
   !!modelProvider(preset) && !commandProfile(preset.command)?.openRouter

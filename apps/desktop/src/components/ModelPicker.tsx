@@ -1,16 +1,18 @@
 import { useRoleSettings } from './RoleDraft'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   listsModels,
   loadModels,
   modelFor,
   modelProvider,
   ownModel,
+  otherModelPresets,
   useModelLists,
   validModel,
   type ModelPreset,
   type ModelRole,
 } from '../lib/agentModels'
+import { ROLE_LABELS } from '../lib/agentRoles'
 import { providerLabel } from '../lib/providers'
 
 /** Not a valid model id, so it never hides one. */
@@ -24,14 +26,11 @@ export default function ModelPicker({
   role,
   roleName,
   preset,
-  scopeLabel,
 }: {
   role: ModelRole
   /** Names the field beside the preset for screen readers. */
   roleName: string
   preset: ModelPreset & { name: string }
-  /** Distinguishes pickers that appear in more than one section of the same dialog. */
-  scopeLabel?: string
 }) {
   const { models: choices, setModel } = useRoleSettings()
   const provider = modelProvider(preset)
@@ -51,26 +50,27 @@ export default function ModelPicker({
   const detail = models.find((m) => m.id === saved)
   const detailParts = detail
     ? [
-        detail.id !== detail.name && detail.id,
+        detail.id.toLowerCase() !== detail.name.toLowerCase() && detail.id,
         detail.description,
         detail.contextWindow && detail.contextWindow.toLocaleString() + ' context tokens',
         detail.reasoningLevels?.length && 'Reasoning: ' + detail.reasoningLevels.join(', '),
       ].filter(Boolean)
     : []
-  const label = `${scopeLabel ? `${scopeLabel}: ` : ''}${roleName} model for ${preset.name}`
+  const label = `${roleName} model for ${preset.name}`
   return (
     <div className="settings-field model-picker">
       <span>{preset.name} model</span>
       <div>
         <select
+          title={label}
           aria-label={label}
           value={typing || invalid ? OTHER : saved}
           onChange={(e) => {
             setTyping(e.target.value === OTHER)
-            if (e.target.value !== OTHER) setModel(role, preset.id, e.target.value)
+            if (e.target.value !== OTHER) setModel(role, preset.device ?? preset.id, e.target.value)
           }}
         >
-          <option value="">Default{own ? ` (${own})` : ''}</option>
+          <option value="">Default model{own ? ` (${own})` : ''}</option>
           {!invalid && saved && !models.some((m) => m.id === saved) && (
             <option value={saved}>{saved}</option>
           )}
@@ -90,7 +90,7 @@ export default function ModelPicker({
             placeholder="Model ID"
             spellCheck={false}
             value={saved}
-            onChange={(e) => setModel(role, preset.id, e.target.value)}
+            onChange={(e) => setModel(role, preset.device ?? preset.id, e.target.value)}
           />
         )}
         {invalid && (
@@ -100,10 +100,13 @@ export default function ModelPicker({
         )}
         {!listed && <p className="hint">Enter a model ID with Other.</p>}
         {list?.loading && <p className="hint">Checking models…</p>}
-        {models[0]?.builtIn && (
-          <p className="hint">Built-in aliases are included. Use Other for a model ID.</p>
+
+        {detailParts.length > 0 && (
+          <details className="hint">
+            <summary>Model details</summary>
+            <p>{detailParts.join(' · ')}</p>
+          </details>
         )}
-        {detailParts.length > 0 && <p className="hint">{detailParts.join(' · ')}</p>}
         {list?.error && (
           <p className="hint" role="status">
             Couldn’t list {providerLabel(provider)} models: {list.error}. You can still use Default
@@ -111,6 +114,52 @@ export default function ModelPicker({
           </p>
         )}
       </div>
+    </div>
+  )
+}
+
+type NamedPreset = ModelPreset & { name: string }
+
+export function RoleModels({
+  role,
+  agents,
+  presets,
+  councilMembers,
+  children,
+}: {
+  role: ModelRole
+  agents: NamedPreset[]
+  presets: NamedPreset[]
+  councilMembers?: string[]
+  children: ReactNode
+}) {
+  const { models } = useRoleSettings()
+  const roleName = role === 'chat' ? 'Chat agent' : ROLE_LABELS[role]
+  const others = otherModelPresets(agents, presets, councilMembers)
+  const disclosure = useRef<HTMLDetailsElement>(null)
+  const invalid = others.some((p) => {
+    const choice = modelFor(role, p, models)
+    return choice && !validModel(choice)
+  })
+  useEffect(() => {
+    if (invalid && disclosure.current) disclosure.current.open = true
+  }, [invalid])
+  const picker = (preset: NamedPreset) => (
+    <ModelPicker key={preset.id} role={role} roleName={roleName} preset={preset} />
+  )
+  const paired = presets.length === 1 && !!modelProvider(presets[0])
+  return (
+    <div className="role-models">
+      <div className={paired ? 'role-pair' : 'role-stack'}>
+        {children}
+        {presets.map(picker)}
+      </div>
+      {others.length > 0 && (
+        <details ref={disclosure}>
+          <summary aria-label={`Other presets for ${roleName}`}>Other presets</summary>
+          {others.map(picker)}
+        </details>
+      )}
     </div>
   )
 }

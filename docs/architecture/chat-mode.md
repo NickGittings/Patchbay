@@ -607,8 +607,7 @@ lead-facing report. Completion is delivered through the existing durable team in
 consolidates duplicates with attribution and explains disagreements. Missing verdicts, failed
 members, newer review rounds, changed HEAD/worktree contents, uncovered files and truncated
 reports prevent a complete council result. Each member's reviewer records every lane of the round (`ReviewRequest.lanes`), so until all of them have written, a round missing a queued or failed member reads with no verdict and no reviewed HEAD, never Clean. Once a member launched, a newer latest round fails the members still queued, unless that round's reviewers are all this council's launched members (a member resumed after its tree changed writes a round of its own). Council results authorize neither fixes nor merges.
-Settings show progress and allow cancellation or an explicit fresh full council after failure;
-individual reports remain available in Review. Settled reports and their HEAD/coverage sidecars are also archived under the originating request before lanes are reused; the final inbox result points to that archive. Council scheduling runs while desktop team
+Settings show active lead and council reviews with cancellation controls and allow a fresh full council after failure. Completed reviews and failed ordinary lead reviews stay out of settings. Individual reports remain available in Review. Settled reports and their HEAD/coverage sidecars are also archived under the originating request before lanes are reused; the final inbox result points to that archive. Council scheduling runs while desktop team
 reconciliation runs, like other lead workflow requests.
 
 The stage model (and Auto panel's strip) reports the live merge outcome; Chat's timeline doesn't, and the lead hears of a confirmed merge with its next message (a passive note, since a lead turn would count as new work after the merge). The original merge request scopes the outcome check to the branches involved.

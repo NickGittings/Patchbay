@@ -2,7 +2,7 @@ import { useRoleSettings } from './RoleDraft'
 import { useStore } from '../store'
 import { profileHookProvider } from '../lib/agentProfiles'
 import { agentDevices, planTerminals } from '../lib/plan'
-import ModelPicker from './ModelPicker'
+import { RoleModels } from './ModelPicker'
 import { assigned } from '../lib/agentRoles'
 import ReviewerPicker from './ReviewerPicker'
 import { SettingsSection } from './SettingsDialog'
@@ -11,6 +11,7 @@ import { SettingsSection } from './SettingsDialog'
  * Chat and the regular flow), and the project lead's team keeps only its concurrency. */
 export default function ChatWorkerSettings() {
   const devices = useStore((s) => s.devices)
+  const agents = agentDevices(devices)
   const { roles, setRoles, team, limit, setLimit } = useRoleSettings()
   // Chat's lead can start only presets with a provider adapter or hook profile, as
   // `syncTeamCatalog` offers them; the regular flow can use the rest.
@@ -24,26 +25,25 @@ export default function ChatWorkerSettings() {
     .map((id) => devices.find((d) => d.id === id)?.name ?? id)
   return (
     <SettingsSection title="Sub-builders">
-      <div className="settings-field">
-        <span title="Agents the lead and Build can start for parallel work. None turns sub-builders off.">
-          Agents
-        </span>
-        <ReviewerPicker
-          label="Sub-builders"
-          agents={agentDevices(devices)}
-          selected={roles.worker ?? []}
-          showMissing
-          dropdown
-          emptyLabel="Off"
-          onChange={(next) => {
-            const { worker: _, ...rest } = roles
-            setRoles(next.length ? { ...rest, worker: next } : rest)
-          }}
-        />
-      </div>
-      {assigned(devices, roles, 'worker').map((preset) => (
-        <ModelPicker key={preset.id} role="worker" roleName="Sub-builders" preset={preset} />
-      ))}
+      <RoleModels role="worker" agents={agents} presets={assigned(devices, roles, 'worker')}>
+        <div className="settings-field">
+          <span title="Agents the lead and Build can start for parallel work. None turns sub-builders off.">
+            Agents
+          </span>
+          <ReviewerPicker
+            label="Sub-builders"
+            agents={agents}
+            selected={roles.worker ?? []}
+            showMissing
+            dropdown
+            emptyLabel="Off"
+            onChange={(next) => {
+              const { worker: _, ...rest } = roles
+              setRoles(next.length ? { ...rest, worker: next } : rest)
+            }}
+          />
+        </div>
+      </RoleModels>
       {unusable.length > 0 && (
         <p className="hint">
           {unusable.length === (roles.worker ?? []).length

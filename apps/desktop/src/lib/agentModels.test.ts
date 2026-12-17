@@ -11,6 +11,7 @@ import {
   loadModels,
   modelFor,
   ownModel,
+  otherModelPresets,
   presetLabel,
   rejectionMessage,
   rejectionText,
@@ -224,4 +225,14 @@ test('a signed-out provider reports why without losing the saved model', async (
   await loadModels('codex', true)
   expect(useModelLists.getState().codex?.error).toBe('Sign in to Codex')
   expect(modelFor('chat', preset('codex'))).toBe('my-model')
+})
+
+test('other presets exclude inline and council models while keeping draft choices across reassignment', () => {
+  const agents = [claude, codex, preset('muse'), preset('unknown')]
+  const draft = { review: { claude: 'opus', codex: 'gpt-5' } }
+  expect(otherModelPresets(agents, [claude], ['claude', 'muse'])).toEqual([codex])
+  expect(modelFor('review', codex, draft)).toBe('gpt-5')
+  expect(otherModelPresets(agents, [codex], ['muse'])).toEqual([claude])
+  expect(modelFor('review', claude, draft)).toBe('opus')
+  expect(otherModelPresets(agents, [claude, codex], ['muse'])).toEqual([])
 })

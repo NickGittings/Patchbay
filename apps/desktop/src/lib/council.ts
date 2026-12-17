@@ -69,6 +69,13 @@ export const reviewRoundOpen = (teams: readonly ChatTeam[], round: string) =>
 const active = new Set<string>()
 const driving = new Map<string, Promise<void>>()
 type Workflow = NonNullable<ChatTeam['requests']>[number]
+export function showReviewInSettings(request: Workflow) {
+  if (request.state === 'failed') return request.action === 'startCouncilReview'
+  return (
+    (leadReview(request) || request.action === 'startCouncilReview') &&
+    ['queued', 'starting', 'running', 'waiting'].includes(request.state)
+  )
+}
 type Member = CouncilRun['members'][number]
 /** A lead's `startReview`: the regular review, using role presets and the worktree’s review base. */
 const leadReview = (request: Workflow) => request.action === 'startReview'

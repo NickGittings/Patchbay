@@ -1,9 +1,14 @@
 import { useRoleSettings } from './RoleDraft'
 import { useState } from 'react'
 import { useStore } from '../store'
-import { councilSettings, cancelCouncil, savedCouncil } from '../lib/council'
+import {
+  type CouncilSettings as CouncilValue,
+  cancelCouncil,
+  savedCouncil,
+  showReviewInSettings,
+} from '../lib/council'
 import { commandProfile } from '../lib/agentProfiles'
-import { agentDevices } from '../lib/plan'
+import type { DeviceManifest } from '../types'
 import { controlTeam, LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { modelFor, ownModel } from '../lib/agentModels'
 import { roleDevices } from '../lib/agentRoles'
@@ -11,33 +16,32 @@ import ModelPicker from './ModelPicker'
 import ReviewerPicker from './ReviewerPicker'
 import { SettingsSection } from './SettingsDialog'
 
-export default function CouncilSettings() {
+export default function CouncilSettings({
+  agents,
+  value,
+}: {
+  agents: DeviceManifest[]
+  value: CouncilValue
+}) {
   const { roles, settings, setSettings, models } = useRoleSettings()
   const devices = useStore((s) => s.devices)
   const projectId = useStore((s) => s.project?.id)
   const teams = useChatTeams((s) => s.teams)
   const [error, setError] = useState('')
-  const value = councilSettings(settings.reviewCouncil, roles.review)
   // Their models are under Review in Role defaults.
   const reviewers = roleDevices(devices, roles, 'review')
-  const agents = agentDevices(devices).filter((a) => !!(a.adapter || commandProfile(a.command)))
-  const valid =
-    value.members.length >= 2 && value.members.every((id) => agents.some((a) => a.id === id))
+  const missing = value.members.some((id) => !agents.some((a) => a.id === id))
+  const valid = value.members.length >= 2 && !missing
   const update = (next: typeof value) =>
     setSettings({
       ...settings,
       reviewCouncil: { ...next, enabled: next.enabled && next.members.length >= 2 },
     })
   const team = teams[projectId ?? '']?.find((t) => t.task === LEAD_HOME_TASK)
-  const running =
-    team?.requests?.filter(
-      (r) =>
-        ['startCouncilReview', 'startReview'].includes(r.action) &&
-        ['queued', 'starting', 'running', 'waiting', 'failed', 'completed'].includes(r.state),
-    ) ?? []
+  const reviews = team?.requests?.filter(showReviewInSettings) ?? []
   return (
     <SettingsSection title="Review council">
-      <label className="settings-field">
+      <label className="settings-toggle">
         <input
           type="checkbox"
           checked={value.enabled}
@@ -47,13 +51,8 @@ export default function CouncilSettings() {
         Allow the lead to convene a council
       </label>
       <p className="hint">
-        Council reviews use more tokens and may increase costs or consume subscription limits
-        faster. Each selected agent reviews the changes separately, and the lead summarizes their
-        findings.
-      </p>
-      <p className="hint">
-        Choose at least two presets. You can mix models and providers. Changes apply to subsequent
-        council runs.
+        Each member reviews separately using its Review model. This can increase costs and use
+        subscription limits faster.
       </p>
       <div className="settings-field">
         <span>Members</span>
@@ -75,7 +74,13 @@ export default function CouncilSettings() {
           onChange={(members) => update({ ...value, members })}
         />
       </div>
-      <p className="hint">Members use the models chosen for Review.</p>
+      {!valid && (
+        <p className="hint" role={value.enabled ? 'alert' : undefined}>
+          {missing
+            ? 'Remove unavailable presets and choose at least two available members.'
+            : 'Choose at least two members to enable council reviews.'}
+        </p>
+      )}
       {agents
         .filter((a) => value.members.includes(a.id) && !reviewers.some((r) => r.id === a.id))
         .map((a) => (
@@ -92,10 +97,7 @@ export default function CouncilSettings() {
           ))}
         </select>
       </label>
-      {!valid && (
-        <p role="alert">Select at least two available presets to enable council reviews.</p>
-      )}
-      {running.map((request) => {
+      {reviews.map((request) => {
         const council = request.action === 'startCouncilReview'
         return (
           <div key={request.id}>
@@ -108,7 +110,7 @@ export default function CouncilSettings() {
                 {m.error && ` — ${m.error}`}
               </p>
             ))}
-            {!['failed', 'completed'].includes(request.state) && (
+            {request.state !== 'failed' && (
               <button
                 onClick={() => void cancelCouncil(team!, request).catch((e) => setError(String(e)))}
               >
