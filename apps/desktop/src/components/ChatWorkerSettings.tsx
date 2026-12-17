@@ -25,7 +25,12 @@ export default function ChatWorkerSettings() {
     .map((id) => devices.find((d) => d.id === id)?.name ?? id)
   return (
     <SettingsSection title="Sub-builders">
-      <RoleModels role="worker" agents={agents} presets={assigned(devices, roles, 'worker')}>
+      <RoleModels
+        role="worker"
+        agents={agents}
+        presets={assigned(devices, roles, 'worker')}
+        pair={assigned(devices, roles, 'worker').length === 1 && (roles.worker?.length ?? 0) === 1}
+      >
         <div className="settings-field">
           <span title="Agents the lead and Build can start for parallel work. None turns sub-builders off.">
             Agents

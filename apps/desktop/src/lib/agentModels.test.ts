@@ -235,4 +235,7 @@ test('other presets exclude inline and council models while keeping draft choice
   expect(otherModelPresets(agents, [codex], ['muse'])).toEqual([claude])
   expect(modelFor('review', claude, draft)).toBe('opus')
   expect(otherModelPresets(agents, [claude, codex], ['muse'])).toEqual([])
+  const leadCopy = { ...claude, id: 'lead-claude', device: 'claude' }
+  expect(otherModelPresets([leadCopy, codex], [claude])).toEqual([codex])
+  expect(otherModelPresets([claude, codex], [leadCopy])).toEqual([codex])
 })

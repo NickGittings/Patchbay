@@ -182,6 +182,9 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                   role={role}
                   agents={agents}
                   presets={roleDevices(devices, roles, role)}
+                  pair={
+                    assigned(devices, roles, role).length === 1 && (roles.review?.length ?? 0) === 1
+                  }
                   councilMembers={council.members.filter((id) =>
                     councilAgents.some((a) => a.id === id),
                   )}
@@ -198,6 +201,9 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                   role={role}
                   agents={agents}
                   presets={assigned(devices, roles, role)}
+                  pair={
+                    assigned(devices, roles, role).length === 1 && (roles.scan?.length ?? 0) === 1
+                  }
                 >
                   <div className="settings-field">
                     <span>{ROLE_LABELS[role]}</span>
@@ -220,6 +226,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                 key={role}
                 role={role}
                 agents={agents}
+                pair={!!id && !missing}
                 presets={
                   role === 'task' && !(id && !missing) && leadDefault
                     ? [leadDefault]

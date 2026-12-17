@@ -103,8 +103,9 @@ export function otherModelPresets<T extends ModelPreset>(
   inline: ModelPreset[],
   councilMembers: string[] = [],
 ) {
-  const shown = new Set([...inline.map((p) => p.device ?? p.id), ...councilMembers])
-  return agents.filter((p) => !shown.has(p.id) && modelProvider(p))
+  const key = (p: ModelPreset) => p.device ?? p.id
+  const shown = new Set([...inline.map(key), ...councilMembers])
+  return agents.filter((p) => !shown.has(key(p)) && modelProvider(p))
 }
 
 /** Whether the provider's own list applies: OpenRouter serves other models than Claude's. */

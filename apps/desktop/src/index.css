@@ -4500,24 +4500,32 @@ kbd {
   min-width: 0;
   gap: 6px;
 }
-.role-models summary {
+.role-models summary,
+.settings-dialog .model-picker summary {
   cursor: pointer;
   color: var(--muted);
   font-size: var(--text-sm);
   width: fit-content;
 }
-.role-models summary:hover {
+.role-models summary:hover,
+.settings-dialog .model-picker summary:hover {
   color: var(--text);
 }
-.role-models .settings-field > span:first-child {
-  padding-top: 6px;
-}
-.role-models .model-picker > div {
+.settings-dialog .model-picker > div {
   min-width: 0;
+}
+.settings-dialog .model-picker details > :not(summary) {
+  margin-top: 4px;
 }
 @media (min-width: 561px) {
   .settings-dialog .settings-form:has(.role-models) .settings-field {
     grid-template-columns: 160px minmax(0, 1fr);
+  }
+  .settings-dialog .settings-form:has(.role-models) label.settings-field {
+    align-items: center;
+  }
+  .settings-dialog .settings-form:has(.role-models) .settings-field > span:first-child {
+    padding-top: 6px;
   }
   .role-pair {
     grid-template-columns: 160px repeat(2, minmax(0, 1fr));
@@ -4528,6 +4536,13 @@ kbd {
     grid-column: span 2;
     grid-template-columns: subgrid;
     align-items: center;
+  }
+  .settings-dialog
+    .settings-form:has(.role-models)
+    .role-pair
+    > .settings-field:first-child
+    > span:first-child {
+    padding-top: 0;
   }
   .settings-dialog .role-pair > .model-picker {
     display: block;

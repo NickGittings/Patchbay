@@ -125,29 +125,35 @@ export function RoleModels({
   agents,
   presets,
   councilMembers,
+  pair = true,
   children,
 }: {
   role: ModelRole
   agents: NamedPreset[]
   presets: NamedPreset[]
   councilMembers?: string[]
+  /** Pair a single model picker beside the agent control when that control already names the preset. */
+  pair?: boolean
   children: ReactNode
 }) {
   const { models } = useRoleSettings()
   const roleName = role === 'chat' ? 'Chat agent' : ROLE_LABELS[role]
   const others = otherModelPresets(agents, presets, councilMembers)
   const disclosure = useRef<HTMLDetailsElement>(null)
-  const invalid = others.some((p) => {
-    const choice = modelFor(role, p, models)
-    return choice && !validModel(choice)
-  })
+  const invalidIds = others
+    .filter((p) => {
+      const choice = modelFor(role, p, models)
+      return !!choice && !validModel(choice)
+    })
+    .map((p) => p.device ?? p.id)
+    .join('\n')
   useEffect(() => {
-    if (invalid && disclosure.current) disclosure.current.open = true
-  }, [invalid])
+    if (invalidIds && disclosure.current) disclosure.current.open = true
+  }, [invalidIds])
   const picker = (preset: NamedPreset) => (
-    <ModelPicker key={preset.id} role={role} roleName={roleName} preset={preset} />
+    <ModelPicker key={preset.device ?? preset.id} role={role} roleName={roleName} preset={preset} />
   )
-  const paired = presets.length === 1 && !!modelProvider(presets[0])
+  const paired = pair && presets.length === 1 && !!modelProvider(presets[0])
   return (
     <div className="role-models">
       <div className={paired ? 'role-pair' : 'role-stack'}>
