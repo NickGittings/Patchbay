@@ -249,14 +249,22 @@ pub async fn sync_auto_wakes(
     locked(window, move |control| control.sync(&desired, setup)).await
 }
 
-/// Inspect or remove the macOS wake helper daemon (`native` on other platforms).
+/// Inspect, install or remove the macOS wake helper daemon (`native` on other platforms).
 ///
 /// # Errors
 /// Returns an error if called outside the main window, if Patchbay is quitting, if `remove` is
-/// requested while wakes remain scheduled, or if querying or unregistering the helper fails.
+/// requested while wakes remain scheduled, or if checking the scheduler or managing the helper fails.
 #[tauri::command]
-pub async fn auto_wake_helper(window: tauri::WebviewWindow, remove: bool) -> Result<String> {
+pub async fn auto_wake_helper(
+    window: tauri::WebviewWindow,
+    remove: bool,
+    setup: Option<bool>,
+) -> Result<String> {
     locked(window, move |control| {
+        let setup = setup.unwrap_or(false);
+        if setup && remove {
+            return Err("Choose either setup or removal.".into());
+        }
         let _guard = if remove {
             if control.owner.is_none() {
                 let home = workspace::home().map_err(err)?;
@@ -277,10 +285,11 @@ pub async fn auto_wake_helper(window: tauri::WebviewWindow, remove: bool) -> Res
         }
         #[cfg(target_os = "macos")]
         {
-            platform::helper(remove)
+            platform::helper(remove, setup)
         }
         #[cfg(not(target_os = "macos"))]
         {
+            platform::check_scheduler()?;
             Ok("native".into())
         }
     })

@@ -23,7 +23,7 @@ import { revealTerminal } from '../../lib/attention'
 import { useClockNow } from '../../lib/clock'
 import { agentDevices } from '../../lib/plan'
 import { presetExhausted, useUsage } from '../../lib/usage'
-import { UsageWake } from './UsageWake'
+import { UsageWake, WakePreferenceHint } from './UsageWake'
 import AutoDialog from './AutoDialog'
 import type { HookProvider } from '../../lib/agentHooks'
 import {
@@ -480,6 +480,7 @@ export default function AutoPanel({
                 {run.usageChoice ? 'Resume on future usage resets' : 'Resume when usage resets'}
               </label>
             )}
+            {!finished && <WakePreferenceHint />}
             {run.resumeTrigger && (
               <div className="auto-schedule" role="status">
                 <span>

@@ -365,9 +365,25 @@ test('repeated View requests each supply a fresh reveal token', () => {
   expect(useStore.getState().chatReveal).not.toBe(first)
 })
 
-test('Auto keep-awake preference is saved globally with other workspace settings', () => {
-  useStore.setState({ workspaceSettings: { autoKeepAwake: true, custom: 'kept' } })
-  expect(workspaceDocument().settings).toMatchObject({ autoKeepAwake: true, custom: 'kept' })
+test('Auto publishes local wake authorization only after a successful workspace save', async () => {
+  const { saveAutoSettings } = await import('./workspace')
+  const { workspaceSave } = await import('./ipc')
+  useStore.setState({ restoring: false, workspaceSettings: { custom: 'kept' } })
+  vi.mocked(workspaceSave).mockRejectedValueOnce(new Error('disk full'))
+  const failed = saveAutoSettings('always', true)
+  expect(useStore.getState().workspaceSettings.autoWake).toBeUndefined()
+  await expect(failed).rejects.toThrow('disk full')
+  expect(useStore.getState().workspaceSettings.autoWake).toBeUndefined()
+  await saveAutoSettings('always', true)
+  expect(workspaceSave).toHaveBeenLastCalledWith(
+    expect.objectContaining({ settings: expect.objectContaining({ autoWake: 'always' }) }),
+  )
+
+  expect(workspaceDocument().settings).toMatchObject({
+    autoKeepAwake: true,
+    autoWake: 'always',
+    custom: 'kept',
+  })
 })
 
 test('agent models are saved with the workspace settings', () => {

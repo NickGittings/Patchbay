@@ -84,6 +84,17 @@ test.each([true, false])('usage prompt is shared and dismissed per pause (simple
     'Continue with another agent',
   ])
     expect(html).toContain(label)
+  for (const autoWake of ['never', 'always']) {
+    mock.state.workspaceSettings = { autoWake }
+    expect(render()).not.toContain('Wake and resume')
+    expect(render()).toContain('Resume when usage resets')
+    expect(render().includes('even with this switch off')).toBe(autoWake === 'always')
+  }
+  mock.state.auto.usageChoice = { wakeId: 'a'.repeat(32) }
+  mock.state.auto.resumeTrigger = { kind: 'usage', atMs: mock.state.auto.usageWait!.atMs }
+  expect(render()).toContain('Stay paused')
+  expect(render()).toContain('Cancel schedule')
+  mock.state.workspaceSettings = {}
   mock.state.auto.usageChoice = 'stay'
   expect(render()).not.toContain('Wake and resume')
 })

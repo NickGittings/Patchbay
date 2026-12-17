@@ -68,6 +68,7 @@ test('imported preferences replace choices and leave this machine’s state alon
       agentRoles: { review: ['codex'], bogus: 3 },
       notifications: 'not an object',
       usage: { warnPercent: 70 },
+      autoWake: 'always',
       chatAgent: 'imported',
       reviewCouncil: { enabled: true, members: ['a', 'b'] },
       hookSources: { claude: 'elsewhere' },

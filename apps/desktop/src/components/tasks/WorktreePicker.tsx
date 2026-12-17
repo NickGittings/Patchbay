@@ -1,3 +1,4 @@
+import { wakePreference } from '../../lib/autoState'
 import PanelSection from '../PanelSection'
 import SourceBranches from './SourceBranches'
 import Menu, { MenuItem } from '../Menu'
@@ -73,6 +74,7 @@ function useWorktreeSnapshot() {
       taskWorkspaces: s.taskWorkspaces,
       tasks: s.tasks,
       auto: s.auto,
+      wake: wakePreference(s.workspaceSettings),
       sessionRecords: s.sessionRecords,
       taskActivities: s.taskActivities,
       seenActivities: s.seenActivities,

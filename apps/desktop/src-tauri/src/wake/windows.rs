@@ -32,12 +32,23 @@ if (-not $task.Settings.WakeToRun -or $task.State -eq 'Disabled') {
   throw 'Scheduled wake is disabled.'
 }
 "#;
-pub(super) fn apply(id: &str, at: u64, add: bool, _setup: bool) -> Result<()> {
+fn powershell() -> Result<std::process::Command> {
     let root = std::env::var_os("SystemRoot").ok_or("Windows directory unavailable")?;
     let program =
         std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    Ok(background_command(program))
+}
+
+pub(super) fn check_scheduler() -> Result<()> {
+    output(powershell()?.args([
+        "-NoLogo", "-NonInteractive", "-NoProfile", "-Command",
+        "if ((Get-Service Schedule -ErrorAction Stop).Status -ne 'Running') { throw 'Task Scheduler is unavailable.' }",
+    ])).map(|_| ())
+}
+
+pub(super) fn apply(id: &str, at: u64, add: bool, _setup: bool) -> Result<()> {
     output(
-        background_command(program)
+        powershell()?
             .env("PATCHBAY_WAKE_ID", id)
             .env("PATCHBAY_WAKE_MS", at.to_string())
             .env(

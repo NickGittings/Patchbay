@@ -57,5 +57,6 @@ Changing a model field or command means updating both sides.
 
 - Desktop-only `sync_auto_wakes(desired, setup)` ↔ `lib/autoWake.ts` sends registration IDs
   mapped to epoch milliseconds. The reply has `registered` deadlines and per-ID `errors`.
-  `auto_wake_helper(remove)` returns ready, approval, absent, unsupported or native.
+  `auto_wake_helper(remove, setup?)` returns ready, approval, absent, unsupported or native.
+  Only explicit helper setup requests set `setup` here. Other platforms check the system scheduler.
   Both commands belong to the main window. `usageChoice` stays in opaque workspace UI state.

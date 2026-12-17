@@ -65,13 +65,13 @@ limited provider jobs.
 Paused runs without a needs-user issue can choose a future local date/time. This records a
 `scheduled` pause and a `time` trigger, replacing a pending usage trigger. Only one trigger exists
 per run. At the chosen time the normal launch gate still applies; if usage blocks again, the
-per-run usage preference determines whether another automatic wait is created.
+usage preferences below determine whether another automatic wait is created.
 
 Triggers are workspace UI state, restored only alongside compatible pause metadata. Legacy runs
 receive no schedules. Due triggers execute once on reopening or waking when the project remains
 open, the service has reconciled, and foreground/background permission allows work. The main
 window controller serializes scheduled resume with normal driving, checks every five seconds and
-on focus/reconnect, and reuses Resume's ownership, branch, hook and session checks. Native wake is an independent, per-pause option described below.
+on focus/reconnect, and reuses Resume's ownership, branch, hook and session checks. Native wake uses the same usage trigger.
 
 Manual Resume, Pause, Stop and Skip cancel the pending trigger. Cancelling a schedule leaves the
 run paused. Async checks verify the run still matches before acting. Authentication failures
@@ -81,6 +81,27 @@ The Auto panel (in Chat too) displays the date/time/timezone, edit/cancel contro
 app/background requirements; the run activity log records scheduling and resume actions.
 
 ### Waking for a usage reset
+
+Settings → Auto stores `autoWake` alongside `autoKeepAwake` in workspace settings.
+The wake preference stays local and is excluded from settings backups. Saving publishes
+the preference to the scheduler only after the workspace write succeeds.
+
+- **Ask every time** (`ask`, also the fallback for missing or invalid values) offers a
+  choice while honoring the run's recurring reset preference.
+- **Always wake and resume** (`always`) explicitly authorizes usage-based automatic
+  resume even for runs with the recurring option off. Once all required reset times
+  are known, `followAuto` gives each unanswered future wait its own wake ID and usage
+  trigger. This includes open pauses when the preference changes and restored waits.
+  A failed wake leaves the trigger in place. No helper installation runs in the background.
+- **Never wake** (`never`) suppresses offers and uses the recurring option for new waits.
+  Switching to it removes existing computer wakes and preserves scheduled resumes.
+  Cancelling one wake in Settings likewise records a resume without waking. Cancel
+  schedule or Stay paused in the Auto panel cancels both. Stay paused can also veto
+  a pending automatic resume before a provider supplies a deadline.
+
+Other preference changes leave answered pauses and existing registrations alone.
+Restoration keeps their original IDs. Global settings never grant background execution,
+answer input requests or bypass the ordinary checks above.
 
 The shared Auto panel and Attention use `offersUsageWake` for a usage pause with a future
 deadline and no answer. A notification targets that pause, including its timestamp. A later
@@ -99,13 +120,18 @@ across open projects. Restore, focus, suspended timers and changed deadlines rec
 snapshots. A cancellation during OS authorization sends a follow-up snapshot. The desktop
 adapter locks and journals its own registrations under the workspace home, retries failed
 cancellations, and requests cleanup on quit. Registration failures retain the normal usage
-trigger. The Auto panel shows per-run status and retry, while Settings → Notifications
-also offers recovery for cleanup errors after a run disappears.
+trigger. The Auto panel shows per-run status and retry, while Settings → Auto
+lists future requests by project, worktree and local reset time and offers recovery
+for cleanup errors after a run disappears. The service check queries Task Scheduler
+on Windows and the system manager and systemd-run on Linux. It cannot predict whether
+the OS will authorize a particular registration.
 
 The macOS 13+ app bundles PatchbayWake and a launch daemon plist. Release packaging
 uses the app's Apple signing identity for the bridge and daemon. The bridge checks its
 parent's signature. Both ends of the privileged XPC connection check signing identity.
-Only a user-initiated request may register the daemon via SMAppService. The daemon
+Only a user-initiated request may register the daemon via SMAppService.
+Use **Set up wake helper** in Auto settings before the first unattended wake and
+approve it in Login Items if requested. The daemon
 limits operations to user-scoped, one-time IOKit wake events and never launches work.
 Windows uses an interactive limited Task Scheduler task with WakeToRun. Linux requests a
 transient systemd system timer with WakeSystem. Both run fixed no-op actions. A successful

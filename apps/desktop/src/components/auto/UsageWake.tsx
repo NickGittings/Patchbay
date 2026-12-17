@@ -1,11 +1,20 @@
-import { useState, useEffect, useRef } from 'react'
+import { useStore } from '../../store'
 import type { AutoRun } from '../../types'
-import { chooseUsageResume } from '../../lib/auto'
-import { offersUsageWake } from '../../lib/autoState'
-import { retryWake, useWake, wakeHelper, type WakeHelperStatus } from '../../lib/autoWake'
+import { chooseUsageResume, cancelAutoResume } from '../../lib/auto'
+import { offersUsageWake, wakePreference } from '../../lib/autoState'
+import { retryWake, useWake } from '../../lib/autoWake'
 import { useClockNow } from '../../lib/clock'
 import { resetsIn } from '../../lib/usage'
-import { SettingsFeedback, SettingsSection } from '../SettingsDialog'
+
+export function WakePreferenceHint() {
+  const preference = useStore((s) => wakePreference(s.workspaceSettings))
+  return preference === 'always' ? (
+    <p className="auto-hint">
+      Settings → Auto requests a wake and resumes at usage resets even with this switch off. Choose
+      Stay paused to skip a reset.
+    </p>
+  ) : null
+}
 
 export function UsageWake({
   projectId,
@@ -21,11 +30,25 @@ export function UsageWake({
   const { registered, errors } = useWake()
   const at = run.usageWait?.atMs
   const now = useClockNow(at ? [at] : [])
+  const preference = useStore((s) => wakePreference(s.workspaceSettings))
   const choice = run.usageChoice
+  if (choice === 'stay') return <p className="auto-hint">Staying paused after this usage limit.</p>
   if (!at)
     return (
       <p className="auto-hint">
-        Reset time unknown. Scheduling will be available when the provider reports a reset.
+        Reset time unknown.{' '}
+        {preference === 'always'
+          ? 'Auto will request a wake and resume when the provider reports a reset time.'
+          : 'Scheduling will be available when the provider reports a reset.'}
+        {(preference === 'always' || run.resumeOnUsageReset) && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => cancelAutoResume(projectId, task)}
+          >
+            Stay paused
+          </button>
+        )}
       </p>
     )
   if (at <= now) return null
@@ -45,10 +68,13 @@ export function UsageWake({
         ) : (
           'Scheduling computer wake…'
         )}
+        <button type="button" disabled={disabled} onClick={() => cancelAutoResume(projectId, task)}>
+          Stay paused
+        </button>
       </div>
     )
   }
-  if (!offersUsageWake(run, now)) return null
+  if (!offersUsageWake(run, now, preference)) return null
   const choose = (value: 'wake' | 'resume' | 'stay') => {
     if (chooseUsageResume(projectId, task, run, value) && value === 'wake') retryWake()
   }
@@ -84,83 +110,5 @@ export function UsageWake({
         </button>
       </div>
     </div>
-  )
-}
-
-const HELPER_STATUS_TEXT: Record<Exclude<WakeHelperStatus, 'native'>, string> = {
-  ready: 'Ready.',
-  approval: 'Allow Patchbay in System Settings → Login Items.',
-  absent: 'Setup starts on your first wake request.',
-  unsupported: 'Requires the signed Patchbay app on macOS 13 or later.',
-}
-
-export function WakeSettings() {
-  const [status, setStatus] = useState<WakeHelperStatus>()
-  const [helperError, setHelperError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const mounted = useRef(true)
-  const { registered, errors } = useWake()
-  const syncErrors = [...new Set(Object.values(errors))]
-  const failed = syncErrors.length > 0
-  const check = (remove = false) => {
-    if (remove) setBusy(true)
-    setHelperError('')
-    void wakeHelper(remove)
-      .then((next) => {
-        if (mounted.current) setStatus(next)
-      })
-      .catch((e) => {
-        if (mounted.current) setHelperError(String(e))
-      })
-      .finally(() => {
-        if (mounted.current && remove) setBusy(false)
-      })
-  }
-  useEffect(() => {
-    mounted.current = true
-    void wakeHelper(false).then(
-      (next) => {
-        if (mounted.current) setStatus(next)
-      },
-      (e) => {
-        if (mounted.current) setHelperError(String(e))
-      },
-    )
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-  if ((!status && !helperError) || (status === 'native' && !failed && !helperError)) return null
-  const hasWakes = Object.keys(registered).length > 0 || failed
-  const canRemove = status === 'ready' || status === 'approval'
-  return (
-    <SettingsSection title="Scheduled wakes">
-      {status && status !== 'native' && (
-        <p className="settings-feedback">Wake helper — {HELPER_STATUS_TEXT[status]}</p>
-      )}
-      {helperError && <SettingsFeedback error>{helperError}</SettingsFeedback>}
-      {failed && <SettingsFeedback error>{syncErrors.join(' ')}</SettingsFeedback>}
-      {(canRemove || failed) && (
-        <div className="settings-actions">
-          {canRemove && (
-            <button type="button" disabled={busy || hasWakes} onClick={() => check(true)}>
-              {busy ? 'Removing…' : 'Remove wake helper now'}
-            </button>
-          )}
-          {failed && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                retryWake()
-                check()
-              }}
-            >
-              Retry wake synchronization
-            </button>
-          )}
-        </div>
-      )}
-    </SettingsSection>
   )
 }

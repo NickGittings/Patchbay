@@ -2,7 +2,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { emptyTaskWorkspace, useStore } from '../store'
 import type { AutoRun } from '../types'
-import { followAutoWake, retryWake, useWake } from './autoWake'
+import { followAutoWake, retryWake, useWake, wakeHelper } from './autoWake'
 vi.mock('./windows', () => ({}))
 vi.mock('./auto', () => ({ logUsageWake: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
@@ -30,6 +30,7 @@ beforeEach(() => {
     projects: {},
     projectOrder: ['p'],
     restoring: false,
+    workspaceSettings: {},
     auto: paused(a),
     activeTask: null,
     taskWorkspaces: {},
@@ -124,5 +125,29 @@ test('window focus retries a failed cancellation after no wakes remain requested
   } finally {
     stop()
     Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow })
+  }
+})
+
+test('helper setup is requested only by an explicit local action', async () => {
+  await wakeHelper()
+  expect(invoke).toHaveBeenLastCalledWith('auto_wake_helper', { remove: false, setup: false })
+  await wakeHelper(false, true)
+  expect(invoke).toHaveBeenLastCalledWith('auto_wake_helper', { remove: false, setup: true })
+})
+
+test('Never wake withdraws registrations without repeating the snapshot on unrelated edits', async () => {
+  const stop = followAutoWake()
+  try {
+    await flush()
+    expect(useWake.getState().registered).toEqual({ [a]: deadline })
+    useStore.setState({ workspaceSettings: { autoWake: 'never' } })
+    await flush()
+    expect(invoke).toHaveBeenLastCalledWith('sync_auto_wakes', { desired: {}, setup: false })
+    useStore.setState({ workspaceSettings: { autoWake: 'never', autoKeepAwake: true } })
+    await flush()
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(useStore.getState().auto?.resumeTrigger?.atMs).toBe(deadline)
+  } finally {
+    stop()
   }
 })

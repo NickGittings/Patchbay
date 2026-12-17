@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { create } from 'zustand'
 import { projectStateOf, useStore } from '../store'
-import { autoRuns } from './autoState'
+import { autoRuns, wakePreference } from './autoState'
 import { logUsageWake } from './auto'
 
 type Deadlines = Record<string, number>
@@ -9,12 +9,12 @@ type Report = { registered: Deadlines; errors: Record<string, string> }
 export type WakeHelperStatus = 'ready' | 'approval' | 'absent' | 'unsupported' | 'native'
 const syncWakes = (desired: Deadlines, setup: boolean) =>
   invoke<Report>('sync_auto_wakes', { desired, setup })
-export const wakeHelper = (remove = false) =>
-  invoke<WakeHelperStatus>('auto_wake_helper', { remove })
+export const wakeHelper = (remove = false, setup = false) =>
+  invoke<WakeHelperStatus>('auto_wake_helper', { remove, setup })
 export const useWake = create<Report>(() => ({ registered: {}, errors: {} }))
 
-function requested() {
-  const state = useStore.getState()
+export function pendingWakes(state = useStore.getState(), now = Date.now()) {
+  if (wakePreference(state.workspaceSettings) === 'never') return []
   return state.projectOrder.flatMap((projectId) => {
     const project = projectStateOf(projectId, state)
     return project
@@ -25,8 +25,21 @@ function requested() {
             run.pauseKind === 'usage' &&
             typeof choice === 'object' &&
             trigger?.kind === 'usage' &&
-            trigger.atMs > Date.now()
-            ? [{ projectId, task, run, id: choice.wakeId, atMs: trigger.atMs }]
+            trigger.atMs > now &&
+            !run.stopPending
+            ? [
+                {
+                  projectId,
+                  projectName: project.project?.name ?? projectId,
+                  worktree: task
+                    ? project.tasks.find((t) => t.id === task)?.title || run.branch || task
+                    : 'Project folder',
+                  task,
+                  run,
+                  id: choice.wakeId,
+                  atMs: trigger.atMs,
+                },
+              ]
             : []
         })
       : []
@@ -46,11 +59,11 @@ export function followAutoWake() {
   let setup = false
   let verify = true
   let previous = ''
-  let owners = requested()
+  let owners = pendingWakes()
   const sync = async () => {
     if (disposed || busy || useStore.getState().restoring) return
     pending = false
-    const requests = requested()
+    const requests = pendingWakes()
     const desired = Object.fromEntries(requests.map((r) => [r.id, r.atMs]))
     const signature = JSON.stringify(desired)
     if (!verify && previous === signature) return
@@ -75,7 +88,7 @@ export function followAutoWake() {
       busy = false
     }
     if (disposed) return
-    const current = requested()
+    const current = pendingWakes()
     const live = new Set(current.map((r) => r.id))
     useWake.setState(report)
     for (const { projectId, task, run, id, atMs } of current) {
@@ -121,8 +134,7 @@ export function followAutoWake() {
       useStore
         .getState()
         .setMessage(
-          'Could not reconcile scheduled wakes. Retry in Settings → Notifications. ' +
-            unmatched.join(' '),
+          'Could not reconcile scheduled wakes. Retry in Settings → Auto. ' + unmatched.join(' '),
           undefined,
           undefined,
           'error',
@@ -143,6 +155,7 @@ export function followAutoWake() {
   }
   const stop = useStore.subscribe((s, p) => {
     if (
+      s.workspaceSettings !== p.workspaceSettings ||
       s.restoring !== p.restoring ||
       s.projectOrder !== p.projectOrder ||
       s.auto !== p.auto ||
@@ -154,7 +167,7 @@ export function followAutoWake() {
       queue()
   })
   const focus = () => {
-    if (owners.length || requested().length || Object.keys(useWake.getState().errors).length > 0)
+    if (owners.length || pendingWakes().length || Object.keys(useWake.getState().errors).length > 0)
       refresh?.(false)
   }
   // A wake need not focus the window. Recheck after a suspended timer or an elapsed deadline.

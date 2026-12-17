@@ -1,3 +1,4 @@
+import { WakePreferenceHint } from './UsageWake'
 import PanelSection, { PanelDetails } from '../PanelSection'
 import { importedSource, linkAutoStory, sourceName } from '../../lib/stories'
 import { recordAutoControl } from '../../lib/stageRecord'
@@ -412,6 +413,7 @@ export default function AutoDialog({
             Resume when usage resets
           </label>
         </div>
+        <WakePreferenceHint />
       </PanelSection>
       <PanelSection title="Merge">
         <MergeFields

@@ -1,0 +1,208 @@
+import { useEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import { useStore } from '../../store'
+import { cancelUsageWake } from '../../lib/auto'
+import { AUTO_WAKE, wakePreference, type WakePreference } from '../../lib/autoState'
+import {
+  pendingWakes,
+  retryWake,
+  useWake,
+  wakeHelper,
+  type WakeHelperStatus,
+} from '../../lib/autoWake'
+import { useClockNow } from '../../lib/clock'
+import { saveAutoSettings } from '../../lib/workspace'
+import SettingsDialog, { SettingsFeedback, SettingsSection } from '../SettingsDialog'
+
+const options = [
+  ['ask', 'Ask every time', 'Choose whether to wake and resume for each pause.'],
+  [
+    'always',
+    'Always wake and resume',
+    'Authorizes automatic resume at usage reset even when the run’s resume option is off. If waking fails, Auto can resume once the computer is awake.',
+  ],
+  [
+    'never',
+    'Never wake',
+    'Skip wake prompts and follow each run’s resume setting. Saving cancels pending computer wakes and keeps existing resume schedules.',
+  ],
+] as const
+
+export default function AutoSettings({ onClose }: { onClose: () => void }) {
+  const [original] = useState(() => useStore.getState().workspaceSettings)
+  const [preference, select] = useState<WakePreference>(wakePreference(original))
+  const [awake, toggle] = useState(original.autoKeepAwake === true)
+  return (
+    <SettingsDialog
+      title="Auto"
+      subtitle="Scheduling and power across all projects"
+      behavior="Keep Patchbay open and the worktree active or allow background work. Helper changes and wake cancellations take effect immediately."
+      dirty={preference !== wakePreference(original) || awake !== (original.autoKeepAwake === true)}
+      onClose={onClose}
+      onSave={() => saveAutoSettings(preference, awake)}
+    >
+      <SettingsSection title="Scheduling">
+        <strong>When a usage limit is reached</strong>
+        {options.map(([value, label, detail]) => (
+          <div key={value}>
+            <label>
+              <input
+                type="radio"
+                name={AUTO_WAKE}
+                checked={preference === value}
+                onChange={() => select(value)}
+              />{' '}
+              {label}
+            </label>
+            <p className="hint">{detail}</p>
+          </div>
+        ))}
+      </SettingsSection>
+      <SettingsSection title="Power management">
+        <label>
+          <input type="checkbox" checked={awake} onChange={(e) => toggle(e.target.checked)} /> Keep
+          awake while plugged in
+        </label>
+        <p className="hint">Prevent idle sleep during Auto work and eligible scheduled waits.</p>
+        <WakeSettings />
+        <PendingWakes />
+      </SettingsSection>
+    </SettingsDialog>
+  )
+}
+
+function PendingWakes() {
+  const now = useClockNow()
+  const ids = useStore(
+    useShallow((state) =>
+      pendingWakes(state, now)
+        .sort((a, b) => a.atMs - b.atMs)
+        .map(({ id }) => id),
+    ),
+  )
+  return (
+    <>
+      <strong>Pending wakes</strong>
+      {!ids.length && <p className="hint">No upcoming wakes.</p>}
+      {ids.map((id) => (
+        <PendingWake key={id} id={id} now={now} />
+      ))}
+      {ids.length > 0 && <p className="hint">Cancelling a wake keeps the scheduled resume.</p>}
+    </>
+  )
+}
+
+function PendingWake({ id, now }: { id: string; now: number }) {
+  const { registered, errors } = useWake()
+  const request = useStore(useShallow((state) => pendingWakes(state, now).find((r) => r.id === id)))
+  if (!request) return null
+  const { projectId, projectName, worktree, task, atMs } = request
+  return (
+    <div>
+      <p>
+        {projectName} · {worktree}
+      </p>
+      <p className="hint">
+        {new Date(atMs).toLocaleString(undefined, { timeZoneName: 'short' })} ·{' '}
+        {errors[id] ? 'Wake failed' : registered[id] === atMs ? 'Scheduled' : 'Scheduling…'}
+      </p>
+      <button type="button" onClick={() => cancelUsageWake(projectId, task, id)}>
+        Cancel wake
+      </button>
+    </div>
+  )
+}
+
+const HELPER_STATUS_TEXT: Record<Exclude<WakeHelperStatus, 'native'>, string> = {
+  ready: 'Ready.',
+  approval: 'Allow Patchbay in System Settings → Login Items.',
+  absent: 'Set up the helper before scheduling unattended wakes.',
+  unsupported: 'Requires the signed Patchbay app on macOS 13 or later.',
+}
+
+function WakeSettings() {
+  const [status, setStatus] = useState<WakeHelperStatus>()
+  const [helperError, setHelperError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const mounted = useRef(true)
+  const { registered, errors } = useWake()
+  const syncErrors = [...new Set(Object.values(errors))]
+  const failed = syncErrors.length > 0
+  const check = (remove = false, setup = false) => {
+    setBusy(true)
+    setHelperError('')
+    void wakeHelper(remove, setup)
+      .then((next) => {
+        if (mounted.current) setStatus(next)
+      })
+      .catch((e) => {
+        if (mounted.current) setHelperError(String(e))
+      })
+      .finally(() => {
+        if (mounted.current) setBusy(false)
+      })
+  }
+  useEffect(() => {
+    mounted.current = true
+    void wakeHelper(false).then(
+      (next) => {
+        if (mounted.current) setStatus(next)
+      },
+      (e) => {
+        if (mounted.current) setHelperError(String(e))
+      },
+    )
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const hasWakes = Object.keys(registered).length > 0 || failed
+  const canRemove = status === 'ready' || status === 'approval'
+  return (
+    <>
+      <strong>Scheduled wakes</strong>
+      {!status && !helperError && <SettingsFeedback>Checking wake service…</SettingsFeedback>}
+      {status === 'native' && (
+        <SettingsFeedback>
+          System wake scheduler available. System permission may be required.
+        </SettingsFeedback>
+      )}
+      {status && status !== 'native' && (
+        <p className="settings-feedback">Wake helper — {HELPER_STATUS_TEXT[status]}</p>
+      )}
+      {helperError && <SettingsFeedback error>{helperError}</SettingsFeedback>}
+      {failed && <SettingsFeedback error>{syncErrors.join(' ')}</SettingsFeedback>}
+      {(canRemove || failed || helperError || status === 'absent') && (
+        <div className="settings-actions">
+          {status === 'absent' && (
+            <button type="button" disabled={busy} onClick={() => check(false, true)}>
+              Set up wake helper
+            </button>
+          )}
+          {status === 'approval' && (
+            <button type="button" disabled={busy} onClick={() => check()}>
+              Check approval
+            </button>
+          )}
+          {canRemove && (
+            <button type="button" disabled={busy || hasWakes} onClick={() => check(true)}>
+              Remove wake helper now
+            </button>
+          )}
+          {(failed || helperError) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                retryWake()
+                check()
+              }}
+            >
+              Retry wake synchronization
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  )
+}

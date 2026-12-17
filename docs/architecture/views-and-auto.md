@@ -200,6 +200,7 @@ Provider auth checks precede catalog reads. A failed refresh keeps the last cata
 - **Claude** retains named aliases. With an explicit `ANTHROPIC_API_KEY` and no custom base URL, core also pages through the [Models API](https://platform.claude.com/docs/en/api/models/list) for IDs, names, input limits and effort capabilities. It never extracts subscription tokens.
 - **Muse** uses [model/list](https://meta-models.github.io/muse-code-sdk/1.4/generated/msp/methods/model-list/) on `muse serve` after the MSP handshake, without starting a session. The CLI uses its configured key or browser login. Rows supply IDs, labels and optional descriptions, context limits and effort variants. Unsupported versions retain manual entry.
 
-The shared Auto panel offers a one-time wake and resume choice on usage pauses with a
-known reset. It is independent of the recurring reset preference and idle sleep prevention.
+Settings → Auto controls usage scheduling and idle sleep prevention for both views.
+The shared Auto panel offers a one-time wake and resume choice by default. Its
+per-pause decisions take precedence over automatic scheduling.
 See [Scheduler](scheduler.md#waking-for-a-usage-reset).

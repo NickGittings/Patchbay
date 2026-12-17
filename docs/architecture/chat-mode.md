@@ -712,6 +712,6 @@ Chat Changes uses the same worktree-specific Undo and Delete actions as Review. 
 ### Auto wake offers
 
 Chat and the regular views use the same Auto panel, Attention entry and notification for a
-usage pause. Only the user can authorize a computer wake. The lead's automatic usage resume
+usage pause. The user can authorize wakes per pause or in Settings → Auto. The lead's automatic usage resume
 option grants no power permissions. Standalone recipients retain their existing limit tray.
 See [Scheduler](scheduler.md#waking-for-a-usage-reset).

@@ -9,11 +9,17 @@ fn bridge() -> Result<Command> {
     }
     Ok(background_command(path))
 }
-pub(super) fn helper(remove: bool) -> Result<String> {
+pub(super) fn helper(remove: bool, setup: bool) -> Result<String> {
     if !remove && bridge().is_err() {
         return Ok("unsupported".into());
     }
-    output(bridge()?.arg(if remove { "remove" } else { "status" }))
+    output(bridge()?.arg(if remove {
+        "remove"
+    } else if setup {
+        "setup"
+    } else {
+        "status"
+    }))
 }
 pub(super) fn apply(id: &str, at: u64, add: bool, setup: bool) -> Result<()> {
     let action = match (add, setup) {

@@ -120,12 +120,19 @@ let service = SMAppService.daemon(plistName: serviceID + ".plist")
 var registerError: Error?
 if action == "remove" {
   do { try service.unregister() } catch { fail(error.localizedDescription) }
-} else if action == "install" && service.status == .notRegistered {
+} else if (action == "install" || action == "setup") && service.status == .notRegistered {
   // On macOS 13+, registering a LaunchDaemon commonly throws while transitioning
   // to .requiresApproval; inspect service.status before reporting the error.
   do { try service.register() } catch { registerError = error }
 }
-if action == "status" || action == "remove" {
+if action == "setup" {
+  if service.status == .requiresApproval {
+    SMAppService.openSystemSettingsLoginItems()
+  } else if service.status != .enabled, let registerError {
+    fail(registerError.localizedDescription)
+  }
+}
+if action == "status" || action == "remove" || action == "setup" {
   switch service.status {
   case .enabled: print("ready")
   case .requiresApproval: print("approval")

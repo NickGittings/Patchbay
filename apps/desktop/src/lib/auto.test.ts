@@ -132,6 +132,7 @@ const {
   skipStage,
   autoRun,
   chooseUsageResume,
+  cancelUsageWake,
   agentFor,
   runAgents,
   scheduleAutoResume,
@@ -6446,6 +6447,108 @@ test('replacing a pending wake with an explicit time schedule logs cancellation'
   expect(chooseUsageResume('p', 't', autoRun('p', 't')!, 'wake')).toBe(true)
   scheduleAutoResume('p', 't', atMs + 60000)
   expect(autoRun('p', 't')?.log.at(-1)?.text).toContain('Cancelling pending wake')
+})
+
+test.each(['ask', 'always', 'never'])(
+  'Auto applies %s once all limited providers report a reset',
+  async (autoWake) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1000)
+    load()
+    useStore.setState({ workspaceSettings: { autoWake } })
+    setRun({
+      status: 'paused',
+      pauseKind: 'usage',
+      pausedMs: 1000,
+      limitedProviders: ['claude', 'codex', 'antigravity'],
+      resumeOnUsageReset: false,
+    })
+    await withFollower(async () => {
+      const usage = {
+        ...limitUsage(8000),
+        claude: { ...limitUsage(10000).codex, provider: 'claude' },
+      }
+      useUsage.setState({ usage: usage as never })
+      await flush()
+      expect(autoRun('p', 't')?.resumeTrigger).toBeUndefined()
+      expect(autoRun('p', 't')?.usageChoice).toBeUndefined()
+      const reading = (at: number) => ({
+        ...usage,
+        antigravity: { ...limitUsage(at).codex, provider: 'antigravity' },
+      })
+      useUsage.setState({ usage: reading(9000) as never })
+      await flush()
+      const paused = autoRun('p', 't')!
+      const { autoAttentionItems } = await import('./attention')
+      expect(paused.usageWait?.atMs).toBe(10000)
+      expect(autoAttentionItems(useStore.getState()).some((item) => item.task === 't')).toBe(
+        autoWake === 'ask',
+      )
+      expect(paused.resumeTrigger?.atMs).toBe(autoWake === 'always' ? 10000 : undefined)
+      if (autoWake === 'always') expect(paused.usageChoice).toEqual({ wakeId: expect.any(String) })
+      useUsage.setState({ usage: reading(15000) as never })
+      await flush()
+      expect(autoRun('p', 't')?.usageChoice).toEqual(paused.usageChoice)
+      expect(autoRun('p', 't')?.resumeTrigger?.atMs).toBe(autoWake === 'always' ? 15000 : undefined)
+    })
+  },
+)
+
+test('preference changes preserve explicit choices and cancel only the computer wake', async () => {
+  load()
+  const atMs = Date.now() + 60000
+  const wait = { status: 'paused', pauseKind: 'usage', pausedMs: Date.now() } as const
+  setRun({ ...wait, usageWait: { providers: ['codex'], atMs } })
+  useStore
+    .getState()
+    .patchTask('p', null, { auto: run({ ...wait, usageWait: { providers: ['claude'], atMs } }) })
+  await withFollower(async () => {
+    useStore.setState({ workspaceSettings: { autoWake: 'always' } })
+    await flush()
+    const first = autoRun('p', 't')!.usageChoice
+    const second = autoRun('p', null)!.usageChoice
+    expect(first).not.toEqual(second)
+    if (typeof first !== 'object') throw new Error('Missing wake')
+    cancelUsageWake('p', 't', first.wakeId)
+    await flush()
+    expect(autoRun('p', 't')?.usageChoice).toBe('resume')
+    expect(autoRun('p', null)?.usageChoice).toEqual(second)
+    cancelAutoResume('p', 't')
+    useStore.setState({ workspaceSettings: { autoWake: 'never' } })
+    await flush()
+    expect(autoRun('p', null)).toMatchObject({
+      usageChoice: 'resume',
+      resumeTrigger: { kind: 'usage', atMs },
+    })
+    useStore.setState({ workspaceSettings: { autoWake: 'always' } })
+    await flush()
+    expect(autoRun('p', null)?.usageChoice).toBe('resume')
+    expect(autoRun('p', 't')?.usageChoice).toBe('stay')
+    expect(autoRun('p', 't')?.resumeTrigger).toBeUndefined()
+  })
+})
+
+test('Stay paused before a reset is known survives restart and overrides both preferences', async () => {
+  const { restoredAuto } = await import('./autoRestore')
+  load()
+  useStore.setState({ workspaceSettings: { autoWake: 'always' } })
+  setRun({
+    status: 'paused',
+    pauseKind: 'usage',
+    limitedProviders: ['codex'],
+    resumeOnUsageReset: true,
+  })
+  cancelAutoResume('p', 't')
+  const restored = restoredAuto(autoRun('p', 't'))
+  expect(restored?.usageChoice).toBe('stay')
+  useStore.getState().patchTask('p', 't', { auto: restored })
+  await withFollower(async () => {
+    const atMs = Date.now() + 60000
+    useUsage.setState({ usage: limitUsage(atMs) as never })
+    await flush()
+    expect(autoRun('p', 't')?.usageWait?.atMs).toBe(atMs)
+    expect(autoRun('p', 't')?.resumeTrigger).toBeUndefined()
+  })
 })
 
 test('a late reset reading enables the prompt and an extension moves the one-time wake', async () => {

@@ -1,3 +1,4 @@
+import { AUTO_WAKE, type WakePreference } from './autoState'
 import { guardAllEditorWindows } from './fileEditor'
 import { AUTO_WORKTREE_CLEANUP } from './worktreeCleanup'
 import { mergeRestoredUsage, restoredUsage } from './usageSettings'
@@ -111,7 +112,15 @@ export function workspaceSaveBlocked(): string | null {
   if (recoveryBlocked) return 'The saved workspace could not be read; resolve that first'
   return null
 }
-export function flushWorkspace(strict = false) {
+/** Publish wake authorization only after the write succeeds. An optimistic change
+ * could schedule an unattended resume that outlives a failed settings save. */
+export async function saveAutoSettings(preference: WakePreference, awake: boolean) {
+  const changes = { [AUTO_WAKE]: preference, autoKeepAwake: awake }
+  await flushWorkspace(true, changes)
+  useStore.setState((s) => ({ workspaceSettings: { ...s.workspaceSettings, ...changes } }))
+}
+
+export function flushWorkspace(strict = false, changes?: Record<string, unknown>) {
   clearTimeout(timer)
   if (useStore.getState().restoring || recoveryBlocked)
     return strict
@@ -120,6 +129,7 @@ export function flushWorkspace(strict = false) {
         )
       : writing
   const document = workspaceDocument()
+  if (changes) document.settings = { ...document.settings, ...changes }
   writing = writing
     .catch(() => {})
     .then(() => workspaceSave(document))
@@ -275,6 +285,8 @@ export function initializeWorkspace() {
     const initialChatAgent = useStore.getState().workspaceSettings.chatAgent
     const initialAgentModels = useStore.getState().workspaceSettings[AGENT_MODELS]
     let savedAgentModels: unknown
+    const initialWake = useStore.getState().workspaceSettings[AUTO_WAKE]
+    let savedWake: unknown
     const initialKeepAwake = useStore.getState().workspaceSettings.autoKeepAwake
     const initialStopOnQuit = useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT]
     const initialCleanup = useStore.getState().workspaceSettings[AUTO_WORKTREE_CLEANUP]
@@ -315,6 +327,7 @@ export function initializeWorkspace() {
       savedUsage = document.settings?.usage
       restoredSettings = document.settings?.notifications
       savedHookSources = document.settings?.hookSources
+      savedWake = document.settings?.[AUTO_WAKE]
       savedKeepAwake = document.settings?.autoKeepAwake
       savedStopOnQuit = document.settings?.[STOP_SESSIONS_ON_QUIT]
       savedChatAgent = document.settings?.chatAgent
@@ -344,6 +357,9 @@ export function initializeWorkspace() {
               ? { [AGENT_MODELS]: s.workspaceSettings[AGENT_MODELS] }
               : {}),
             ...(hookSources ? { hookSources } : {}),
+            ...(s.workspaceSettings[AUTO_WAKE] !== initialWake
+              ? { [AUTO_WAKE]: s.workspaceSettings[AUTO_WAKE] }
+              : {}),
             ...(s.workspaceSettings.autoKeepAwake !== initialKeepAwake
               ? { autoKeepAwake: s.workspaceSettings.autoKeepAwake }
               : {}),
@@ -474,6 +490,7 @@ export function initializeWorkspace() {
         useStore.getState().notifications,
         restoredNotifications(restoredSettings),
       ) ||
+      useStore.getState().workspaceSettings[AUTO_WAKE] !== savedWake ||
       (useStore.getState().workspaceSettings.autoKeepAwake === true) !==
         (savedKeepAwake === true) ||
       (useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT] !== false) !==

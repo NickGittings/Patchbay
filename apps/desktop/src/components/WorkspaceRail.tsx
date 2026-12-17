@@ -1,3 +1,4 @@
+import AutoSettings from './auto/AutoSettings'
 import RailIcon from './RailIcon'
 import RailTooltip, { focusQuietly } from './RailTooltip'
 import UsagePanel from './UsagePanel'
@@ -438,6 +439,7 @@ export default function WorkspaceRail() {
       {settings === 'roles' && (
         <AgentRolesPanel onClose={() => useRail.setState({ settings: null })} />
       )}
+      {settings === 'auto' && <AutoSettings onClose={() => useRail.setState({ settings: null })} />}
       {settings === 'notifications' && (
         <NotificationsPanel onClose={() => useRail.setState({ settings: null })} />
       )}

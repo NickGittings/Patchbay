@@ -1,3 +1,4 @@
+import { wakePreference } from '../../lib/autoState'
 import { attentionItems, revealTerminal } from '../../lib/attention'
 import { useClockTick } from '../../lib/clock'
 import { focusTerminal } from '../../lib/terminals'
@@ -9,6 +10,7 @@ export default function AttentionMenu() {
   const nodes = useStore((s) => s.nodes)
   const sessions = useStore((s) => s.sessions)
   useClockTick()
+  useStore((s) => wakePreference(s.workspaceSettings))
   const runtimeTerminals = useStore((s) => s.runtimeTerminals)
   const devices = useStore((s) => s.devices)
   const tasks = useStore((s) => s.tasks)

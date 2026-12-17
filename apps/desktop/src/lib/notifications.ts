@@ -692,6 +692,7 @@ export function followNotifications() {
     if (deferred.size && identitiesChanged)
       for (const [sid, event] of [...deferred]) if (!handled.has(sid)) consider(s, sid, event)
     const autoChanged =
+      s.workspaceSettings !== prev.workspaceSettings ||
       s.auto !== prev.auto ||
       s.taskWorkspaces !== prev.taskWorkspaces ||
       s.tasks !== prev.tasks ||

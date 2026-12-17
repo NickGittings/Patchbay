@@ -105,7 +105,7 @@ import {
 } from './autoSettings'
 import { fnv1a } from './hash'
 import { checkHooks, hooksUsable, type HookProvider } from './agentHooks'
-import { autoRuns, autoWorkspace, offersUsageWake, sameAutoRun } from './autoState'
+import { autoRuns, autoWorkspace, offersUsageWake, sameAutoRun, wakePreference } from './autoState'
 import { recordStageLaunch, refuseWhileAutoRuns, type StageAction } from './stageRecord'
 import { taskOfWorktree } from './launchStage'
 import { completeAutoStories, relinkAutoStories } from './stories'
@@ -1266,7 +1266,7 @@ function updateUsageDeadline(
       windows.push(previous)
   const schedule = paused.usageWait
     ? paused.resumeTrigger?.kind === 'usage'
-    : paused.resumeOnUsageReset
+    : paused.resumeOnUsageReset && paused.usageChoice !== 'stay'
   patch(projectId, task, {
     usageWait: { providers, atMs, windows },
     resumeTrigger: schedule ? { kind: 'usage', atMs } : undefined,
@@ -3706,6 +3706,49 @@ async function drive(projectId: string, task: string | null) {
       launchingSessions.delete(reservedSession)
   }
 }
+function wakeChoice() {
+  return { wakeId: crypto.randomUUID().replaceAll('-', '') }
+}
+
+/** Remove only the OS request. The user can separately cancel the resume. */
+export function cancelUsageWake(projectId: string, task: string | null, wakeId: string) {
+  const run = autoRun(projectId, task)
+  if (
+    typeof run?.usageChoice === 'object' &&
+    run.usageChoice.wakeId === wakeId &&
+    run.resumeTrigger?.kind === 'usage'
+  )
+    patch(
+      projectId,
+      task,
+      { usageChoice: 'resume' },
+      'Computer wake cancelled. Resume remains scheduled.',
+    )
+}
+
+function applyWakePreference(projectId: string, task: string | null, run: AutoRun) {
+  if (run.status !== 'paused' || run.pauseKind !== 'usage' || run.stopPending) return
+  const preference = wakePreference()
+  if (preference === 'never' && typeof run.usageChoice === 'object') {
+    cancelUsageWake(projectId, task, run.usageChoice.wakeId)
+  } else if (
+    preference === 'always' &&
+    !run.usageChoice &&
+    run.usageWait &&
+    run.usageWait.atMs > Date.now()
+  ) {
+    patch(
+      projectId,
+      task,
+      {
+        usageChoice: wakeChoice(),
+        resumeTrigger: { kind: 'usage', atMs: run.usageWait.atMs },
+      },
+      'Requested wake and resume at usage reset from Auto settings',
+    )
+  }
+}
+
 export function chooseUsageResume(
   projectId: string,
   task: string | null,
@@ -3725,7 +3768,7 @@ export function chooseUsageResume(
     projectId,
     task,
     {
-      usageChoice: choice === 'wake' ? { wakeId: crypto.randomUUID().replaceAll('-', '') } : choice,
+      usageChoice: choice === 'wake' ? wakeChoice() : choice,
       resumeTrigger: choice === 'stay' ? undefined : { kind: 'usage', atMs: run.usageWait.atMs },
     },
     choice === 'stay'
@@ -3748,7 +3791,14 @@ export function logUsageWake(
 
 export function cancelAutoResume(projectId: string, task: string | null) {
   const run = autoRun(projectId, task)
-  if (run?.resumeTrigger)
+  if (
+    run?.resumeTrigger ||
+    (run?.status === 'paused' &&
+      run.pauseKind === 'usage' &&
+      !run.usageWait &&
+      !run.stopPending &&
+      !run.usageChoice)
+  )
     patch(
       projectId,
       task,
@@ -3756,7 +3806,7 @@ export function cancelAutoResume(projectId: string, task: string | null) {
         resumeTrigger: undefined,
         usageChoice: run.pauseKind === 'usage' ? 'stay' : undefined,
       },
-      'Scheduled resume cancelled',
+      run.resumeTrigger ? 'Scheduled resume cancelled' : 'Staying paused after usage limit',
     )
 }
 export function scheduleAutoResume(projectId: string, task: string | null, atMs: number) {
@@ -3992,15 +4042,16 @@ export function followAuto() {
         const p = projectStateOf(id)
         if (!p) continue
         for (const { task, run } of autoRuns(p)) {
+          if (!all && !changed.has(JSON.stringify([id, task]))) continue
+          applyWakePreference(id, task, run)
+          if (autoRun(id, task) !== run) continue
           if (
-            (all || changed.has(JSON.stringify([id, task]))) &&
-            run &&
-            (run.resumeTrigger ||
-              run.restartPending ||
-              (resumesWhenShown(run) && driveable(id, task, run)) ||
-              run.status === 'running' ||
-              (run.status === 'waitingOnYou' &&
-                (run.waitingFor === 'agentInput' || run.stage === 'mergeGate')))
+            run.resumeTrigger ||
+            run.restartPending ||
+            (resumesWhenShown(run) && driveable(id, task, run)) ||
+            run.status === 'running' ||
+            (run.status === 'waitingOnYou' &&
+              (run.waitingFor === 'agentInput' || run.stage === 'mergeGate'))
           )
             schedule(id, task)
         }
@@ -4044,6 +4095,7 @@ export function followAuto() {
         const relevant = new Set([...tracked, ...records.map((record) => record.id)])
         watched.set(JSON.stringify([id, task]), [
           state.restoring,
+          wakePreference(state.workspaceSettings),
           state.serviceConnected,
           state.project?.id,
           p.activeTask,
@@ -4072,6 +4124,7 @@ export function followAuto() {
   // Select them first, before building lifecycle arrays across every session and record.
   const inputs = (state: ReturnType<typeof useStore.getState>) => [
     state.restoring,
+    wakePreference(state.workspaceSettings),
     state.serviceConnected,
     state.project,
     state.projectOrder,

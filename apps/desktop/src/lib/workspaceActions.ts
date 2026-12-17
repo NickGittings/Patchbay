@@ -143,6 +143,13 @@ export function useWorkspaceActions(): WorkspaceAction[] {
       run: setting('appearance'),
     },
     {
+      id: 'auto',
+      title: 'Auto',
+      group: 'settings',
+      enabled: true,
+      run: setting('auto'),
+    },
+    {
       id: 'notifications',
       title: 'Notifications',
       group: 'settings',

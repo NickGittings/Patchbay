@@ -1,0 +1,49 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { expect, test, vi } from 'vitest'
+import AutoSettings from './AutoSettings'
+
+const state = vi.hoisted(() => {
+  const atMs = Date.now() + 60000
+  const paused = (wakeId: string) => ({
+    status: 'paused',
+    pauseKind: 'usage',
+    usageChoice: { wakeId },
+    resumeTrigger: { kind: 'usage', atMs },
+  })
+  return {
+    workspaceSettings: { autoKeepAwake: true },
+    projectOrder: ['p'],
+    project: { name: 'Patchbay' },
+    tasks: [{ id: 't', title: 'Feature' }],
+    auto: paused('a'),
+    taskWorkspaces: { t: { auto: paused('b') } },
+  }
+})
+vi.mock('../../store', () => ({
+  useStore: Object.assign((select: (s: typeof state) => unknown) => select(state), {
+    getState: () => state,
+  }),
+  projectStateOf: () => state,
+}))
+vi.mock('../../lib/clock', () => ({ useClockNow: () => Date.now() }))
+vi.mock('../../lib/workspace', () => ({ saveAutoSettings: vi.fn() }))
+vi.mock('../../lib/auto', () => ({ cancelUsageWake: vi.fn(), logUsageWake: vi.fn() }))
+vi.mock('../../lib/confirm', () => ({ discardSettings: vi.fn() }))
+vi.mock('../Dialog', () => ({ default: ({ children }: { children: unknown }) => children }))
+
+test('Auto settings default to asking and identify each pending wake separately', () => {
+  const html = renderToStaticMarkup(createElement(AutoSettings, { onClose: vi.fn() }))
+  expect(html).toMatch(/type="radio"[^>]*checked=""[^>]*\/> Ask every time/)
+  for (const label of [
+    'Always wake and resume',
+    'Never wake',
+    'Keep awake while plugged in',
+    'Scheduled wakes',
+    'Pending wakes',
+    'Patchbay · Project folder',
+    'Patchbay · Feature',
+  ])
+    expect(html).toContain(label)
+  expect(html.match(/Cancel wake/g)).toHaveLength(2)
+})

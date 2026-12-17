@@ -95,7 +95,9 @@ export function restoredAuto(value: unknown): AutoRun | null {
       : undefined
   const choice = r.usageChoice
   const usageChoice =
-    r.status === 'paused' && r.pauseKind === 'usage' && usageWait
+    r.status === 'paused' &&
+    r.pauseKind === 'usage' &&
+    (usageWait || (limitedProviders && choice === 'stay'))
       ? choice === 'stay' || choice === 'resume'
         ? choice
         : choice &&
