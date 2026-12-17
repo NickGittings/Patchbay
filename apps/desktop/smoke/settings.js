@@ -34,6 +34,7 @@
     await smoke.resizeWindow(1000, 800)
     for (const [setting, title] of [
       ['appearance', 'Appearance'],
+      ['auto', 'Auto'],
       ['local-models', 'Local models and presets'],
       ['roles', 'Agent roles'],
       ['notifications', 'Notifications'],

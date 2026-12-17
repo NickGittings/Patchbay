@@ -706,6 +706,7 @@ export function followNotifications() {
         s.projects !== prev.projects ||
         s.sessionRecords !== prev.sessionRecords ||
         s.notificationToast !== prev.notificationToast ||
+        s.workspaceSettings !== prev.workspaceSettings ||
         // Auto links follow their runs.
         s.auto !== prev.auto ||
         s.taskWorkspaces !== prev.taskWorkspaces)

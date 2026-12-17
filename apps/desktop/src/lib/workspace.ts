@@ -116,11 +116,16 @@ export function workspaceSaveBlocked(): string | null {
  * could schedule an unattended resume that outlives a failed settings save. */
 export async function saveAutoSettings(preference: WakePreference, awake: boolean) {
   const changes = { [AUTO_WAKE]: preference, autoKeepAwake: awake }
-  await flushWorkspace(true, changes)
-  useStore.setState((s) => ({ workspaceSettings: { ...s.workspaceSettings, ...changes } }))
+  await flushWorkspace(true, changes, () =>
+    useStore.setState((s) => ({ workspaceSettings: { ...s.workspaceSettings, ...changes } })),
+  )
 }
 
-export function flushWorkspace(strict = false, changes?: Record<string, unknown>) {
+export function flushWorkspace(
+  strict = false,
+  changes?: Record<string, unknown>,
+  onSaved?: () => void,
+) {
   clearTimeout(timer)
   if (useStore.getState().restoring || recoveryBlocked)
     return strict
@@ -128,11 +133,14 @@ export function flushWorkspace(strict = false, changes?: Record<string, unknown>
           new Error('Workspace history cannot be persisted until restoration or recovery finishes'),
         )
       : writing
-  const document = workspaceDocument()
-  if (changes) document.settings = { ...document.settings, ...changes }
   writing = writing
     .catch(() => {})
-    .then(() => workspaceSave(document))
+    .then(async () => {
+      const document = workspaceDocument()
+      if (changes) document.settings = { ...document.settings, ...changes }
+      await workspaceSave(document)
+      onSaved?.()
+    })
     .catch((e) => {
       useStore.getState().setMessage(String(e), undefined, undefined, 'error')
       if (strict) throw e

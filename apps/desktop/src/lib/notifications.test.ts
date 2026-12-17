@@ -1388,6 +1388,25 @@ test('a background usage pause alerts once when its deadline arrives and clears 
   expect(mock.state.notificationToast).toBeNull()
 })
 
+test('switching Auto wake preference to never dismisses an open wake-offer toast', async () => {
+  setAuto(autoRun())
+  stop = followNotifications()
+  const atMs = Date.now() + 60000
+  setAuto(
+    autoRun({
+      status: 'paused',
+      pauseKind: 'usage',
+      pausedMs: Date.now(),
+      usageWait: { providers: ['codex'], atMs },
+    }),
+  )
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.toast).toHaveBeenCalledOnce()
+  expect(mock.state.notificationToast).not.toBeNull()
+  update({ workspaceSettings: { autoWake: 'never' } })
+  expect(mock.state.notificationToast).toBeNull()
+})
+
 test('changing a deliberate pause to a needsUser pause alerts', async () => {
   setAuto(autoRun({ status: 'paused', pauseKind: 'user' }))
   stop = followNotifications()

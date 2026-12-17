@@ -386,6 +386,35 @@ test('Auto publishes local wake authorization only after a successful workspace 
   })
 })
 
+test('a concurrent flush during saveAutoSettings preserves the committed wake settings', async () => {
+  const { flushWorkspace, saveAutoSettings } = await import('./workspace')
+  const { workspaceSave } = await import('./ipc')
+  useStore.setState({ restoring: false, workspaceSettings: { custom: 'kept' } })
+  let started!: () => void
+  const firstStarted = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let finishFirst!: () => void
+  vi.mocked(workspaceSave).mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishFirst = resolve
+        started()
+      }),
+  )
+  const saving = saveAutoSettings('always', true)
+  const concurrent = flushWorkspace()
+  await firstStarted
+  expect(useStore.getState().workspaceSettings.autoWake).toBeUndefined()
+  finishFirst()
+  await Promise.all([saving, concurrent])
+  expect(workspaceSave).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      settings: expect.objectContaining({ autoWake: 'always', autoKeepAwake: true }),
+    }),
+  )
+})
+
 test('agent models are saved with the workspace settings', () => {
   setModel('review', 'codex', 'gpt-5')
   expect(workspaceDocument().settings).toMatchObject({

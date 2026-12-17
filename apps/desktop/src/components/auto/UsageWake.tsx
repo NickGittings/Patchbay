@@ -41,13 +41,16 @@ export function UsageWake({
           ? 'Auto will request a wake and resume when the provider reports a reset time.'
           : 'Scheduling will be available when the provider reports a reset.'}
         {(preference === 'always' || run.resumeOnUsageReset) && (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => cancelAutoResume(projectId, task)}
-          >
-            Stay paused
-          </button>
+          <>
+            {' '}
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => cancelAutoResume(projectId, task)}
+            >
+              Stay paused
+            </button>
+          </>
         )}
       </p>
     )
@@ -56,21 +59,25 @@ export function UsageWake({
     const error = errors[choice.wakeId]
     return (
       <div className="auto-callout" role="status">
-        {error ? (
-          <>
-            Wake unavailable. Auto will resume when the computer is awake after reset. {error}{' '}
-            <button type="button" disabled={disabled} onClick={() => retryWake()}>
+        {error
+          ? `Wake unavailable. Auto will resume when the computer is awake after reset. ${error}`
+          : registered[choice.wakeId] === at
+            ? 'Computer wake scheduled. Keep Patchbay open.'
+            : 'Scheduling computer wake…'}
+        <div className="auto-wake-actions">
+          {error && (
+            <button type="button" disabled={disabled} onClick={() => void retryWake()}>
               Retry wake
             </button>
-          </>
-        ) : registered[choice.wakeId] === at ? (
-          'Computer wake scheduled. Keep Patchbay open.'
-        ) : (
-          'Scheduling computer wake…'
-        )}
-        <button type="button" disabled={disabled} onClick={() => cancelAutoResume(projectId, task)}>
-          Stay paused
-        </button>
+          )}
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => cancelAutoResume(projectId, task)}
+          >
+            Stay paused
+          </button>
+        </div>
       </div>
     )
   }

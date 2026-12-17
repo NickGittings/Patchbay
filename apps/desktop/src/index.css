@@ -4559,13 +4559,45 @@ kbd {
   margin-top: 6px;
 }
 .settings-dialog select,
-.settings-dialog input:not([type='checkbox']),
+.settings-dialog input:not([type='checkbox'], [type='radio']),
 .settings-dialog textarea {
   width: 100%;
   min-width: 0;
   min-height: 34px;
   box-sizing: border-box;
   font: inherit;
+}
+.settings-dialog input[type='radio'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+}
+.settings-dialog .settings-choice {
+  display: grid;
+  gap: 4px;
+}
+.settings-dialog .settings-choice label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.settings-dialog .settings-choice .hint {
+  padding-left: 24px;
+}
+.settings-dialog .settings-wake-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.settings-dialog .settings-wake-item > div {
+  min-width: 0;
+  flex: 1 1 200px;
 }
 .settings-dialog select {
   appearance: none;

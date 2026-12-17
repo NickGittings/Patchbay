@@ -252,8 +252,9 @@ pub async fn sync_auto_wakes(
 /// Inspect, install or remove the macOS wake helper daemon (`native` on other platforms).
 ///
 /// # Errors
-/// Returns an error if called outside the main window, if Patchbay is quitting, if `remove` is
-/// requested while wakes remain scheduled, or if checking the scheduler or managing the helper fails.
+/// Returns an error if called outside the main window, if Patchbay is quitting, if both `remove`
+/// and `setup` are requested, if `remove` is requested while wakes remain scheduled, or if
+/// checking the scheduler or managing the helper fails.
 #[tauri::command]
 pub async fn auto_wake_helper(
     window: tauri::WebviewWindow,

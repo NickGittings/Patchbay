@@ -46,9 +46,9 @@ export function pendingWakes(state = useStore.getState(), now = Date.now()) {
   })
 }
 
-let refresh: ((setup: boolean) => void) | undefined
+let refresh: ((setup: boolean) => Promise<void>) | undefined
 export function retryWake(setup = true) {
-  refresh?.(setup)
+  return refresh ? refresh(setup) : Promise.resolve()
 }
 
 /** Serialize full snapshots so a cancellation during authorization always wins. */
@@ -60,13 +60,25 @@ export function followAutoWake() {
   let verify = true
   let previous = ''
   let owners = pendingWakes()
+  let waiters: (() => void)[] = []
+  const flushWaiters = (batch = waiters.splice(0)) => {
+    for (const resolve of batch) resolve()
+  }
   const sync = async () => {
-    if (disposed || busy || useStore.getState().restoring) return
+    if (busy) return
+    if (disposed || useStore.getState().restoring) {
+      flushWaiters()
+      return
+    }
     pending = false
+    const batch = waiters.splice(0)
     const requests = pendingWakes()
     const desired = Object.fromEntries(requests.map((r) => [r.id, r.atMs]))
     const signature = JSON.stringify(desired)
-    if (!verify && previous === signature) return
+    if (!verify && previous === signature) {
+      flushWaiters(batch)
+      return
+    }
     const install = setup
     setup = verify = false
     previous = signature
@@ -87,10 +99,14 @@ export function followAutoWake() {
     } finally {
       busy = false
     }
-    if (disposed) return
+    if (disposed) {
+      flushWaiters(batch)
+      return
+    }
     const current = pendingWakes()
     const live = new Set(current.map((r) => r.id))
     useWake.setState(report)
+    flushWaiters(batch)
     for (const { projectId, task, run, id, atMs } of current) {
       if (desired[id] !== atMs) continue
       const error = report.errors[id]
@@ -151,7 +167,10 @@ export function followAutoWake() {
   refresh = (install) => {
     setup ||= install
     verify = true
-    queue()
+    return new Promise<void>((resolve) => {
+      waiters.push(resolve)
+      queue()
+    })
   }
   const stop = useStore.subscribe((s, p) => {
     if (
@@ -168,7 +187,7 @@ export function followAutoWake() {
   })
   const focus = () => {
     if (owners.length || pendingWakes().length || Object.keys(useWake.getState().errors).length > 0)
-      refresh?.(false)
+      void refresh?.(false)
   }
   // A wake need not focus the window. Recheck after a suspended timer or an elapsed deadline.
   let last = Date.now()
@@ -183,6 +202,7 @@ export function followAutoWake() {
   return () => {
     disposed = true
     refresh = undefined
+    flushWaiters()
     stop()
     clearInterval(timer)
     globalThis.window?.removeEventListener('focus', focus)

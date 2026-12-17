@@ -151,3 +151,35 @@ test('Never wake withdraws registrations without repeating the snapshot on unrel
     stop()
   }
 })
+
+test('retryWake waits for the triggered wake synchronization to finish', async () => {
+  let finish!: (report: {
+    registered: Record<string, number>
+    errors: Record<string, string>
+  }) => void
+  const stop = followAutoWake()
+  try {
+    await flush()
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    let done = false
+    const pending = retryWake().then(() => {
+      done = true
+    })
+    await flush()
+    expect(done).toBe(false)
+    expect(invoke).toHaveBeenLastCalledWith('sync_auto_wakes', {
+      desired: { [a]: deadline },
+      setup: true,
+    })
+    finish({ registered: { [a]: deadline }, errors: {} })
+    await pending
+    expect(done).toBe(true)
+  } finally {
+    stop()
+  }
+})

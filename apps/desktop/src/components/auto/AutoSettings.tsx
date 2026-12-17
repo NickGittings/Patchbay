@@ -44,22 +44,22 @@ export default function AutoSettings({ onClose }: { onClose: () => void }) {
       <SettingsSection title="Scheduling">
         <strong>When a usage limit is reached</strong>
         {options.map(([value, label, detail]) => (
-          <div key={value}>
+          <div key={value} className="settings-choice">
             <label>
               <input
                 type="radio"
                 name={AUTO_WAKE}
                 checked={preference === value}
                 onChange={() => select(value)}
-              />{' '}
-              {label}
+              />
+              <span>{label}</span>
             </label>
             <p className="hint">{detail}</p>
           </div>
         ))}
       </SettingsSection>
       <SettingsSection title="Power management">
-        <label>
+        <label className="settings-toggle">
           <input type="checkbox" checked={awake} onChange={(e) => toggle(e.target.checked)} /> Keep
           awake while plugged in
         </label>
@@ -98,14 +98,16 @@ function PendingWake({ id, now }: { id: string; now: number }) {
   if (!request) return null
   const { projectId, projectName, worktree, task, atMs } = request
   return (
-    <div>
-      <p>
-        {projectName} · {worktree}
-      </p>
-      <p className="hint">
-        {new Date(atMs).toLocaleString(undefined, { timeZoneName: 'short' })} ·{' '}
-        {errors[id] ? 'Wake failed' : registered[id] === atMs ? 'Scheduled' : 'Scheduling…'}
-      </p>
+    <div className="settings-wake-item">
+      <div>
+        <p>
+          {projectName} · {worktree}
+        </p>
+        <p className="hint">
+          {new Date(atMs).toLocaleString(undefined, { timeZoneName: 'short' })} ·{' '}
+          {errors[id] ? 'Wake failed' : registered[id] === atMs ? 'Scheduled' : 'Scheduling…'}
+        </p>
+      </div>
       <button type="button" onClick={() => cancelUsageWake(projectId, task, id)}>
         Cancel wake
       </button>
@@ -125,38 +127,63 @@ function WakeSettings() {
   const [helperError, setHelperError] = useState('')
   const [busy, setBusy] = useState(false)
   const mounted = useRef(true)
+  const requestId = useRef(0)
+  const now = useClockNow()
+  const pendingCount = useStore((state) => pendingWakes(state, now).length)
   const { registered, errors } = useWake()
   const syncErrors = [...new Set(Object.values(errors))]
   const failed = syncErrors.length > 0
   const check = (remove = false, setup = false) => {
+    const id = ++requestId.current
     setBusy(true)
     setHelperError('')
     void wakeHelper(remove, setup)
       .then((next) => {
-        if (mounted.current) setStatus(next)
+        if (!mounted.current || requestId.current !== id) return
+        setStatus(next)
+        if (
+          next === 'ready' &&
+          !remove &&
+          (Object.keys(useWake.getState().errors).length > 0 || pendingWakes().length > 0)
+        )
+          void retryWake(false)
       })
       .catch((e) => {
-        if (mounted.current) setHelperError(String(e))
+        if (!mounted.current || requestId.current !== id) return
+        if (!remove && !setup) setStatus(undefined)
+        setHelperError(String(e))
       })
       .finally(() => {
-        if (mounted.current) setBusy(false)
+        if (mounted.current && requestId.current === id) setBusy(false)
       })
+  }
+  const retrySync = () => {
+    const id = ++requestId.current
+    setBusy(true)
+    setHelperError('')
+    void (failed ? retryWake() : Promise.resolve()).then(() => {
+      if (mounted.current && requestId.current === id) check()
+    })
   }
   useEffect(() => {
     mounted.current = true
+    const id = ++requestId.current
     void wakeHelper(false).then(
       (next) => {
-        if (mounted.current) setStatus(next)
+        if (mounted.current && requestId.current === id) setStatus(next)
       },
       (e) => {
-        if (mounted.current) setHelperError(String(e))
+        if (mounted.current && requestId.current === id) {
+          setStatus(undefined)
+          setHelperError(String(e))
+        }
       },
     )
     return () => {
       mounted.current = false
     }
   }, [])
-  const hasWakes = Object.keys(registered).length > 0 || failed
+  const hasWakes = Object.keys(registered).length > 0 || failed || pendingCount > 0
   const canRemove = status === 'ready' || status === 'approval'
   return (
     <>
@@ -168,7 +195,7 @@ function WakeSettings() {
         </SettingsFeedback>
       )}
       {status && status !== 'native' && (
-        <p className="settings-feedback">Wake helper — {HELPER_STATUS_TEXT[status]}</p>
+        <SettingsFeedback>Wake helper — {HELPER_STATUS_TEXT[status]}</SettingsFeedback>
       )}
       {helperError && <SettingsFeedback error>{helperError}</SettingsFeedback>}
       {failed && <SettingsFeedback error>{syncErrors.join(' ')}</SettingsFeedback>}
@@ -190,14 +217,7 @@ function WakeSettings() {
             </button>
           )}
           {(failed || helperError) && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                retryWake()
-                check()
-              }}
-            >
+            <button type="button" disabled={busy} onClick={retrySync}>
               Retry wake synchronization
             </button>
           )}
