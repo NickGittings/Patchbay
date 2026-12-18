@@ -2,7 +2,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { emptyTaskWorkspace, useStore } from '../store'
 import type { AutoRun } from '../types'
-import { followAutoWake, retryWake, useWake, wakeHelper } from './autoWake'
+import { followAutoWake, needsWakeResync, retryWake, useWake, wakeHelper } from './autoWake'
 vi.mock('./windows', () => ({}))
 vi.mock('./auto', () => ({ logUsageWake: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
@@ -182,4 +182,19 @@ test('retryWake waits for the triggered wake synchronization to finish', async (
   } finally {
     stop()
   }
+})
+
+test('needsWakeResync only triggers when a ready helper has errors or unregistered wakes', () => {
+  expect(needsWakeResync('approval', { registered: {}, errors: { [a]: 'approval' } }, [])).toBe(
+    false,
+  )
+  expect(
+    needsWakeResync('ready', { registered: { [a]: deadline }, errors: {} }, [
+      { id: a, atMs: deadline },
+    ]),
+  ).toBe(false)
+  expect(
+    needsWakeResync('ready', { registered: {}, errors: {} }, [{ id: a, atMs: deadline }]),
+  ).toBe(true)
+  expect(needsWakeResync('ready', { registered: {}, errors: { [a]: 'failed' } }, [])).toBe(true)
 })

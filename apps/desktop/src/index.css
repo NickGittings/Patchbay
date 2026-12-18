@@ -4573,6 +4573,10 @@ kbd {
   height: 16px;
   margin: 2px 0 0;
 }
+.settings-dialog .settings-radiogroup {
+  display: grid;
+  gap: 12px;
+}
 .settings-dialog .settings-choice {
   display: grid;
   gap: 4px;
@@ -4598,6 +4602,7 @@ kbd {
 .settings-dialog .settings-wake-item > div {
   min-width: 0;
   flex: 1 1 200px;
+  overflow-wrap: anywhere;
 }
 .settings-dialog select {
   appearance: none;

@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../../store'
 import { cancelUsageWake } from '../../lib/auto'
 import { AUTO_WAKE, wakePreference, type WakePreference } from '../../lib/autoState'
 import {
+  needsWakeResync,
   pendingWakes,
   retryWake,
   useWake,
@@ -32,6 +33,7 @@ export default function AutoSettings({ onClose }: { onClose: () => void }) {
   const [original] = useState(() => useStore.getState().workspaceSettings)
   const [preference, select] = useState<WakePreference>(wakePreference(original))
   const [awake, toggle] = useState(original.autoKeepAwake === true)
+  const wakeLabelId = useId()
   return (
     <SettingsDialog
       title="Auto"
@@ -42,21 +44,23 @@ export default function AutoSettings({ onClose }: { onClose: () => void }) {
       onSave={() => saveAutoSettings(preference, awake)}
     >
       <SettingsSection title="Scheduling">
-        <strong>When a usage limit is reached</strong>
-        {options.map(([value, label, detail]) => (
-          <div key={value} className="settings-choice">
-            <label>
-              <input
-                type="radio"
-                name={AUTO_WAKE}
-                checked={preference === value}
-                onChange={() => select(value)}
-              />
-              <span>{label}</span>
-            </label>
-            <p className="hint">{detail}</p>
-          </div>
-        ))}
+        <strong id={wakeLabelId}>When a usage limit is reached</strong>
+        <div role="radiogroup" aria-labelledby={wakeLabelId} className="settings-radiogroup">
+          {options.map(([value, label, detail]) => (
+            <div key={value} className="settings-choice">
+              <label>
+                <input
+                  type="radio"
+                  name={AUTO_WAKE}
+                  checked={preference === value}
+                  onChange={() => select(value)}
+                />
+                <span>{label}</span>
+              </label>
+              <p className="hint">{detail}</p>
+            </div>
+          ))}
+        </div>
       </SettingsSection>
       <SettingsSection title="Power management">
         <label className="settings-toggle">
@@ -71,8 +75,12 @@ export default function AutoSettings({ onClose }: { onClose: () => void }) {
   )
 }
 
+function useWakeDeadlines() {
+  return useStore(useShallow((state) => pendingWakes(state, 0).map(({ atMs }) => atMs)))
+}
+
 function PendingWakes() {
-  const now = useClockNow()
+  const now = useClockNow(useWakeDeadlines())
   const ids = useStore(
     useShallow((state) =>
       pendingWakes(state, now)
@@ -128,12 +136,12 @@ function WakeSettings() {
   const [busy, setBusy] = useState(false)
   const mounted = useRef(true)
   const requestId = useRef(0)
-  const now = useClockNow()
+  const now = useClockNow(useWakeDeadlines())
   const pendingCount = useStore((state) => pendingWakes(state, now).length)
   const { registered, errors } = useWake()
   const syncErrors = [...new Set(Object.values(errors))]
   const failed = syncErrors.length > 0
-  const check = (remove = false, setup = false) => {
+  const check = (remove = false, setup = false, resync = !remove) => {
     const id = ++requestId.current
     setBusy(true)
     setHelperError('')
@@ -141,12 +149,7 @@ function WakeSettings() {
       .then((next) => {
         if (!mounted.current || requestId.current !== id) return
         setStatus(next)
-        if (
-          next === 'ready' &&
-          !remove &&
-          (Object.keys(useWake.getState().errors).length > 0 || pendingWakes().length > 0)
-        )
-          void retryWake(false)
+        if (resync && needsWakeResync(next)) void retryWake(false)
       })
       .catch((e) => {
         if (!mounted.current || requestId.current !== id) return
@@ -161,8 +164,9 @@ function WakeSettings() {
     const id = ++requestId.current
     setBusy(true)
     setHelperError('')
+    const resync = !failed
     void (failed ? retryWake() : Promise.resolve()).then(() => {
-      if (mounted.current && requestId.current === id) check()
+      if (mounted.current && requestId.current === id) check(false, false, resync)
     })
   }
   useEffect(() => {

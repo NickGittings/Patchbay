@@ -94,6 +94,15 @@ test.each([true, false])('usage prompt is shared and dismissed per pause (simple
   mock.state.auto.resumeTrigger = { kind: 'usage', atMs: mock.state.auto.usageWait!.atMs }
   expect(render()).toContain('Stay paused')
   expect(render()).toContain('Cancel schedule')
+  mock.state.auto.stopPending = true
+  expect(render()).not.toContain('Scheduling computer wake')
+  expect(render()).not.toContain('>Stay paused</button>')
+  mock.state.auto.usageWait = undefined
+  mock.state.auto.usageChoice = undefined
+  mock.state.workspaceSettings = { autoWake: 'always' }
+  expect(render()).not.toContain('Reset time unknown')
+  expect(render()).not.toContain('>Stay paused</button>')
+  mock.state.auto.stopPending = false
   mock.state.workspaceSettings = {}
   mock.state.auto.usageChoice = 'stay'
   expect(render()).not.toContain('Wake and resume')

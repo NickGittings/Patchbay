@@ -32,6 +32,7 @@ export function UsageWake({
   const now = useClockNow(at ? [at] : [])
   const preference = useStore((s) => wakePreference(s.workspaceSettings))
   const choice = run.usageChoice
+  if (run.stopPending) return null
   if (choice === 'stay') return <p className="auto-hint">Staying paused after this usage limit.</p>
   if (!at)
     return (
@@ -83,7 +84,7 @@ export function UsageWake({
   }
   if (!offersUsageWake(run, now, preference)) return null
   const choose = (value: 'wake' | 'resume' | 'stay') => {
-    if (chooseUsageResume(projectId, task, run, value) && value === 'wake') retryWake()
+    if (chooseUsageResume(projectId, task, run, value) && value === 'wake') void retryWake()
   }
   return (
     <div className="auto-callout" data-tone="attention">

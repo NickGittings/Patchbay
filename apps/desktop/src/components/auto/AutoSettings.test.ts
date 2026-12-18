@@ -34,6 +34,7 @@ vi.mock('../Dialog', () => ({ default: ({ children }: { children: unknown }) => 
 
 test('Auto settings default to asking and identify each pending wake separately', () => {
   const html = renderToStaticMarkup(createElement(AutoSettings, { onClose: vi.fn() }))
+  expect(html).toMatch(/role="radiogroup"[^>]*aria-labelledby="[^"]+"/)
   expect(html).toMatch(/type="radio"[^>]*checked=""[^>]*\/><span>Ask every time<\/span>/)
   expect(html).toContain('class="settings-toggle"')
   expect(html).toContain('class="settings-choice"')

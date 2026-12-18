@@ -13,6 +13,18 @@ export const wakeHelper = (remove = false, setup = false) =>
   invoke<WakeHelperStatus>('auto_wake_helper', { remove, setup })
 export const useWake = create<Report>(() => ({ registered: {}, errors: {} }))
 
+/** Whether becoming ready should re-sync: only when errors or unregistered wakes remain. */
+export function needsWakeResync(
+  status: WakeHelperStatus,
+  wake: Report = useWake.getState(),
+  pending: readonly { id: string; atMs: number }[] = pendingWakes(),
+) {
+  return (
+    status === 'ready' &&
+    (Object.keys(wake.errors).length > 0 || pending.some((w) => wake.registered[w.id] !== w.atMs))
+  )
+}
+
 export function pendingWakes(state = useStore.getState(), now = Date.now()) {
   if (wakePreference(state.workspaceSettings) === 'never') return []
   return state.projectOrder.flatMap((projectId) => {
