@@ -303,6 +303,7 @@ mod tests {
         serde_json::json!({
             "agentRoles": { "review": ["codex"] },
             "notifications": { "sound": false },
+            "dangerouslyApprovePermissions": true,
             "hookSources": { "claude": "/Users/someone/.claude" },
             "implementSubagents": true,
             "mergeCleanupJobs": [{ "id": "job" }],
@@ -322,7 +323,12 @@ mod tests {
         let text = serde_json::to_string(&bundle).unwrap();
         assert!(bundle.agent_profiles[0].credential.is_none());
         assert_eq!(bundle.agent_profiles[0].config_dir, "~/.patchbay/agents/x");
-        for key in ["hookSources", "implementSubagents", "mergeCleanupJobs"] {
+        for key in [
+            "dangerouslyApprovePermissions",
+            "hookSources",
+            "implementSubagents",
+            "mergeCleanupJobs",
+        ] {
             assert!(!text.contains(key), "{key} stays on this machine");
         }
         assert_eq!(bundle.settings["agentRoles"]["review"][0], "codex");

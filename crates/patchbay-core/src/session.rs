@@ -52,7 +52,8 @@ pub use briefing::with_pending_briefing;
 // never report a refused model and would drop the launched one.
 // Protocol 37 adds the `opencode` adapter, which an older service can't read.
 // Protocol 38 retains failed turns and tracks parallel Antigravity confirmations by tool call.
-pub const PROTOCOL: u32 = 38;
+// Windows needs a helper that applies the saved permission switch on every spawn.
+pub const PROTOCOL: u32 = if cfg!(windows) { 39 } else { 38 };
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -1829,6 +1830,10 @@ impl Service {
         if !retried && (mode.new_conversation() || !self.pty.is_running(&id)) {
             crate::opencode::check_launch(&spec.command, &spec.cwd, &spec.env)?;
         }
+        // Keep the original command in history so changing the Windows switch
+        // works for resumed conversations, including native review follow-ups.
+        let runtime_command =
+            crate::context::runtime_command(metadata.kind, &spec.command, &spec.env)?;
         let _operation = self.operation.lock().unwrap();
         anyhow::ensure!(
             !self.stopping.load(Ordering::Acquire),
@@ -1942,6 +1947,7 @@ impl Service {
             }
             self.pty.stop_generation(&id, snapshot.generation)?;
         }
+        spec.env.remove(crate::context::CHECKED_PERMISSIONS_ENV);
         // Every launch path (desktop, CLI, extensions and graph actions) records the task name.
         // A resumed or older request can keep its retained title if the task is no longer stored.
         if let Some(task) = metadata.task.as_deref()
@@ -2003,6 +2009,9 @@ impl Service {
             },
         );
         drop(records);
+        if let Some(command) = runtime_command {
+            spec.command = command;
+        }
         let spawned = if mode == StartMode::Managed {
             self.pty.spawn_managed(spec, self.clone())
         } else {

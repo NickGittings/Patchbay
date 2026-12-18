@@ -1,5 +1,6 @@
 import type { MouseEvent } from 'react'
 
+export const isWindows = /Windows NT/i.test(navigator.userAgent)
 export const isMac = /mac/i.test(navigator.userAgent)
 
 export const modifierKey = isMac ? '⌘' : 'Ctrl'

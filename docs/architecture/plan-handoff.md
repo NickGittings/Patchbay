@@ -1,5 +1,6 @@
 ### Plan handoff
 
+Windows agents with automatic approval enabled skip scoped command networking for that process. The saved command retains scoped networking and directory grants for Resume after automatic approval is disabled (see [Core modules](core-modules.md)).
 Codex launches with scoped command networking put additional directories in their
 permission configuration before sandbox resolution instead of passing `--add-dir`.
 Legacy launches retain existing `sandbox_workspace_write.writable_roots`; named

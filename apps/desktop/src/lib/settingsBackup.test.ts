@@ -71,6 +71,7 @@ test('imported preferences replace choices and leave this machine’s state alon
       autoWake: 'always',
       chatAgent: 'imported',
       reviewCouncil: { enabled: true, members: ['a', 'b'] },
+      dangerouslyApprovePermissions: true,
       hookSources: { claude: 'elsewhere' },
       mergeCleanupJobs: [{ id: 'stale' }],
       futureSetting: { kept: true },
@@ -79,6 +80,7 @@ test('imported preferences replace choices and leave this machine’s state alon
       workspaceSettings: {
         hookSources: { claude: 'local' },
         mergeCleanupJobs: [{ id: 'pending' }],
+        dangerouslyApprovePermissions: false,
         autoKeepAwake: true,
       },
     },
@@ -91,6 +93,7 @@ test('imported preferences replace choices and leave this machine’s state alon
     reviewCouncil: { enabled: true, members: ['a', 'b'] },
     hookSources: { claude: 'local' },
     mergeCleanupJobs: [{ id: 'pending' }],
+    dangerouslyApprovePermissions: false,
     autoKeepAwake: true,
   })
 })

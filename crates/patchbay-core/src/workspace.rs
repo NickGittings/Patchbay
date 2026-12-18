@@ -22,6 +22,54 @@ pub fn home() -> Result<PathBuf> {
         .join(".patchbay"))
 }
 
+/// The desktop and the persistent session service share the machine-local workspace.
+///
+/// # Errors
+/// Fails if the Patchbay state directory cannot be determined.
+pub fn default_path() -> Result<PathBuf> {
+    Ok(home()?.join("workspaces/default.json"))
+}
+
+const DANGEROUSLY_APPROVE_PERMISSIONS: &str = "dangerouslyApprovePermissions";
+
+// Unit tests must never inherit permissions from the developer's workspace.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WINDOWS_WORKSPACE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn windows_agent_permissions() -> Option<bool> {
+    #[cfg(not(test))]
+    {
+        cfg!(windows).then(|| default_path().is_ok_and(|path| auto_approve_at(&path)))
+    }
+    #[cfg(test)]
+    WINDOWS_WORKSPACE.with_borrow(|path| path.as_deref().map(auto_approve_at))
+}
+
+// Ignore potentially large project drafts. A missing file or key includes upgrades,
+// whereas damaged or unreadable settings must not grant additional access.
+fn auto_approve_at(path: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Saved {
+        version: u32,
+        #[serde(default)]
+        settings: serde_json::Value,
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    let Ok(saved) = serde_json::from_slice::<Saved>(&bytes) else {
+        return false;
+    };
+    saved.version == VERSION
+        && match saved.settings.get(DANGEROUSLY_APPROVE_PERMISSIONS) {
+            None => saved.settings.is_null() || saved.settings.is_object(),
+            Some(value) => value.as_bool() == Some(true),
+        }
+}
+
 /// Private directories also protect endpoint credentials and captured terminal output.
 ///
 /// # Errors
@@ -383,6 +431,44 @@ mod tests {
         assert_eq!(first, project_id(&state, &moved).unwrap());
         assert_ne!(first, project_id(&state, &one).unwrap());
         assert!(project_id(&state, &dir.join("missing")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn windows_permissions_default_on_and_follow_saved_changes() {
+        let dir = scratch();
+        let path = dir.join("workspace.json");
+        use crate::context::runtime_command;
+        use crate::model::TerminalKind;
+        WINDOWS_WORKSPACE.set(Some(path.clone()));
+        let launch =
+            || runtime_command(TerminalKind::Agent, "codex resume abc", &BTreeMap::new()).unwrap();
+        assert_eq!(
+            launch().as_deref(),
+            Some("codex resume --dangerously-bypass-approvals-and-sandbox abc")
+        );
+        for kind in [TerminalKind::Shell, TerminalKind::Task] {
+            assert!(
+                runtime_command(kind, "codex", &BTreeMap::new())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let mut doc = Workspace::default();
+        doc.save(&path).unwrap();
+        assert!(auto_approve_at(&path));
+        for value in [
+            serde_json::json!(false),
+            serde_json::json!("true"),
+            serde_json::json!(true),
+        ] {
+            doc.settings = serde_json::json!({"dangerouslyApprovePermissions":value});
+            doc.save(&path).unwrap();
+            assert_eq!(launch().is_some(), value == true);
+        }
+        atomic_write(&path, b"broken").unwrap();
+        assert!(launch().is_none());
+        WINDOWS_WORKSPACE.set(None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1,3 +1,4 @@
+import { isWindows } from '../lib/platform'
 import { discardSettings } from '../lib/confirm'
 import { RoleDraft, useRoleDraft } from './RoleDraft'
 import CouncilSettings from './CouncilSettings'
@@ -14,6 +15,7 @@ import { AGENT_PROVIDERS } from '../lib/providers'
 import { defaultChatPreset } from '../lib/chatAgent'
 import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
+import { DANGEROUSLY_APPROVE_PERMISSIONS } from '../lib/agentPermissions'
 import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
 import { agentDevices } from '../lib/plan'
 import { useStore } from '../store'
@@ -173,6 +175,26 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
             Review merges still ask.
           </p>
         </SettingsSection>
+        {isWindows && (
+          <SettingsSection title="Windows permissions">
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={settings[DANGEROUSLY_APPROVE_PERMISSIONS]}
+                onChange={(e) =>
+                  setSettings({ ...settings, [DANGEROUSLY_APPROVE_PERMISSIONS]: e.target.checked })
+                }
+              />
+              Dangerously auto-approve permissions
+            </label>
+            <p className="hint">
+              All agents, including reviewers and scanners, can run commands and change files
+              outside your project with your Windows account’s access. Disables supported provider
+              sandboxes. Applies when agents start or resume.
+            </p>
+          </SettingsSection>
+        )}
         <SettingsSection title="Role defaults">
           {AGENT_ROLES.map((role) => {
             if (role === 'review')

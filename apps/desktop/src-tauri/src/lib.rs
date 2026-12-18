@@ -5026,9 +5026,7 @@ fn extension_asset(
 }
 
 fn workspace_path() -> CmdResult<PathBuf> {
-    Ok(workspace::home()
-        .map_err(err)?
-        .join("workspaces/default.json"))
+    workspace::default_path().map_err(err)
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

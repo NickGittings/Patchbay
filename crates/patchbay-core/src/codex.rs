@@ -17,6 +17,25 @@ pub(crate) struct LaunchOptions {
     pub config: Vec<String>,
 }
 
+pub(crate) const BYPASS: &str = "--dangerously-bypass-approvals-and-sandbox";
+pub(crate) const YOLO: &str = "--yolo";
+pub(crate) const NETWORK_PROXY: &str = "network_proxy";
+
+/// Native review and Windows auto-approval both replace preset permission flags.
+pub(crate) fn permission_flag(arg: &str) -> bool {
+    matches!(
+        arg.split('=').next().unwrap_or(arg),
+        "--sandbox"
+            | "--ask-for-approval"
+            | "--full-auto"
+            | "--approve-for-me"
+            | BYPASS
+            | YOLO
+            | "--add-dir"
+    ) || arg.starts_with("-s")
+        || arg.starts_with("-a")
+}
+
 /// Codex decides which layers are trusted. Only denies from inactive layers may
 /// affect the generated overrides; their allowances and permission selections
 /// must never become active merely because Patchbay read them.
@@ -25,10 +44,7 @@ pub(crate) fn launch_options(command: &str, cwd: &Path, dirs: &[PathBuf]) -> Res
     let (program, _) = crate::context::launch_program(command).context("Missing Codex program")?;
     let args = &words[program + 1..];
     ensure!(
-        !args.iter().any(|arg| matches!(
-            arg.as_str(),
-            "--dangerously-bypass-approvals-and-sandbox" | "--yolo"
-        )),
+        !args.iter().any(|arg| matches!(arg.as_str(), BYPASS | YOLO)),
         "Codex sandbox bypass cannot enforce scoped command networking"
     );
     ensure!(
@@ -53,7 +69,7 @@ pub(crate) fn launch_options(command: &str, cwd: &Path, dirs: &[PathBuf]) -> Res
             };
             value.is_some_and(|value| {
                 value.split(',').any(|feature| {
-                    feature == "network_proxy"
+                    feature == NETWORK_PROXY
                         || feature.is_empty()
                         || !feature
                             .chars()

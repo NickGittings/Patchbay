@@ -10,6 +10,7 @@ import {
 } from '../lib/agentModels'
 import { LEAD_HOME_TASK, updateTeamSettings, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
+import { approvePermissionsEnabled, DANGEROUSLY_APPROVE_PERMISSIONS } from '../lib/agentPermissions'
 import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
 import { AGENT_ROLES } from '../types'
 
@@ -27,6 +28,7 @@ export function useRoleDraft() {
       settings: {
         chatAgent: settings.chatAgent,
         reviewCouncil: settings.reviewCouncil,
+        [DANGEROUSLY_APPROVE_PERMISSIONS]: approvePermissionsEnabled(settings),
         [CHAT_WORKFLOW]: settings[CHAT_WORKFLOW] === true,
         [AUTO_WORKTREE_CLEANUP]: settings[AUTO_WORKTREE_CLEANUP] === true,
       },
