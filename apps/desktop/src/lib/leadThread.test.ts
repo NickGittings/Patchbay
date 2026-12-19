@@ -214,3 +214,106 @@ test('a files item appears at report time, is hidden after a clear boundary, and
   })
   expect(restored.some((i) => i.kind === 'files' && i.paths[0]?.endsWith('home.png'))).toBe(true)
 })
+
+test('later prompts and replies stay below task outputs within one lead session', () => {
+  const entries: SimpleState['log'] = [
+    {
+      kind: 'prompt',
+      id: 'first',
+      sessionId: 'L',
+      stage: 'plan',
+      atMs: 10,
+      text: 'Capture',
+      mentions: [],
+    },
+    {
+      kind: 'prompt',
+      id: 'next',
+      sessionId: 'L',
+      stage: 'plan',
+      atMs: 30,
+      text: 'Done?',
+      mentions: [],
+    },
+    {
+      kind: 'reply',
+      id: 'answer',
+      sessionId: 'L',
+      stage: 'plan',
+      atMs: 40,
+      text: 'Yes',
+      generation: 1,
+      sequence: 1,
+    },
+  ]
+  const conversation: TimelineItem[] = [
+    { kind: 'agent', id: 'first', atMs: 10, sessionId: 'L', entries },
+  ]
+  const input = { conversation, leads: new Set(['L']), team: taskTeam() }
+  expect(leadThread(input)).toEqual(conversation)
+  const runs = [taskRun()]
+  expect(leadThread({ ...input, runs })).toMatchObject([
+    { id: 'first', entries: [entries[0]] },
+    { id: 'files:t1' },
+    { id: 'next', atMs: 30, entries: entries.slice(1) },
+  ])
+
+  const saved = savedItems({
+    id: 'chat-a',
+    createdMs: 1,
+    updatedMs: 40,
+    archivedFor: [],
+    entries: [
+      ...entries,
+      { kind: 'files', id: 'f', taskId: 't1', paths: ['home.png'], atMs: 20, stage: 'plan' },
+    ],
+  })
+  const reopened = leadThread({
+    ...input,
+    conversation: [],
+    saved,
+    runs: [taskRun({ id: 't2', reportedMs: 40 }), ...runs],
+  })
+  expect(reopened.map((item) => item.id)).toEqual([
+    'saved:chat-a:first',
+    'files:t1',
+    'saved:chat-a:next',
+    'files:t2',
+    'saved:chat-a:answer',
+  ])
+})
+
+test('successive task replies never accumulate below later turns in a single live group', () => {
+  const entries: SimpleState['log'] = []
+  const runs: ProviderRun[] = []
+  const expected: string[] = []
+  for (let turn = 1; turn <= 4; turn++) {
+    const atMs = turn * 10
+    const common = { stage: 'plan' as const, sessionId: 'L' }
+    entries.push(
+      { ...common, kind: 'prompt', id: `p${turn}`, atMs, text: 'Status?', mentions: [] },
+      {
+        ...common,
+        kind: 'reply',
+        id: `r${turn}`,
+        atMs: atMs + 2,
+        text: 'Ready',
+        generation: 1,
+        sequence: turn,
+      },
+    )
+    expected.push(`p${turn}`, `r${turn}`)
+    const items = leadThread({
+      conversation: [{ kind: 'agent', id: 'p1', atMs: 10, sessionId: 'L', entries }],
+      leads: new Set(['L']),
+      team: taskTeam(),
+      runs,
+    })
+    expect(
+      items.flatMap((item) => (item.kind === 'agent' ? item.entries.map((e) => e.id) : [item.id])),
+    ).toEqual(expected)
+    // Newest run first, as distinct from chronological display order.
+    runs.unshift(taskRun({ id: `t${turn}`, reportedMs: atMs + 5 }))
+    expected.push(`files:t${turn}`)
+  }
+})

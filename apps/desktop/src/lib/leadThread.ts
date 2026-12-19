@@ -81,5 +81,40 @@ export function leadThread({
         (leads.has(item.sessionId) || item.entries.some((e) => e.kind === 'prompt'))) ||
       (item.kind === 'files' && !liveFileTaskIds.has(item.taskId)),
   )
-  return [...keptSaved, ...liveConversation, ...liveFiles].sort(timelineOrder)
+  const items = [...keptSaved, ...liveConversation, ...liveFiles]
+  const files = items.filter((item) => item.kind === 'files').sort(timelineOrder)
+  if (!files.length) return items.sort(timelineOrder)
+
+  // Both thread and savedItems group consecutive turns before live task reports are known.
+  // Split only where a report interrupts a group, keeping files first on a timestamp tie.
+  const result: TimelineItem[] = []
+  for (const item of items) {
+    if (item.kind !== 'agent' || item.entries.length < 2) {
+      result.push(item)
+      continue
+    }
+    const { entries } = item
+    let start = 0
+    for (const file of files) {
+      if (file.atMs <= entries[start].atMs) continue
+      if (file.atMs > entries[entries.length - 1].atMs) break
+      let end = start + 1
+      while (entries[end].atMs < file.atMs) end++
+      result.push(agentSlice(item, start, end))
+      start = end
+    }
+    result.push(start ? agentSlice(item, start, entries.length) : item)
+  }
+  return result.sort(timelineOrder)
+}
+
+function agentSlice(
+  item: Extract<TimelineItem, { kind: 'agent' }>,
+  start: number,
+  end: number,
+): TimelineItem {
+  const entries = item.entries.slice(start, end)
+  // Saved groups prefix their first entry id with the chat identity.
+  const prefix = item.id.slice(0, -item.entries[0].id.length)
+  return { ...item, id: prefix + entries[0].id, atMs: entries[0].atMs, entries }
 }
