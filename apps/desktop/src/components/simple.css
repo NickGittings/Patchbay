@@ -292,6 +292,9 @@
 .simple-reply-bubble > .markdown > :first-child {
   margin-top: 0;
 }
+.simple-reply-bubble .markdown a {
+  color: var(--accent-text);
+}
 .simple-reply-failed {
   padding: 0.65rem 0.875rem;
   border: 1px solid color-mix(in srgb, var(--danger-text) 35%, var(--border));
