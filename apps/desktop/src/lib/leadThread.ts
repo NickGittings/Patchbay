@@ -114,7 +114,6 @@ function agentSlice(
   end: number,
 ): TimelineItem {
   const entries = item.entries.slice(start, end)
-  // Saved groups prefix their first entry id with the chat identity.
-  const prefix = item.id.slice(0, -item.entries[0].id.length)
+  const prefix = item.idPrefix ?? ''
   return { ...item, id: prefix + entries[0].id, atMs: entries[0].atMs, entries }
 }

@@ -670,6 +670,7 @@ export type TimelineItem =
   | {
       kind: 'agent'
       id: string
+      idPrefix?: string
       atMs: number
       record?: SessionRecord
       sessionId: string

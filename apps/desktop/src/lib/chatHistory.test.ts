@@ -295,3 +295,18 @@ test('reconstructed context excludes provider failures from lead dialogue', () =
     savedContext([prompt('p', 1, 'Hello'), { ...failed, failed: true }, reply('lead', 2, 3, 'Hi')]),
   ).toBe('User: Hello\n\nLead: Hi')
 })
+
+test('History puts a task report before a simultaneous prompt even inside a lead group', () => {
+  const items = savedItems({
+    id: 'c',
+    createdMs: 0,
+    updatedMs: 2,
+    archivedFor: [],
+    entries: [
+      prompt('first', 1, 'Start'),
+      prompt('next', 2, 'Status?'),
+      { kind: 'files', id: 'f', taskId: 't', paths: ['result.png'], atMs: 2, stage: 'plan' },
+    ],
+  })
+  expect(items.map((item) => item.id)).toEqual(['saved:c:first', 'saved:c:f', 'saved:c:next'])
+})

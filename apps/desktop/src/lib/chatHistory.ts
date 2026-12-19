@@ -516,11 +516,19 @@ export const deleteChat = (projectId: string, chatId: string, active?: string) =
 export function savedItems(chat: SavedChat | undefined): TimelineItem[] {
   if (!chat) return []
   const items: TimelineItem[] = []
-  for (const entry of chat.entries.toSorted(entryOrder)) {
+  const idPrefix = `${SAVED_ITEM_PREFIX}${chat.id}:`
+  // Match the live timeline before grouping prompts and replies into blocks.
+  const ordered = chat.entries.toSorted(
+    (a, b) =>
+      a.atMs - b.atMs ||
+      Number(b.kind === 'files') - Number(a.kind === 'files') ||
+      (a.kind === 'files' && b.kind === 'files' ? a.id.localeCompare(b.id) : entryOrder(a, b)),
+  )
+  for (const entry of ordered) {
     if (entry.kind === 'files') {
       items.push({
         kind: 'files',
-        id: `${SAVED_ITEM_PREFIX}${chat.id}:${entry.id}`,
+        id: idPrefix + entry.id,
         atMs: entry.atMs,
         taskId: entry.taskId,
         paths: entry.paths,
@@ -534,7 +542,8 @@ export function savedItems(chat: SavedChat | undefined): TimelineItem[] {
     else
       items.push({
         kind: 'agent',
-        id: `${SAVED_ITEM_PREFIX}${chat.id}:${entry.id}`,
+        idPrefix,
+        id: idPrefix + entry.id,
         atMs: entry.atMs,
         sessionId,
         entries: [entry],
