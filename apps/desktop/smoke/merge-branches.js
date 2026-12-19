@@ -93,12 +93,8 @@
     }
     const beforeLog = [...(state().simple?.log ?? [])]
     if (chat) {
-      const composer = document.querySelector('.simple-composer textarea')
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(
-        composer,
-        'Merge the fixture branch',
-      )
-      composer.dispatchEvent(new Event('input', { bubbles: true }))
+      const composer = document.querySelector('.simple-composer .simple-editor')
+      smoke.fillComposer('Merge the fixture branch')
       const send = await until('Send merge request', () => {
         const send = button('Send', composer.closest('.simple-composer'))
         return send && !send.disabled && send

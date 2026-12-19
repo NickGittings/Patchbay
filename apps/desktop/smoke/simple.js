@@ -44,6 +44,7 @@
   }
   const input = (el, value) => {
     assert(el, 'missing input')
+    if (el.isContentEditable) return smoke.fillComposer(value)
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }
@@ -111,11 +112,11 @@
     const team = () => smoke.chatTeams.getState().teams[projectId]?.find((t) => t.task === null)
     const composer = document.querySelector('[aria-label="Message agent"]')
     const requestStage = async (id, { waitForResult = true } = {}) => {
-      const textarea = document.querySelector('.simple-composer:not([hidden]) textarea')
-      input(textarea, `smoke-stage ${id} ${state().activeTask}`)
+      const field = document.querySelector('.simple-composer:not([hidden]) .simple-editor')
+      input(field, `smoke-stage ${id} ${state().activeTask}`)
       click(
         await until(`send ${id}`, () => {
-          const send = button('Send', textarea.closest('.simple-composer'))
+          const send = button('Send', field.closest('.simple-composer'))
           return send && !send.disabled && send
         }),
       )
@@ -133,14 +134,17 @@
         ...options,
       })
       composer.dispatchEvent(enter)
-      assert(!enter.defaultPrevented, 'newline or IME Enter was captured by Send')
+      assert(enter.defaultPrevented === !!options.shiftKey, 'incorrect newline or IME handling')
     }
     input(composer, 'Plan the fixture feature @a')
     await until('mention options', () => document.querySelector('.simple-composer [role="option"]'))
     composer.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
     )
-    await until('Enter selects mention', () => composer.value === 'Plan the fixture feature @app')
+    await until(
+      'Enter selects mention',
+      () => composer.querySelector('.simple-mention') && !composer.textContent.includes('@app'),
+    )
     assert(!home()?.log.some((e) => e.kind === 'prompt'), 'mention Enter sent a prompt')
     await until(
       'completed mention closes autocomplete',
@@ -290,12 +294,12 @@
         document.querySelector('.simple-composer[hidden]'),
     )
     assert(home().selectedAgent === planner, 'workflow changed selected agent')
-    const draft = document.querySelector('.simple-composer textarea').value
+    const draft = document.querySelector('.simple-composer .simple-editor').textContent
     click(button('Close terminal', document.querySelector('.chat-terminal-panel')))
     await until('drawer closed', () => !document.querySelector('.simple-terminal-drawer'))
     assert(
       !document.querySelector('.simple-composer[hidden]') &&
-        document.querySelector('.simple-composer textarea').value === draft,
+        document.querySelector('.simple-composer .simple-editor').textContent === draft,
       'closing the terminal did not restore the composer and its draft',
     )
     const builder = state().simple.log.findLast((e) => e.action === 'implement').sessionId
@@ -328,7 +332,7 @@
     )
     click(button('Close terminal', builderDrawer))
     await until('composer after the builder drawer', () =>
-      document.querySelector('.simple-composer:not([hidden]) textarea'),
+      document.querySelector('.simple-composer:not([hidden]) .simple-editor'),
     )
     await smoke.report('INFO simple: worktree widths and unsaved-layout reveal passed')
     await smoke.terminalWrite(builder, 'smoke-changes\n')

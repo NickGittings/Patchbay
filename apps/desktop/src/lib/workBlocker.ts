@@ -139,7 +139,7 @@ export function returnAfterAutoStop(target: WorkTarget, stopped: AutoRun) {
   if (typeof document !== 'undefined')
     requestAnimationFrame(() => {
       const control = back.chat
-        ? '.simple-composer:not([hidden]) textarea'
+        ? '.simple-composer:not([hidden]) .simple-editor'
         : back.view === 'review'
           ? '.review-merge-button'
           : '.plan-implement button'

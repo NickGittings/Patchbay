@@ -14,7 +14,6 @@ import {
   normalStatus,
   resumeRecipient,
   deliverPrompt,
-  editedMentions,
   forceable,
   FORCED_SETTLE_MS,
   forcedSettleAt,
@@ -159,11 +158,8 @@ test('the exact text goes to the service in one write, preserving literal emails
   expect(p.write).toHaveBeenCalledExactlyOnceWith('   mail@site.test @unknown\n  second line  ')
   expect(transmittedText('@app', [{ id: 'app', token: '@app', start: 0, end: 4 }])).toBe('')
 })
-test('only intact selected tokens are stripped; edits relocate or invalidate structured tokens', () => {
+test('only intact selected tokens are stripped', () => {
   const tokens = [{ id: 'a', token: '@app', start: 2, end: 6 }]
-  expect(editedMentions('x @app', 'xx @app', tokens)).toEqual([{ ...tokens[0], start: 3, end: 7 }])
-  expect(editedMentions('x @app', 'x @apple', tokens)).toEqual([])
-  expect(editedMentions('x @app', 'x @axp', tokens)).toEqual([])
   expect(transmittedText('x @other', tokens)).toBe('x @other')
 })
 test('story tokens name their item and its details follow the message once', () => {

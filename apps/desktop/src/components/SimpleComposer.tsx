@@ -1,3 +1,6 @@
+import { useMentionEditor } from '../lib/useMentionEditor'
+import { draftOffset, editorPosition } from '../lib/mentionDocument'
+import { TextSelection } from 'prosemirror-state'
 import { useComposerProviders } from '../lib/useComposerProviders'
 import { mentionKey } from '../lib/chatMentions'
 import type { ChatFailureKind } from '../lib/chatTeams'
@@ -17,7 +20,6 @@ import {
 import { persistReplies } from '../lib/simpleReplies'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
-  caretPoint,
   clippingAncestor,
   MENTION_MAX_HEIGHT,
   placeMention,
@@ -48,7 +50,6 @@ import {
   sendToSession,
   lastSubmission,
   componentMentions,
-  editedMentions,
   storyToken,
   forceable,
   imageFiles,
@@ -153,6 +154,7 @@ export default function SimpleComposer({
   const setCommandError = (text: string) =>
     patch({ composerError: text ? { text, command: true } : undefined })
   const [caret, setCaret] = useState(0)
+  const { input, editor, insertMention } = useMentionEditor(scopeKey, ui, setCaret)
   const [attaching, setAttaching] = useState(0)
   const workflow = useStore((s) => chatWorkflowEnabled(s.workspaceSettings))
   const [sendMenuAt, setSendMenuAt] = useState<{ x: number; y: number }>()
@@ -174,16 +176,12 @@ export default function SimpleComposer({
    * Take over a paste or drop of images: remove any selected text now, as a paste would, then save
    * the images and put their paths where the caret is once they are saved.
    */
-  const attach = async (files: File[], field: HTMLTextAreaElement) => {
+  const attach = async (files: File[]) => {
     const projectId = s.project?.id
     if (!files.length || !projectId) return
     const key = scopeKey
-    const { selectionStart: from, selectionEnd: to } = field
-    if (to > from) {
-      const draft = ui.draft.slice(0, from) + ui.draft.slice(to)
-      patch({ draft, mentions: editedMentions(ui.draft, draft, ui.mentions) })
-    }
-    let at = from
+    const field = editor.current!
+    if (!field.state.selection.empty) field.dispatch(field.state.tr.deleteSelection())
     setAttaching((n) => n + 1)
     try {
       const paths = await Promise.all(
@@ -194,18 +192,19 @@ export default function SimpleComposer({
       // The user may have typed while the images saved: insert at the live caret while this
       // chat is still shown, else at the end of its draft.
       const current = useSimpleUi.getState().worktrees[key] ?? EMPTY_SIMPLE_UI
-      const live = shownScope.current === key ? input.current : null
-      at = live ? live.selectionStart : current.draft.length
+      const live = shownScope.current === key ? editor.current : null
+      const at = live
+        ? draftOffset(live.state.doc, live.state.selection.from)
+        : current.draft.length
       const next = withImages(current.draft, at, paths)
-      useSimpleUi.getState().patch(key, {
-        draft: next.draft,
-        mentions: editedMentions(current.draft, next.draft, current.mentions),
-      })
       if (live) {
-        setCaret(next.caret)
-        // After React writes the new value, so the textarea's caret and ours agree.
-        requestAnimationFrame(() => live.setSelectionRange(next.caret, next.caret))
-      }
+        const pos = live.state.selection.from
+        const inserted = next.draft.slice(at, at + next.draft.length - current.draft.length)
+        const tr = live.state.tr.insertText(inserted, pos, pos)
+        live.dispatch(
+          tr.setSelection(TextSelection.create(tr.doc, pos + next.caret - at)).scrollIntoView(),
+        )
+      } else useSimpleUi.getState().patch(key, { draft: next.draft })
     } catch (e) {
       setError(`Couldn't attach the image: ${String(e)}`)
     } finally {
@@ -213,7 +212,6 @@ export default function SimpleComposer({
     }
   }
   const submitting = useRef(false)
-  const input = useRef<HTMLTextAreaElement>(null)
   // Auto-grow from 1 line to ~40% of the chat panel height, instantly (no transition).
   useLayoutEffect(() => {
     const area = input.current
@@ -221,10 +219,7 @@ export default function SimpleComposer({
     const syncHeight = () => {
       const panel = area.closest<HTMLElement>('.simple-chat')
       const max = Math.max(88, Math.floor((panel?.clientHeight || window.innerHeight) * 0.4))
-      area.style.height = 'auto'
-      const next = Math.min(area.scrollHeight, max)
-      area.style.height = `${next}px`
-      area.style.overflowY = area.scrollHeight > max ? 'auto' : 'hidden'
+      area.style.maxHeight = max + 'px'
     }
     syncHeight()
     const panel = area.closest<HTMLElement>('.simple-chat')
@@ -232,7 +227,7 @@ export default function SimpleComposer({
     const observer = new ResizeObserver(syncHeight)
     observer.observe(panel)
     return () => observer.disconnect()
-  }, [ui.draft, hidden])
+  }, [hidden])
   const lifecycle = useRef(0)
   useEffect(
     () => () => {
@@ -366,11 +361,19 @@ export default function SimpleComposer({
       list = mentionList.current,
       box = area?.parentElement
     if (!listOpen || !area || !list || !box) return
-    const point = caretPoint(area, anchor)
+    const view = editor.current
+    if (!view) return
+    const coords = view.coordsAtPos(editorPosition(view.state.doc, anchor), 1)
+    const bounds = area.getBoundingClientRect()
+    const point = {
+      left: coords.left - bounds.left,
+      top: coords.top - bounds.top,
+      lineHeight: coords.bottom - coords.top,
+    }
     const rect = box.getBoundingClientRect()
     const clip = clippingAncestor(box).getBoundingClientRect()
     const padding = list.offsetHeight - list.clientHeight
-    // A line scrolled out of the textarea anchors at its visible edge instead of over other controls.
+    // A line scrolled out of the editor anchors at its visible edge instead of over other controls.
     const top = Math.min(Math.max(point.top, 0), Math.max(0, area.clientHeight - point.lineHeight))
     const next = placeMention({
       caret: {
@@ -677,7 +680,6 @@ export default function SimpleComposer({
         patch({ draft, mentions: [] })
         setCaret(draft.length)
         input.current?.focus()
-        requestAnimationFrame(() => input.current?.setSelectionRange(draft.length, draft.length))
         return
       }
       // Picking a control command runs it, as the providers' own menus do.
@@ -689,28 +691,10 @@ export default function SimpleComposer({
     const end = caret,
       start = end - query![1].length - 1,
       token = story ? storyToken({ id, title: label }) : `@${id}`
-    const draft = ui.draft.slice(0, start) + token + ui.draft.slice(end)
-    patch({
-      draft,
-      mentions: [
-        ...editedMentions(ui.draft, draft, ui.mentions),
-        {
-          id,
-          token,
-          start,
-          end: start + token.length,
-          ...(story ? { kind: 'story' as const } : {}),
-        },
-      ],
-    })
+    insertMention(start, end, { id, token, ...(story ? { kind: 'story' as const } : {}) })
     // Stories travel as text in the message; only components change the work's scope.
     if (!story && !useStore.getState().highlighted.includes(id))
       useStore.getState().toggleHighlight(id)
-    setCaret(start + token.length)
-    input.current?.focus()
-    requestAnimationFrame(() =>
-      input.current?.setSelectionRange(start + token.length, start + token.length),
-    )
   }
   const activeQuestion = useAgentQuestions((q) =>
     recipient ? pendingQuestion(q.pending, recipient.id, state?.generation) : undefined,
@@ -741,12 +725,7 @@ export default function SimpleComposer({
           const apply = () => {
             useSimpleUi.getState().patch(scopeKey, { draft: text, mentions: [] })
             setCaret(text.length)
-            requestAnimationFrame(() => {
-              const area = input.current
-              if (!area) return
-              area.focus()
-              area.setSelectionRange(text.length, text.length)
-            })
+            requestAnimationFrame(() => editor.current?.focus())
           }
           const existing = useSimpleUi.getState().worktrees[scopeKey]?.draft.trim() ?? ''
           if (!existing || existing === text.trim()) {
@@ -817,36 +796,12 @@ export default function SimpleComposer({
     <div className="simple-composer" hidden={hidden}>
       <div className="simple-composer-inner">
         <div className="simple-composer-card">
-          {ui.mentions.length > 0 && (
-            <div className="simple-mentions">
-              {ui.mentions.map((m) => (
-                <button
-                  key={`${m.start}:${m.id}`}
-                  type="button"
-                  onClick={() => {
-                    const draft = ui.draft.slice(0, m.start) + ui.draft.slice(m.end)
-                    patch({ draft, mentions: editedMentions(ui.draft, draft, ui.mentions) })
-                  }}
-                >
-                  {m.kind === 'story' ? (
-                    <>
-                      <i
-                        className={`story-dot ${s.stories.find((i) => i.id === m.id)?.kind ?? 'story'}`}
-                      />
-                      {s.stories.find((i) => i.id === m.id)?.title ?? m.id}
-                    </>
-                  ) : (
-                    (s.nodes.find((n) => n.id === m.id)?.data.name ?? m.id)
-                  )}{' '}
-                  ×
-                </button>
-              ))}
-            </div>
-          )}
           <div className="simple-input">
-            <textarea
+            <div
               ref={input}
-              rows={1}
+              className="simple-editor"
+              data-empty={!ui.draft}
+              aria-multiline="true"
               aria-label="Message agent"
               role="combobox"
               aria-autocomplete="list"
@@ -855,41 +810,43 @@ export default function SimpleComposer({
               aria-activedescendant={
                 candidates.length > 0 ? optionId(candidates[selectedIndex]) : undefined
               }
-              value={ui.draft}
-              placeholder={`Message ${
+              data-placeholder={`Message ${
                 recipient && team && recipient.id !== team.lead.sessionId ? 'the agent' : 'the lead'
               } — @ to scope, / for commands`}
-              onSelect={(e) => {
-                setCaret(e.currentTarget.selectionStart)
-              }}
-              onChange={(e) => {
-                setCaret(e.target.selectionStart)
-                patch({
-                  draft: e.target.value,
-                  mentions: editedMentions(ui.draft, e.target.value, ui.mentions),
-                })
-              }}
-              onPaste={(e) => {
+              onPasteCapture={(e) => {
                 const files = imageFiles(e.clipboardData.files)
                 // Apps that copy text with a picture of it (spreadsheets, documents) paste the text.
                 if (!files.length || e.clipboardData.getData('text/plain')) return
                 e.preventDefault()
-                void attach(files, e.currentTarget)
+                e.stopPropagation()
+                void attach(files)
               }}
               onDragOver={(e) => {
                 if (Array.from(e.dataTransfer.items).some((i) => i.type.startsWith('image/')))
                   e.preventDefault()
               }}
-              onDrop={(e) => {
+              onDropCapture={(e) => {
                 const files = imageFiles(e.dataTransfer.files)
                 if (!files.length) return
                 e.preventDefault()
-                void attach(files, e.currentTarget)
+                e.stopPropagation()
+                void attach(files)
               }}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+              onKeyDownCapture={(e) => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+                  e.stopPropagation()
+                  return
+                }
+                if (e.key === 'Enter' && e.shiftKey && !e.metaKey && !e.ctrlKey) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  const view = editor.current!
+                  view.dispatch(view.state.tr.insertText('\n').scrollIntoView())
+                  return
+                }
                 const navigation = mentionKey(e.key, selectedIndex, candidates.length)
                 if (navigation) {
+                  e.stopPropagation()
                   e.preventDefault()
                   setSelection({ key: queryKey, ...navigation })
                   return
@@ -907,6 +864,7 @@ export default function SimpleComposer({
                   return
                 }
                 if (e.key !== 'Enter') return
+                e.stopPropagation()
                 if (forceAvailable && e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
                   e.preventDefault()
                   void send(true)

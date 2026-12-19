@@ -146,31 +146,6 @@ export function sentFromDraft(
   const body = transmittedText(draft, mentions, stories, false)
   return mentions.some((m) => m.kind === 'story') && sent.startsWith(body.trimEnd() + REFERENCES)
 }
-/** Preserve structured token identity across edits; overlapping edits turn it back into literal text. */
-export function editedMentions(
-  before: string,
-  after: string,
-  mentions: readonly Mention[],
-): Mention[] {
-  let start = 0
-  while (start < before.length && start < after.length && before[start] === after[start]) start++
-  let end = before.length,
-    afterEnd = after.length
-  while (end > start && afterEnd > start && before[end - 1] === after[afterEnd - 1]) {
-    end--
-    afterEnd--
-  }
-  const delta = after.length - before.length
-  return mentions.flatMap((m) =>
-    m.end === start && delta > 0 && /\S/.test(after[start] ?? '')
-      ? []
-      : m.end <= start
-        ? [m]
-        : m.start >= end
-          ? [{ ...m, start: m.start + delta, end: m.end + delta }]
-          : [],
-  )
-}
 /**
  * Mirrors the service's `prompt_ready`: only a hook-confirmed end of turn. Quiet output can't
  * tell a ready prompt from a permission dialog, so sessions without status hooks never qualify.

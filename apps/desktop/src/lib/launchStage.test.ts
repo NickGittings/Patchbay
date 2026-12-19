@@ -173,7 +173,7 @@ test.each([true, false])(
     const composerFocus = vi.fn()
     const fallbackFocus = vi.fn()
     const querySelector = vi.fn((selector: string) =>
-      selector === '.simple-composer:not([hidden]) textarea:not(:disabled)' && composerVisible
+      selector === '.simple-composer:not([hidden]) .simple-editor:not(:disabled)' && composerVisible
         ? { focus: composerFocus }
         : selector === '.simple-chat header button'
           ? { focus: fallbackFocus }

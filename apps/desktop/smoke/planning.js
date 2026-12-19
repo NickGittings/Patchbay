@@ -20,6 +20,7 @@
     )
   const input = (el, value) => {
     assert(el, 'missing input')
+    if (el.isContentEditable) return smoke.fillComposer(value)
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }

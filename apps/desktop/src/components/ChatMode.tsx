@@ -376,7 +376,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   }
   const focusComposer = () =>
     requestAnimationFrame(() =>
-      chatRef.current?.querySelector<HTMLTextAreaElement>('.simple-composer textarea')?.focus(),
+      chatRef.current?.querySelector<HTMLElement>('.simple-composer .simple-editor')?.focus(),
     )
   const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const finishCloseTerminal = (expected?: {

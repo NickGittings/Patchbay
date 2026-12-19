@@ -37,7 +37,7 @@
     )
     const input = await until('preserved draft', () => {
       const element = document.querySelector('[aria-label="Message agent"]')
-      return element?.value === 'Draft preserved across app restart' && element
+      return element?.textContent === 'Draft preserved across app restart' && element
     })
     assert(input, 'Restart lost the draft')
     const submit = await until('send enabled', () =>

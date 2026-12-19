@@ -63,6 +63,7 @@
   }
   const input = (el, value, event = 'input') => {
     assert(el, 'missing input')
+    if (el.isContentEditable) return smoke.fillComposer(value)
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
     el.dispatchEvent(new Event(event, { bubbles: true }))
   }
@@ -304,7 +305,7 @@
     )
     const generationBeforeClear = team().lead.generation
     commands.querySelector('[aria-label^="/clear"]').click()
-    await until('/clear left the draft', () => !composer.value)
+    await until('/clear left the draft', () => !composer.textContent)
     await until('clear command reset lead', () => team()?.lead.generation > generationBeforeClear)
     assert(
       jobs().every((j) => j.summary),

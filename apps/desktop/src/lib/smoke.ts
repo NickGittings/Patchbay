@@ -195,6 +195,11 @@ function smokeTerminalText(sid: string) {
 
 const hooks = {
   simpleUi: useSimpleUi,
+  fillComposer(draft: string) {
+    useSimpleUi
+      .getState()
+      .patch(simpleKey(useStore.getState().project?.id, null), { draft, mentions: [] })
+  },
   chatTeams: useChatTeams,
   // The home team has no Pause control in the UI; smoke pauses it directly to test a held team.
   controlTeam,

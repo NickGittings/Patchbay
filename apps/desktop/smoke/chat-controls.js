@@ -28,6 +28,7 @@
   }
   const input = (el, value) => {
     assert(el, 'missing input')
+    if (el.isContentEditable) return smoke.fillComposer(value)
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }
@@ -281,8 +282,6 @@
     const composer = document.querySelector('[aria-label="Message agent"]')
     composer.focus()
     input(composer, '@')
-    composer.setSelectionRange(1, 1)
-    composer.dispatchEvent(new Event('select', { bubbles: true }))
     const popup = await until('component mentions', () =>
       document.querySelector('[role="listbox"]'),
     )
@@ -310,16 +309,16 @@
     press('ArrowDown')
     await sleep(50)
     assert(options[0].getAttribute('aria-selected') === 'true', 'Down did not wrap selection')
-    assert(!press('Enter', { shiftKey: true }).defaultPrevented, 'Shift+Enter lost newline')
+    assert(press('Enter', { shiftKey: true }).defaultPrevented, 'Shift+Enter lost newline')
+    await until('inserted newline', () => composer.textContent === '@\n')
+    input(composer, '@')
+    await until('reopened mentions', () => document.querySelector('[role="option"]'))
     assert(!press('Enter', { isComposing: true }).defaultPrevented, 'IME Enter was intercepted')
     press('Escape')
     await until('mention dismissed', () => !document.querySelector('[role="listbox"]'))
-    composer.dispatchEvent(new Event('select', { bubbles: true }))
     await sleep(50)
     assert(!document.querySelector('[role="listbox"]'), 'dismissal did not last for query')
     input(composer, '@a')
-    composer.setSelectionRange(2, 2)
-    composer.dispatchEvent(new Event('select', { bubbles: true }))
     await until('changed mention query', () => document.querySelector('[role="option"]'))
     press('Enter')
     await until(
@@ -328,13 +327,35 @@
         smoke.simpleUi.getState().worktrees[smoke.simpleKey(projectId, null)]?.mentions.length ===
         1,
     )
-    assert(document.activeElement === composer, 'mention stole textarea focus')
+    assert(document.activeElement === composer, 'mention stole editor focus')
     input(composer, '@')
-    composer.setSelectionRange(1, 1)
-    composer.dispatchEvent(new Event('select', { bubbles: true }))
     click(await until('mouse mention', () => document.querySelector('[role="option"]')))
-    assert(document.activeElement === composer, 'mouse mention stole textarea focus')
-    smoke.simpleUi.getState().patch(smoke.simpleKey(projectId, null), { draft: '', mentions: [] })
+    assert(document.activeElement === composer, 'mouse mention stole editor focus')
+    const chip = await until('inline capsule', () => composer.querySelector('.simple-mention'))
+    click(chip)
+    await until('removed capsule', () => !composer.textContent)
+    const title = 'A long story title that goes well beyond the short slug shown in saved drafts'
+    const stories = state().stories
+    smoke.store.setState({
+      stories: [...stories, { id: 'inline', title, kind: 'epic', parent: null }],
+    })
+    input(composer, 'Please review @long')
+    click(
+      await until('epic result', () =>
+        [...document.querySelectorAll('[role="option"]')].find((el) =>
+          el.textContent.includes(title),
+        ),
+      ),
+    )
+    await until(
+      'full epic title inline',
+      () =>
+        composer.querySelector('.simple-mention .story-dot.epic') &&
+        composer.textContent === 'Please review ' + title + ' ×',
+    )
+    assert(!document.querySelector('.simple-mentions'), 'duplicate mention row')
+    input(composer, '')
+    smoke.store.setState({ stories })
     await smoke.resizeWindow(900, 700)
     await sleep(100)
     assert(
