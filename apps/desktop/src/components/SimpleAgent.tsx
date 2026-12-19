@@ -108,7 +108,9 @@ export default function SimpleAgent({
               {...replyTurn(session, entry, promptBefore(entries, index))}
             />
             {entry.failed && <p className="simple-reply-failed-label">Turn failed</p>}
-            <Markdown text={entry.text} />
+            <div className={entry.failed ? undefined : 'simple-reply-bubble'}>
+              <Markdown text={entry.text} />
+            </div>
             <MessageMeta atMs={entry.atMs} text={entry.text}>
               {record && (
                 <button

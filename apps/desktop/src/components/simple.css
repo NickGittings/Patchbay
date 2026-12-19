@@ -266,8 +266,13 @@
   max-width: 85%;
   padding: 0.55rem 0.875rem;
   border-radius: 0.875rem 0.875rem 0.25rem 0.875rem;
-  background: var(--hover);
+  /* Keep white text legible on the brighter dark-theme blue. */
+  background: color-mix(in srgb, var(--accent) 90%, black);
+  color: var(--on-accent);
   overflow-wrap: anywhere;
+}
+:root[data-theme='light'] .simple-prompt-bubble {
+  background: var(--accent);
 }
 .simple-prompt pre {
   white-space: pre-wrap;
@@ -276,6 +281,16 @@
 }
 .simple-reply {
   margin: 0.875rem 0;
+}
+.simple-reply-bubble {
+  width: fit-content;
+  max-width: 95%;
+  padding: 0.55rem 0.875rem;
+  border-radius: 0.875rem 0.875rem 0.875rem 0.25rem;
+  background: var(--hover);
+}
+.simple-reply-bubble > .markdown > :first-child {
+  margin-top: 0;
 }
 .simple-reply-failed {
   padding: 0.65rem 0.875rem;
