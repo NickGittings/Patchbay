@@ -42,12 +42,6 @@
       details.querySelector('summary').click()
     el.click()
   }
-  const input = (el, value) => {
-    assert(el, 'missing input')
-    if (el.isContentEditable) return smoke.fillComposer(value)
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
-    el.dispatchEvent(new Event('input', { bubbles: true }))
-  }
   const chatText = () => document.querySelector('.simple-thread')?.textContent ?? ''
   // Only the lead talks in Chat; the agents its stages start keep their replies in their terminals.
   const agentSaid = (text) =>
@@ -113,7 +107,7 @@
     const composer = document.querySelector('[aria-label="Message agent"]')
     const requestStage = async (id, { waitForResult = true } = {}) => {
       const field = document.querySelector('.simple-composer:not([hidden]) .simple-editor')
-      input(field, `smoke-stage ${id} ${state().activeTask}`)
+      smoke.fillComposer(`smoke-stage ${id} ${state().activeTask}`)
       click(
         await until(`send ${id}`, () => {
           const send = button('Send', field.closest('.simple-composer'))
@@ -136,7 +130,7 @@
       composer.dispatchEvent(enter)
       assert(enter.defaultPrevented === !!options.shiftKey, 'incorrect newline or IME handling')
     }
-    input(composer, 'Plan the fixture feature @a')
+    smoke.fillComposer('Plan the fixture feature @a')
     await until('mention options', () => document.querySelector('.simple-composer [role="option"]'))
     composer.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
@@ -166,7 +160,7 @@
     // Team controls are covered by chat-team; resume a paused team directly.
     if (team().state === 'paused') await smoke.controlTeam(team(), { kind: 'resume' })
     await until('coordination running', () => team()?.state === 'running')
-    input(document.querySelector('[aria-label="Message agent"]'), 'Queued fixture follow-up @a')
+    smoke.fillComposer('Queued fixture follow-up @a')
     await until('queue mention options', () =>
       document.querySelector('.simple-composer [role="option"]'),
     )
@@ -202,7 +196,7 @@
       'queued turn working',
       () => state().sessions[firstPrompt.sessionId]?.status?.agent?.state === 'working',
     )
-    input(document.querySelector('[aria-label="Message agent"]'), 'Immediate fixture follow-up')
+    smoke.fillComposer('Immediate fixture follow-up')
     await until('Send now shortcut enabled mid-turn', () => {
       const b = button('Queue')
       return b && !b.disabled && b.title.includes('send now')
@@ -219,7 +213,7 @@
       home().log.some((e) => e.kind === 'prompt' && e.text === 'Immediate fixture follow-up'),
     )
     assert(!document.querySelector('.simple-queued'), 'Send now queued instead of sending')
-    input(document.querySelector('[aria-label="Message agent"]'), 'Command shortcut follow-up @')
+    smoke.fillComposer('Command shortcut follow-up @')
     await until('command mention options', () =>
       document.querySelector('.simple-composer [role="option"]'),
     )
@@ -648,17 +642,14 @@
     assert(home().selectedAgent === planner, 'input wait changed selected agent')
     click(question.querySelector('summary'))
     await until('question terminal opened', () => question.querySelector('.xterm'))
-    input(
-      document.querySelector('[aria-label="Message agent"]'),
-      'Do not answer the permission dialog',
-    )
+    smoke.fillComposer('Do not answer the permission dialog')
     // Nothing may send a chat prompt into the permission dialog.
     await until(
       'force unavailable during input wait',
       () => !button('Queue')?.title.includes('send now'),
     )
     assert(button('Queue') && !button('Queue').disabled, 'input wait cannot queue a follow-up')
-    input(document.querySelector('[aria-label="Message agent"]'), '')
+    smoke.fillComposer('')
     const drawer = question.querySelector('.xterm')
     await smoke.terminalWrite(planner, 'a')
     await until(

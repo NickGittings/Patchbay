@@ -1,6 +1,5 @@
-import { useMentionEditor } from '../lib/useMentionEditor'
-import { draftOffset, editorPosition } from '../lib/mentionDocument'
-import { TextSelection } from 'prosemirror-state'
+import { insertImages, useMentionEditor } from '../lib/useMentionEditor'
+import { editorPosition } from '../lib/mentionDocument'
 import { useComposerProviders } from '../lib/useComposerProviders'
 import { mentionKey } from '../lib/chatMentions'
 import type { ChatFailureKind } from '../lib/chatTeams'
@@ -193,18 +192,11 @@ export default function SimpleComposer({
       // chat is still shown, else at the end of its draft.
       const current = useSimpleUi.getState().worktrees[key] ?? EMPTY_SIMPLE_UI
       const live = shownScope.current === key ? editor.current : null
-      const at = live
-        ? draftOffset(live.state.doc, live.state.selection.from)
-        : current.draft.length
-      const next = withImages(current.draft, at, paths)
-      if (live) {
-        const pos = live.state.selection.from
-        const inserted = next.draft.slice(at, at + next.draft.length - current.draft.length)
-        const tr = live.state.tr.insertText(inserted, pos, pos)
-        live.dispatch(
-          tr.setSelection(TextSelection.create(tr.doc, pos + next.caret - at)).scrollIntoView(),
-        )
-      } else useSimpleUi.getState().patch(key, { draft: next.draft })
+      if (live) insertImages(live, current.draft, paths)
+      else
+        useSimpleUi
+          .getState()
+          .patch(key, { draft: withImages(current.draft, current.draft.length, paths).draft })
     } catch (e) {
       setError(`Couldn't attach the image: ${String(e)}`)
     } finally {
@@ -833,6 +825,7 @@ export default function SimpleComposer({
                 void attach(files)
               }}
               onKeyDownCapture={(e) => {
+                if (e.target !== e.currentTarget) return
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
                   e.stopPropagation()
                   return

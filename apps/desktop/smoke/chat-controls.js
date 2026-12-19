@@ -26,12 +26,6 @@
     assert(el, 'missing click target')
     el.click()
   }
-  const input = (el, value) => {
-    assert(el, 'missing input')
-    if (el.isContentEditable) return smoke.fillComposer(value)
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
-    el.dispatchEvent(new Event('input', { bubbles: true }))
-  }
   const chatText = () => document.querySelector('.simple-thread')?.textContent ?? ''
   const inChat = () => assert(state().chatMode && state().view === 'navigation', 'flow left Chat')
   try {
@@ -281,7 +275,7 @@
     }
     const composer = document.querySelector('[aria-label="Message agent"]')
     composer.focus()
-    input(composer, '@')
+    smoke.fillComposer('@')
     const popup = await until('component mentions', () =>
       document.querySelector('[role="listbox"]'),
     )
@@ -311,14 +305,14 @@
     assert(options[0].getAttribute('aria-selected') === 'true', 'Down did not wrap selection')
     assert(press('Enter', { shiftKey: true }).defaultPrevented, 'Shift+Enter lost newline')
     await until('inserted newline', () => composer.textContent === '@\n')
-    input(composer, '@')
+    smoke.fillComposer('@')
     await until('reopened mentions', () => document.querySelector('[role="option"]'))
     assert(!press('Enter', { isComposing: true }).defaultPrevented, 'IME Enter was intercepted')
     press('Escape')
     await until('mention dismissed', () => !document.querySelector('[role="listbox"]'))
     await sleep(50)
     assert(!document.querySelector('[role="listbox"]'), 'dismissal did not last for query')
-    input(composer, '@a')
+    smoke.fillComposer('@a')
     await until('changed mention query', () => document.querySelector('[role="option"]'))
     press('Enter')
     await until(
@@ -328,10 +322,17 @@
         1,
     )
     assert(document.activeElement === composer, 'mention stole editor focus')
-    input(composer, '@')
+    smoke.fillComposer('@')
     click(await until('mouse mention', () => document.querySelector('[role="option"]')))
     assert(document.activeElement === composer, 'mouse mention stole editor focus')
     const chip = await until('inline capsule', () => composer.querySelector('.simple-mention'))
+    const removeKey = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    chip.dispatchEvent(removeKey)
+    assert(!removeKey.defaultPrevented, 'Remove key intercepted by Send')
     click(chip)
     await until('removed capsule', () => !composer.textContent)
     const title = 'A long story title that goes well beyond the short slug shown in saved drafts'
@@ -339,7 +340,7 @@
     smoke.store.setState({
       stories: [...stories, { id: 'inline', title, kind: 'epic', parent: null }],
     })
-    input(composer, 'Please review @long')
+    smoke.fillComposer('Please review @long')
     click(
       await until('epic result', () =>
         [...document.querySelectorAll('[role="option"]')].find((el) =>
@@ -354,7 +355,13 @@
         composer.textContent === 'Please review ' + title + ' ×',
     )
     assert(!document.querySelector('.simple-mentions'), 'duplicate mention row')
-    input(composer, '')
+    const mod = /Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }
+    press('a', mod)
+    press('Delete')
+    await until('delete selected text and capsule', () => !composer.textContent)
+    press('z', mod)
+    await until('undo restores capsule', () => composer.querySelector('.simple-mention'))
+    smoke.fillComposer('')
     smoke.store.setState({ stories })
     await smoke.resizeWindow(900, 700)
     await sleep(100)

@@ -3,8 +3,9 @@ import { EditorView, type NodeViewConstructor } from 'prosemirror-view'
 import { EditorState, TextSelection } from 'prosemirror-state'
 import { history, redo, undo, closeHistory } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
-import { selectAll } from 'prosemirror-commands'
+import { deleteSelection, selectAll } from 'prosemirror-commands'
 import 'prosemirror-view/style/prosemirror.css'
+import { withImages } from './simpleComposer'
 import { useStore } from '../store'
 import { useSimpleUi, type SimpleUi, type Mention } from './simpleUi'
 import { draftOffset, editorDoc, editorDraft, editorPosition, mentionNode } from './mentionDocument'
@@ -45,7 +46,14 @@ const capsule: NodeViewConstructor = (node, view, getPos) => {
 
 const plugins = [
   history(),
-  keymap({ 'Mod-z': undo, 'Mod-y': redo, 'Shift-Mod-z': redo, 'Mod-a': selectAll }),
+  keymap({
+    Backspace: deleteSelection,
+    Delete: deleteSelection,
+    'Mod-z': undo,
+    'Mod-y': redo,
+    'Shift-Mod-z': redo,
+    'Mod-a': selectAll,
+  }),
 ]
 
 function initialState(doc: ReturnType<typeof editorDoc>) {
@@ -105,7 +113,19 @@ export function useMentionEditor(scope: string, ui: SimpleUi, setCaret: (offset:
     const from = editorPosition(doc, start)
     closeHistory(tr).replaceWith(from, editorPosition(doc, end), mentionNode(mention))
     view.dispatch(tr.setSelection(TextSelection.create(tr.doc, from + 1)).scrollIntoView())
+    view.dispatch(closeHistory(view.state.tr))
     view.focus()
   }
   return { input, editor, insertMention }
+}
+
+export function insertImages(view: EditorView, draft: string, paths: string[]) {
+  const pos = view.state.selection.from
+  const at = draftOffset(view.state.doc, pos)
+  const next = withImages(draft, at, paths)
+  const inserted = next.draft.slice(at, at + next.draft.length - draft.length)
+  const tr = view.state.tr.insertText(inserted, pos, pos)
+  view.dispatch(
+    tr.setSelection(TextSelection.create(tr.doc, pos + next.caret - at)).scrollIntoView(),
+  )
 }

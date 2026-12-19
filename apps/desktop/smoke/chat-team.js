@@ -61,12 +61,6 @@
     ).click()
     await until('dismissed card', () => !agentCard(pane, text))
   }
-  const input = (el, value, event = 'input') => {
-    assert(el, 'missing input')
-    if (el.isContentEditable) return smoke.fillComposer(value)
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
-    el.dispatchEvent(new Event(event, { bubbles: true }))
-  }
   try {
     await smoke.resizeWindow(1440, 900)
     smoke.acceptOpened(await smoke.openProject())
@@ -92,7 +86,7 @@
     })
     const team = () => smoke.chatTeams.getState().teams[projectId]?.find((t) => t.task === null)
     await until('composer', () => document.querySelector('[aria-label="Message agent"]'))
-    input(document.querySelector('[aria-label="Message agent"]'), 'delegate-fixture')
+    smoke.fillComposer('delegate-fixture')
     await until('send enabled', () => button('Send') && !button('Send').disabled)
     button('Send').click()
     await until('bootstrap status', () =>
@@ -229,7 +223,7 @@
     await smoke.controlTeam(team(), { kind: 'pause' })
     await until('paused team', () => team().state === 'paused')
     const send = async (text) => {
-      input(document.querySelector('[aria-label="Message agent"]'), text)
+      smoke.fillComposer(text)
       const submit = await until('message enabled', () => {
         const b = button('Send') ?? button('Queue')
         return b && !b.disabled && b
@@ -294,7 +288,7 @@
     // `/clear` is Clear lead context: runs immediately without a dialog, and nothing reaches the
     // lead's terminal; while another action is pending, it refuses and keeps the draft.
     const composer = document.querySelector('[aria-label="Message agent"]')
-    input(composer, '/c')
+    smoke.fillComposer('/c')
     const commands = await until('command list', () =>
       document.querySelector('[role="listbox"][aria-label="Command"]'),
     )

@@ -20,7 +20,6 @@
     )
   const input = (el, value) => {
     assert(el, 'missing input')
-    if (el.isContentEditable) return smoke.fillComposer(value)
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }
@@ -81,7 +80,7 @@
     state().setChatMode(true)
     await until('first chat', () => document.querySelector('.simple-chat'))
     const sid = await startPlanner(null)
-    input(document.querySelector('[aria-label="Message agent"]'), 'Original prompt')
+    smoke.fillComposer('Original prompt')
     ;(
       await until('Send ready', () => {
         const b = button('Send')
@@ -92,7 +91,7 @@
       'first planner working',
       () => state().sessions[sid]?.status?.agent?.state === 'working',
     )
-    input(document.querySelector('[aria-label="Message agent"]'), 'Queued while working')
+    smoke.fillComposer('Queued while working')
     ;(
       await until('Queue ready', () => {
         const b = button('Queue')
@@ -145,7 +144,7 @@
     // A spent window shows in Chat only once the person sends to that agent.
     await sleep(500)
     assert(!document.querySelector('.simple-usage-warning'), 'usage warning shown before any send')
-    input(document.querySelector('[aria-label="Message agent"]'), 'Usage check')
+    smoke.fillComposer('Usage check')
     ;(
       await until('Send ready while exhausted', () => {
         const b = button('Send') ?? button('Queue')
