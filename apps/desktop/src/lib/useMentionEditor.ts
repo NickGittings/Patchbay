@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { EditorView, type NodeViewConstructor } from 'prosemirror-view'
 import { EditorState, TextSelection } from 'prosemirror-state'
 import { history, redo, undo, closeHistory } from 'prosemirror-history'
@@ -7,7 +7,7 @@ import { deleteSelection, selectAll } from 'prosemirror-commands'
 import 'prosemirror-view/style/prosemirror.css'
 import { withImages } from './simpleComposer'
 import { useStore } from '../store'
-import { useSimpleUi, type SimpleUi, type Mention } from './simpleUi'
+import { EMPTY_SIMPLE_UI, useSimpleUi, type SimpleUi, type Mention } from './simpleUi'
 import { draftOffset, editorDoc, editorDraft, editorPosition, mentionNode } from './mentionDocument'
 
 const capsule: NodeViewConstructor = (node, view, getPos) => {
@@ -64,14 +64,19 @@ function initialState(doc: ReturnType<typeof editorDoc>) {
   })
 }
 
-export function useMentionEditor(scope: string, ui: SimpleUi, setCaret: (offset: number) => void) {
-  const input = useRef<HTMLDivElement>(null)
+export function useMentionEditor(
+  input: RefObject<HTMLDivElement | null>,
+  scope: string,
+  { draft, mentions }: SimpleUi,
+  setCaret: (offset: number) => void,
+) {
   const editor = useRef<EditorView | null>(null)
   useLayoutEffect(() => {
+    const initial = useSimpleUi.getState().worktrees[scope] ?? EMPTY_SIMPLE_UI
     const view = new EditorView(
       { mount: input.current! },
       {
-        state: initialState(editorDoc(ui)),
+        state: initialState(editorDoc(initial)),
         nodeViews: { mention: capsule },
         handlePaste(view, event) {
           const text = event.clipboardData?.getData('text/plain')
@@ -88,20 +93,20 @@ export function useMentionEditor(scope: string, ui: SimpleUi, setCaret: (offset:
       },
     )
     editor.current = view
-    setCaret(ui.draft.length)
+    setCaret(initial.draft.length)
     return () => {
       editor.current = null
       view.destroy()
     }
-  }, [scope])
+  }, [scope, input, setCaret])
   // Replacing a draft (send, restore, switch chat) starts a fresh undo history.
   useLayoutEffect(() => {
     const view = editor.current!
-    const doc = editorDoc(ui)
+    const doc = editorDoc({ draft, mentions })
     if (view.state.doc.eq(doc)) return
     view.updateState(initialState(doc))
-    setCaret(ui.draft.length)
-  }, [ui.draft, ui.mentions])
+    setCaret(draft.length)
+  }, [draft, mentions, setCaret])
 
   function insertMention(
     start: number,
@@ -116,7 +121,7 @@ export function useMentionEditor(scope: string, ui: SimpleUi, setCaret: (offset:
     view.dispatch(closeHistory(view.state.tr))
     view.focus()
   }
-  return { input, editor, insertMention }
+  return { editor, insertMention }
 }
 
 export function insertImages(view: EditorView, draft: string, paths: string[]) {

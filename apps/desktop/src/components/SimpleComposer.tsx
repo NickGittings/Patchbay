@@ -153,7 +153,8 @@ export default function SimpleComposer({
   const setCommandError = (text: string) =>
     patch({ composerError: text ? { text, command: true } : undefined })
   const [caret, setCaret] = useState(0)
-  const { input, editor, insertMention } = useMentionEditor(scopeKey, ui, setCaret)
+  const input = useRef<HTMLDivElement>(null)
+  const { editor, insertMention } = useMentionEditor(input, scopeKey, ui, setCaret)
   const [attaching, setAttaching] = useState(0)
   const workflow = useStore((s) => chatWorkflowEnabled(s.workspaceSettings))
   const [sendMenuAt, setSendMenuAt] = useState<{ x: number; y: number }>()
@@ -405,7 +406,7 @@ export default function SimpleComposer({
       window.removeEventListener('resize', remeasure)
     }
   }, [listOpen])
-  useLayoutEffect(() => placeList(), [listOpen, anchor, ui.draft, candidates.length])
+  useLayoutEffect(() => placeMentions.current(), [listOpen, anchor, ui.draft, candidates.length])
   // Scroll only the list: scrollIntoView would also scroll the clipped panels around it.
   useLayoutEffect(() => {
     const list = mentionList.current
