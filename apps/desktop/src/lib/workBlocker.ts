@@ -1,3 +1,4 @@
+import { CHAT_EDITOR_CLASS } from './chatMentions'
 import { projectStateOf, useStore, workspaceOf } from '../store'
 import type { AutoRun, View } from '../types'
 
@@ -139,7 +140,7 @@ export function returnAfterAutoStop(target: WorkTarget, stopped: AutoRun) {
   if (typeof document !== 'undefined')
     requestAnimationFrame(() => {
       const control = back.chat
-        ? '.simple-composer:not([hidden]) .simple-editor'
+        ? `.simple-composer:not([hidden]) .${CHAT_EDITOR_CLASS}`
         : back.view === 'review'
           ? '.review-merge-button'
           : '.plan-implement button'

@@ -1,7 +1,7 @@
 import { insertImages, useMentionEditor } from '../lib/useMentionEditor'
 import { editorPosition } from '../lib/mentionDocument'
 import { useComposerProviders } from '../lib/useComposerProviders'
-import { mentionKey } from '../lib/chatMentions'
+import { CHAT_EDITOR_CLASS, mentionKey, mentionQuery } from '../lib/chatMentions'
 import type { ChatFailureKind } from '../lib/chatTeams'
 import { useChatIdentity } from '../lib/chatIdentity'
 import { awaitsMessage, chatRecipient, chatAutoActive, limitStopped } from '../lib/chat'
@@ -298,9 +298,7 @@ export default function SimpleComposer({
           installed,
         })
       : deliveryStatus
-  const query = ui.mentions.some((m) => caret > m.start && caret <= m.end)
-    ? null
-    : ui.draft.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/)
+  const query = mentionQuery(ui.draft, caret, ui.mentions)
   // `/clear` resets the lead; `/compact` needs a running Claude agent.
   const typedCommands = query
     ? []
@@ -792,7 +790,7 @@ export default function SimpleComposer({
           <div className="simple-input">
             <div
               ref={input}
-              className="simple-editor"
+              className={CHAT_EDITOR_CLASS}
               data-empty={!ui.draft}
               aria-multiline="true"
               aria-label="Message agent"

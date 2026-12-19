@@ -1,11 +1,12 @@
 import { Schema, type Node } from 'prosemirror-model'
 import type { Mention, SimpleUi } from './simpleUi'
 
+export type MentionIdentity = Pick<Mention, 'id' | 'token' | 'kind'>
 type Draft = Pick<SimpleUi, 'draft' | 'mentions'>
 
 // A single multiline field. Each mention occupies one editor position, regardless
 // of the length of its visible title or the token saved in the draft.
-export const schema = new Schema({
+const schema = new Schema({
   nodes: {
     doc: { content: 'inline*', whitespace: 'pre' },
     text: { group: 'inline' },
@@ -20,7 +21,7 @@ export const schema = new Schema({
   },
 })
 
-export function mentionNode({ id, token, kind }: Pick<Mention, 'id' | 'token' | 'kind'>) {
+export function mentionNode({ id, token, kind }: MentionIdentity) {
   return schema.node('mention', { id, token, kind: kind ?? null })
 }
 

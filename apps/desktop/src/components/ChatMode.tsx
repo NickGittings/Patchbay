@@ -1,3 +1,4 @@
+import { CHAT_EDITOR_CLASS } from '../lib/chatMentions'
 import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
@@ -376,7 +377,9 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   }
   const focusComposer = () =>
     requestAnimationFrame(() =>
-      chatRef.current?.querySelector<HTMLElement>('.simple-composer .simple-editor')?.focus(),
+      chatRef.current
+        ?.querySelector<HTMLElement>(`.simple-composer .${CHAT_EDITOR_CLASS}`)
+        ?.focus(),
     )
   const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const finishCloseTerminal = (expected?: {

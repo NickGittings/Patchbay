@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { followScroll, initialFollow, receiveReplies } from './chatNavigation'
-import { mentionKey } from './chatMentions'
+import { mentionKey, mentionQuery } from './chatMentions'
 
 test('counts only new replies while away and clears on reaching the bottom', () => {
   const original = [{ id: 'one', atMs: 1 }]
@@ -31,4 +31,11 @@ test('component arrows wrap, Escape dismisses, Enter and Shift+Enter remain inpu
   // Tab picks an option, so the composer handles it alongside Enter.
   expect(mentionKey('Tab', 1, 3)).toBeUndefined()
   expect(mentionKey('ArrowDown', 0, 0)).toBeUndefined()
+})
+
+test('typing right after a capsule cannot reopen autocomplete for its hidden token', () => {
+  const mentions = [{ id: 'api', token: '@api', start: 0, end: 4 }]
+  expect(mentionQuery('@api', 4, mentions)).toBeNull()
+  expect(mentionQuery('@apis', 5, mentions)).toBeNull()
+  expect(mentionQuery('@apis @a', 8, mentions)?.[1]).toBe('a')
 })

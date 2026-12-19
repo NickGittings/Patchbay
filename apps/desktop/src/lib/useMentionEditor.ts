@@ -7,8 +7,15 @@ import { deleteSelection, selectAll } from 'prosemirror-commands'
 import 'prosemirror-view/style/prosemirror.css'
 import { withImages } from './simpleComposer'
 import { useStore } from '../store'
-import { EMPTY_SIMPLE_UI, useSimpleUi, type SimpleUi, type Mention } from './simpleUi'
-import { draftOffset, editorDoc, editorDraft, editorPosition, mentionNode } from './mentionDocument'
+import { EMPTY_SIMPLE_UI, useSimpleUi, type SimpleUi } from './simpleUi'
+import {
+  draftOffset,
+  editorDoc,
+  editorDraft,
+  editorPosition,
+  mentionNode,
+  type MentionIdentity,
+} from './mentionDocument'
 
 const capsule: NodeViewConstructor = (node, view, getPos) => {
   const { id, kind } = node.attrs
@@ -108,11 +115,7 @@ export function useMentionEditor(
     setCaret(draft.length)
   }, [draft, mentions, setCaret])
 
-  function insertMention(
-    start: number,
-    end: number,
-    mention: Pick<Mention, 'id' | 'kind' | 'token'>,
-  ) {
+  function insertMention(start: number, end: number, mention: MentionIdentity) {
     const view = editor.current!
     const { doc, tr } = view.state
     const from = editorPosition(doc, start)
