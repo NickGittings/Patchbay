@@ -692,7 +692,15 @@ test.each(['prepared', 'pending'] as const)(
   },
 )
 
+test('a new plan never adopts an earlier Builder this window is not waiting for', async () => {
+  vi.mocked(ipc.buildControl).mockResolvedValueOnce(attempt)
+  const result = await implementPlannerPlan('claude')
+  expect(result.sessionId).not.toBe('builder')
+  expect(startTerminal).toHaveBeenCalledOnce()
+})
+
 test('a lost launch reply recovers the original destination without using a newer story or draft', async () => {
+  localStorage.setItem('patchbay.buildDispatch["p",null]', 'original')
   vi.mocked(ipc.buildControl).mockResolvedValueOnce(attempt)
   useStore.setState({ planStory: 'new', planStoryTerminal: 'claude' })
   const result = await implementPlannerPlan('claude')

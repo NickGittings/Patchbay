@@ -493,11 +493,11 @@ const HELP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// the launch resuming it. Claude records its first system prompt and repeats it on every resume
 /// whatever the later launch passes (checked with 2.1.354), so a continued reviewer would keep
 /// its read-only briefing. Every resume needs the option again. Empty for a CLI without it, which
-/// refuses unknown options and predates the recording. Check the program with
-/// [`require_executable`] first, which names a missing one.
+/// refuses unknown options and predates the recording. Listing the options also shows that the
+/// program is there, so callers needn't start another login shell for [`require_executable`].
 ///
 /// # Errors
-/// Fails when the provider's options can't be listed.
+/// Fails when the program is missing or its options can't be listed.
 pub(crate) fn fresh_prompt_option(
     adapter: Adapter,
     command: &str,
@@ -505,6 +505,7 @@ pub(crate) fn fresh_prompt_option(
     env: &BTreeMap<String, String>,
 ) -> Result<String> {
     if adapter != Adapter::Claude {
+        require_executable(command, cwd, env)?;
         return Ok(String::new());
     }
     let (_, range) =
@@ -520,7 +521,10 @@ pub(crate) fn fresh_prompt_option(
     const UNKNOWN: &str =
         "Cannot check which options this agent supports; run its --help in a terminal";
     let help = crate::opencode::run(&probe, cwd, env, HELP_WAIT).context(UNKNOWN)?;
-    anyhow::ensure!(help.ok, UNKNOWN);
+    if !help.ok {
+        require_executable(command, cwd, env)?;
+        bail!(UNKNOWN);
+    }
     Ok(
         if String::from_utf8_lossy(&help.stdout).contains(FRESH_PROMPT) {
             format!(" {FRESH_PROMPT} off")

@@ -45,6 +45,7 @@ export async function fixReviewFindings(
     throw new Error('Open the reviewed project first')
   // Auto's fix agent, else the global fix role, else the agent of the reviewer that continues.
   const agents = agentDevices(s.devices)
+  const continues = target?.continueReview ?? continueReview(s.workspaceSettings)
   const { owner, device: ownDevice } = auto
     ? { owner: record, device: agents.find((d) => d.id === deviceId) }
     : chooseFix({
@@ -52,6 +53,7 @@ export async function fixReviewFindings(
         records: s.sessionRecords,
         findings,
         devices: s.devices,
+        continues,
         chosen:
           agents.find((d) => d.id === deviceId) ?? assigned(s.devices, s.agentRoles, 'fix')[0],
       })
@@ -83,7 +85,7 @@ export async function fixReviewFindings(
       fix: {
         reviewer: owner.id,
         generation: switched.sessions[owner.id]?.generation ?? latest.snapshot?.generation ?? null,
-        continueReview: target?.continueReview ?? continueReview(switched.workspaceSettings),
+        continueReview: continues,
       },
       auto,
       chatTeam: target?.chatTeam,

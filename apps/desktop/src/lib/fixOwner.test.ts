@@ -60,8 +60,9 @@ const choose = (
   records: SessionRecord[],
   findings: ReviewFindings | null,
   chosen?: DeviceManifest,
+  continues = true,
 ) => {
-  const result = chooseFix({ anchor: records[0], records, findings, devices, chosen })
+  const result = chooseFix({ anchor: records[0], records, findings, devices, chosen, continues })
   return [result.owner.id, result.device?.id]
 }
 
@@ -78,6 +79,17 @@ test('a reviewer that can continue wins, then the worst findings, then the newes
   ).toEqual(['review-claude', 'claude'])
   const tied = round(['claude', { high: 1 }], ['work', { high: 1 }])
   expect(choose(all, tied)).toEqual(['review-work', 'work'])
+})
+
+test('starting fresh, only the findings pick the reviewer', () => {
+  const all = [reviewer(claude), reviewer(codex)]
+  const findings = round(['codex', { critical: 3 }], ['claude', { low: 1 }])
+  expect(choose(all, findings, undefined, false)).toEqual(['review-codex', 'codex'])
+})
+
+test('a reviewer whose preset was replaced keeps its account', () => {
+  const replaced = reviewer({ ...work, id: 'gone', command: `${work.command} --verbose` })
+  expect(choose([replaced], null)).toEqual(['review-gone', 'work'])
 })
 
 test('every window picks the same reviewer of a full tie, whatever order it lists them in', () => {
@@ -113,7 +125,7 @@ test('an explicit Fix agent wins and only its own provider and account can conti
 
 test('the button says who continues or why the fix starts fresh', () => {
   const plan = (r: SessionRecord, chosen?: DeviceManifest) =>
-    chooseFix({ anchor: r, records: [r], findings: null, devices, chosen })
+    chooseFix({ anchor: r, records: [r], findings: null, devices, chosen, continues: true })
   expect(describeFix(plan(reviewer(claude)), true)).toContain('Continue Review · claude')
   expect(describeFix(plan(reviewer(claude)), false)).toContain('Start fresh is selected')
   expect(describeFix(plan(reviewer(claude), codex), true)).toContain('differs from the reviewer')

@@ -46,6 +46,7 @@ export default function FixFindingsButton({
         findings,
         devices: s.devices,
         chosen: assigned(s.devices, s.agentRoles, 'fix')[0],
+        continues: continueReview(s.workspaceSettings),
       }),
       continueReview(s.workspaceSettings),
     ),

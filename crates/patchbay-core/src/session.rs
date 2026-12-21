@@ -1869,8 +1869,8 @@ impl Service {
             .unwrap()
             .get(&id)
             .is_some_and(|r| r.request_ids.contains(&request));
-        if !retried && matches!(mode, StartMode::Build(_)) {
-            // Resolve credentials without retaining them before retiring the planner.
+        if !retried && matches!(mode, StartMode::Build(_) | StartMode::Fix { .. }) {
+            // Resolve credentials without retaining them before retiring the planner or reviewer.
             let _ = crate::profiles::launch_token(&spec.command)?;
         }
         if !retried && (mode.new_conversation() || !self.pty.is_running(&id)) {
@@ -3608,12 +3608,13 @@ fn prepare_resume(
         crate::adapters::HistoryUnavailable("Provider conversation ID is unavailable".into())
     })?;
     spec.command = adapter.resume_with_env(resume_command, conversation, &spec.cwd, &spec.env)?;
-    crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
     // A fix may hold a former reviewer's conversation, whose read-only briefing must stay gone.
     if metadata.component_id == crate::model::TASK_ROOT_SCOPE && metadata.branch.is_some() {
         let option =
             crate::adapters::fresh_prompt_option(adapter, resume_command, &spec.cwd, &spec.env)?;
         spec.command.push_str(&option);
+    } else {
+        crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
     }
     Ok(original)
 }
@@ -7568,6 +7569,10 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A fake reviewer that reports the end of its turn and stays at its prompt.
+    #[cfg(unix)]
+    const REVIEWS: &str =
+        "[ -n \"$PATCHBAY_STATUS_FILE\" ] && echo review > \"$PATCHBAY_STATUS_FILE\"; cat";
     #[cfg(unix)]
     const REVIEWED: &str = "abcdef12-3456-7890-abcd-ef1234567890";
 
@@ -7633,7 +7638,11 @@ mod tests {
         }
         fn settle(&self, id: &str) {
             let deadline = Instant::now() + Duration::from_secs(20);
-            while self.service.snapshot(id).unwrap().status.active {
+            while !self.service.snapshot(id).is_some_and(|s| {
+                !s.status.active
+                    && (s.status.agent)
+                        .is_some_and(|a| a.state == crate::status::AgentState::Review)
+            }) {
                 assert!(Instant::now() < deadline, "session never settled");
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -7729,7 +7738,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fix_stops_only_the_settled_reviewer_run_it_was_given() {
-        let f = ReviewFixture::new("cat");
+        let f = ReviewFixture::new(REVIEWS);
         let reviewer = f.review("review");
         let generation = f.service.snapshot(&reviewer).unwrap().generation;
         let running = || f.service.pty.is_running(&reviewer);
@@ -7758,7 +7767,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn two_windows_cannot_start_two_fixes_for_one_review() {
-        let f = ReviewFixture::new("cat");
+        let f = ReviewFixture::new(REVIEWS);
         let reviewer = f.review("review");
         f.settle(&reviewer);
         let results = std::thread::scope(|scope| {
@@ -7776,7 +7785,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fresh_fix_is_checked_like_a_continued_one() {
-        let mut f = ReviewFixture::new("cat");
+        let mut f = ReviewFixture::new(REVIEWS);
         f.fix.0.adapter = Some(Adapter::Codex);
         let reviewer = f.review("review");
         f.settle(&reviewer);
@@ -7797,7 +7806,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fix_that_cannot_start_leaves_the_reviewer_resumable() {
-        let mut f = ReviewFixture::new("cat");
+        let mut f = ReviewFixture::new(REVIEWS);
         let reviewer = f.review("review");
         f.settle(&reviewer);
         // The operating system refuses to start a process with a NUL in its arguments. Only the
@@ -7819,7 +7828,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fix_that_cannot_continue_starts_fresh_and_leaves_the_reviewer_running() {
-        let mut f = ReviewFixture::new("printf 'args:%s\\n' \"$*\"; cat");
+        let mut f = ReviewFixture::new(REVIEWS);
         std::fs::remove_dir_all(f.dir.join("config/projects")).unwrap();
         let reviewer = f.review("review");
         f.settle(&reviewer);

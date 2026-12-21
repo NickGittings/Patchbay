@@ -14,7 +14,6 @@ import { findStory, startedStatus, updateStory } from './stories'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import { TASK_ROOT_SCOPE, plannerSessionId, sessionId } from '../types'
 import { buildControl, planRead, proposalApply, proposalRead, finishPlanning } from './ipc'
-import { workflowLog } from './simple'
 import { agentDevices, plannerDevice } from './plan'
 import { savePlanDraft } from './planDrafts'
 import { startTerminal } from './sessions'
@@ -210,14 +209,9 @@ async function handoffPlannerPlan(
   if (latest?.state === 'failedBeforeDelivery') clear(latest.requestId)
   else if (latest) {
     if (!latest.launchConfirmed) inspect(latest)
-    const logged = workflowLog(workspace.simple).some(
-      (e) => e.kind === 'action' && e.action === 'implement' && e.sessionId === latest.destination,
-    )
-    // A Builder closed or resumed since is no longer this request's to adopt.
-    if (
-      latest.current &&
-      (buildRequest === latest.requestId || (!buildRequest && (!logged || outstanding)))
-    ) {
+    // Only a launch this window or Auto is still waiting for: any other click builds the plan
+    // on screen. A Builder closed or resumed since is no longer this request's to adopt.
+    if (latest.current && (buildRequest ?? outstanding) === latest.requestId) {
       await markStoryBuilding(latest.story)
       clear(latest.requestId)
       if (presentation === 'follow') useStore.getState().setView('implementation')

@@ -936,6 +936,7 @@ function autoFix(
       findings,
       devices: presets,
       chosen,
+      continues: run.continueReview ?? true,
     })
   if (!run.fixChosen && deviceId === reviewAgents(run)[0]) {
     const { owner, device } = choose()
@@ -1499,7 +1500,11 @@ async function resume(
         run,
       )
   if (decision.stage === 'review') await Promise.all(reviewAgents(run).map(checkAutoHooks))
-  else if (agentStage(decision.stage)) await checkAutoHooks(agentFor(run, decision.stage))
+  else if (decision.stage === 'fix' && snapshot.reviewRecord) {
+    const presets = agentDevices(useStore.getState().devices)
+    const { deviceId } = autoFix(run, snapshot.reviewRecord, snapshot.findings, presets)
+    await checkAutoHooks(deviceId)
+  } else if (agentStage(decision.stage)) await checkAutoHooks(agentFor(run, decision.stage))
   if (peekController(projectId, task)?.phase === 'launching')
     throw new Error('Auto is still starting an agent; Resume once it has started')
   if (autoRun(projectId, task) !== run) return
@@ -1867,6 +1872,16 @@ async function stopLaunches(stopping: Tracked[]) {
     }),
   )
   return gone
+}
+async function waitForExit(sessionIds: string[]) {
+  const deadline = Date.now() + 10000
+  for (;;) {
+    const snapshots = await Promise.all(sessionIds.map((id) => terminalSnapshot(id, 0)))
+    if (!snapshots.some((s) => s?.running)) return
+    if (Date.now() >= deadline)
+      throw new Error('An Auto agent is still stopping. Try again once it has exited.')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
 }
 /** Stop every session the run tracks while its process generation still belongs to the run. */
 const trackedForStop = (run: AutoRun) =>
@@ -2322,12 +2337,15 @@ async function skip(projectId: string, task: string | null, by: AutoActor) {
     if (!build || build.state !== 'complete')
       throw new Error('Every assignment must be integrated before validation or review')
   }
+  let cancelled: Tracked | undefined
   if (run.stage === 'implement' && !run.sessionId && !run.workers?.length) {
-    await cancelPendingBuild(projectId, task, run)
+    cancelled = await cancelPendingBuild(projectId, task, run)
     checkSkipTarget(projectId, task, run)
   }
-  if (trackedForStop(run).length) {
-    await stopTracked(run)
+  if (cancelled || trackedForStop(run).length) {
+    const stopped = await stopTracked(run)
+    // The next stage works in the same files, so they must be done writing.
+    await waitForExit(cancelled ? [...stopped, cancelled.sessionId] : stopped)
     if (
       autoRun(projectId, task)?.runId !== run.runId ||
       autoRun(projectId, task)?.status === 'running'

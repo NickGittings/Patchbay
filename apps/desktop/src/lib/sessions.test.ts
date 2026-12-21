@@ -27,6 +27,7 @@ vi.mock('./ipc', () => ({
   sessionResume: vi.fn(async () => ''),
   terminalStart: vi.fn(async () => ''),
   terminalStop: vi.fn(async () => {}),
+  buildControl: vi.fn(async () => null),
   serviceRetire: vi.fn(async () => {}),
   terminalSnapshot: vi.fn(async () => null),
   terminalCloseGuard: vi.fn(async () => 'lease'),
@@ -2091,6 +2092,19 @@ test('a Chat lead without a team keeps its record too', async () => {
   await removeTaskTerminal(TASK_ROOT_SCOPE, 'lead', sid)
   expect(ipc.terminalStop).toHaveBeenCalledWith(sid)
   expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test('closing the tile of a Build still being reserved cancels its request', async () => {
+  const { preparingBuilds } = await import('./buildTransition')
+  const sid = sessionId(TASK_ROOT_SCOPE, 'builder', null, 'p')
+  preparingBuilds.set(sid, { projectId: 'p', task: null, requestId: 'request' })
+  try {
+    await removeTaskTerminal(TASK_ROOT_SCOPE, 'builder', sid)
+  } finally {
+    preparingBuilds.delete(sid)
+  }
+  const cancel = { kind: 'cancel', requestId: 'request' }
+  expect(ipc.buildControl).toHaveBeenCalledWith('p', null, cancel)
 })
 
 test('a root terminal that is not the Chat lead is stopped and forgotten', async () => {

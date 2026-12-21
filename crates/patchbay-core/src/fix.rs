@@ -5,6 +5,7 @@ use crate::{
     build::{open, settled, working},
     pty::SessionSpec,
     session::{Metadata, Record},
+    status::AgentState,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -130,7 +131,6 @@ pub(crate) fn route(
     };
     match adapter.resume_with_env(resume, &conversation, &spec.cwd, &spec.env) {
         Ok(resumed) => {
-            crate::adapters::require_executable(resume, &spec.cwd, &spec.env)?;
             // Its own review briefing would otherwise outrank the Fix one.
             let option =
                 crate::adapters::fresh_prompt_option(adapter, resume, &spec.cwd, &spec.env)?;
@@ -154,14 +154,19 @@ fn profile(command: &str) -> Result<Option<String>> {
 /// How long a fix that hasn't replied yet counts as working: it may not have reported its first turn.
 const STARTUP_GRACE_MS: u64 = 30_000;
 
-/// Whether an agent is still in a turn. What a finished turn left in the background doesn't
+/// Whether a reviewer may still be reviewing. Silence proves nothing, so like `reviewerBusy` in
+/// lib/review.ts this needs a reported end of turn. What that turn left in the background doesn't
 /// count: Auto fixes a review as soon as its verdict is saved.
 fn busy(record: &Record) -> bool {
     open(record)
-        && !record
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| settled(&s.status, false, false) || settled(&s.status, true, false))
+        && !record.snapshot.as_ref().is_some_and(|s| {
+            settled(&s.status, false, false)
+                || s.status
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| a.state == AgentState::Review)
+                    && settled(&s.status, true, false)
+        })
 }
 
 /// Whether `record` is a fix that may still edit the worktree at `cwd`.
@@ -297,8 +302,11 @@ mod tests {
         assert!(!busy(&review));
         assert!(!check(agent("review", false)));
         assert!(!check(agent("review", true)));
-        assert!(!check(serde_json::json!({})));
+        let reported = |state: &str| serde_json::json!({"agent": {"state": state, "sinceMs": 1}});
+        assert!(!check(reported("review")));
         for status in [
+            serde_json::json!({}),
+            reported("idle"),
             agent("working", false),
             agent("needsInput", false),
             serde_json::json!({"active": true}),

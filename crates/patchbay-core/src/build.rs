@@ -312,16 +312,16 @@ impl Control {
                     !archive(&path, &request_id)?.try_exists()?,
                     "Build request already used. Inspect the original Builder."
                 );
-                if let Some(old) = latest {
+                if let Some(old) = &latest {
                     old.check(&request_id, &transition, records)?;
-                    if old.request_id != request_id {
-                        crate::workspace::atomic_write(
-                            &archive(&path, &old.request_id)?,
-                            &serde_json::to_vec(&old)?,
-                        )?;
-                    }
                 }
                 check_idle(&path, project, task, records)?;
+                if let Some(old) = latest.filter(|old| old.request_id != request_id) {
+                    crate::workspace::atomic_write(
+                        &archive(&path, &old.request_id)?,
+                        &serde_json::to_vec(&old)?,
+                    )?;
+                }
                 let attempt = Attempt {
                     request_id,
                     destination,
@@ -536,8 +536,10 @@ impl Attempt {
         // Mirrored by BUILDER_ACCEPTED in lib/buildTransition.ts.
         ensure!(
             self.request_id != request
-                && self.updated_ms < next.approved_ms
-                && (builder.is_none() || self.revision != next.revision),
+                && (self.revision != next.revision
+                    // The same plan again: only once its Builder is gone, and never from an
+                    // approval given before that Builder started.
+                    || builder.is_none() && self.updated_ms < next.approved_ms),
             "A Builder already accepted this plan. Continue in its terminal, or stop it to build again."
         );
         ensure!(!builder.is_some_and(working), BUILDER_WORKING);
@@ -833,6 +835,13 @@ mod tests {
             refusal("new", "def", Some(builder(&["old"], true, &idle))),
             None
         );
+        // The clock may step back between two plans, but an old approval can't repeat a build.
+        let early = |revision: &str| {
+            let mut transition = next(revision);
+            transition.approved_ms = 1;
+            attempt.check("new", &transition, &[]).is_ok()
+        };
+        assert!(early("def") && !early("abc"));
         // One being stopped no longer holds the plan it accepted.
         let mut stopping = idle.clone();
         stopping["stopped"] = true.into();

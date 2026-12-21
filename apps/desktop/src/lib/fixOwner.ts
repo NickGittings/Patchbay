@@ -48,6 +48,7 @@ function reviewerDevice(record: SessionRecord, devices: DeviceManifest[]) {
     devices.find((d) => d.id === device) ??
     devices.find((d) => d.id === lane) ??
     devices.find((d) => d.command === command) ??
+    devices.find((d) => sameAccount(record, d)) ??
     devices.find((d) => d.adapter === adapter)
   )
 }
@@ -64,6 +65,7 @@ export function chooseFix({
   findings,
   devices,
   chosen,
+  continues,
 }: {
   /** A review of the branch in this worktree; its siblings in the latest round compete with it. */
   anchor: SessionRecord
@@ -71,6 +73,8 @@ export function chooseFix({
   findings: ReviewFindings | null | undefined
   devices: DeviceManifest[]
   chosen?: DeviceManifest
+  /** The Fix conversation choice. Starting fresh, only the findings pick the reviewer. */
+  continues: boolean
 }): { owner: SessionRecord; device: DeviceManifest | undefined } {
   const lanes = new Map(
     (findings?.reviewers ?? []).filter((r) => r.finished).map((r) => [r.lane ?? '', r.verdict]),
@@ -88,7 +92,7 @@ export function chooseFix({
     .filter((r) => !chosen || sameAccount(r, chosen))
     .sort(
       (a, b) =>
-        Number(resumable(b)) - Number(resumable(a)) ||
+        (continues ? Number(resumable(b)) - Number(resumable(a)) : 0) ||
         compareVerdicts(lanes.get(lane(a)), lanes.get(lane(b))) ||
         (sessionTimeMs(b) ?? 0) - (sessionTimeMs(a) ?? 0) ||
         (lane(a) < lane(b) ? -1 : 1),

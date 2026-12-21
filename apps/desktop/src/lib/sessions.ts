@@ -942,14 +942,20 @@ function exitOfClosedRun(sid: string, generation: number) {
   return closed === undefined || closed === generation
 }
 
+/** Cancel the Build still preparing `sid`, which the service may not know by session yet. */
+function cancelPreparing(sid: string) {
+  const pending = preparingBuilds.get(sid)
+  return (
+    pending &&
+    buildControl(pending.projectId, pending.task, {
+      kind: 'cancel',
+      requestId: pending.requestId,
+    })
+  )
+}
+
 export function stopTerminal(sessionId: string) {
-  const pending = preparingBuilds.get(sessionId)
-  const stop = pending
-    ? buildControl(pending.projectId, pending.task, {
-        kind: 'cancel',
-        requestId: pending.requestId,
-      })
-    : terminalStop(sessionId)
+  const stop: Promise<unknown> = cancelPreparing(sessionId) ?? terminalStop(sessionId)
   void stop.catch((e) => useStore.getState().setMessage(String(e), undefined, undefined, 'error'))
 }
 
@@ -1013,6 +1019,7 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
       if (useStore.getState().sessions[sid]?.running) await terminalStop(sid)
       return
     }
+    await cancelPreparing(sid)
     if (!(await stopAndWait(sid, 'Terminal is still stopping; remove it again.'))) return
     if (sessionMetadata.has(sid)) await forgetSessionRecord(sid)
   } catch (e) {

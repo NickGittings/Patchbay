@@ -758,7 +758,10 @@ test.each(['stop', 'skip', 'finish'] as const)(
       useStore.setState({ sessions: { s: reviewSession('working'), lane: { running: true } } })
       return request.lane === 'claude' ? 'lane' : 's'
     })
-    vi.mocked(ipc.terminalSnapshot).mockResolvedValue({ startedMs: 1000, running: true } as never)
+    vi.mocked(ipc.terminalSnapshot).mockImplementation(async (id) => {
+      const stopped = vi.mocked(ipc.terminalStop).mock.calls.some(([sid]) => sid === id)
+      return { startedMs: 1000, running: !stopped } as never
+    })
     await withFollower(async () => {
       await startAuto('p', 't', {
         ...run(),
@@ -7803,6 +7806,26 @@ test('skipStage cancels a pending direct Build and stops an owned handoffPlanner
   await skipStage('p', 't')
   expect(ipc.buildControl).toHaveBeenCalledWith('p', 't', { kind: 'cancel', requestId: 'pending' })
   expect(ipc.terminalStop).toHaveBeenCalledWith('planner')
+  expect(autoRun('p', 't')).toMatchObject({ stage: 'review', status: 'running' })
+})
+
+test('Skip starts the review only once a Builder it cancelled has exited', async () => {
+  load()
+  vi.mocked(ipc.buildControl).mockResolvedValueOnce({
+    destination: 'builder-1',
+    state: 'confirmed',
+    launchConfirmed: true,
+    current: true,
+    running: true,
+  } as Awaited<ReturnType<typeof ipc.buildControl>>)
+  let polls = 0
+  vi.mocked(ipc.terminalSnapshot).mockImplementation(async () => {
+    expect(autoRun('p', 't')?.stage).toBe('implement')
+    return { running: ++polls < 3 } as never
+  })
+  setRun({ stage: 'implement', status: 'paused', buildRequest: 'reserved', sessionId: undefined })
+  await skipStage('p', 't')
+  expect(polls).toBe(3)
   expect(autoRun('p', 't')).toMatchObject({ stage: 'review', status: 'running' })
 })
 
