@@ -1,3 +1,4 @@
+import { LEAD_REDIRECT } from '../lib/autoSettings'
 import { isWindows } from '../lib/platform'
 import { discardSettings } from '../lib/confirm'
 import { RoleDraft, useRoleDraft } from './RoleDraft'
@@ -157,6 +158,19 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
           <p className="hint">
             Let the lead coordinate planning, building and review. Turn off for direct answers and
             delegated changes. Applies with your next message.
+          </p>
+          <label className="settings-toggle">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={settings[LEAD_REDIRECT]}
+              onChange={(e) => setSettings({ ...settings, [LEAD_REDIRECT]: e.target.checked })}
+            />
+            Allow the lead to change Auto stages autonomously
+          </label>
+          <p className="hint">
+            On autonomous runs, the lead can interrupt active agents and restart or change stages.
+            Other runs require your instruction. Merge approval stays with you.
           </p>
           <label className="settings-toggle">
             <input

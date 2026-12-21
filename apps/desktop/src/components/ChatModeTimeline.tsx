@@ -186,6 +186,12 @@ export default function ChatModeTimeline({
                 />
               )
             }
+            if (item.kind === 'line')
+              return (
+                <p className="chat-auto-change" key={item.id}>
+                  {item.text}
+                </p>
+              )
             // Chat shows no stage cards; the lead reports plans, reviews and merges.
             return null
           })

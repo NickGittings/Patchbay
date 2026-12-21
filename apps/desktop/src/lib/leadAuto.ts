@@ -11,6 +11,7 @@ import {
 import { assigned, autoRoleAgents } from './agentRoles'
 import { agentDevices } from './plan'
 import {
+  REDIRECT_STAGES,
   MAX_ROUNDS,
   MERGE_APPROVAL_REASON,
   autoOverrides,
@@ -130,7 +131,7 @@ export function autoOutcome(
   )
     return {
       state: 'completed',
-      text: `${label}${where} is reviewed and waiting for the user's merge approval. Don't merge it: the user approves merges.`,
+      text: `${label}${where} is waiting for the user's merge approval. Don't merge it: the user approves merges.`,
     }
   // The user asked it to stop; a resume would restart what they meant to end.
   if (run.status === 'paused' && run.stopPending)
@@ -176,6 +177,8 @@ export function leadAutoTask(team: ChatTeam, id: string): string | null {
   const started = team.requests?.find((r) => r.id === id && r.action === 'startAuto')
   if (!started) throw new Error(`Unknown startAuto request ${id}`)
   const fresh = newWorktreeSettings(started.settings.newWorktree)
+  const follow = savedFollow(started.follow)
+  if (follow) return follow.task
   const saved = savedAutoRun(started.result)
   if (saved && (saved.task || !fresh)) return saved.task
   if (!fresh) return requestTeam(team, started, { started: true }).task
@@ -338,6 +341,17 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     merge: requestedMerge,
     ...requested
   } = request.settings
+  if (requested.stage !== undefined && !REDIRECT_STAGES.some((s) => s === requested.stage))
+    throw new Error('Choose a valid Auto stage. Only the user can approve a merge.')
+  for (const key of Object.keys(requested))
+    if (
+      !['stage', 'goal', 'effort', 'autonomous', 'background', 'resumeOnUsageReset'].includes(key)
+    )
+      throw new Error('Unsupported Auto setting: ' + key)
+  for (const key of ['autonomous', 'background', 'resumeOnUsageReset']) {
+    if (requested[key] !== undefined && typeof requested[key] !== 'boolean')
+      throw new Error(key + ' must be a boolean')
+  }
   const fresh = newWorktreeSettings(newWorktree)
   if (fresh && typeof storyId !== 'string') throw new Error('newWorktree needs a story')
   // Loaded only for a story, the board's code and its imports aren't needed otherwise.
@@ -573,6 +587,36 @@ async function storyWorktree(team: ChatTeam, request: Workflow, run: LeadAutoRun
   }
 }
 
+export async function createLeadWorktree(team: ChatTeam, settings: Workflow['settings']) {
+  const { title, branch, base, components = [] } = settings
+  if (
+    !nonEmptyPreset(title) ||
+    (branch !== undefined && !nonEmptyPreset(branch)) ||
+    (base !== undefined && !nonEmptyPreset(base))
+  )
+    throw new Error('Provide a title and valid optional branch and base')
+  const state = projectStateOf(team.projectId)
+  if (
+    !state ||
+    !Array.isArray(components) ||
+    components.some((id) => !state.nodes.some((n) => n.id === id))
+  )
+    throw new Error('Unknown worktree components')
+  const { branchFor, createBackgroundTask } = await import('./tasks')
+  const chosen = await reserveBranch(team.projectId, branch ?? (branchFor(title) || 'work'))
+  try {
+    const task = await createBackgroundTask(team.projectId, {
+      title: title.trim(),
+      branch: chosen,
+      base,
+      components: [...new Set<string>(components)],
+    })
+    return JSON.stringify({ id: task.id, branch: task.branch ?? chosen, path: task.worktree })
+  } finally {
+    releaseBranch(team.projectId, chosen)
+  }
+}
+
 const launching = new Set<string>()
 const launchKey = (team: ChatTeam, request: Workflow) =>
   `${team.projectId}\n${team.id}\n${request.id}`
@@ -702,7 +746,15 @@ export async function settleLeadAuto(team: ChatTeam, request: Workflow) {
   if (await stopping(team, saved.task, run)) return
   const outcome = autoOutcome(run, saved, request.id)
   if (!outcome) return
-  if (!run || !outcome.text.endsWith(FOLLOWED)) return finish(outcome.state, outcome.text)
+  // Keep a durable target even when the terminal result replaces the request's JSON.
+  // A failed run can be retried, and a merge wait can be redirected back to review.
+  if (
+    !run ||
+    (lineage(run) !== saved.runId && run.runId !== saved.runId) ||
+    run.status === 'done' ||
+    run.status === 'stopped'
+  )
+    return finish(outcome.state, outcome.text)
   const follow: LeadAutoFollow = {
     task: saved.task,
     ownershipId: lineage(run)!,
@@ -761,7 +813,7 @@ export async function followLeadAuto(team: ChatTeam, request: Workflow) {
 
 /**
  * Follow the run by its ownership, which every new runId keeps. A replaced or removed run is
- * noted once, as the request's last outcome: the lead's controls now reach whatever runs there.
+ * noted once. A request addressed to the old run cannot control its replacement.
  */
 async function followRun(team: ChatTeam, request: Workflow, follow: LeadAutoFollow) {
   const state = projectStateOf(team.projectId)

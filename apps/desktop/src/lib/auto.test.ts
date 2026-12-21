@@ -115,6 +115,7 @@ vi.mock('./reviewAgents', async () => {
 })
 const {
   inferStage,
+  redirectAuto,
   nextStep,
   reviewDecision,
   mergeableHead,
@@ -7341,3 +7342,209 @@ test.each([true, false])(
     })
   },
 )
+
+test.each(['plan', 'implement', 'validate', 'review', 'mergeGate'] as const)(
+  'redirects Auto to %s with its ownership and budget intact',
+  async (stage) => {
+    load()
+    vi.mocked(ipc.planRead).mockResolvedValue({ text: 'Build it', cut: false })
+    setRun({
+      status: 'paused',
+      round: 2,
+      reviewedHead: 'abc',
+      reviewRound: 'old',
+      resumeTrigger: { kind: 'time', atMs: 999999 },
+      log: [{ text: 'prior', atMs: 10 }],
+    })
+    await redirectAuto('p', 't', autoRun('p', 't')!, stage)
+    const changed = autoRun('p', 't')!
+    expect(changed).toMatchObject({
+      ownershipId: 'run',
+      stage,
+      round: 2,
+      goal: 'Goal',
+      status: stage === 'mergeGate' ? 'waitingOnYou' : 'running',
+    })
+    expect(changed.runId).not.toBe('run')
+    expect(changed.reviewedHead).toBeUndefined()
+    expect(changed.reviewRound).toBeUndefined()
+    expect(changed.resumeTrigger).toBeUndefined()
+    expect(changed.log[0].text).toBe('prior')
+    expect(changed.log.at(-1)?.text).toContain(stage === 'review' ? 'restarted' : 'changed')
+  },
+)
+test('redirect waits for every owned review lane and preserves validation failures', async () => {
+  load()
+  setRun({
+    sessionId: 'a',
+    sessionOwned: true,
+    sessionStartedMs: 12,
+    laneSessions: [{ sessionId: 'b', startedMs: 12 }],
+    validationFindings: 'broken',
+  })
+  const active = new Set(['a', 'b'])
+  vi.mocked(ipc.terminalSnapshot).mockImplementation(async (id) =>
+    active.has(id)
+      ? ({ running: true, startedMs: 12 } as Awaited<ReturnType<typeof ipc.terminalSnapshot>>)
+      : null,
+  )
+  vi.mocked(ipc.terminalStop).mockImplementation(async (id) => {
+    expect(autoRun('p', 't')?.stage).toBe('review')
+    active.delete(id)
+  })
+  await redirectAuto('p', 't', autoRun('p', 't')!, 'validate')
+  expect(active.size).toBe(0)
+  expect(autoRun('p', 't')).toMatchObject({ stage: 'validate', validationFindings: 'broken' })
+})
+test('a failed redirect stays paused without starting replacement work', async () => {
+  load()
+  setRun({ sessionId: 's', sessionOwned: true, sessionStartedMs: 1000 })
+  vi.mocked(ipc.terminalSnapshot).mockRejectedValueOnce(new Error('offline'))
+  await expect(redirectAuto('p', 't', autoRun('p', 't')!, 'plan')).rejects.toThrow('offline')
+  expect(autoRun('p', 't')).toMatchObject({ stage: 'review', status: 'paused', stopPending: true })
+})
+test('redirect refuses an agent question, exhausted fix budget, missing plan and stale target before interruption', async () => {
+  load()
+  setRun({ waitingFor: 'agentInput' })
+  await expect(redirectAuto('p', 't', autoRun('p', 't')!, 'review')).rejects.toThrow('Answer')
+  setRun({ round: 3 })
+  const old = autoRun('p', 't')!
+  await expect(redirectAuto('p', 't', old, 'fix')).rejects.toThrow('budget')
+  await expect(redirectAuto('p', 't', old, 'implement')).rejects.toThrow('plan')
+  setRun({ runId: 'new' })
+  await expect(redirectAuto('p', 't', old, 'review')).rejects.toThrow('changed')
+  expect(ipc.terminalStop).not.toHaveBeenCalled()
+})
+
+const leadTeam = {
+  projectId: 'p',
+  task: null,
+  lead: { sessionId: 'lead', generation: 1 },
+  state: 'running',
+} as import('./chatTeams').ChatTeam
+async function requestAuto(
+  action: import('../types').WorkflowAction,
+  settings: Record<string, unknown> = {},
+) {
+  const { applyLeadControl } = await import('./leadAutoControls')
+  return applyLeadControl(leadTeam, 't', {
+    id: 'request',
+    action,
+    settings: { runId: 'run', ...settings },
+    state: 'starting',
+    result: null,
+  })
+}
+test('lead requires current user direction or an opted-in autonomous run', async () => {
+  load()
+  setRun({ autonomous: true })
+  const before = useStore.getState().workspaceSettings
+  try {
+    await expect(requestAuto('setAutoStage', { stage: 'plan', autonomous: true })).rejects.toThrow(
+      'disabled',
+    )
+    await expect(
+      requestAuto('setAutoStage', { stage: 'plan', instruction: 'invented' }),
+    ).rejects.toThrow('instruction')
+    useStore.setState({ workspaceSettings: { ...before, allowLeadAutoRedirect: true } })
+    setRun({ autonomous: true, status: 'paused', pauseKind: 'user' })
+    await expect(requestAuto('setAutoStage', { stage: 'plan', autonomous: true })).rejects.toThrow(
+      'disabled',
+    )
+    setRun({ autonomous: true, importedFrom: 'tracker' })
+    await expect(requestAuto('setAutoStage', { stage: 'plan', autonomous: true })).rejects.toThrow(
+      'disabled',
+    )
+    setRun({ autonomous: true })
+    await requestAuto('setAutoStage', { stage: 'plan', autonomous: true })
+    expect(autoRun('p', 't')?.stage).toBe('plan')
+  } finally {
+    useStore.setState({ workspaceSettings: before })
+  }
+})
+test('an explicit instruction redirects Auto in the selected worktree and rejects a replay', async () => {
+  load()
+  setRun()
+  const instruction = 'Go back to Plan'
+  const { logSimple } = await import('./simpleActions')
+  logSimple('p', null, {
+    kind: 'prompt',
+    stage: 'plan',
+    sessionId: 'lead',
+    generation: 1,
+    text: instruction,
+    mentions: [],
+  })
+  await requestAuto('setAutoStage', { stage: 'plan', instruction })
+  expect(autoRun('p', 't')?.stage).toBe('plan')
+  await expect(requestAuto('setAutoStage', { stage: 'plan', instruction })).rejects.toThrow(
+    'changed',
+  )
+})
+test('lead schedule, usage preferences and cancellation use the same run and preserve a one-time choice', async () => {
+  load()
+  setRun({ status: 'paused', pauseKind: 'user' })
+  const atMs = Date.now() + 60000
+  await requestAuto('scheduleAutoResume', { atMs })
+  await requestAuto('setAutoUsageResume', { enabled: true })
+  expect(autoRun('p', 't')).toMatchObject({
+    resumeTrigger: { kind: 'time', atMs },
+    resumeOnUsageReset: true,
+  })
+  await requestAuto('cancelAutoResume')
+  expect(autoRun('p', 't')?.resumeTrigger).toBeUndefined()
+  await expect(requestAuto('scheduleAutoResume', { atMs: 1 })).rejects.toThrow('future')
+})
+test('lead can skip paused validation only on request', async () => {
+  load()
+  setRun({ stage: 'validate', status: 'paused', validationFindings: 'broken' })
+  const instruction = 'Skip validation'
+  const { logSimple } = await import('./simpleActions')
+  logSimple('p', null, {
+    kind: 'prompt',
+    stage: 'plan',
+    sessionId: 'lead',
+    generation: 1,
+    text: instruction,
+    mentions: [],
+  })
+  await requestAuto('skipAutoStage', { instruction })
+  expect(autoRun('p', 't')?.stage).toBe('review')
+  expect(autoRun('p', 't')?.validationFindings).toBeUndefined()
+})
+test('lead reports worktree blockers, review and remaining fix budget', async () => {
+  load()
+  setRun({
+    branch: 'feature',
+    round: 2,
+    status: 'paused',
+    pauseKind: 'usage',
+    limitedProviders: ['codex'],
+  })
+  vi.mocked(ipc.reviewRead).mockResolvedValue(findings({ high: 1 }))
+  const { leadAutoCatalog } = await import('./leadAutoCatalog')
+  expect((await leadAutoCatalog('p', null, []))?.runs[0]).toMatchObject({
+    worktree: 't',
+    remaining: 1,
+    review: { verdict: { counts: { high: 1 } } },
+    controls: { changeAgent: true },
+    destinations: { scan: 'No scanners configured' },
+  })
+})
+
+test('lead retry resumes a failed run with its original ownership and refuses pending stops', async () => {
+  load()
+  setRun({ status: 'failed', stopPending: true })
+  await expect(requestAuto('retryAuto')).rejects.toThrow('Stop')
+  setRun({ status: 'failed', round: 1 })
+  await requestAuto('retryAuto')
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running', ownershipId: 'run', round: 1 })
+})
+test('only a usage pause accepts a lead preset swap', async () => {
+  loadLimitPresets()
+  setRun({ status: 'paused', pauseKind: 'user' })
+  await expect(requestAuto('resumeAuto', { device: 'claude' })).rejects.toThrow('unavailable')
+  setRun({ ...usagePause, limitedProviders: ['codex'] })
+  await requestAuto('resumeAuto', { device: 'claude' })
+  expect(autoRun('p', 't')?.reviewers).toEqual(['claude', 'other'])
+})

@@ -81,6 +81,11 @@ pub enum Proposes {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StoryEdit {
+    pub components: Option<Vec<String>>,
+    #[serde(default)]
+    pub add_components: Vec<String>,
+    #[serde(default)]
+    pub remove_components: Vec<String>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub acceptance: Option<Vec<String>>,

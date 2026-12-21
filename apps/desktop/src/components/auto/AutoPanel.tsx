@@ -17,6 +17,7 @@ import {
   resumeAuto,
   resumeAutoWithAgent,
   skipStage,
+  redirectAuto,
   stopAuto,
 } from '../../lib/auto'
 import { revealTerminal } from '../../lib/attention'
@@ -36,6 +37,10 @@ import Dialog from '../Dialog'
 import { autoDraftKey, autoDrafts, replacementAutoDraft } from '../../lib/autoDrafts'
 import {
   canContinueAuto,
+  REDIRECT_STAGES,
+  STAGE_LABELS,
+  redirectBlocker,
+  type RedirectStage,
   finished as ended,
   STATUS_LABELS,
   taskPassed,
@@ -112,6 +117,7 @@ export default function AutoPanel({
   onIntegrations: (provider?: HookProvider) => void
   simple?: boolean
 }) {
+  const records = useStore((s) => s.sessionRecords)
   const keepAwake = useStore((s) => s.workspaceSettings.autoKeepAwake === true)
   const power = useAutoPower()
   const run = useStore((s) => s.auto)
@@ -126,6 +132,7 @@ export default function AutoPanel({
     tree?: string
     configure: boolean
   }>()
+  const [change, setChange] = useState<{ run: AutoRun; target: RedirectStage; key: string }>()
   const [stopping, setStopping] = useState(false)
   // The stopped run whose replacement setup should take focus once, not every later setup.
   const [focusSetupFor, setFocusSetupFor] = useState<string>()
@@ -146,12 +153,12 @@ export default function AutoPanel({
   // advance the run (merge, resume, skip) exclude each other; Pause and Stop stay available so
   // they can still cancel a slow Resume.
   const [pending, setPending] = useState<ReadonlySet<SimpleAction>>(new Set())
-  const advancing = (['mergeApproval', 'resumeAuto', 'skipStage'] as SimpleAction[]).some((a) =>
-    pending.has(a),
-  )
+  const advancing = (
+    ['mergeApproval', 'resumeAuto', 'skipStage', 'setAutoStage'] as SimpleAction[]
+  ).some((a) => pending.has(a))
   const blocked = (action: SimpleAction) =>
     pending.has(action) ||
-    (advancing && ['mergeApproval', 'resumeAuto', 'skipStage'].includes(action))
+    (advancing && ['mergeApproval', 'resumeAuto', 'skipStage', 'setAutoStage'].includes(action))
   const act = (
     action: SimpleAction,
     fn: (id: string, task: string | null) => void | Promise<void>,
@@ -161,6 +168,7 @@ export default function AutoPanel({
     void Promise.resolve()
       .then(() => fn(projectId, task))
       .then(() => {
+        if (action === 'setAutoStage') return
         if (isAutoControl(action))
           void recordAutoControl(projectId, task, action, run, simple ? 'chat' : 'manual')
         // Merge approval and skips are Chat's own narration.
@@ -346,6 +354,80 @@ export default function AutoPanel({
             branch={run.branch}
             refresh={`${run.stage}:${run.status}:${run.log.length}`}
           />
+        )}
+        {!finished && (
+          <label className="auto-redirect">
+            Change stage
+            <select
+              value=""
+              disabled={advancing || stopping || run.stopPending}
+              onChange={(e) => {
+                setError('')
+                setChange({ run, key: draftKey, target: e.target.value as RedirectStage })
+              }}
+            >
+              <option value="" disabled>
+                {STAGE_LABELS[run.stage]} (current)
+              </option>
+              {REDIRECT_STAGES.filter((s) => s !== 'mergeGate' || !inPlace(run)).map((s) => {
+                const why = redirectBlocker(run, s)
+                return (
+                  <option key={s} value={s} disabled={!!why}>
+                    {run.stage === s ? 'Restart ' : ''}
+                    {STAGE_LABELS[s]}
+                    {why ? ' — ' + why : ''}
+                  </option>
+                )
+              })}
+            </select>
+          </label>
+        )}
+        {change && change.key === draftKey && change.run.runId === run.runId && projectId && (
+          <Dialog
+            className="confirm-dialog auto-stage-change"
+            title={change.target === change.run.stage ? 'Restart stage' : 'Change stage'}
+            onClose={() => setChange(undefined)}
+            footer={
+              <>
+                <button autoFocus onClick={() => setChange(undefined)}>
+                  Cancel
+                </button>
+                <button
+                  className="primary"
+                  disabled={blocked('setAutoStage') || stopping}
+                  onClick={() => {
+                    setChange(undefined)
+                    act('setAutoStage', (id, t) => redirectAuto(id, t, change.run, change.target))
+                  }}
+                >
+                  {change.target === change.run.stage ? 'Restart' : 'Change stage'}
+                </button>
+              </>
+            }
+          >
+            <p>
+              {change.target === change.run.stage
+                ? 'Restart ' + STAGE_LABELS[change.target]
+                : 'Move from ' +
+                  STAGE_LABELS[change.run.stage] +
+                  ' to ' +
+                  STAGE_LABELS[change.target]}{' '}
+              in {worktreeLabel({ projectId, task })}?
+            </p>
+            <p>
+              Auto will stop its current {STAGE_LABELS[change.run.stage]} agents and validation,
+              cancel any scheduled resume and keep your files and remaining fix rounds.
+            </p>
+            {change.run.sessionId && (
+              <p>
+                Auto is tracking{' '}
+                {[change.run.sessionId, ...(change.run.laneSessions ?? []).map((l) => l.sessionId)]
+                  .map((id) => records.find((r) => r.id === id)?.metadata.name ?? id)
+                  .join(', ')}
+                .
+              </p>
+            )}
+          </Dialog>
         )}
         <div className="auto-controls">
           {run.stage === 'mergeGate' && run.status === 'waitingOnYou' && !inPlace(run) && (

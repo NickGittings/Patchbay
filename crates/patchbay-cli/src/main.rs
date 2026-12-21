@@ -273,6 +273,29 @@ mod tests {
         assert!(matches!(created.cmd, Cmd::Agent {
             command: AgentCmd::StoryCreate { kind: StoryKind::Story, acceptance, components, .. },
         } if acceptance == ["Filter epics", "Filter stories"] && components == ["ui"]));
+        let patched = parse(&[
+            "story-update",
+            "s1",
+            "--add-component",
+            "web",
+            "--remove-component",
+            "api",
+        ])
+        .unwrap();
+        assert!(
+            matches!(patched.cmd,Cmd::Agent{command:AgentCmd::StoryUpdate{add_components,remove_components,..}} if add_components==["web"] && remove_components==["api"])
+        );
+        assert!(parse(&["story-update", "s1", "--clear-components"]).is_ok());
+        assert!(
+            parse(&[
+                "story-update",
+                "s1",
+                "--clear-components",
+                "--component",
+                "web"
+            ])
+            .is_err()
+        );
         let added = parse(&["worktree-add", "--path", "/repo-side"]).unwrap();
         assert!(matches!(added.cmd, Cmd::Agent {
             command: AgentCmd::WorktreeAdd { path, title: None },
@@ -695,6 +718,14 @@ enum AgentCmd {
     /// Edit a board item. Use --close or --reopen to change an epic or feature's status.
     StoryUpdate {
         id: String,
+        #[arg(long="component", conflicts_with_all=["add_components","remove_components","clear_components"])]
+        components: Option<Vec<String>>,
+        #[arg(long = "add-component")]
+        add_components: Vec<String>,
+        #[arg(long = "remove-component")]
+        remove_components: Vec<String>,
+        #[arg(long, conflicts_with_all=["add_components","remove_components"])]
+        clear_components: bool,
         #[arg(long)]
         title: Option<String>,
         #[arg(long)]
@@ -918,6 +949,10 @@ fn agent(command: AgentCmd) -> Result<bool> {
             },
             AgentCmd::StoryUpdate {
                 id,
+                components,
+                add_components,
+                remove_components,
+                clear_components,
                 title,
                 description,
                 acceptance,
@@ -929,6 +964,13 @@ fn agent(command: AgentCmd) -> Result<bool> {
             } => Action::StoryUpdate {
                 id,
                 edit: StoryEdit {
+                    components: if clear_components {
+                        Some(vec![])
+                    } else {
+                        components
+                    },
+                    add_components,
+                    remove_components,
                     title,
                     description,
                     acceptance,

@@ -1249,6 +1249,9 @@ test('a started run whose id was not saved is adopted instead of failing', async
 })
 
 test('pause controls the run of the startAuto request it names', async () => {
+  useStore
+    .getState()
+    .patchTask('p', 'wt', { auto: { runId: 'run', status: 'running', stage: 'plan' } as AutoRun })
   const saved = mockRequestDriver('pauseAuto', { request: 'story-run' })
   saved.requests!.push({
     id: 'story-run',
@@ -1891,4 +1894,43 @@ test('a lead record keeps the model chosen for it, not the one its preset names'
   })
   expect(launched('gpt-5')).toMatchObject({ device: 'codex', model: 'gpt-5' })
   expect(launched('own')).not.toHaveProperty('model')
+})
+
+test('a stale Auto request cannot stop its replacement', async () => {
+  useStore.getState().patchTask('p', null, {
+    auto: { runId: 'replacement', stage: 'review', status: 'running' } as AutoRun,
+  })
+  const saved = mockRequestDriver('stopAuto', { request: 'old' })
+  saved.requests!.push({
+    id: 'old',
+    action: 'startAuto',
+    state: 'completed',
+    settings: {},
+    result: JSON.stringify({ task: null, runId: 'first' }),
+  })
+  await refreshChatTeams('p')
+  expect(saved.requests![0]).toMatchObject({
+    state: 'failed',
+    result: expect.stringContaining('replaced'),
+  })
+  expect(leadAutoControl).not.toHaveBeenCalled()
+})
+test('standalone worktree creation avoids branch collisions and starts no Auto run', async () => {
+  const tasks = await import('./tasks')
+  const saved = mockRequestDriver('createWorktree', { title: 'Import', base: 'main' })
+  await refreshChatTeams('p')
+  expect(tasks.createBackgroundTask).toHaveBeenCalledWith('p', {
+    branch: 'import-2',
+    title: 'Import',
+    base: 'main',
+    components: [],
+  })
+  expect(saved.requests![0].state).toBe('completed')
+  expect(startAuto).not.toHaveBeenCalled()
+})
+test.each(['merge', 'done', 'nonsense'])('lead cannot start Auto at %s', async (stage) => {
+  const saved = mockRequestDriver('startAuto', { stage })
+  await refreshChatTeams('p')
+  expect(saved.requests![0].state).toBe('failed')
+  expect(startAuto).not.toHaveBeenCalled()
 })

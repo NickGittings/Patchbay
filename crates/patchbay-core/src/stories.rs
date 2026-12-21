@@ -549,6 +549,17 @@ pub fn upsert_external(
 /// # Errors
 /// Fails for unknown items, invalid parents, or store I/O.
 pub fn update(root: &Path, id: &str, patch: StoryPatch) -> Result<Story> {
+    update_with_components(root, id, patch, &[], &[])
+}
+
+// Apply incremental edits under the same board lock as the other fields.
+pub(crate) fn update_with_components(
+    root: &Path,
+    id: &str,
+    patch: StoryPatch,
+    add: &[String],
+    remove: &[String],
+) -> Result<Story> {
     modify(root, |stories| {
         let index = stories
             .iter()
@@ -574,6 +585,12 @@ pub fn update(root: &Path, id: &str, patch: StoryPatch) -> Result<Story> {
         }
         if let Some(v) = patch.components {
             item.components = v;
+        }
+        item.components.retain(|c| !remove.contains(c));
+        for component in add {
+            if !item.components.contains(component) {
+                item.components.push(component.clone());
+            }
         }
         if let Some(v) = patch.task {
             // Capture the new work's baseline even when reusing the same worktree.
@@ -1451,7 +1468,18 @@ mod tests {
         .unwrap();
         assert_eq!(updated.created_ms, item.created_ms);
         assert!(updated.task_head.is_some());
-        assert_eq!(load(&root).unwrap(), vec![updated]);
+        assert_eq!(load(&root).unwrap(), vec![updated.clone()]);
+        let patched = update_with_components(
+            &root,
+            &item.id,
+            StoryPatch::default(),
+            &["web".into(), "web".into()],
+            &["api".into()],
+        )
+        .unwrap();
+        assert_eq!(patched.components, ["web"]);
+        assert_eq!(patched.status, updated.status);
+        assert_eq!(patched.task, updated.task);
         update(
             &root,
             &item.id,

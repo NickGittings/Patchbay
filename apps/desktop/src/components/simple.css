@@ -2204,3 +2204,12 @@ p.simple-turn-time,
 .chat-history-transcript {
   border-top: 1px solid var(--border);
 }
+
+.chat-auto-change {
+  margin: 0.625rem 0;
+  padding-inline-start: 0.75rem;
+  border-inline-start: 2px solid var(--border);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}

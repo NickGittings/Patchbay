@@ -19,8 +19,8 @@ export const continuable = (run: Pick<AutoRun, 'status' | 'waitingFor'>) =>
 /**
  * Whether Continue moves the run on, the one rule for the Auto panel's Resume,
  * the stage strip's Continue Auto and the lead's resumeAuto: `continuable`, or a failed run the user
- * retries after fixing its cause. Only the user may resume a run whose Stop hasn't finished, or one
- * that failed; the lead never does.
+ * retries after fixing its cause. A lead retry uses retryAuto explicitly. Only the user can
+ * resume a run whose Stop hasn't finished.
  */
 export const canContinueAuto = (
   run: Pick<AutoRun, 'status' | 'waitingFor' | 'stopPending'>,
@@ -80,6 +80,35 @@ export const STAGE_LABELS: Record<AutoStage, string> = {
   merge: 'Merge',
   done: 'Done',
 }
+export const LEAD_REDIRECT = 'allowLeadAutoRedirect'
+export const REDIRECT_STAGES = [
+  'scan',
+  'plan',
+  'implement',
+  'validate',
+  'review',
+  'fix',
+  'mergeGate',
+] as const
+export type RedirectStage = (typeof REDIRECT_STAGES)[number]
+export function redirectBlocker(run: AutoRun, stage: RedirectStage) {
+  if (!REDIRECT_STAGES.includes(stage)) return 'Unknown Auto destination'
+  if (finished(run.status)) return 'Resume or start a run first'
+  if (run.stopPending) return 'Finish stopping Auto first'
+  if (run.stage === 'merge') return 'A merge cannot be interrupted'
+  if (run.waitingFor === 'agentInput' || run.inputSessionId) return 'Answer the agent first'
+  if (stage === 'scan' && !run.scanners?.length) return 'No scanners configured'
+  if (stage === 'plan' && !run.goal?.trim()) return 'Describe the goal first'
+  if (
+    stage === 'fix' &&
+    run.round >=
+      (run.overrides?.maxRounds ?? EFFORT[run.effort]?.maxRounds ?? EFFORT.standard.maxRounds)
+  )
+    return 'Fix budget exhausted'
+  if (stage === 'mergeGate' && run.baseCommit) return 'Runs in place have no merge'
+  if (stage === 'mergeGate' && run.validationFindings) return 'Resolve validation failures first'
+}
+
 export const STAGES: AutoStage[] = [
   'scan',
   'plan',

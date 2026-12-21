@@ -206,3 +206,9 @@ Settings → Auto controls usage scheduling and idle sleep prevention for both v
 The shared Auto panel offers a one-time wake and resume choice by default. Its
 per-pause decisions take precedence over automatic scheduling.
 See [Scheduler](scheduler.md#waking-for-a-usage-reset).
+
+### Changing a running stage
+
+**Change stage** in the shared Auto panel and the lead's `setAutoStage` use `redirectAuto`. Selecting the current stage restarts it. The picker offers Scan, Plan, Build, Validate, Review, Fix and, for branch runs, Merge approval. A direct merge or completion is never a redirect destination. The panel confirms the worktree and interruption. Resume still infers the stage from existing work.
+
+Preflight checks the checkout, running agents, provider integration, goal, plan, findings, and remaining fix budget as applicable. A redirect refuses an executing merge, unanswered agent question, pending stop or overlapping launch. The confirmed stop path parks the run under a new execution ID, moves its linked stories, cancels a scheduled resume and waits for owned work to exit. It keeps the worktree lease and checks the checkout and destination again. If interruption fails the run stays paused with the reason. The successful transition clears obsolete session and approval state while retaining the log, settings, fix count and outstanding validation failures. A redirect to Merge approval waits for the user even on an automatic run.

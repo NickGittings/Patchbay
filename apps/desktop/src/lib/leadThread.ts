@@ -79,6 +79,7 @@ export function leadThread({
       (item.kind === 'agent' &&
         // The user's own messages always stay, whoever received them.
         (leads.has(item.sessionId) || item.entries.some((e) => e.kind === 'prompt'))) ||
+      (item.kind === 'line' && (item.action === 'setAutoStage' || item.action === 'autoControl')) ||
       (item.kind === 'files' && !liveFileTaskIds.has(item.taskId)),
   )
   const items = [...keptSaved, ...liveConversation, ...liveFiles]

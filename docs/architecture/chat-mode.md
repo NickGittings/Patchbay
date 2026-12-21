@@ -247,8 +247,8 @@ starting in Workflow mode receives an initial passive note rather than a toggle 
 `Control::Catalog.workflow` (`Option<bool>` so an older build's catalog leaves `Team.workflow`
 alone). Core stores it as `Team.workflow` (`agent team` shows it); every effective change queues one
 passive `mode-*` note for the lead's next delivery, cancelling an undelivered opposite change
-instead of sending a pointless note, and handoffs carry a `Mode:` line. Leads launched before Chat
-mode existed (whose briefing lacks `#### Chat mode`) receive the full `lead_instructions()` once via
+instead of sending a pointless note, and handoffs carry a `Mode:` line. Leads whose briefing predates Chat
+mode or the Auto controls (missing `#### Chat mode` or `team.autoCatalog.runs`) receive the full `lead_instructions()` once via
 a passive `role-update-*` note (or on their next handoff). The lead reads the shared Auto and Chat lead worktree cleanup setting as `team.autoWorktreeCleanup` (synced like
 `workflow`), changes it with `setWorktreeCleanup` only when the user asks, and hears each cleanup
 Patchbay decided in a passive note (see [Worktrees](worktrees.md)). When enabled, the lead leaves cleanup after `startMerge` to Patchbay without asking for deletion approval. The briefing holds both modes (`chat.rs`
@@ -682,7 +682,7 @@ earlier build fails them quietly instead, since only the project's lead shows Le
 then that comes back `waiting` is held too. `driveLeadRequests` never claims a held request, core
 refuses `starting` claims and new lead requests (`Command::Request`, `WORK_HELD`) unless the team
 is running, and the lead's briefing tells it to ask the user to choose Continue work or Start
-work. The lead's `pauseAuto`, `stopAuto`, `closeAgent` and `setWorktreeCleanup` are exempt (`WorkflowAction::halts` ↔
+work. The lead's `pauseAuto`, `stopAuto`, `cancelAutoResume`, `closeAgent` and `setWorktreeCleanup` are exempt (`WorkflowAction::halts` ↔
 `HALTING_ACTIONS`): they are never held and run while work is paused or stopped. Requesting held
 work again under its id is refused (`REQUEST_HELD`). While work is paused or stopped
 `driveLeadRequests` still settles stages, reviews and Auto runs already under way, but launches
@@ -715,3 +715,11 @@ Chat and the regular views use the same Auto panel, Attention entry and notifica
 usage pause. The user can authorize wakes per pause or in Settings → Auto. The lead's automatic usage resume
 option grants no power permissions. Standalone recipients retain their existing limit tray.
 See [Scheduler](scheduler.md#waking-for-a-usage-reset).
+
+### Lead control of Auto
+
+`agent team` returns `team.autoCatalog` when there are Auto runs or autonomous redirection is enabled. Each entry names the task (null for the project folder), branch, current execution and stable ownership IDs, stage, blockers, tracked sessions, fix budget, review summary and schedules. The catalog is a snapshot. The desktop checks the live worktree and run before acting. Use the current `runId` with each new control and choose either `request` for a tracked start or `worktree` for a specific task. An old request cannot control a replacement run.
+
+For `setAutoStage` and `skipAutoStage` the lead supplies the latest explicit user instruction from the same lead session and generation. The desktop checks the quoted text against Chat history. The lead interprets the intent. The workspace toggle in Settings → Agent roles defaults off. When enabled, `setAutoStage` can use `autonomous: true` on a running or interruption-paused autonomous run without a scheduled resume. Imported stories and user pauses stay protected. The lead cannot change the toggle. Stage changes appear in the Auto log and the worktree history. Chat also shows the change in the project conversation with the branch name.
+
+`retryAuto` retries a failed run through Resume. A usage pause supports `resumeAuto` with an installed `device`. Both preserve the existing authentication, hook and worktree checks. The lead still leaves agent questions and merge approval to the user.

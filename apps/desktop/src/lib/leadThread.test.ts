@@ -317,3 +317,14 @@ test('successive task replies never accumulate below later turns in a single liv
     expected.push(`files:t${turn}`)
   }
 })
+
+test('explicit Auto control changes appear in the project conversation', () => {
+  const line: TimelineItem = {
+    kind: 'line',
+    id: 'change',
+    atMs: 1,
+    text: 'Lead changed Auto from Review to Build',
+    action: 'setAutoStage',
+  }
+  expect(leadThread({ conversation: [line], leads: new Set() })).toEqual([line])
+})

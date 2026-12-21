@@ -206,6 +206,13 @@ pub enum WorkflowAction {
     StartAuto,
     PauseAuto,
     ResumeAuto,
+    SetAutoStage,
+    SkipAutoStage,
+    RetryAuto,
+    ScheduleAutoResume,
+    CancelAutoResume,
+    SetAutoUsageResume,
+    CreateWorktree,
     StopAuto,
     /// Stops one agent's process, keeping its worktree and session.
     CloseAgent,
@@ -232,7 +239,25 @@ impl WorkflowAction {
     pub fn halts(self) -> bool {
         matches!(
             self,
-            Self::PauseAuto | Self::StopAuto | Self::CloseAgent | Self::SetWorktreeCleanup
+            Self::CancelAutoResume
+                | Self::PauseAuto
+                | Self::StopAuto
+                | Self::CloseAgent
+                | Self::SetWorktreeCleanup
+        )
+    }
+    fn controls_auto(self) -> bool {
+        matches!(
+            self,
+            Self::PauseAuto
+                | Self::ResumeAuto
+                | Self::StopAuto
+                | Self::SetAutoStage
+                | Self::SkipAutoStage
+                | Self::RetryAuto
+                | Self::ScheduleAutoResume
+                | Self::CancelAutoResume
+                | Self::SetAutoUsageResume
         )
     }
     /// Worktree stages stay active until their agents finish, so they never overlap.
@@ -434,6 +459,8 @@ pub struct Team {
     /// The user lets Auto decide whether to delete a merged worktree.
     #[serde(default, rename = "autoWorktreeCleanup")]
     pub auto_worktree_cleanup: bool,
+    #[serde(default)]
+    pub auto_catalog: serde_json::Value,
     pub limit: usize,
     pub rounds: Vec<String>,
     #[serde(default)]
@@ -588,6 +615,8 @@ pub enum Control {
         workflow: Option<bool>,
         #[serde(default, rename = "autoWorktreeCleanup")]
         auto_worktree_cleanup: bool,
+        #[serde(default, rename = "autoCatalog")]
+        auto_catalog: serde_json::Value,
     },
     RetryCouncil {
         id: String,
@@ -983,6 +1012,7 @@ pub fn initialize(
             council: CouncilSettings::default(),
             workflow,
             auto_worktree_cleanup: false,
+            auto_catalog: serde_json::Value::Null,
             limit: 2,
             rounds: vec![],
             requests: vec![],
@@ -1231,9 +1261,13 @@ const MODE_NOTE: &str = "mode-";
 const ROLE_UPDATE_NOTE: &str = "role-update-";
 /// Subheading introduced when the lead role gained Chat mode and Workflow mode.
 const CHAT_MODE_HEADING: &str = "#### Chat mode";
-/// Whether a briefing already carries the current two-mode lead role.
+/// A pre-redirect lead needs one update even if it already knows both modes.
+const AUTO_ROLE_MARKER: &str = "`team.autoCatalog.runs`";
+/// Whether a briefing carries the current lead role.
 fn has_current_role(briefing: &str) -> bool {
-    briefing.contains(LEAD_ROLE_HEADING) && briefing.contains(CHAT_MODE_HEADING)
+    briefing.contains(LEAD_ROLE_HEADING)
+        && briefing.contains(CHAT_MODE_HEADING)
+        && briefing.contains(AUTO_ROLE_MARKER)
 }
 /// The lead's mode as its role instructions name it.
 fn mode_name(workflow: bool) -> &'static str {
@@ -1592,6 +1626,43 @@ pub fn command(
                     // Paused or stopped work starts nothing new until the user continues it; a
                     // control that only halts work is still allowed.
                     ensure!(t.state == State::Running || action.halts(), WORK_HELD);
+                    if matches!(
+                        action,
+                        WorkflowAction::SetAutoStage
+                            | WorkflowAction::SkipAutoStage
+                            | WorkflowAction::RetryAuto
+                            | WorkflowAction::ScheduleAutoResume
+                            | WorkflowAction::CancelAutoResume
+                            | WorkflowAction::SetAutoUsageResume
+                    ) {
+                        ensure!(
+                            settings["runId"].as_str().is_some_and(|s| !s.is_empty()),
+                            "Read the current runId from agent team"
+                        );
+                    }
+                    if action == WorkflowAction::SetAutoStage {
+                        ensure!(
+                            matches!(
+                                settings["stage"].as_str(),
+                                Some(
+                                    "scan"
+                                        | "plan"
+                                        | "implement"
+                                        | "validate"
+                                        | "review"
+                                        | "fix"
+                                        | "mergeGate"
+                                )
+                            ),
+                            "Invalid Auto destination"
+                        );
+                        if settings["autonomous"] == true {
+                            ensure!(
+                                t.auto_catalog["allowAutonomous"] == true,
+                                "Autonomous stage changes are disabled"
+                            );
+                        }
+                    }
                     if action == WorkflowAction::CloseAgent {
                         validate_close(&settings, &t.lead.session_id)?;
                     }
@@ -1605,12 +1676,9 @@ pub fn command(
                             action.is_stage()
                                 || matches!(
                                     action,
-                                    WorkflowAction::StartTask
-                                        | WorkflowAction::StartAuto
-                                        | WorkflowAction::PauseAuto
-                                        | WorkflowAction::ResumeAuto
-                                        | WorkflowAction::StopAuto
-                                ),
+                                    WorkflowAction::StartTask | WorkflowAction::StartAuto
+                                )
+                                || action.controls_auto(),
                             "startAgent works in the project folder and takes no worktree"
                         );
                         ensure!(
@@ -1676,15 +1744,7 @@ pub fn command(
                     // Pause, resume and stop may target the run of an earlier startAuto, such as
                     // a story's own worktree, instead of this worktree's.
                     if let Some(target) = settings.get("request").filter(|v| !v.is_null()) {
-                        ensure!(
-                            matches!(
-                                action,
-                                WorkflowAction::PauseAuto
-                                    | WorkflowAction::ResumeAuto
-                                    | WorkflowAction::StopAuto
-                            ),
-                            "Only pauseAuto, resumeAuto and stopAuto take a request"
-                        );
+                        ensure!(action.controls_auto(), "Only Auto controls take a request");
                         let target = target.as_str().unwrap_or_default();
                         ensure!(
                             t.requests
@@ -2725,6 +2785,7 @@ pub fn control(
                 council,
                 workflow,
                 auto_worktree_cleanup,
+                auto_catalog,
             } => {
                 ensure!(presets.iter().all(supported), "Unsupported agent preset");
                 council.validate(&presets)?;
@@ -2733,6 +2794,7 @@ pub fn control(
                 t.agent_roles = roles;
                 t.agent_models = models;
                 t.auto_worktree_cleanup = auto_worktree_cleanup;
+                t.auto_catalog = auto_catalog;
                 // Waiting jobs launch on the current choice, not a model refused since.
                 for j in s
                     .runs
@@ -3481,7 +3543,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
   - Fix: fix review findings with `startFix`, only when the user asks.
   - Merge: merge with `startMerge`, only when the user asks for it. A clean review is not permission to merge.
   - A complete plan → build → review → merge pipeline goes to `startAuto`.
-- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto, stopAuto, closeAgent and setWorktreeCleanup; tell the user and wait for them to continue the agent team (in Chat or the Agents tab). Never re-request held work: the user resumes or discards it in Chat.
+- Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto, stopAuto, cancelAutoResume, closeAgent and setWorktreeCleanup; tell the user and wait for them to continue the agent team (in Chat or the Agents tab). Never re-request held work: the user resumes or discards it in Chat.
 - For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
 - Chat shows no plan, review, merge or next-step cards: only your replies. After each stage result, tell the user what happened, summarized, and what the next step is.
 - Do not use provider-native subagents. Use only Patchbay-managed workers and configured presets.
@@ -3519,7 +3581,7 @@ Run each command below as {cli}.
 - `agent team-status --step <idle|planning|planReady|building|built|reviewing|reviewed|fixing|fixed|merging|merged> [--note <short-text>]`: set the status Chat shows. Use `idle` when a new topic has no work under way yet.
 - `agent team-delegate-shared --id <id> --file <assignments-json>`: start configured agents in this existing worktree, without new worktrees. This is the usual way to delegate code. Shared workers finish with `team-report`, without commits or integration.
 - `agent team-delegate --id <unique-round-id> --file <json-array>`: create a round of isolated workers. Each assignment has a globally unique `id`, `instructions`, `components`, `dependencies`, `preset` and `resultKind` (`report` or `code`). Report workers inspect the committed baseline; compare their findings with local edits. Isolated code delegation needs a clean Git checkpoint.
-- `agent team-request --id <id> --action <startAgent|startTask|startPlan|startBuild|startReview|startFix|startMerge|startCouncilReview|startAuto|pauseAuto|resumeAuto|stopAuto|closeAgent|setWorktreeCleanup> --file <settings-json>`: control existing workflows.
+- `agent team-request --id <id> --action <startAgent|startTask|startPlan|startBuild|startReview|startFix|startMerge|startCouncilReview|startAuto|pauseAuto|resumeAuto|setAutoStage|skipAutoStage|retryAuto|scheduleAutoResume|cancelAutoResume|setAutoUsageResume|createWorktree|stopAuto|closeAgent|setWorktreeCleanup> --file <settings-json>`: control existing workflows.
   - `startAgent` settings: `{preset: configured-preset-id, instructions: task, components: [component-ids], paths: [relative-file-or-directory-paths], resultKind: code or report}`. Role-to-preset mappings are in `team.agentRoles`; presets are in `team.presets` (or `team.workers` until the catalog loads). The user's model per role is in `team.agentModels`; Patchbay applies it, so never pick or pass a model yourself.
   - `startTask` settings: `{instructions: task, preset: optional-preset-id, worktree: optional-worktree-id}`. Runs a plain agent for a one-off job (a contained change in Chat mode, a code question in Workflow mode, a screenshot, clip, PDF or export) whether or not sub-builders are on, in the project folder or `worktree`. No stages, no checkpoint required. Wait for its durable report, then relay its summary concisely.
   - `startPlan` settings: `{goal: the-user's-request, story: optional-story-id, components: optional-component-ids}`. With `story`, `goal` may be omitted: the planner receives that item's story briefing and a story still in progress is saved as Planned. A `goal` beside a story reaches the planner as the user's extra direction. Starts a planner under the plan role, which saves its plan for Plan and Build. Wait for its durable result. A failed result may mean the planner is waiting on a question.
@@ -3530,6 +3592,10 @@ Run each command below as {cli}.
   - `startPlan`, `startBuild`, `startReview`, `startFix`, `startMerge`, `startCouncilReview` and `startAuto` also take `worktree` (a worktree id from `agent team`) to run in that worktree. Without it they run in the project folder.
   - Only one `startPlan`, `startBuild`, `startFix`, `startReview`, `startCouncilReview` or `startMerge` can be active at a time in each worktree.
   - `startAuto` accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode: ask, destinationBranch, cleanup}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge. Name it only when the user asks: keep and delete always win, while `team.autoWorktreeCleanup` decides for ask or none), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background, except for a story imported from a tracker (`importedFrom` in `agent stories`), whose run is never autonomous and asks the user its questions); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `team.agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or needing the user. Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
+  - Read `team.autoCatalog.runs` for live Auto stages, blockers, agents, findings, budgets and schedules. Use the current runId for new controls. Never act on a replacement. All Auto controls take either worktree or request as below.
+  - `setAutoStage` takes {runId, stage, reason, instruction} where stage is scan, plan, implement (Build), validate, review, fix or mergeGate (approval only). Selecting the same stage restarts it. It interrupts owned work. `skipAutoStage` advances one step. For both quote the latest explicit user request verbatim in instruction. Only when team.autoCatalog.allowAutonomous and the run is autonomous may you instead send autonomous:true for setAutoStage. Never override a user pause, answer user questions, or approve a merge. Never start Auto at merge or done.
+  - On explicit user request, use `retryAuto` after resolving failure, `resumeAuto` with device for a usage-limited preset swap, `scheduleAutoResume` with atMs (future Unix milliseconds, one time, app must stay open), `cancelAutoResume`, or `setAutoUsageResume` with enabled (boolean). Include runId. Report the actual outcome.
+  - `createWorktree` takes {title, branch?, base?, components?}. Creates a standalone worktree without starting work or changing views. If creation is uncertain inspect agent team before retrying.
   - `pauseAuto`, `resumeAuto` and `stopAuto` settings: `{request: optional-startAuto-request-id}` or `{worktree: worktree-id}`. Without either they control the project folder's Auto; with `request`, the run that `startAuto` request started, such as a backlog story's worktree; with `worktree`, that worktree's run.
   - `setWorktreeCleanup` settings: `{enabled: true or false}`. The user's "Automatically clean up worktrees after Auto and Chat lead merges" setting, shown as `team.autoWorktreeCleanup` in `agent team`. When enabled, let Patchbay handle cleanup after `startMerge` and Auto merges without asking the user about deletion. It deletes the worktree and merged local branch when safe, otherwise keeps them and reports why. Explicit Auto keep or delete choices still apply. When disabled, Patchbay asks after `startMerge` and respects the Auto run’s cleanup choice. Change it only when the user asks in this conversation, and confirm the new value from the result. It never approves or starts a merge.
   - `closeAgent` settings: `{session: session-id, reason: short-reason, userAsked: optional-true}`. Closes one agent you started once it has stalled (such as on a usage limit) or finished; take `session` from `agent team`. Don't close an agent that is making progress or waiting for the user's answer unless the user asks. It refuses an agent the user started: set `userAsked: true` only when the user asked to close that agent. For an unfinished Auto run's agents use `pauseAuto` or `stopAuto`. Closing a stage's agent ends its request, so a replacement can start; the worktree, its commits and uncommitted changes stay. Afterwards tell the user which agent you closed, where and why, then start a replacement only if the original request still calls for one.
@@ -3537,7 +3603,7 @@ Run each command below as {cli}.
   - `startCouncilReview` settings: `{base: branch-name, focus: optional-review-focus}`, only when `team.council.enabled`. Use only this workflow for a council and wait for its durable result. It uses additional model usage. Summarize its findings with reviewer attribution, consolidate duplicates, explain disagreements and incomplete coverage, and never discard findings by majority vote or treat failed/stale reviews as clean. Council review does not authorize fixes or merges.
 - `agent stories [--id <story-id>]`: the story board in priority order (each epic, its features and their stories, then unassigned stories), with `next`, the top Backlog story without linked work. Stories show their saved stage and epics and features show Active or Closed. `--id` adds that item's full briefing as `section`.
 - `agent story-create --kind <epic|feature|story> --title <title> [--parent <id>] [--description <text>] [--acceptance <criterion>]... [--component <id>]...`: create an item and get its saved record. A feature needs an epic. A story may belong to a feature or be unassigned.
-- `agent story-update <id> [--title <title>] [--description <text>] [--acceptance <criterion>]... [--parent <id>] [--order <number>] [--status <backlog|planned|building|reviewing|merging|done> | --close | --reopen]`: edit an item and get its saved record. Use `--close` or `--reopen` for a parent's status. Lower order values come first among siblings. Pass an empty parent to unassign a story, or an empty criterion to clear the list.
+- `agent story-update <id> [--component <id> ... | --add-component <id> ... --remove-component <id> ... | --clear-components] [--title <title>] [--description <text>] [--acceptance <criterion>]... [--parent <id>] [--order <number>] [--status <backlog|planned|building|reviewing|merging|done> | --close | --reopen]`: edit an item and get its saved record. Use `--close` or `--reopen` for a parent's status. Lower order values come first among siblings. Pass an empty parent to unassign a story, or an empty criterion to clear the list.
 - `agent worktree-add --path <path> [--title <title>]`: add one of `worktreesNotAdded`, when the user asks for it. It returns the worktree with its `id`.
 - `agent team-coordinate --session <session-id> --file <json-array-of-component-ids> [--paths <relative-path> ...]`: record an existing agent's agreed components.
 - `agent team-ask --id <request-id> --to <assignment-id-or-session-id> --text <question>`: gather progress, blockers, findings and validation from EXISTING agents before launching more work. Requests and responses are durable in `team.informationRequests`. Busy agents receive questions at their next ready prompt and respond with `agent team-reply --id <request-id> --text <response>`.
@@ -4160,13 +4226,11 @@ fn workflow_worktree(
     r: &WorkflowRequest,
     stories: &[crate::stories::Story],
 ) -> Option<String> {
-    if matches!(
-        r.action,
-        WorkflowAction::PauseAuto | WorkflowAction::ResumeAuto | WorkflowAction::StopAuto
-    ) && let Some(target) = r
-        .settings
-        .get("request")
-        .and_then(serde_json::Value::as_str)
+    if r.action.controls_auto()
+        && let Some(target) = r
+            .settings
+            .get("request")
+            .and_then(serde_json::Value::as_str)
         && let Some(started) = t
             .requests
             .iter()
@@ -4741,11 +4805,11 @@ pub fn reconcile(
                     t.last_compaction_ms = compact;
                     t.recovery = true;
                 }
-                let knows_modes = r.briefing_backup.as_deref().is_some_and(has_current_role)
+                let knows_role = r.briefing_backup.as_deref().is_some_and(has_current_role)
                     || t.messages.iter().any(|m| {
-                        m.recipient == LEAD_RECIPIENT && m.text.contains(CHAT_MODE_HEADING)
+                        m.recipient == LEAD_RECIPIENT && m.text.contains(AUTO_ROLE_MARKER)
                     });
-                if !t.recovery && !knows_modes {
+                if !t.recovery && !knows_role {
                     note_updated_role(&mut t)?;
                 }
             }
@@ -5720,6 +5784,13 @@ mod tests {
             "startAuto",
             "pauseAuto",
             "resumeAuto",
+            "setAutoStage",
+            "skipAutoStage",
+            "retryAuto",
+            "scheduleAutoResume",
+            "cancelAutoResume",
+            "setAutoUsageResume",
+            "createWorktree",
             "stopAuto",
             "closeAgent",
             "setWorktreeCleanup",
@@ -5860,6 +5931,7 @@ mod tests {
                     council: CouncilSettings::default(),
                     workflow: Some(false),
                     auto_worktree_cleanup: false,
+                    auto_catalog: serde_json::Value::Null,
                 },
                 std::slice::from_ref(&self.lead),
             )
@@ -6366,6 +6438,7 @@ mod tests {
                 council: settings,
                 workflow: Some(false),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -6764,6 +6837,25 @@ mod tests {
             serde_json::json!({"request": "auto"}),
         ))
         .unwrap();
+        for stage in ["merge", "done", "invalid"] {
+            assert!(
+                f.cmd(request(
+                    "unsafe",
+                    "setAutoStage",
+                    serde_json::json!({"request":"auto","runId":"r","stage":stage})
+                ))
+                .is_err()
+            );
+        }
+        assert!(
+            f.cmd(request(
+                "disabled",
+                "setAutoStage",
+                serde_json::json!({"request":"auto","runId":"r","stage":"review","autonomous":true})
+            ))
+            .is_err()
+        );
+        f.cmd(request("redirect","setAutoStage",serde_json::json!({"request":"auto","runId":"r","stage":"review","instruction":"Go to review"}))).unwrap();
         for (action, target) in [("stopAuto", "plan"), ("pauseAuto", "missing")] {
             let error = f
                 .cmd(request(
@@ -6782,7 +6874,7 @@ mod tests {
             ))
             .unwrap_err()
             .to_string()
-            .contains("Only pauseAuto, resumeAuto and stopAuto take a request")
+            .contains("Only Auto controls take a request")
         );
         // The request is checked once: replaying it after deletion stays idempotent.
         crate::stories::remove(&f.dir, &story.id, false).unwrap();
@@ -11984,6 +12076,7 @@ mod tests {
             council: CouncilSettings::default(),
             workflow,
             auto_worktree_cleanup: false,
+            auto_catalog: serde_json::Value::Null,
         };
         let pending = |t: &Team| {
             t.messages
@@ -12070,6 +12163,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(true),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
             std::slice::from_ref(&lead),
         )
@@ -12094,6 +12188,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(false),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
             std::slice::from_ref(&lead),
         )
@@ -12135,6 +12230,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(true),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
         )
         .unwrap();
@@ -12150,6 +12246,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: None,
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
         )
         .unwrap();
@@ -12168,7 +12265,7 @@ mod tests {
         lead.metadata.project_id = "pre-upgrade".into();
         lead.spec.briefing_inlined = true;
         lead.briefing_backup = Some(format!(
-            "# Context\n\n{LEAD_ROLE_HEADING}\n\nOld workflow-only lead instructions."
+            "# Context\n\n{LEAD_ROLE_HEADING}\n\n{CHAT_MODE_HEADING}\nLead instructions before stage controls."
         ));
         // Adopting an older lead sets recovery so it gets the updated role on handoff.
         let adopted = initialize(
@@ -12203,6 +12300,7 @@ mod tests {
         assert_eq!(updates.len(), 1);
         assert!(updates[0].passive);
         assert!(updates[0].text.contains(CHAT_MODE_HEADING));
+        assert!(updates[0].text.contains(AUTO_ROLE_MARKER));
         assert!(updates[0].text.contains("#### Workflow mode"));
         assert!(updates[0].text.contains("Mode: Chat mode"));
         // Subsequent reconciles do not queue the role update again.
@@ -12251,6 +12349,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(false),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
         )
         .unwrap();
@@ -12358,6 +12457,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(false),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
         )
         .unwrap();
@@ -12831,6 +12931,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(true),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
             std::slice::from_ref(&f.lead),
         )
@@ -12969,6 +13070,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(true),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
         )
         .unwrap();
@@ -13387,6 +13489,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(true),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
         )
         .unwrap();
@@ -13416,6 +13519,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(false),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
         )
         .unwrap();
@@ -13602,6 +13706,7 @@ mod tests {
             council: CouncilSettings::default(),
             workflow: Some(false),
             auto_worktree_cleanup: false,
+            auto_catalog: serde_json::Value::Null,
         };
         ctl(&f, catalog(models("worker-model"))).unwrap();
         for (id, kind) in [("shared", ResultKind::Code), ("quick", ResultKind::Task)] {
@@ -13682,6 +13787,7 @@ mod tests {
                 council: CouncilSettings::default(),
                 workflow: Some(false),
                 auto_worktree_cleanup: false,
+                auto_catalog: serde_json::Value::Null,
             },
         )
         .unwrap();

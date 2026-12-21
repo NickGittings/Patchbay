@@ -60,3 +60,7 @@ Changing a model field or command means updating both sides.
   `auto_wake_helper(remove, setup?)` returns ready, approval, absent, unsupported or native.
   Only explicit helper setup requests set `setup` here. Other platforms check the system scheduler.
   Both commands belong to the main window. `usageChoice` stays in opaque workspace UI state.
+
+### Lead Auto and worktree requests
+
+`WorkflowAction` adds `setAutoStage`, `skipAutoStage`, `retryAuto`, `scheduleAutoResume`, `cancelAutoResume`, `setAutoUsageResume` and `createWorktree`. Cancellation belongs to the halting set in Rust and TypeScript. The desktop publishes `autoCatalog` on the team catalog using the existing control path. The core stores the optional snapshot for authenticated lead reads. Keep the allowed destination names aligned with `REDIRECT_STAGES` and use `implement` for Build and `mergeGate` for Merge approval. `StoryEdit` carries optional `components` and incremental `addComponents` and `removeComponents` from the CLI.

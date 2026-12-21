@@ -282,6 +282,21 @@
     const merge = await until('Merge now button', () =>
       [...document.querySelectorAll('button')].find((b) => b.textContent === 'Merge now'),
     )
+    const picker = document.querySelector('.auto-redirect select')
+    assert(
+      picker && ![...picker.options].some((o) => ['done', 'merge'].includes(o.value)),
+      'Unsafe Auto stage picker',
+    )
+    picker.value = 'review'
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+    const cancelChange = await until('Change stage confirmation', () =>
+      [...document.querySelectorAll('.confirm-dialog button')].find(
+        (b) => b.textContent === 'Cancel',
+      ),
+    )
+    cancelChange.click()
+    await until('Cancel stage change', () => !document.querySelector('.confirm-dialog'))
+    assert(firstRun().stage === 'mergeGate', 'Cancel changed Auto')
     merge.click()
     await until('done', () => {
       if (['failed', 'paused'].includes(state().auto?.status)) throw new Error(state().auto.reason)

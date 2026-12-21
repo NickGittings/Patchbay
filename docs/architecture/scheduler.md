@@ -136,3 +136,7 @@ limits operations to user-scoped, one-time IOKit wake events and never launches 
 Windows uses an interactive limited Task Scheduler task with WakeToRun. Linux requests a
 transient systemd system timer with WakeSystem. Both run fixed no-op actions. A successful
 registration cannot guarantee a wake under every hardware, lid, battery or OS power policy.
+
+### Lead scheduling
+
+`scheduleAutoResume` takes a future Unix timestamp in milliseconds (`atMs`) for an eligible paused Auto run. `cancelAutoResume` removes a pending trigger even while coordination is paused. `setAutoUsageResume` takes `enabled` and preserves an explicit one-time choice. The lead uses the same scheduling functions as the Auto panel. Scheduled execution still requires Patchbay open and the worktree eligible to run. A stage redirect cancels the current trigger and keeps the future usage-reset preference.

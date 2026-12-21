@@ -439,7 +439,32 @@ fn edit_story_board(
     Ok(serde_json::to_value(saved)?)
 }
 
-fn edit_story(root: &Path, id: &str, edit: StoryEdit) -> Result<stories::Story> {
+fn edit_story(project: &Project, id: &str, edit: StoryEdit) -> Result<stories::Story> {
+    let root = Path::new(&project.root);
+    anyhow::ensure!(
+        edit.components.is_none()
+            || (edit.add_components.is_empty() && edit.remove_components.is_empty()),
+        "Replace components or edit individual components, not both"
+    );
+    anyhow::ensure!(
+        !edit
+            .add_components
+            .iter()
+            .any(|id| edit.remove_components.contains(id)),
+        "Cannot add and remove the same component"
+    );
+    for component in edit
+        .components
+        .iter()
+        .flatten()
+        .chain(&edit.add_components)
+        .chain(&edit.remove_components)
+    {
+        anyhow::ensure!(
+            project.components.iter().any(|c| c.id == *component),
+            "Unknown component {component}"
+        );
+    }
     anyhow::ensure!(
         !(edit.close && edit.reopen || edit.status.is_some() && (edit.close || edit.reopen)),
         "Choose one of --status, --close or --reopen"
@@ -454,10 +479,11 @@ fn edit_story(root: &Path, id: &str, edit: StoryEdit) -> Result<stories::Story> 
             "Use --close or --reopen for epics and features"
         );
     }
-    stories::update(
+    stories::update_with_components(
         root,
         id,
         StoryPatch {
+            components: edit.components,
             title: edit.title,
             parent: edit.parent,
             description: edit.description,
@@ -471,6 +497,8 @@ fn edit_story(root: &Path, id: &str, edit: StoryEdit) -> Result<stories::Story> 
             order: edit.order,
             ..Default::default()
         },
+        &edit.add_components,
+        &edit.remove_components,
     )
 }
 
@@ -590,7 +618,7 @@ pub fn dispatch(app: &impl Host, launch: &LaunchContext, action: Action) -> Resu
         Action::StoryUpdate { id, edit } => {
             let project = scoped.project()?;
             let root = Path::new(&project.root);
-            edit_story_board(app, root, launch, || edit_story(root, &id, edit))
+            edit_story_board(app, root, launch, || edit_story(&project, &id, edit))
         }
         Action::WorktreeAdd { path, title } => {
             let project = scoped.project()?;

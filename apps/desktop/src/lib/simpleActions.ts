@@ -1,5 +1,6 @@
 import { projectStateOf, useStore } from '../store'
-import { boundedSimple, type SimpleEntry } from './simple'
+import { boundedSimple, simpleStageOf, type SimpleEntry } from './simple'
+import type { AutoStage } from '../types'
 import { sessionsList } from './ipc'
 import { sessionFromSnapshot } from './sessionState'
 import type { SessionRecord } from '../types'
@@ -104,4 +105,24 @@ export function logSimple(projectId: string, task: string | null, entry: Entry) 
   )
     return
   useStore.getState().patchTask(projectId, task, { simple: next })
+}
+
+/** Keep the task log and the project-wide lead conversation in sync. */
+export function logAutoChange(
+  projectId: string,
+  task: string | null,
+  stage: AutoStage,
+  action: 'setAutoStage' | 'autoControl',
+  origin: 'lead' | 'manual',
+  text: string,
+) {
+  const entry = { kind: 'action' as const, action, stage: simpleStageOf(stage), origin, text }
+  logSimple(projectId, task, entry)
+  if (task) {
+    const tree = projectStateOf(projectId)?.tasks.find((t) => t.id === task)
+    logSimple(projectId, null, {
+      ...entry,
+      text: (tree?.branch ?? tree?.title ?? task) + ' · ' + text,
+    })
+  }
 }

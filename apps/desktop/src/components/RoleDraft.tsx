@@ -1,3 +1,4 @@
+import { LEAD_REDIRECT } from '../lib/autoSettings'
 import { saveWorkspaceSettings } from '../lib/workspace'
 import { createContext, useContext, useState } from 'react'
 import { useStore } from '../store'
@@ -30,6 +31,7 @@ export function useRoleDraft() {
         reviewCouncil: settings.reviewCouncil,
         [DANGEROUSLY_APPROVE_PERMISSIONS]: approvePermissionsEnabled(settings),
         [CHAT_WORKFLOW]: settings[CHAT_WORKFLOW] === true,
+        [LEAD_REDIRECT]: settings[LEAD_REDIRECT] === true,
         [AUTO_WORKTREE_CLEANUP]: settings[AUTO_WORKTREE_CLEANUP] === true,
       },
     }

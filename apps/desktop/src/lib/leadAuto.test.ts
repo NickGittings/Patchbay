@@ -63,7 +63,7 @@ test.each([
 
 test('settled outcomes name the story, its branch and what the lead may do', () => {
   expect(autoOutcome(run({ status: 'waitingOnYou', stage: 'mergeGate' }), saved, 'req')?.text).toBe(
-    "Story s1 (worktree branch import) is reviewed and waiting for the user's merge approval. Don't merge it: the user approves merges.",
+    "Story s1 (worktree branch import) is waiting for the user's merge approval. Don't merge it: the user approves merges.",
   )
   expect(
     autoOutcome(
@@ -235,7 +235,7 @@ test('a story that needed the user notes the lead once its run ends', async () =
     kind: 'note',
     id: expect.stringMatching(/^auto-[0-9a-f]{16}-[0-9a-f]{16}$/),
     text: expect.stringContaining(
-      "Update on workflow req: Story s1 (worktree branch import) is reviewed and waiting for the user's merge approval.",
+      "Update on workflow req: Story s1 (worktree branch import) is waiting for the user's merge approval.",
     ),
   })
   // Once only, also after a note an older build sent, and never for a request settled for good.
@@ -861,7 +861,7 @@ describe('a followed run', () => {
       expect.objectContaining({
         kind: 'note',
         text: expect.stringContaining(
-          "Update on workflow req: The Auto run is reviewed and waiting for the user's merge approval.",
+          "Update on workflow req: The Auto run is waiting for the user's merge approval.",
         ),
       }),
     ])

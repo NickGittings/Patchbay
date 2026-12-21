@@ -39,6 +39,8 @@ export const SIMPLE_ACTIONS = [
   'stopAuto',
   'mergeApproval',
   'skipStage',
+  'setAutoStage',
+  'autoControl',
   'selectAgent',
   'handoff',
 ] as const
@@ -727,6 +729,8 @@ const actionText = (entry: Extract<SimpleEntry, { kind: 'action' }>) =>
     stopAuto: 'Auto stopped.',
     mergeApproval: 'Merge approved.',
     skipStage: 'Stage skipped.',
+    setAutoStage: entry.text ?? 'Auto stage changed.',
+    autoControl: entry.text ?? 'Auto updated.',
     selectAgent: entry.text ?? 'Chat agent selected.',
     handoff: entry.text ?? 'Agent handoff prepared.',
   })[entry.action]

@@ -97,6 +97,8 @@ import {
   EFFORT,
   integrated,
   STAGE_LABELS,
+  redirectBlocker,
+  type RedirectStage,
   STATUS_LABELS,
   taskPassed,
   unfinished,
@@ -1908,18 +1910,103 @@ function checkAutoStop(projectId: string, task: string | null) {
     throw new Error('Auto is still stopping. Try again when its agents have stopped.')
 }
 
-/** Stop the selected run and wait before offering a replacement. A failed stop remains retryable. */
+interface Redirect {
+  stage: RedirectStage
+  reason: string
+  check?: () => void
+}
+
+async function checkRedirect(
+  projectId: string,
+  task: string | null,
+  run: AutoRun,
+  stage: RedirectStage,
+  settled = false,
+) {
+  const blocked = redirectBlocker(run, stage)
+  if (blocked) throw new Error(blocked)
+  if (!useStore.getState().serviceConnected)
+    throw new Error('Wait for the session service to reconnect')
+  if (!driveable(projectId, task, run))
+    throw new Error('Switch to this worktree or enable background work first')
+  const build = run.implementationRun ?? run.implementationLaunch
+  if (build && (await providerRuns(projectId)).find((r) => r.id === build)?.state !== 'complete')
+    throw new Error('Every assignment must be integrated before changing stages')
+  const snapshot = await autoSnapshot(projectId, task, run, false, true)
+  if (snapshot.agents.some((a) => a.state === 'needsInput'))
+    throw new Error('Answer the agent first')
+  if (
+    snapshot.agents.some(
+      (a) =>
+        (a.state === 'working' || a.backgroundWork) &&
+        (settled ||
+          !launches(run).some(
+            (l) => l.sessionId === a.sessionId && owns(l, startedOf(l.sessionId)),
+          )),
+    )
+  )
+    throw new Error('Another agent is active in this worktree')
+  if (stage === 'implement' && !snapshot.plan.trim() && !snapshot.proposal)
+    throw new Error('Save a plan before starting Build')
+  if (
+    stage === 'fix' &&
+    (!snapshot.reviewRecord ||
+      (!run.validationFindings &&
+        (snapshot.freshness !== 'current' || verdictKind(snapshot.findings?.verdict) !== 'issues')))
+  )
+    throw new Error('Run Review first to collect current findings')
+  if (stage === 'mergeGate')
+    assertMergeDestination(run.merge.destinationBranch, snapshot.source, snapshot.branches)
+}
+
+export async function redirectAuto(
+  projectId: string,
+  task: string | null,
+  expected: AutoRun,
+  stage: RedirectStage,
+  by: AutoActor = 'user',
+  reason = '',
+  check?: () => void,
+) {
+  checkAutoStop(projectId, task)
+  await checkRedirect(projectId, task, expected, stage)
+  check?.()
+  const text =
+    (by === 'lead' ? 'Lead' : 'You') +
+    (expected.stage === stage
+      ? ' restarted '
+      : ' changed Auto from ' + STAGE_LABELS[expected.stage] + ' to ') +
+    STAGE_LABELS[stage] +
+    (reason ? ' — ' + reason : '')
+  await stopConfirmedAuto(projectId, task, expected, by, { stage, reason: text, check })
+  const { logAutoChange } = await import('./simpleActions')
+  logAutoChange(projectId, task, stage, 'setAutoStage', by === 'lead' ? 'lead' : 'manual', text)
+}
+
+/** Stop owned work before releasing the lease or redirecting within it. */
 async function stopConfirmedAuto(
   projectId: string,
   task: string | null,
   expected: AutoRun,
   by: AutoActor = 'user',
+  redirect?: Redirect,
 ) {
   const run = autoRun(projectId, task)
   if (!run || !sameAutoRun(expected, run) || run.status === 'done' || run.status === 'stopped')
     throw new AutoRunChanged('The Auto run changed. Open Auto and review its current state.')
   const controller = controllerFor(projectId, task)
   checkAutoStop(projectId, task)
+  if (
+    redirect &&
+    (controller.controls ||
+      run.stopPending ||
+      run.waitingFor === 'agentInput' ||
+      run.sessionId !== expected.sessionId ||
+      run.implementationLaunch !== expected.implementationLaunch ||
+      run.implementationRun !== expected.implementationRun ||
+      run.scanRound !== expected.scanRound)
+  )
+    throw new Error('Auto changed or another control is active. Check Auto and retry.')
   snapshotReadEpoch++
   if (controller.phase === 'launching' || controller.starting)
     throw new Error('Auto is still starting an agent. Try Stop again once the launch settles.')
@@ -1941,11 +2028,11 @@ async function stopConfirmedAuto(
     stopPending: true,
     runId,
     ownershipId: run.ownershipId ?? run.runId,
-    reason: 'Stopping Auto…',
+    reason: redirect ? 'Changing Auto stage…' : 'Stopping Auto…',
     recovery: run.recovery ? { ...run.recovery, pending: false } : undefined,
   })
   // A stop that fails leaves the run resumable under its new id, so its stories move with it.
-  storiesFollowRun(projectId, task, run.runId, 'Stopping Auto')
+  storiesFollowRun(projectId, task, run.runId, redirect ? 'Changing Auto stage' : 'Stopping Auto')
   try {
     const current = () => {
       if (autoRun(projectId, task)?.runId !== runId)
@@ -2002,7 +2089,8 @@ async function stopConfirmedAuto(
     const stopProviders = async () => {
       const runs = await providerRuns(projectId)
       for (const id of providerIds) {
-        if (!runs.some((provider) => provider.id === id)) continue
+        const existing = runs.find((provider) => provider.id === id)
+        if (!existing || (redirect && existing.state === 'complete')) continue
         current()
         const provider = await controlProviderRun(projectId, id, { kind: 'stop' })
         await reconcileFreshSessions()
@@ -2025,6 +2113,42 @@ async function stopConfirmedAuto(
     )
     if (errors.length) throw new Error(errors.join('\n'))
     current()
+    if (redirect) {
+      const { stage, reason } = redirect
+      await reconcileFreshSessions()
+      await checkRedirect(projectId, task, run, stage, true)
+      current()
+      redirect.check?.()
+      controller.gateRequest = undefined
+      controller.gatePoll = undefined
+      controller.validationWait = undefined
+      patch(
+        projectId,
+        task,
+        {
+          ...track([]),
+          stage,
+          reason: stage === 'mergeGate' ? MERGE_APPROVAL_REASON : reason,
+          status: stage === 'mergeGate' ? 'waitingOnYou' : 'running',
+          reviewRound: undefined,
+          reviewedHead: undefined,
+          sessionBrief: undefined,
+          launchAtMs: undefined,
+          planMark: undefined,
+          plannerTurn: false,
+          implementationLaunch: undefined,
+          implementationRun: undefined,
+          scanRound: stage === 'scan' || run.stage === 'scan' ? undefined : run.scanRound,
+          recovery: undefined,
+          restartPending: false,
+          validation: undefined,
+          validationHead: undefined,
+          validationMark: undefined,
+        },
+        reason,
+      )
+      return
+    }
     await autoOwnership(projectId, task, false, run.ownershipId ?? run.runId)
     if (autoRun(projectId, task)?.runId !== runId)
       throw new AutoRunChanged('The Auto run changed. Open Auto to check its current state.')
@@ -2055,11 +2179,12 @@ function checkSkipTarget(projectId: string, task: string | null, run: AutoRun) {
     throw new Error('The Auto run changed before it could continue. Open Auto to check its state.')
 }
 
-export function skipStage(projectId: string, task: string | null) {
-  return trackAutoControl(projectId, task, () => skip(projectId, task))
+export function skipStage(projectId: string, task: string | null, by: AutoActor = 'user') {
+  return trackAutoControl(projectId, task, () => skip(projectId, task, by))
 }
 
-async function skip(projectId: string, task: string | null) {
+async function skip(projectId: string, task: string | null, by: AutoActor) {
+  const reason = by === 'lead' ? 'Stage skipped by the lead' : 'Stage skipped by you'
   cancelAutoResume(projectId, task)
   const run = autoRun(projectId, task)
   if (!run || run.status === 'running') return
@@ -2075,8 +2200,9 @@ async function skip(projectId: string, task: string | null) {
     })
     return
   }
-  if (run.stage === 'implement' && run.implementationRun) {
-    const build = (await providerRuns(projectId)).find((r) => r.id === run.implementationRun)
+  const buildId = run.implementationRun ?? run.implementationLaunch
+  if (run.stage === 'implement' && buildId) {
+    const build = (await providerRuns(projectId)).find((r) => r.id === buildId)
     checkSkipTarget(projectId, task, run)
     if (!build || build.state !== 'complete')
       throw new Error('Every assignment must be integrated before validation or review')
@@ -2117,9 +2243,9 @@ async function skip(projectId: string, task: string | null) {
       ...(run.stage === 'validate' ? { validation: undefined, validationFindings: undefined } : {}),
       stage,
       status: stage !== finish ? 'running' : finish === 'done' ? 'done' : 'waitingOnYou',
-      reason: 'Stage skipped by you',
+      reason,
     },
-    'Stage skipped by you',
+    reason,
   )
 }
 /** End a run whose branch is integrated, stopping a still running agent it launched and owns. */

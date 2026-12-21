@@ -1,4 +1,5 @@
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
+import { leadAutoCatalog, catalogKey, type AutoCatalog } from './leadAutoCatalog'
 import { chatWorkflowEnabled } from './chatWorkflowSettings'
 import { autoWorktreeCleanupEnabled, setAutoWorktreeCleanup } from './worktreeCleanup'
 import { awaitsMessage, limitStopped } from './chat'
@@ -94,6 +95,7 @@ export interface ChatTeam {
   workflow?: boolean
   /** The `autoWorktreeCleanup` setting as the team last synced it. */
   autoWorktreeCleanup?: boolean
+  autoCatalog?: AutoCatalog
   limit: number
   rounds: string[]
   requests?: {
@@ -178,6 +180,7 @@ export type TeamControl =
       council?: CouncilSettings
       workflow?: boolean
       autoWorktreeCleanup: boolean
+      autoCatalog?: AutoCatalog
     }
   | {
       kind: 'requestState'
@@ -260,6 +263,7 @@ export const HALTING_ACTIONS: readonly string[] = [
   'stopAuto',
   'closeAgent',
   'setWorktreeCleanup',
+  'cancelAutoResume',
 ]
 /** Lead request states still under way: they keep the lead at work. */
 export const UNSETTLED_REQUESTS: readonly WorkflowState[] = [
@@ -269,7 +273,17 @@ export const UNSETTLED_REQUESTS: readonly WorkflowState[] = [
 ]
 
 /** Lead requests that pause, resume or stop an Auto run. */
-const AUTO_CONTROLS: readonly string[] = ['pauseAuto', 'resumeAuto', 'stopAuto']
+const AUTO_CONTROLS: readonly string[] = [
+  'pauseAuto',
+  'resumeAuto',
+  'stopAuto',
+  'retryAuto',
+  'setAutoStage',
+  'skipAutoStage',
+  'scheduleAutoResume',
+  'cancelAutoResume',
+  'setAutoUsageResume',
+]
 
 export { LEAD_HOME_TASK }
 
@@ -903,6 +917,11 @@ async function syncTeamCatalog(team: ChatTeam) {
   const models = savedAgentModels()
   const workflow = chatWorkflowEnabled()
   const autoWorktreeCleanup = autoWorktreeCleanupEnabled()
+  const autoCatalog = await leadAutoCatalog(
+    team.projectId,
+    team.task,
+    useChatTeams.getState().runs[team.projectId] ?? [],
+  )
   const rolesChanged = [
     ...new Set([...Object.keys(roles), ...Object.keys(team.agentRoles ?? {})]),
   ].some(
@@ -914,6 +933,7 @@ async function syncTeamCatalog(team: ChatTeam) {
     JSON.stringify(team.council) !== JSON.stringify(council) ||
     !!team.workflow !== workflow ||
     !!team.autoWorktreeCleanup !== autoWorktreeCleanup ||
+    catalogKey(autoCatalog) !== catalogKey(team.autoCatalog) ||
     rolesChanged ||
     !sameAgentModels(models, team.agentModels ?? {}) ||
     (team.presets ?? []).length !== available.length ||
@@ -936,6 +956,7 @@ async function syncTeamCatalog(team: ChatTeam) {
       council,
       workflow,
       autoWorktreeCleanup,
+      ...(autoCatalog || team.autoCatalog ? { autoCatalog } : {}),
     })
   }
   return syncTeamWorkers(team, available, roles.worker ?? [])
@@ -1400,6 +1421,8 @@ async function driveLeadRequests(team: ChatTeam) {
           ],
         })
         controlled = 'Task accepted; wait for its team-report result.'
+      } else if (request.action === 'createWorktree') {
+        controlled = await (await import('./leadAuto')).createLeadWorktree(team, request.settings)
       } else if (AUTO_CONTROLS.includes(request.action)) {
         // `request` names the startAuto whose run to control, such as a story's own worktree.
         const target = request.settings.request
@@ -1407,15 +1430,9 @@ async function driveLeadRequests(team: ChatTeam) {
           typeof target === 'string'
             ? (await import('./leadAuto')).leadAutoTask(team, target)
             : scoped.task
-        // The user's guarded controls, credited to the lead; a refusal reports back as failed.
-        const { leadAutoControl } = await import('./chatWork')
-        const command =
-          request.action === 'pauseAuto'
-            ? 'pause'
-            : request.action === 'resumeAuto'
-              ? 'continue'
-              : 'stop'
-        controlled = await leadAutoControl(team.projectId, task, command)
+        controlled = await (
+          await import('./leadAutoControls')
+        ).applyLeadControl(team, task, request)
       } else if (request.action === 'closeAgent') {
         const { closeLeadAgent } = await import('./leadClose')
         controlled = await closeLeadAgent(team, request)
@@ -1449,6 +1466,8 @@ async function driveLeadRequests(team: ChatTeam) {
         // A merge agent's reservation waits like Auto's pause does, until it finishes.
         state:
           !leadStage &&
+          !AUTO_CONTROLS.includes(request.action) &&
+          request.action !== 'createWorktree' &&
           !newWorktree &&
           [
             'An unfinished provider run controls this worktree',

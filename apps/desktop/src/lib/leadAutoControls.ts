@@ -1,0 +1,148 @@
+import { projectStateOf, workspaceOf } from '../store'
+import type { ChatTeam } from './chatTeams'
+import { leadAutoControl } from './chatWork'
+import { savedAutoRun, savedFollow } from './leadAuto'
+import { autonomousRedirect, controlOptions } from './leadAutoCatalog'
+import { REDIRECT_STAGES, STAGE_LABELS } from './autoSettings'
+import {
+  autoRun,
+  redirectAuto,
+  resumeAuto,
+  resumeAutoWithAgent,
+  scheduleAutoResume,
+  cancelAutoResume,
+  setAutoUsageResume,
+  skipStage,
+  autoStopping,
+} from './auto'
+import { logAutoChange } from './simpleActions'
+
+type Request = NonNullable<ChatTeam['requests']>[number]
+
+export function requireInstruction(team: ChatTeam, instruction: unknown) {
+  const state = projectStateOf(team.projectId)
+  const last =
+    state &&
+    workspaceOf(state, team.task).simple?.log.findLast(
+      (e) =>
+        e.kind === 'prompt' &&
+        e.sessionId === team.lead.sessionId &&
+        e.generation === team.lead.generation,
+    )
+  if (
+    last?.kind !== 'prompt' ||
+    typeof instruction !== 'string' ||
+    !instruction.trim() ||
+    instruction.trim() !== last.text.trim()
+  )
+    throw new Error('A stage change needs the latest explicit user instruction in this Chat.')
+}
+
+export async function applyLeadControl(team: ChatTeam, task: string | null, request: Request) {
+  const { action, settings } = request
+  const { projectId } = team
+  const state = projectStateOf(projectId)
+  const run = state && workspaceOf(state, task).auto
+  if (settings.request != null) {
+    const start = team.requests?.find((r) => r.id === settings.request && r.action === 'startAuto')
+    const owner = savedFollow(start?.follow)?.ownershipId ?? savedAutoRun(start?.result)?.runId
+    if (!owner || !run || (owner !== run.ownershipId && owner !== run.runId))
+      throw new Error('The original Auto run was replaced or is unavailable. Inspect agent team.')
+  }
+  if (settings.runId !== undefined && settings.runId !== run?.runId)
+    throw new Error('Auto changed. Check the current runId.')
+  if (
+    action === 'pauseAuto' ||
+    action === 'stopAuto' ||
+    (action === 'resumeAuto' && settings.device === undefined)
+  ) {
+    return leadAutoControl(
+      projectId,
+      task,
+      action === 'pauseAuto' ? 'pause' : action === 'stopAuto' ? 'stop' : 'continue',
+    )
+  }
+  if (!run || settings.runId !== run.runId || run.stopPending || autoStopping(projectId, task))
+    throw new Error('Check the current Auto run and wait for any Stop to finish.')
+  const options = controlOptions(run)
+  const unavailable = () =>
+    new Error(
+      action +
+        ' is unavailable while Auto is ' +
+        run.status +
+        ' at ' +
+        STAGE_LABELS[run.stage] +
+        '. ' +
+        (run.reason ?? ''),
+    )
+  let text: string
+  switch (action) {
+    case 'setAutoStage': {
+      const stage = REDIRECT_STAGES.find((s) => s === settings.stage)
+      if (!stage) throw new Error('Choose a supported Auto stage')
+      const check = () => {
+        if (settings.autonomous === true) {
+          if (!autonomousRedirect(run))
+            throw new Error('Autonomous stage changes are disabled for this run.')
+        } else requireInstruction(team, settings.instruction)
+      }
+      check()
+      await redirectAuto(
+        projectId,
+        task,
+        run,
+        stage,
+        'lead',
+        typeof settings.reason === 'string' ? settings.reason.slice(0, 300) : '',
+        check,
+      )
+      return 'Auto moved to ' + STAGE_LABELS[stage] + '.'
+    }
+    case 'skipAutoStage':
+      requireInstruction(team, settings.instruction)
+      if (!options.skipAutoStage) throw unavailable()
+      await skipStage(projectId, task, 'lead')
+      text = 'Skipped ' + STAGE_LABELS[run.stage]
+      break
+    case 'retryAuto':
+      if (!options.retryAuto) throw unavailable()
+      await resumeAuto(projectId, task)
+      text = 'Retried Auto'
+      break
+    case 'resumeAuto':
+      if (!options.changeAgent || typeof settings.device !== 'string') throw unavailable()
+      await resumeAutoWithAgent(projectId, task, settings.device)
+      text = 'Resumed Auto with ' + settings.device
+      break
+    case 'scheduleAutoResume':
+      if (!options.scheduleAutoResume || typeof settings.atMs !== 'number') throw unavailable()
+      scheduleAutoResume(projectId, task, settings.atMs)
+      text =
+        'Scheduled Auto for ' +
+        new Date(settings.atMs).toLocaleString(undefined, { timeZoneName: 'short' }) +
+        '. Keep Patchbay open and this worktree active or enabled for background work.'
+      break
+    case 'cancelAutoResume':
+      if (!options.cancelAutoResume) throw unavailable()
+      cancelAutoResume(projectId, task)
+      text = 'Canceled the scheduled resume'
+      break
+    case 'setAutoUsageResume':
+      if (!options.setAutoUsageResume || typeof settings.enabled !== 'boolean') throw unavailable()
+      setAutoUsageResume(projectId, task, settings.enabled)
+      text = (settings.enabled ? 'Enabled' : 'Disabled') + ' resume on usage reset'
+      break
+    default:
+      throw new Error('Unknown Auto control')
+  }
+  const next = autoRun(projectId, task)
+  if (!next || (next.ownershipId ?? next.runId) !== (run.ownershipId ?? run.runId))
+    throw new Error('Auto was replaced. Check the current run.')
+  if (
+    ['resumeAuto', 'retryAuto', 'skipAutoStage'].includes(action) &&
+    !['running', 'waitingOnYou', 'done'].includes(next.status)
+  )
+    throw new Error(next.reason ?? 'Auto has not continued.')
+  logAutoChange(projectId, task, next.stage, 'autoControl', 'lead', 'Lead · ' + text)
+  return text
+}
