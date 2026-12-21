@@ -217,7 +217,11 @@ export interface AutoLaunch {
 }
 export interface AutoRun {
   automaticBuild?: boolean
-  /** Stable through Resume, replaced by a deliberate redirect. */
+  /** The Fix conversation setting when the run started; absent continues the reviewer. */
+  continueReview?: boolean
+  /** Agent roles named a Fix agent when the run started, rather than defaulting to a reviewer. */
+  fixChosen?: boolean
+  /** Stable through Resume until its Builder is tracked and given up, or it can't be delivered. */
   buildRequest?: string
   handoffPlanner?: AutoLaunch & { generation?: number; owned: boolean }
   /** Resolve routine decisions and recover while this project is open. */
@@ -1053,6 +1057,8 @@ export interface SessionRecord {
   id: string
   /** Launch request identities retained by the session service. */
   requestIds?: string[]
+  /** The fix session that continued this reviewer's conversation, which it can't resume. */
+  handedTo?: string | null
   metadata: {
     projectId: string
     projectRoot: string

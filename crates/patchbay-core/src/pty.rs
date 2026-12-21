@@ -549,6 +549,16 @@ fn remove_status_file(path: Option<&Path>) {
 
 /// The launch environment a session's own command may set. User launch options cannot
 /// redirect the private reporter transport.
+/// A failed start that left no process running, so the launch may be tried again.
+#[derive(Debug)]
+pub(crate) struct NoProcess(anyhow::Error);
+impl std::fmt::Display for NoProcess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+impl std::error::Error for NoProcess {}
+
 fn user_env(spec: &SessionSpec) -> impl Iterator<Item = (&String, &String)> {
     spec.env.iter().filter(|(k, _)| {
         !k.eq_ignore_ascii_case(COMMAND_ENV)
@@ -1334,6 +1344,12 @@ impl PtyManager {
         }
     }
 
+    /// Whether this run's provider is showing its native plan for approval.
+    pub(crate) fn plan_dialog_open(&self, generation: u64) -> bool {
+        self.report_dir(generation)
+            .is_some_and(|dir| dir.join(crate::agent_hooks::PLAN_PRESENTED).exists())
+    }
+
     #[allow(clippy::type_complexity)]
     fn start_process(
         &self,
@@ -1465,7 +1481,7 @@ impl PtyManager {
         };
 
         before_spawn()?;
-        let mut child = pair.slave.spawn_command(cmd)?;
+        let mut child = pair.slave.spawn_command(cmd).map_err(NoProcess)?;
         let muse_launch = if let Some((launches_dir, spawning_guard)) = muse_launches {
             let registered = (|| -> Result<MuseLaunch> {
                 let pid = child
@@ -1513,9 +1529,10 @@ impl PtyManager {
                     };
                     process.force_kill();
                     let _ = child.kill();
-                    let _ = child.wait();
+                    let exited = child.wait().is_ok();
                     drop(spawning_guard);
-                    return Err(err.context("Cannot register Muse secret guard launch record"));
+                    let err = err.context("Cannot register Muse secret guard launch record");
+                    return Err(if exited { NoProcess(err).into() } else { err });
                 }
                 Err(_) => {
                     drop(spawning_guard);

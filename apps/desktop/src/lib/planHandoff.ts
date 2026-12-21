@@ -1,6 +1,8 @@
 import {
   automaticBuild,
+  BUILD_CANCELLED,
   BUILD_UNCERTAIN,
+  BUILDER_WORKING,
   preparingBuilds,
   type BuildStatus,
 } from './buildTransition'
@@ -20,11 +22,17 @@ import { refuseWhileAutoRuns } from './workBlocker'
 import { refreshTasks } from './tasks'
 
 const BUILD_DISPATCH = 'patchbay.buildDispatch'
+const projectAuto = (projectId: string, task: string | null) => {
+  const state = projectStateOf(projectId)
+  return state ? workspaceOf(state, task).auto : undefined
+}
 
 export type HandoffTarget = {
   projectId: string
   task: string | null
   automaticBuild?: boolean
+  /** Auto's saved Fix conversation choice; other fixes read the setting. */
+  continueReview?: boolean
   autoRunId?: string
   providerRunId?: string
   /** The chat team that owns this worktree. Its lead coordinates workers, so one agent starts. */
@@ -61,7 +69,7 @@ async function handoffPlannerPlan(
     ? target?.automaticBuild === true
     : automaticBuild(initial.workspaceSettings)
   // Older saved runs have a stable worktree lease but no dedicated Build request.
-  const buildRequest = target?.autoRunId
+  let buildRequest = target?.autoRunId
     ? (workspace.auto?.buildRequest ?? `build-${workspace.auto?.ownershipId ?? target.autoRunId}`)
     : undefined
   const story = workspace.planStoryTerminal === plannerId ? workspace.planStory : null
@@ -116,15 +124,29 @@ async function handoffPlannerPlan(
   }
   current()
   const key = BUILD_DISPATCH + JSON.stringify([projectId, task])
-  const outstanding = globalThis.localStorage?.getItem(key)
+  let outstanding = globalThis.localStorage?.getItem(key)
   const clear = (id: string) => {
     if (globalThis.localStorage?.getItem(key) === id) globalThis.localStorage.removeItem(key)
+    if (outstanding === id) outstanding = null
   }
-  const inspect = (attempt: BuildStatus): never => {
+  /**
+   * Give Auto a new request once its last one is known never to deliver, or its Builder is gone.
+   * The run records it before dispatch, so Stop and a restart still find it.
+   */
+  const renewRequest = () => {
+    const run = target?.autoRunId ? projectAuto(projectId, task) : undefined
+    if (!run || run.runId !== target?.autoRunId) return
+    const next = crypto.randomUUID()
+    buildRequest = next
+    useStore.getState().patchTask(projectId, task, { auto: { ...run, buildRequest: next } })
+  }
+  const inspect = (attempt: BuildStatus, reason?: string): never => {
     const prepared = attempt.state === 'prepared'
-    const message = prepared
-      ? 'Build preparation is still reserved. Cancel it before trying again.'
-      : `${BUILD_UNCERTAIN}. Inspect the original Builder (${attempt.destination}).`
+    const message =
+      reason ??
+      (prepared
+        ? 'Build preparation is still reserved. Cancel it before trying again.'
+        : `${BUILD_UNCERTAIN}. Inspect the original Builder (${attempt.destination}).`)
     useStore.getState().setMessage(
       message,
       true,
@@ -153,20 +175,49 @@ async function handoffPlannerPlan(
       'error',
     )
     throw new Error(
-      `${BUILD_UNCERTAIN}. ${prepared ? 'Cancel the pending preparation.' : 'Inspect the original Builder.'}`,
+      reason ??
+        `${BUILD_UNCERTAIN}. ${prepared ? 'Cancel the pending preparation.' : 'Inspect the original Builder.'}`,
     )
   }
   const latest = await buildControl(projectId, task, { kind: 'inspect' })
   current()
-  if (outstanding && latest?.requestId !== outstanding)
-    throw new Error(`${BUILD_UNCERTAIN}. Missing original receipt. Inspect Build.`)
+  if (outstanding && latest?.requestId !== outstanding) {
+    const prior = latest
+      ? await buildControl(projectId, task, { kind: 'inspect', requestId: outstanding })
+      : null
+    current()
+    if (prior) {
+      if (prior.state === 'failedBeforeDelivery' || prior.launchConfirmed) clear(outstanding)
+      else inspect(prior)
+    } else {
+      const missing = outstanding
+      useStore.getState().setMessage(
+        `${BUILD_UNCERTAIN}. Missing original receipt. Inspect Build before trying again.`,
+        true,
+        {
+          label: 'Clear warning',
+          projectId,
+          run: () => {
+            clear(missing)
+            useStore.getState().setMessage('Build warning cleared')
+          },
+        },
+        'error',
+      )
+      throw new Error(`${BUILD_UNCERTAIN}. Missing original receipt. Inspect Build.`)
+    }
+  }
   if (latest?.state === 'failedBeforeDelivery') clear(latest.requestId)
   else if (latest) {
-    if (!latest.launchConfirmed || !latest.current) inspect(latest)
+    if (!latest.launchConfirmed) inspect(latest)
     const logged = workflowLog(workspace.simple).some(
       (e) => e.kind === 'action' && e.action === 'implement' && e.sessionId === latest.destination,
     )
-    if (buildRequest === latest.requestId || (!buildRequest && (!logged || outstanding))) {
+    // A Builder closed or resumed since is no longer this request's to adopt.
+    if (
+      latest.current &&
+      (buildRequest === latest.requestId || (!buildRequest && (!logged || outstanding)))
+    ) {
       await markStoryBuilding(latest.story)
       clear(latest.requestId)
       if (presentation === 'follow') useStore.getState().setView('implementation')
@@ -176,16 +227,23 @@ async function handoffPlannerPlan(
         implementationRun: undefined,
       }
     }
-    if (latest.running || !logged || outstanding) inspect(latest)
+    // One left at its prompt stays open beside the new Builder. The service also refuses a
+    // running Builder that already has this exact plan.
+    if (latest.working) inspect(latest, `${BUILDER_WORKING}. Wait for it to finish or stop it.`)
+    clear(latest.requestId)
   }
   if (buildRequest && !target?.providerRunId) {
-    if (latest && latest.requestId !== buildRequest) {
-      const older = await buildControl(projectId, task, {
-        kind: 'inspect',
-        requestId: buildRequest,
-      })
-      if (older && older.state !== 'failedBeforeDelivery') inspect(older)
+    const own =
+      latest && latest.requestId !== buildRequest
+        ? await buildControl(projectId, task, { kind: 'inspect', requestId: buildRequest })
+        : latest
+    current()
+    if (own) {
+      const settled = own.state === 'failedBeforeDelivery' || (own.launchConfirmed && !own.current)
+      if (!settled) inspect(own)
+      renewRequest()
     }
+    const request = buildRequest
     // Older Auto launches may have a record without a receipt.
     const previous = useStore
       .getState()
@@ -194,7 +252,7 @@ async function handoffPlannerPlan(
           r.metadata.projectId === projectId &&
           (r.metadata.task ?? null) === task &&
           r.metadata.componentId === TASK_ROOT_SCOPE &&
-          r.requestIds?.includes(buildRequest),
+          r.requestIds?.includes(request),
       )
     if (previous) {
       if (!previous.snapshot || previous.requestIds?.at(-1) !== buildRequest)
@@ -243,7 +301,7 @@ async function handoffPlannerPlan(
     : auto || target?.chatTeam
       ? []
       : roleDevices(initial.devices, useStore.getState().agentRoles, 'worker')
-  const build = { planner: sid, generation, automatic, approvedMs, plan }
+  const build = { planner: sid, generation, automatic, approvedMs, plan, manual: !auto }
   let launched: { sessionId: string; requestId?: string; implementationRun?: string }
   if (workers.length) {
     const project = projectOf(projectId)
@@ -319,6 +377,8 @@ async function handoffPlannerPlan(
         clear(requestId)
       }
       if (String(e).includes(BUILD_UNCERTAIN)) throw e
+      // Its tile was closed before anything was reserved. Resume needs an uncancelled request.
+      if (String(e).includes(BUILD_CANCELLED)) renewRequest()
       // Leave nothing behind for a build that didn't start.
       const failed = useStore.getState()
       if (target) failed.removeTaskTerminal(TASK_ROOT_SCOPE, terminalId, target)

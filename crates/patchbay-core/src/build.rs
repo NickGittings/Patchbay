@@ -3,7 +3,7 @@ use crate::{
     planning, plans,
     pty::SessionSpec,
     session::{Metadata, Record},
-    status::AgentState,
+    status::{AgentState, SessionStatus},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,9 @@ pub struct Approval {
     pub generation: Option<u64>,
     pub automatic: bool,
     pub approved_ms: u64,
+    /// Approved outside Auto. See [`settled`] for what each may retire.
+    #[serde(default)]
+    pub manual: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -28,6 +31,8 @@ pub struct Transition {
     automatic: bool,
     approved_ms: u64,
     revision: String,
+    #[serde(default)]
+    manual: bool,
 }
 
 fn digest(data: &impl Serialize) -> Result<String> {
@@ -70,6 +75,7 @@ impl Approval {
             generation: self.generation,
             automatic: self.automatic,
             approved_ms: self.approved_ms,
+            manual: self.manual,
         })
     }
 }
@@ -222,6 +228,9 @@ pub struct Status {
     provider_turn_confirmed: Option<bool>,
     current: bool,
     running: bool,
+    /// The destination is in a turn, waiting for an answer or running background work,
+    /// whichever request started it.
+    working: bool,
 }
 
 fn receipt(dir: &Path, project: &str, task: Option<&str>) -> Result<PathBuf> {
@@ -260,7 +269,18 @@ impl Control {
         records: &[Record],
     ) -> Result<Option<Status>> {
         let path = receipt(dir, project, task)?;
-        let latest = read(&path)?;
+        // Dispatch checks the marker under the operation lock this caller holds, so a
+        // cancelled preparation can never be delivered, even if nobody released it.
+        let settle = |attempt: Option<Attempt>| -> Result<Option<Attempt>> {
+            let Some(mut a) = attempt else {
+                return Ok(None);
+            };
+            if a.state == State::Prepared && cancelled(&path, &a.request_id)?.try_exists()? {
+                a.state = State::FailedBeforeDelivery;
+            }
+            Ok(Some(a))
+        };
+        let latest = settle(read(&path)?)?;
         let attempt = match self {
             Self::Reserve {
                 request_id,
@@ -277,7 +297,7 @@ impl Control {
                     "Build request already used. Inspect the original Builder."
                 );
                 if let Some(old) = latest {
-                    old.check(&request_id, transition.approved_ms, records)?;
+                    old.check(&request_id, &transition, records)?;
                     if old.request_id != request_id {
                         crate::workspace::atomic_write(
                             &archive(&path, &old.request_id)?,
@@ -315,26 +335,27 @@ impl Control {
                     | Self::Release { request_id: id } => id,
                     _ => unreachable!(),
                 };
-                let Some(mut a) = (if latest.as_ref().is_some_and(|a| a.request_id == *id) {
-                    latest
+                let (target, found) = if latest.as_ref().is_some_and(|a| a.request_id == *id) {
+                    (path.clone(), latest)
                 } else {
-                    read(&archive(&path, id)?)?
-                }) else {
+                    let archived = archive(&path, id)?;
+                    let found = settle(read(&archived)?)?;
+                    (archived, found)
+                };
+                let Some(mut a) = found else {
                     return Ok(None);
                 };
                 if !matches!(action, Self::Inspect { .. }) && a.state == State::Prepared {
                     a.state = State::FailedBeforeDelivery;
-                    crate::workspace::atomic_write(&path, &serde_json::to_vec(&a)?)?;
+                    a.updated_ms = crate::status::unix_ms(std::time::SystemTime::now());
+                    crate::workspace::atomic_write(&target, &serde_json::to_vec(&a)?)?;
                 }
                 a
             }
         };
-        let record = records.iter().find(|r| {
-            r.id == attempt.destination
-                && r.metadata.project_id == project
-                && r.metadata.task.as_deref() == task
-                && r.request_ids.contains(&attempt.request_id)
-        });
+        let record = attempt
+            .record(records)
+            .filter(|r| r.metadata.project_id == project && r.metadata.task.as_deref() == task);
         let current = record.is_some_and(|r| {
             r.request_ids.last() == Some(&attempt.request_id) && r.snapshot.is_some()
         });
@@ -343,6 +364,7 @@ impl Control {
                 || record.is_some_and(|r| r.snapshot.is_some()),
             provider_turn_confirmed: None,
             current,
+            working: record.is_some_and(|r| open(r) && working(r)),
             running: current
                 && record.is_some_and(|r| r.snapshot.as_ref().is_some_and(|s| s.running)),
             attempt,
@@ -359,6 +381,48 @@ struct Reservation {
     marker: PathBuf,
 }
 impl Reservations {
+    /// Reload uncancelled prepared reservations from disk so Stop and Shutdown still
+    /// cancel in-flight preparations after a session service restart.
+    pub(crate) fn load(dir: &Path) -> Self {
+        let mut entries = std::collections::BTreeMap::new();
+        let Ok(read_dir) = std::fs::read_dir(dir) else {
+            return Self::default();
+        };
+        for entry in read_dir.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.starts_with("build-")
+                || !name.ends_with(".json")
+                || name.matches('.').count() != 1
+            {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(Some(attempt)) = read(&path) else {
+                continue;
+            };
+            if attempt.state != State::Prepared {
+                continue;
+            }
+            let Ok(marker) = cancelled(&path, &attempt.request_id) else {
+                continue;
+            };
+            if marker.try_exists().unwrap_or(false) {
+                continue;
+            }
+            entries.insert(
+                attempt.request_id,
+                Reservation {
+                    source: attempt.source,
+                    destination: attempt.destination,
+                    marker,
+                },
+            );
+        }
+        Self(std::sync::Mutex::new(entries))
+    }
     pub(crate) fn update(
         &self,
         dir: &Path,
@@ -430,38 +494,80 @@ impl Attempt {
         self.updated_ms = crate::status::unix_ms(std::time::SystemTime::now());
         crate::workspace::atomic_write(path, &serde_json::to_vec(&self)?)
     }
-    fn check(&self, request: &str, approved_ms: u64, records: &[Record]) -> Result<()> {
+    /// The Builder this request started, which later requests may have resumed.
+    fn record<'a>(&self, records: &'a [Record]) -> Option<&'a Record> {
+        records
+            .iter()
+            .find(|r| r.id == self.destination && r.request_ids.contains(&self.request_id))
+    }
+    /// Whether `next` may replace this attempt under its own `request`.
+    fn check(&self, request: &str, next: &Transition, records: &[Record]) -> Result<()> {
         if self.state == State::FailedBeforeDelivery {
             return Ok(());
         }
-        let record = records
-            .iter()
-            .find(|r| r.id == self.destination && r.request_ids.contains(&self.request_id));
+        let record = self.record(records);
+        // A confirmed launch stays settled after its Builder is closed or resumed.
         ensure!(
-            record.is_some_and(|r| r.snapshot.is_some()),
+            self.state == State::Confirmed || record.is_some_and(|r| r.snapshot.is_some()),
             "Build delivery uncertain. Inspect the original Builder before continuing."
         );
+        let builder = record.filter(|r| open(r));
+        // Mirrored by BUILDER_ACCEPTED and BUILDER_WORKING in lib/buildTransition.ts.
         ensure!(
             self.request_id != request
-                && self.updated_ms < approved_ms
-                && !record.is_some_and(|r| r.snapshot.as_ref().is_some_and(|s| s.running)),
-            "A Builder already accepted this plan. Inspect its terminal."
+                && self.updated_ms < next.approved_ms
+                && (builder.is_none() || self.revision != next.revision),
+            "A Builder already accepted this plan. Continue in its terminal, or stop it to build again."
+        );
+        ensure!(
+            !builder.is_some_and(working),
+            "A Builder is still working in this worktree. Wait for it to finish or stop it."
         );
         Ok(())
     }
 }
 
-fn settled(report: Option<&crate::status::AgentReport>) -> bool {
-    report.is_some_and(|a| {
-        a.authoritative
-            && !a.background_work
-            && !a.approval_pending
-            && a.questions.as_ref().is_none_or(Vec::is_empty)
-            && matches!(
-                a.state,
-                AgentState::Idle | AgentState::Review | AgentState::Ended
-            )
+/// Running, and not already being stopped.
+fn open(record: &Record) -> bool {
+    record
+        .snapshot
+        .as_ref()
+        .is_some_and(|s| s.running && !s.status.stopped)
+}
+
+/// An idle agent at its prompt isn't working. Without provider hooks, output is the only sign.
+pub(crate) fn working(record: &Record) -> bool {
+    let Some(status) = record.snapshot.as_ref().map(|s| &s.status) else {
+        return false;
+    };
+    status.agent.as_ref().map_or(status.active, |a| {
+        matches!(a.state, AgentState::Working | AgentState::NeedsInput)
+            || a.approval_pending
+            || a.background_work
+            || (!a.authoritative && status.active)
     })
+}
+
+/// Whether accepting the plan may stop its running planner.
+///
+/// Approving by hand also answers `plan_dialog`, the provider's own approval of that plan,
+/// and may stop a quiet planner whose provider reports nothing. Auto needs a confirmed end of
+/// turn, but has already judged the new plan complete, so background work doesn't hold it.
+pub(crate) fn settled(status: &SessionStatus, manual: bool, plan_dialog: bool) -> bool {
+    let Some(a) = &status.agent else {
+        return manual && !status.active;
+    };
+    if a.approval_pending || a.questions.as_ref().is_some_and(|q| !q.is_empty()) {
+        return false;
+    }
+    match a.state {
+        AgentState::NeedsInput => manual && a.authoritative && plan_dialog,
+        AgentState::Idle | AgentState::Review | AgentState::Ended if a.authoritative => {
+            !manual || !a.background_work
+        }
+        AgentState::Idle | AgentState::Review | AgentState::Ended => manual && !status.active,
+        _ => false,
+    }
 }
 
 type Dispatch = (PathBuf, Attempt, Option<(String, u64)>);
@@ -476,6 +582,7 @@ impl Transition {
         project_id: &str,
         task: Option<&str>,
         root: &Path,
+        plan_dialog: &dyn Fn(u64) -> bool,
     ) -> Result<Source<'a>> {
         ensure!(
             revision(root, task, None)? == self.revision,
@@ -511,7 +618,11 @@ impl Transition {
                     "Planner checkout changed"
                 );
                 ensure!(
-                    settled(snapshot.status.agent.as_ref()),
+                    settled(
+                        &snapshot.status,
+                        self.manual,
+                        plan_dialog(snapshot.generation)
+                    ),
                     "Wait for the planner to finish and answer any questions or approvals, or stop it manually."
                 );
                 stop = Some((record.id.clone(), snapshot.generation));
@@ -524,6 +635,10 @@ impl Transition {
             self.generation == generation,
             "Planner generation changed. Review the plan again."
         );
+        if stop.is_some() {
+            // Closing the dialog makes the provider withdraw a plan it only presented.
+            plans::accept(root, planning::artifact_task(task))?;
+        }
         Ok(Source { planner, stop })
     }
 
@@ -534,6 +649,7 @@ impl Transition {
         request: &str,
         builder: &Metadata,
         spec: &mut SessionSpec,
+        plan_dialog: &dyn Fn(u64) -> bool,
     ) -> Result<Dispatch> {
         ensure!(
             builder.component_id == crate::model::TASK_ROOT_SCOPE
@@ -565,7 +681,7 @@ impl Transition {
         );
         ensure!(!cancelled(&path, request)?.try_exists()?, "Build cancelled");
         let Source { planner, stop } =
-            self.source(records, &builder.project_id, task, &spec.cwd)?;
+            self.source(records, &builder.project_id, task, &spec.cwd, plan_dialog)?;
         let code = reason(
             self.automatic,
             planner.map(|r| (&r.metadata, &r.spec)),
@@ -625,12 +741,137 @@ mod tests {
         );
     }
 
+    fn approval(dir: &Path, plan: &str) -> Transition {
+        plans::write(dir, planning::artifact_task(None), plan).unwrap();
+        Approval {
+            plan: plans::read(dir, planning::artifact_task(None)).unwrap(),
+            planner: "planner".into(),
+            generation: None,
+            automatic: false,
+            approved_ms: 3,
+            manual: true,
+        }
+        .prepare(dir, None)
+        .unwrap()
+    }
+
+    fn next(revision: &str) -> Transition {
+        Transition {
+            planner: "planner".into(),
+            generation: None,
+            automatic: false,
+            approved_ms: 3,
+            revision: revision.into(),
+            manual: true,
+        }
+    }
+
+    fn builder(requests: &[&str], running: bool, status: &serde_json::Value) -> Record {
+        let mut full = serde_json::to_value(SessionStatus::default()).unwrap();
+        for (key, value) in status.as_object().unwrap() {
+            full[key] = value.clone();
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "builder",
+            "metadata": {"projectId": "p", "projectName": "P", "projectRoot": "/p",
+                "componentId": "root", "terminalId": "agent", "name": "Agent", "kind": "agent"},
+            "spec": {"id": "builder", "command": "claude", "cwd": "/p", "env": {},
+                "ready_when": "", "service": false, "notice": null},
+            "snapshot": {"chatStartup": "ready", "data": "", "end": 0, "generation": 1,
+                "running": running, "exitCode": null, "startedMs": 1, "exitedMs": null,
+                "truncated": false, "status": full, "notice": null},
+            "history": [], "launchCommand": "claude", "interrupted": false,
+            "requestIds": requests
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn legacy_confirmation_without_a_record_never_authorizes_a_replacement() {
-        let bytes=br#"{"requestId":"old","destination":"builder","revision":"abc","approvedMs":1,"updatedMs":2,"outcome":"Started fresh","state":"confirmed"}"#;
+    fn a_confirmed_build_is_settled_once_its_builder_is_closed_resumed_or_idle() {
+        // A receipt from before reasons were recorded.
+        let bytes = br#"{"requestId":"old","destination":"builder","revision":"abc","approvedMs":1,"updatedMs":2,"outcome":"Started fresh","state":"confirmed"}"#;
         let attempt: Attempt = serde_json::from_slice(bytes).unwrap();
         assert_eq!(attempt.reason, None);
-        assert!(attempt.check("new", 3, &[]).is_err());
+        let idle =
+            serde_json::json!({"agent": {"state": "idle", "sinceMs": 1, "authoritative": true}});
+        let refusal = |request: &str, revision: &str, record: Option<Record>| {
+            attempt
+                .check(request, &next(revision), record.as_slice())
+                .err()
+                .map(|e| e.to_string())
+        };
+        // Closed, exited, restarted since, or left at its prompt.
+        assert_eq!(refusal("new", "abc", None), None);
+        assert_eq!(
+            refusal("new", "abc", Some(builder(&["old"], false, &idle))),
+            None
+        );
+        assert_eq!(
+            refusal("new", "def", Some(builder(&["old", "again"], true, &idle))),
+            None
+        );
+        assert_eq!(
+            refusal("new", "def", Some(builder(&["old"], true, &idle))),
+            None
+        );
+        // One being stopped no longer holds the plan it accepted.
+        let mut stopping = idle.clone();
+        stopping["stopped"] = true.into();
+        assert_eq!(
+            refusal("new", "abc", Some(builder(&["old"], true, &stopping))),
+            None
+        );
+
+        let accepted = refusal("new", "abc", Some(builder(&["old"], true, &idle)));
+        assert!(accepted.unwrap().contains("already accepted this plan"));
+        assert!(
+            refusal("old", "def", None)
+                .unwrap()
+                .contains("already accepted")
+        );
+        for status in [
+            serde_json::json!({"agent": {"state": "working", "sinceMs": 1, "authoritative": true}}),
+            serde_json::json!({"agent": {"state": "needsInput", "sinceMs": 1, "authoritative": true}}),
+            serde_json::json!({"agent": {"state": "review", "sinceMs": 1, "authoritative": true, "backgroundWork": true}}),
+            serde_json::json!({"active": true}),
+        ] {
+            let working = refusal("new", "def", Some(builder(&["old"], true, &status)));
+            assert!(working.unwrap().contains("still working"), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_preparation_is_settled_without_a_release() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        crate::workspace::private_dir(&dir).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let reserve = |request: &str| Control::Reserve {
+            request_id: request.into(),
+            destination: "builder".into(),
+            story: None,
+            transition: approval(&dir, "plan"),
+        };
+        let status = reserve("first")
+            .apply(&dir, "p", None, &[])
+            .unwrap()
+            .unwrap();
+        let reservations = Reservations::default();
+        reservations.update(&dir, "p", None, &status).unwrap();
+        // Quitting cancels every reservation, and nothing is left to release this one.
+        reservations.cancel(None).unwrap();
+        let inspect = Control::Inspect { request_id: None };
+        let status = inspect.apply(&dir, "p", None, &[]).unwrap().unwrap();
+        assert_eq!(status.attempt.state, State::FailedBeforeDelivery);
+        assert!(reserve("first").apply(&dir, "p", None, &[]).is_err());
+        assert!(reserve("second").apply(&dir, "p", None, &[]).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -653,6 +894,7 @@ mod tests {
             generation: None,
             automatic: false,
             approved_ms: 1,
+            manual: true,
         }
         .prepare(&dir, None)
         .unwrap();
@@ -682,23 +924,44 @@ mod tests {
     }
 
     #[test]
-    fn silence_work_and_pending_dialogs_never_authorize_a_stop() {
-        assert!(!settled(None));
+    fn only_a_finished_planner_or_its_accepted_plan_dialog_authorizes_a_stop() {
+        let mut status = SessionStatus::default();
+        // Without a report only a manual approval of a quiet planner counts.
+        assert!(settled(&status, true, false) && !settled(&status, false, false));
+        status.active = true;
+        assert!(!settled(&status, true, false));
+        status.active = false;
         let mut report: crate::status::AgentReport =
             serde_json::from_value(serde_json::json!({"state":"idle","sinceMs":1})).unwrap();
-        assert!(!settled(Some(&report)));
+        let check = |report: &crate::status::AgentReport, manual, dialog| {
+            let agent = Some(report.clone());
+            settled(
+                &SessionStatus {
+                    agent,
+                    ..status.clone()
+                },
+                manual,
+                dialog,
+            )
+        };
+        assert!(check(&report, true, false) && !check(&report, false, false));
         report.authoritative = true;
-        assert!(settled(Some(&report)));
+        assert!(check(&report, true, false) && check(&report, false, false));
         report.approval_pending = true;
-        assert!(!settled(Some(&report)));
+        assert!(!check(&report, true, true) && !check(&report, false, true));
         report.approval_pending = false;
+        // Auto accepts a plan saved by a turn that left work behind.
         report.background_work = true;
-        assert!(!settled(Some(&report)));
+        assert!(!check(&report, true, false) && check(&report, false, false));
         report.background_work = false;
-        for state in [AgentState::Working, AgentState::NeedsInput] {
-            report.state = state;
-            assert!(!settled(Some(&report)));
-        }
+        report.state = AgentState::Working;
+        assert!(!check(&report, true, true) && !check(&report, false, true));
+        // Only the plan's own dialog is answered by approving the plan.
+        report.state = AgentState::NeedsInput;
+        assert!(!check(&report, true, false) && !check(&report, false, true));
+        assert!(check(&report, true, true));
+        report.authoritative = false;
+        assert!(!check(&report, true, true));
     }
 
     #[test]
@@ -719,9 +982,9 @@ mod tests {
         };
         let restored: Attempt =
             serde_json::from_slice(&serde_json::to_vec(&attempt).unwrap()).unwrap();
-        assert!(restored.check("other", 3, &[]).is_err());
+        assert!(restored.check("other", &next("other"), &[]).is_err());
         attempt.state = State::FailedBeforeDelivery;
-        assert!(attempt.check("other", 3, &[]).is_ok());
+        assert!(attempt.check("other", &next("other"), &[]).is_ok());
     }
 
     #[test]
@@ -757,5 +1020,51 @@ mod tests {
             reason(true, source, &builder, &launch),
             Reason::ProviderChanged
         );
+    }
+
+    #[test]
+    fn reservations_reload_uncancelled_prepared_receipts_after_service_restart() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        crate::workspace::private_dir(&dir).unwrap();
+        let reserve = |project: &str, request: &str| {
+            Control::Reserve {
+                request_id: request.into(),
+                destination: format!("{project}-builder"),
+                story: None,
+                transition: next("rev"),
+            }
+            .apply(&dir, project, None, &[])
+            .unwrap()
+            .unwrap()
+        };
+        let _active = reserve("p1", "req-active");
+        let _released = reserve("p2", "req-released");
+        Control::Release {
+            request_id: "req-released".into(),
+        }
+        .apply(&dir, "p2", None, &[])
+        .unwrap();
+
+        let reloaded = Reservations::load(&dir);
+        reloaded.cancel(Some("p1-builder")).unwrap();
+        let status = Control::Inspect { request_id: None }
+            .apply(&dir, "p1", None, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.attempt.state, State::FailedBeforeDelivery);
+        assert!(
+            Control::Reserve {
+                request_id: "req-active".into(),
+                destination: "p1-builder".into(),
+                story: None,
+                transition: next("rev"),
+            }
+            .apply(&dir, "p1", None, &[])
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Build cancelled")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

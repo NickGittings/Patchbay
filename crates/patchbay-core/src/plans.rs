@@ -328,6 +328,20 @@ pub fn capture(root: &Path, task: Option<&str>, text: &str, presented: bool) -> 
     Ok(true)
 }
 
+/// Keep a presented plan: closing the provider's dialog no longer withdraws it.
+///
+/// # Errors
+/// Fails as [`plan_file`], or when the presented record can't be removed.
+pub(crate) fn accept(root: &Path, task: Option<&str>) -> Result<()> {
+    let _guard = WRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match std::fs::remove_file(presented_file(root, task)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Put back what a presented plan replaced once the provider's dialog closed
 /// without approving it, unless the plan was changed since. Returns whether it did.
 ///
@@ -515,6 +529,12 @@ mod tests {
         assert!(!capture(&root, None, "shown", false).unwrap());
         assert!(!withdraw(&root, None).unwrap());
         assert_eq!(read(&root, None).unwrap().text, "shown");
+        // Building a plan accepts it before its dialog closes.
+        capture(&root, None, "built", true).unwrap();
+        accept(&root, None).unwrap();
+        assert!(!withdraw(&root, None).unwrap());
+        assert_eq!(read(&root, None).unwrap().text, "built");
+        accept(&root, None).unwrap();
         // A plan edited after it was shown is left alone.
         capture(&root, None, "second", true).unwrap();
         write(&root, None, "edited").unwrap();

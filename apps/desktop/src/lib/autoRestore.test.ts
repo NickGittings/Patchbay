@@ -335,3 +335,37 @@ test('cleanup choices survive restoration and unnamed ones stay unnamed', () => 
     restoredAuto({ ...saved, merge: { ...saved.merge, cleanup: 'invalid' } })?.merge.cleanup,
   ).toBeUndefined()
 })
+
+test('a restored run keeps its Fix conversation choices and drops damaged ones', () => {
+  const fix = { continueReview: false, fixChosen: true }
+  expect(restoredAuto({ ...saved, ...fix })).toMatchObject(fix)
+  const damaged = restoredAuto({ ...saved, continueReview: 'no', fixChosen: 1 })
+  expect(damaged?.continueReview).toBeUndefined()
+  expect(damaged?.fixChosen).toBeUndefined()
+})
+
+test('a restored Build keeps its request, its preference and the planner it accepted', () => {
+  const planner = { sessionId: 'planner', startedMs: 5, requestId: 'q', generation: 3, owned: true }
+  const build = { stage: 'implement', buildRequest: 'b', automaticBuild: true }
+  const restored = restoredAuto({ ...saved, ...build, handoffPlanner: planner })
+  expect(restored).toMatchObject({ ...build, handoffPlanner: planner })
+  expect(restoredAuto(JSON.parse(JSON.stringify(restored)))).toMatchObject({
+    ...build,
+    handoffPlanner: planner,
+  })
+  // Nothing identifies the generation Auto started, so it may not stop it.
+  expect(
+    restoredAuto({ ...saved, ...build, handoffPlanner: { sessionId: 'planner', owned: true } })
+      ?.handoffPlanner?.owned,
+  ).toBe(false)
+  const damaged = restoredAuto({
+    ...saved,
+    ...build,
+    buildRequest: 7,
+    automaticBuild: 'yes',
+    handoffPlanner: { owned: true },
+  })
+  expect(damaged?.buildRequest).toBeUndefined()
+  expect(damaged?.automaticBuild).toBeUndefined()
+  expect(damaged?.handoffPlanner).toBeUndefined()
+})

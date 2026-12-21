@@ -442,16 +442,79 @@ pub fn require_executable(
         return crate::opencode::check_program(command, cwd, env);
     }
     let words = crate::context::launch_words(command).context("Invalid provider command")?;
-    let (index, range) =
+    let (index, _) =
         crate::context::launch_program(command).context("Missing provider executable")?;
     let program = &words[index];
+    let status = login_probe(command, cwd, env, Probe::Exists)?
+        .stdout(std::process::Stdio::null())
+        .status()?;
+    anyhow::ensure!(
+        status.success(),
+        "Provider executable {program} is missing; install it or correct the recorded command before resuming"
+    );
+    Ok(())
+}
+
+/// The Claude option that renders the system prompt for this launch.
+const FRESH_PROMPT: &str = "--system-prompt-snapshot";
+
+/// The option, with its leading space, that makes a resumed conversation follow the briefing of
+/// the launch resuming it. Claude records its first system prompt and repeats it on every resume
+/// whatever the later launch passes (checked with 2.1.354), so a continued reviewer would keep
+/// its read-only briefing. Every resume needs the option again. Empty for a CLI without it, which
+/// refuses unknown options and predates the recording.
+///
+/// # Errors
+/// Fails when the provider's options can't be listed.
+pub(crate) fn fresh_prompt_option(
+    adapter: Adapter,
+    command: &str,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<String> {
+    if adapter != Adapter::Claude {
+        return Ok(String::new());
+    }
+    let help = login_probe(command, cwd, env, Probe::Help)?.output()?;
+    anyhow::ensure!(
+        help.status.success(),
+        "Cannot check which options this agent supports; run its --help in a terminal"
+    );
+    Ok(
+        if String::from_utf8_lossy(&help.stdout).contains(FRESH_PROMPT) {
+            format!(" {FRESH_PROMPT} off")
+        } else {
+            String::new()
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Probe {
+    Exists,
+    Help,
+}
+
+/// Ask about `command`'s program in the login shell that would launch it.
+fn login_probe(
+    command: &str,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    probe: Probe,
+) -> Result<std::process::Command> {
+    let (_, range) =
+        crate::context::launch_program(command).context("Missing provider executable")?;
     #[cfg(unix)]
     let mut probe = {
         let mut shell = crate::process::background_command(
             std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
         );
         // Keep assignments active for executable paths containing shell variables, too.
-        let probe = format!("command -v {}", &command[range.clone()]);
+        let program = &command[range.clone()];
+        let probe = match probe {
+            Probe::Exists => format!("command -v {program}"),
+            Probe::Help => format!("{program} --help"),
+        };
         shell.args([
             "-ilc",
             &format!(
@@ -465,23 +528,21 @@ pub fn require_executable(
     #[cfg(windows)]
     let mut probe = {
         use std::os::windows::process::CommandExt as _;
-        let lookup = crate::context::windows_lookup(&command[range.clone()]);
+        let program = &command[range.clone()];
+        let lookup = match probe {
+            Probe::Exists => crate::context::windows_lookup(program),
+            Probe::Help => format!("{program} --help"),
+        };
         let mut probe = crate::process::background_command("cmd.exe");
         probe.raw_arg(format!("/V:OFF /S /C \"{lookup}\""));
         probe
     };
-    let status = probe
+    probe
         .current_dir(crate::model::launch_dir(cwd))
         .envs(env)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    anyhow::ensure!(
-        status.success(),
-        "Provider executable {program} is missing; install it or correct the recorded command before resuming"
-    );
-    Ok(())
+        .stderr(std::process::Stdio::null());
+    Ok(probe)
 }
 
 /// Longest model id passed to a provider.

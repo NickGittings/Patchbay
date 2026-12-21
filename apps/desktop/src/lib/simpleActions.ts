@@ -74,6 +74,8 @@ export async function logLaunch(
   logSimple(projectId, task, {
     ...entry,
     ...(entry.action === 'implement' && requestId ? { id: `build-${requestId}` } : {}),
+    // How a fix began: continued its reviewer, or why it started fresh.
+    ...(entry.action === 'fix' && run?.notice ? { text: run.notice } : {}),
     ...(entry.action === 'implement' ? { text: run?.notice ?? entry.text ?? 'Started fresh' } : {}),
     generation: run?.generation,
     atMs: entry.atMs ?? (options?.atRunStart ? run?.startedMs : undefined),

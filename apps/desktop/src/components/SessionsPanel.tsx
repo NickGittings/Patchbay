@@ -297,7 +297,7 @@ function SessionList({
                                 Stop
                               </MenuItem>
                             )}
-                            {!live && r.metadata.adapter && (
+                            {!live && r.metadata.adapter && !r.handedTo && (
                               <MenuItem
                                 disabled={unavailable}
                                 onClick={() =>

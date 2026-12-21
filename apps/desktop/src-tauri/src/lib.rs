@@ -2407,6 +2407,7 @@ struct PreparedRoot {
 }
 
 impl RootLaunch {
+    #[allow(clippy::too_many_arguments)]
     fn prepare(
         self,
         scoped: &ProjectAccess,
@@ -2415,6 +2416,7 @@ impl RootLaunch {
         agent_server: Option<Arc<patchbay_core::agent_bridge::Server>>,
         fresh_conversation: bool,
         questions: &patchbay_core::agent_questions::Questions,
+        reviewer: Option<&str>,
     ) -> CmdResult<PreparedRoot> {
         let Self {
             purpose,
@@ -2431,7 +2433,18 @@ impl RootLaunch {
             manual,
             build,
         } = self;
-        let planner = build.as_ref().map(|a| a.planner.clone());
+        // The agent this launch may stop, and what to say while it waits for an answer.
+        let source = match (&build, reviewer) {
+            (Some(a), _) => Some((
+                a.planner.clone(),
+                "Answer the planner’s pending question before building",
+            )),
+            (None, Some(id)) => Some((
+                id.to_owned(),
+                "Answer the reviewer’s pending question before fixing",
+            )),
+            _ => None,
+        };
         let mut project = project;
         let access = scoped.access.snapshot();
         let roots = scoped.roots();
@@ -2544,13 +2557,13 @@ impl RootLaunch {
             agent_commands::inject(agent_server, &project_id, task.as_deref(), &mut spec);
         }
 
-        if let Some(id) = planner {
+        if let Some((id, question)) = source {
             let verify = || -> CmdResult<()> {
                 if access.revision() != scoped.access.snapshot().revision() {
-                    return Err("Project access changed. Review the Build scope again.".into());
+                    return Err("Project access changed. Review the scope again.".into());
                 }
                 if questions.list().iter().any(|q| q.session_id == id) {
-                    return Err("Answer the planner’s pending question before building".into());
+                    return Err(question.into());
                 }
                 let tree = patchbay_core::git::repo_root(Path::new(&project.root))
                     .unwrap_or_else(|| PathBuf::from(&project.root));
@@ -2599,7 +2612,17 @@ async fn task_root_start(
     chat_team: Option<String>,
     manual: Option<bool>,
     build: Option<patchbay_core::build::Approval>,
+    fix: Option<patchbay_core::fix::Handoff>,
 ) -> CmdResult<String> {
+    // The findings and the conversation come from one recorded review.
+    if fix.as_ref().is_some_and(|f| {
+        review_session.as_ref() != Some(&f.reviewer)
+            || kickoff != Some(context::Kickoff::FixFindings)
+            || resume.unwrap_or(false)
+            || fresh_conversation.unwrap_or(false)
+    }) {
+        return Err("Choose a review before starting Fix".into());
+    }
     if build.is_some() != matches!(kickoff, Some(context::Kickoff::ImplementPlan)) {
         return Err("Review the plan before starting Build".into());
     }
@@ -2643,9 +2666,14 @@ async fn task_root_start(
             agent_server,
             fresh_conversation.unwrap_or(false),
             &questions,
+            fix.as_ref()
+                .filter(|f| f.continue_review)
+                .map(|f| f.reviewer.as_str()),
         )?;
         if let Some(transition) = transition {
             bridge.build(spec, metadata, request_id, transition)
+        } else if let Some(handoff) = fix {
+            bridge.fix(spec, metadata, request_id, handoff)
         } else if fresh_conversation.unwrap_or(false) {
             bridge.new_conversation(spec, metadata, request_id)
         } else {

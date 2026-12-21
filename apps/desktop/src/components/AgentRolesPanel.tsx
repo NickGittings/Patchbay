@@ -18,6 +18,7 @@ import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
 import { DANGEROUSLY_APPROVE_PERMISSIONS } from '../lib/agentPermissions'
 import { AUTOMATIC_BUILD } from '../lib/buildTransition'
+import { CONTINUE_REVIEW } from '../lib/fixOwner'
 import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
 import { agentDevices } from '../lib/plan'
 import { useStore } from '../store'
@@ -263,7 +264,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                 key={role}
                 role={role}
                 agents={agents}
-                pair={role !== 'implement' && !!id && !missing}
+                pair={role !== 'implement' && role !== 'fix' && !!id && !missing}
                 presets={
                   role === 'task' && !(id && !missing) && leadDefault
                     ? [leadDefault]
@@ -304,6 +305,24 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                     >
                       <option value="fresh">Start fresh</option>
                       <option value="automatic">Automatic</option>
+                    </select>
+                  </label>
+                )}
+                {role === 'fix' && (
+                  <label className="settings-field">
+                    Fix conversation
+                    <select
+                      title="Continue reviewer lets one Claude reviewer fix all findings with its review in mind. It starts fresh when the Fix agent uses another provider or profile, or the provider can’t continue. Auto uses this setting when a run starts."
+                      value={settings[CONTINUE_REVIEW] ? 'continue' : 'fresh'}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          [CONTINUE_REVIEW]: e.target.value === 'continue',
+                        })
+                      }
+                    >
+                      <option value="continue">Continue reviewer</option>
+                      <option value="fresh">Start fresh</option>
                     </select>
                   </label>
                 )}

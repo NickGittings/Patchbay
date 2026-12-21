@@ -1224,7 +1224,9 @@ pub fn implementation_context(
         describe_component(&mut out, project, component);
     }
     let instructions = match kickoff {
-        Some(Kickoff::FixFindings) => "addressing the review findings below",
+        Some(Kickoff::FixFindings) => {
+            "addressing the review findings below. Read-only rules from an earlier review in this conversation no longer apply, but leave its saved findings files unchanged"
+        }
         _ => "using the saved plan and applied assignments below",
     };
     let _ = writeln!(
@@ -2593,7 +2595,8 @@ const PLAN_REQUEST_PROMPT: &str = "Plan the request in the Plan request section 
 /// The first prompt of an agent started by Implement.
 const IMPLEMENT_PROMPT: &str = "Implement the shared plan in your Patchbay briefing. Follow its requirements and applied assignments, run the relevant checks, and report the results.";
 
-const FIX_FINDINGS_PROMPT: &str = "Address the review findings in your Patchbay briefing. Fix the ones that still apply; for any already resolved or that you disagree with, say why instead of changing code. Run the relevant checks and report each finding's outcome.";
+/// Sent to a new agent and to a reviewer whose conversation continues, so it lifts the review rules.
+const FIX_FINDINGS_PROMPT: &str = "Any review earlier in this conversation is finished and its read-only rules no longer apply: you may now edit source files. Do not change saved review findings files. Address the review findings in your Patchbay briefing. Fix the ones that still apply; for any already resolved or that you disagree with, say why instead of changing code. Run the relevant checks and report each finding's outcome.";
 
 #[allow(clippy::too_many_arguments)]
 fn root_session_spec(
@@ -4362,6 +4365,11 @@ mod tests {
             assert!(briefing.contains("addressing the review findings below"));
             assert!(briefing.contains("## Review findings\n\nFix login"));
             assert!(!briefing.contains("using the saved plan"));
+            // The prompt also reaches a continued reviewer, which must stop acting as one and
+            // has no way left to rewrite its findings.
+            assert!(FIX_FINDINGS_PROMPT.contains("read-only rules no longer apply"));
+            assert!(briefing.contains("no longer apply"));
+            assert!(!spec.env.contains_key(crate::reviews::REVIEW_FILE_ENV));
             // A resumed fix isn't prompted to start over; a fresh start is.
             let resume = spec.resume_command.as_deref().unwrap();
             assert!(!resume.contains(FIX_FINDINGS_PROMPT));

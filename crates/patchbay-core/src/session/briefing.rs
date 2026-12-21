@@ -22,6 +22,7 @@ impl Drop for PendingBriefing {
 pub fn with_pending_briefing<T>(request: Request, dispatch: impl FnOnce(Request) -> T) -> T {
     let _pending = match &request {
         Request::Build { spec, .. }
+        | Request::Fix { spec, .. }
         | Request::Start { spec, .. }
         | Request::Restart { spec, .. }
         | Request::NewConversation { spec, .. } => Some(PendingBriefing::new(spec)),

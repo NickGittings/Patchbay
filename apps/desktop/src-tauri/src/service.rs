@@ -272,6 +272,29 @@ impl Bridge {
         self.routes.lock().unwrap().insert(id.clone(), label);
         Ok(id)
     }
+    /// Start a fix that may continue its reviewer. An unknown outcome is reported as such, and
+    /// the caller looks the exact request up before anything launches again.
+    pub(crate) fn fix(
+        &self,
+        spec: SessionSpec,
+        metadata: Metadata,
+        request_id: String,
+        handoff: patchbay_core::fix::Handoff,
+    ) -> Result<String, String> {
+        let label = crate::component_window_label(&metadata.project_id, &metadata.component_id);
+        let lookup = request_id.clone();
+        let request = Request::Fix {
+            spec,
+            metadata: Box::new(metadata),
+            request_id,
+            handoff,
+        };
+        let id = self
+            .recovering(&lookup, |bridge| bridge.call_reporting(request))
+            .map_err(|(error, _)| error)?;
+        self.routes.lock().unwrap().insert(id.clone(), label);
+        Ok(id)
+    }
     pub fn new_conversation(
         &self,
         spec: SessionSpec,

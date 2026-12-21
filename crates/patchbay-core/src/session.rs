@@ -53,8 +53,9 @@ pub use briefing::with_pending_briefing;
 // Protocol 37 adds the `opencode` adapter, which an older service can't read.
 // Protocol 38 retains failed turns and tracks parallel Antigravity confirmations by tool call.
 // Windows needs a helper that applies the saved permission switch on every spawn.
-// 40/41 adds a generation-checked Build dispatch. Retirement is unchanged.
-pub const PROTOCOL: u32 = if cfg!(windows) { 43 } else { 42 };
+// 42/43 adds generation-checked Build dispatch and BuildControl. Retirement is unchanged.
+// 44/45 adds `Fix`, which continues a reviewer's conversation.
+pub const PROTOCOL: u32 = if cfg!(windows) { 45 } else { 44 };
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -467,6 +468,9 @@ pub struct Record {
     pub briefing_backup: Option<String>,
     pub interrupted: bool,
     pub request_ids: Vec<String>,
+    /// The fix session that continued this reviewer's conversation, which it can't resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_to: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -501,6 +505,7 @@ pub struct PlannerScanOptions {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartMode<'a> {
     Build(&'a crate::build::Transition),
+    Fix(&'a crate::fix::Handoff),
     Normal,
     Managed,
     NewConversation { generation: Option<u64> },
@@ -559,6 +564,13 @@ pub enum Request {
         metadata: Box<Metadata>,
         spec: SessionSpec,
         transition: Box<crate::build::Transition>,
+    },
+    /// Fix a review's findings, in the reviewer's own conversation where that is possible.
+    Fix {
+        request_id: String,
+        metadata: Box<Metadata>,
+        spec: SessionSpec,
+        handoff: crate::fix::Handoff,
     },
     Start {
         request_id: String,
@@ -937,6 +949,7 @@ impl Client {
             Request::BuildControl { .. }
             | Request::FinishPlanning { .. }
             | Request::Build { .. }
+            | Request::Fix { .. }
             | Request::Start { .. }
             | Request::BranchApply { .. }
             | Request::MergeCleanup { .. }
@@ -1340,7 +1353,7 @@ impl Service {
             actions: Mutex::default(),
             records: Mutex::new(records),
             spawning: Mutex::default(),
-            builds: crate::build::Reservations::default(),
+            builds: crate::build::Reservations::load(dir),
             events: Mutex::default(),
             viewers: Mutex::default(),
             connections: Mutex::default(),
@@ -1506,6 +1519,7 @@ impl Service {
                 briefing_backup: r.briefing_backup.clone(),
                 interrupted: r.interrupted,
                 request_ids: r.request_ids.clone(),
+                handed_to: r.handed_to.clone(),
             })
             .collect()
     }
@@ -1566,6 +1580,7 @@ impl Service {
                     briefing_backup: None,
                     interrupted: r.interrupted,
                     request_ids,
+                    handed_to: r.handed_to.clone(),
                 }
             })
             .collect()
@@ -1942,6 +1957,8 @@ impl Service {
             let running = self.records.lock().unwrap().values().any(|r| {
                 r.metadata.adapter == Some(adapter)
                     && r.metadata.conversation_id.as_ref() == Some(conversation)
+                    // A fix stops the reviewer it continues, below.
+                    && !matches!(mode, StartMode::Fix(handoff) if handoff.reviewer == r.id)
                     && self.pty.is_running(&r.id)
             });
             anyhow::ensure!(
@@ -1979,9 +1996,21 @@ impl Service {
             }
             self.pty.stop_generation(&id, snapshot.generation)?;
         }
+        if let StartMode::Fix(handoff) = mode
+            && let Some(generation) =
+                crate::fix::takeover(handoff, &self.summaries(), &metadata, &spec)?
+        {
+            self.pty.stop_generation(&handoff.reviewer, generation)?;
+        }
         let mut attempt = if let StartMode::Build(transition) = mode {
-            let (path, attempt, stop) =
-                transition.begin(&self.dir, &self.summaries(), &request, &metadata, &mut spec)?;
+            let (path, attempt, stop) = transition.begin(
+                &self.dir,
+                &self.summaries(),
+                &request,
+                &metadata,
+                &mut spec,
+                &|generation| self.pty.plan_dialog_open(generation),
+            )?;
             if let Some((source, generation)) = stop
                 && let Err(error) = self.pty.stop_generation(&source, generation)
             {
@@ -2051,6 +2080,7 @@ impl Service {
                 interrupted: false,
                 restart_context,
                 request_ids: requests,
+                handed_to: None,
             },
         );
         drop(records);
@@ -2079,7 +2109,7 @@ impl Service {
             drop(records);
             if let Some((path, attempt, ..)) = attempt {
                 anyhow::ensure!(
-                    !delivering,
+                    !delivering || e.is::<crate::pty::NoProcess>(),
                     "Build delivery uncertain. Inspect the original Builder."
                 );
                 attempt.finish(&path, crate::build::State::FailedBeforeDelivery)?;
@@ -2090,6 +2120,12 @@ impl Service {
         // Trim only after success so a rejected launch preserves all of the old history.
         if let Some(r) = self.records.lock().unwrap().get_mut(&id) {
             trim_history(&mut r.history);
+        }
+        // Only a fix that started owns the conversation; a refused one leaves it to the reviewer.
+        if let StartMode::Fix(handoff) = mode
+            && let Some(r) = self.records.lock().unwrap().get_mut(&handoff.reviewer)
+        {
+            r.handed_to = Some(id.clone());
         }
         if let Some(previous) = previous
             && let Some(file) = crate::context::owned_briefing(&previous.spec)
@@ -2106,6 +2142,88 @@ impl Service {
             );
         }
         Ok(id)
+    }
+    /// Start a fix, continuing the reviewer's conversation when it safely can. A failure after
+    /// that choice is reported, never answered with a second, fresh agent.
+    fn fix(
+        self: &Arc<Self>,
+        request: String,
+        mut metadata: Metadata,
+        mut spec: SessionSpec,
+        handoff: &crate::fix::Handoff,
+    ) -> Result<String> {
+        let id = crate::model::task_session_id(
+            &metadata.project_id,
+            &metadata.component_id,
+            &metadata.terminal_id,
+            metadata.task.as_deref(),
+        );
+        // The reviewer is already handed over by the time a lost reply is retried.
+        if self
+            .records
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|r| r.request_ids.contains(&request))
+        {
+            return Ok(id);
+        }
+        let context = restart_context(&metadata, &spec).ok().flatten();
+        let reviewer = self
+            .records
+            .lock()
+            .unwrap()
+            .get(&handoff.reviewer)
+            .filter(|r| {
+                r.metadata.project_id == metadata.project_id
+                    && r.metadata.component_id == crate::model::REVIEW_SCOPE
+            })
+            .cloned();
+        let conversation = reviewer.as_ref().and_then(|r| {
+            r.metadata
+                .adapter
+                .filter(|_| !r.metadata.conversation_pinned)
+                .and_then(|adapter| {
+                    let snapshot = self.pty.snapshot_with(&r.id, CAPTURE_TAIL);
+                    restart_conversation(adapter, snapshot.as_ref().or(r.snapshot.as_ref())?)
+                })
+                .or_else(|| r.metadata.conversation_id.clone())
+        });
+        let native = reviewer
+            .as_ref()
+            .is_some_and(|r| native_codex_review(&r.metadata, &r.spec));
+        let route = crate::fix::route(
+            handoff,
+            reviewer.as_ref(),
+            conversation,
+            native,
+            &metadata,
+            &spec,
+        )?;
+        let outcome = route.outcome();
+        spec.notice = Some(match spec.notice.take() {
+            Some(notice) => format!("{outcome} · {notice}"),
+            None => outcome,
+        });
+        let crate::fix::Route::Continue {
+            conversation,
+            command,
+        } = route
+        else {
+            return self.start_fresh(request, metadata, spec, context, StartMode::Normal);
+        };
+        crate::adapters::require_executable(&command, &spec.cwd, &spec.env)?;
+        metadata.conversation_id = Some(conversation);
+        // Like a resume, keep the launch command: a later Resume or New conversation uses it.
+        let original = std::mem::replace(&mut spec.command, command);
+        self.start_with_command(
+            request,
+            metadata,
+            spec,
+            Some(original),
+            StartMode::Fix(handoff),
+            context,
+        )
     }
     fn new_conversation(
         self: &Arc<Self>,
@@ -2285,6 +2403,9 @@ impl Service {
         if retried {
             return Ok(id);
         }
+        if let Some(r) = self.records.lock().unwrap().get(&id) {
+            check_handed(r)?;
+        }
         // An unreadable fingerprint disables automatic resume without blocking launch.
         let context = restart_context(&metadata, &spec).ok().flatten();
         if metadata.kind == TerminalKind::Agent
@@ -2399,6 +2520,7 @@ impl Service {
             if r.request_ids.contains(&request_id) {
                 return Ok(id.into());
             }
+            check_handed(r)?;
             (
                 r.metadata.clone(),
                 r.spec.clone(),
@@ -2614,7 +2736,13 @@ impl Service {
             } => {
                 let _operation = self.operation.lock().unwrap();
                 if let Some((id, generation)) = transition
-                    .source(&self.summaries(), &project_id, task.as_deref(), &root)?
+                    .source(
+                        &self.summaries(),
+                        &project_id,
+                        task.as_deref(),
+                        &root,
+                        &|generation| self.pty.plan_dialog_open(generation),
+                    )?
                     .stop
                 {
                     self.pty.stop_generation(&id, generation)?;
@@ -2638,6 +2766,12 @@ impl Service {
                 self.builds.finish(&request_id);
                 serde_json::to_value(result?)?
             }
+            Request::Fix {
+                request_id,
+                metadata,
+                spec,
+                handoff,
+            } => serde_json::to_value(self.fix(request_id, *metadata, spec, &handoff)?)?,
             Request::Start {
                 request_id,
                 metadata,
@@ -3078,14 +3212,24 @@ impl Service {
         Ok(result)
     }
 }
+/// The next review must be a new conversation, and a fix may still be using this one.
+fn check_handed(record: &Record) -> Result<()> {
+    anyhow::ensure!(
+        record.handed_to.is_none(),
+        "This reviewer continued into Fix. Start a new review."
+    );
+    Ok(())
+}
 /// Check that resuming `record` stays within the folders the user has granted
 /// now (`roots`): its working directory and every folder its recorded launch
 /// added for the agent. Restoring a workspace doesn't restore grants, so a
 /// resume must not quietly bring back access to a folder that is locked again.
 ///
 /// # Errors
-/// Fails naming the first folder that is no longer readable.
+/// Fails naming the first folder that is no longer readable, or for a reviewer whose
+/// conversation a fix continued.
 pub fn check_resume(record: &Record, roots: &[PathBuf]) -> Result<()> {
+    check_handed(record)?;
     for dir in std::iter::once(&record.spec.cwd).chain(&record.spec.dirs) {
         crate::files::resolve(roots, dir).with_context(|| {
             format!(
@@ -3449,6 +3593,12 @@ fn prepare_resume(
         crate::adapters::HistoryUnavailable("Provider conversation ID is unavailable".into())
     })?;
     spec.command = adapter.resume_with_env(resume_command, conversation, &spec.cwd, &spec.env)?;
+    // A fix may hold a former reviewer's conversation, whose read-only briefing must stay gone.
+    if metadata.component_id == crate::model::TASK_ROOT_SCOPE && metadata.branch.is_some() {
+        let option =
+            crate::adapters::fresh_prompt_option(adapter, resume_command, &spec.cwd, &spec.env)?;
+        spec.command.push_str(&option);
+    }
     crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
     Ok(original)
 }
@@ -7117,6 +7267,7 @@ mod tests {
                 generation,
                 automatic: true,
                 approved_ms: 1,
+                manual: true,
             }
             .prepare(&dir, None)
             .unwrap()
@@ -7325,6 +7476,306 @@ mod tests {
             "once"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_builder_that_never_started_reports_its_error_and_allows_another_build() {
+        use crate::build::{Approval, Control};
+        use crate::{planning, plans};
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let service = Service::load(&dir).unwrap();
+        plans::write(&dir, planning::artifact_task(None), "Plan").unwrap();
+        let (mut metadata, mut spec) = restart_fixture(&dir, "true");
+        metadata.component_id = crate::model::TASK_ROOT_SCOPE.into();
+        metadata.conversation_id = None;
+        let destination =
+            crate::model::task_session_id("p", crate::model::TASK_ROOT_SCOPE, "agent", None);
+        let transition = || {
+            Approval {
+                plan: plans::read(&dir, planning::artifact_task(None)).unwrap(),
+                planner: "planner".into(),
+                generation: None,
+                automatic: false,
+                approved_ms: 1,
+                manual: true,
+            }
+            .prepare(&dir, None)
+            .unwrap()
+        };
+        let control = |control| Request::BuildControl {
+            project_id: "p".into(),
+            task: None,
+            control: Box::new(control),
+        };
+        let mut build = |request: &str, env: Option<&str>| {
+            service.handle(
+                "client",
+                control(Control::Reserve {
+                    request_id: request.into(),
+                    destination: destination.clone(),
+                    story: None,
+                    transition: transition(),
+                }),
+            )?;
+            spec.env.clear();
+            // The operating system refuses to start a process with a NUL in its environment.
+            spec.env
+                .extend(env.map(|value| ("BROKEN".to_string(), value.to_string())));
+            service.handle(
+                "client",
+                Request::Build {
+                    request_id: request.into(),
+                    metadata: Box::new(metadata.clone()),
+                    spec: spec.clone(),
+                    transition: Box::new(transition()),
+                },
+            )
+        };
+        let error = build("broken", Some("a\0b")).unwrap_err().to_string();
+        assert!(!error.contains("uncertain"), "{error}");
+        let status = service
+            .handle("client", control(Control::Inspect { request_id: None }))
+            .unwrap();
+        assert_eq!(status["state"], "failedBeforeDelivery");
+        build("fixed", None).unwrap();
+        wait_for_exit(&service, &destination);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    const REVIEWED: &str = "abcdef12-3456-7890-abcd-ef1234567890";
+
+    /// A reviewed worktree with a fake Claude: a reviewer's metadata and launch, and a fix's.
+    #[cfg(unix)]
+    struct ReviewFixture {
+        dir: PathBuf,
+        service: Arc<Service>,
+        reviewer: (Metadata, SessionSpec),
+        fix: (Metadata, SessionSpec),
+    }
+    #[cfg(unix)]
+    impl ReviewFixture {
+        fn new(script: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            private_dir(&dir).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            for args in [&["init", "-q"][..], &["checkout", "-q", "-b", "feature"]] {
+                assert!(
+                    std::process::Command::new("git")
+                        .current_dir(&dir)
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            let executable = dir.join("claude");
+            std::fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let config = dir.join("config");
+            let history = config.join("projects/fixture");
+            std::fs::create_dir_all(&history).unwrap();
+            std::fs::write(history.join(format!("{REVIEWED}.jsonl")), "{}").unwrap();
+            let command = crate::context::quote_argument(executable.to_str().unwrap());
+            let (mut review, mut review_spec) = restart_fixture(&dir, &command);
+            review.component_id = crate::model::REVIEW_SCOPE.into();
+            review.branch = Some("feature".into());
+            review.conversation_id = Some(REVIEWED.into());
+            review_spec
+                .env
+                .insert("CLAUDE_CONFIG_DIR".into(), config.display().to_string());
+            let (mut fix, mut fix_spec) = (review.clone(), review_spec.clone());
+            fix.component_id = crate::model::TASK_ROOT_SCOPE.into();
+            fix.conversation_id = None;
+            fix_spec.command = format!("{command} --fix-option 'Fix these findings'");
+            fix_spec.resume_command = Some(format!("{command} --fix-option"));
+            Self {
+                service: Service::load(&dir).unwrap(),
+                dir,
+                reviewer: (review, review_spec),
+                fix: (fix, fix_spec),
+            }
+        }
+        fn review(&self, request: &str) -> String {
+            let (metadata, spec) = self.reviewer.clone();
+            self.service.start(request.into(), metadata, spec).unwrap()
+        }
+        fn record(&self, id: &str) -> Record {
+            let records = self.service.list();
+            records.into_iter().find(|r| r.id == id).unwrap()
+        }
+        fn fix(&self, request: &str, terminal: &str, reviewer: &str) -> Result<String> {
+            let generation = self.service.snapshot(reviewer).map(|s| s.generation);
+            self.fix_run(request, terminal, reviewer, generation)
+        }
+        fn fix_run(
+            &self,
+            request: &str,
+            terminal: &str,
+            reviewer: &str,
+            generation: Option<u64>,
+        ) -> Result<String> {
+            let (mut metadata, spec) = self.fix.clone();
+            metadata.terminal_id = terminal.into();
+            let id = self.service.handle(
+                "client",
+                Request::Fix {
+                    request_id: request.into(),
+                    metadata: Box::new(metadata),
+                    spec,
+                    handoff: crate::fix::Handoff {
+                        reviewer: reviewer.into(),
+                        generation,
+                        continue_review: true,
+                    },
+                },
+            )?;
+            Ok(id.as_str().unwrap().into())
+        }
+    }
+    #[cfg(unix)]
+    impl Drop for ReviewFixture {
+        fn drop(&mut self) {
+            self.service.pty.reset();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fix_continues_the_reviewer_once_and_the_next_review_starts_over() {
+        let f = ReviewFixture::new(
+            "[ \"$1\" = --help ] && echo '--system-prompt-snapshot <on|off>'\nprintf 'args:%s\\n' \"$*\"",
+        );
+        let reviewer = f.review("review");
+        wait_for_exit(&f.service, &reviewer);
+        let fix = f.fix("fix", "fixer", &reviewer).unwrap();
+        let run = wait_for_exit(&f.service, &fix);
+        let output = String::from_utf8_lossy(&run.data);
+        assert!(
+            output.contains(&format!(
+                "args:--resume {REVIEWED} --fix-option --system-prompt-snapshot off Fix these findings"
+            )),
+            "{output}"
+        );
+        assert_eq!(output.matches("Fix these findings").count(), 1);
+        assert_eq!(run.notice.as_deref(), Some("Continued reviewer"));
+        assert_eq!(f.record(&reviewer).handed_to.as_deref(), Some(fix.as_str()));
+        // A lost reply finds the same launch, though its reviewer is now handed over.
+        assert_eq!(f.fix("fix", "fixer", &reviewer).unwrap(), fix);
+        assert_eq!(f.service.snapshot(&fix).unwrap().generation, run.generation);
+        // The former reviewer can't review its own fix.
+        let error = f.service.resume(&reviewer, "again".into()).unwrap_err();
+        assert!(error.to_string().contains("Start a new review"), "{error}");
+        assert!(check_resume(&f.record(&reviewer), std::slice::from_ref(&f.dir)).is_err());
+        // Resuming the fix keeps the conversation without a second kickoff.
+        f.service.resume(&fix, "resume-fix".into()).unwrap();
+        let run = wait_for_exit(&f.service, &fix);
+        let output = String::from_utf8_lossy(&run.data);
+        assert!(output.contains(&format!("--resume {REVIEWED}")), "{output}");
+        assert!(!output.contains("Fix these findings"), "{output}");
+        assert!(output.contains("--system-prompt-snapshot off"), "{output}");
+        // Restart rebuilds the launch, and must not bring the review briefing back either.
+        let (mut metadata, spec) = f.fix.clone();
+        metadata.terminal_id = "fixer".into();
+        f.service.restart("restart".into(), metadata, spec).unwrap();
+        let run = wait_for_exit(&f.service, &fix);
+        let output = String::from_utf8_lossy(&run.data);
+        assert!(output.contains(&format!("--resume {REVIEWED}")), "{output}");
+        assert!(output.contains("--system-prompt-snapshot off"), "{output}");
+        // A new review is its own conversation and may be handed over again.
+        let (mut metadata, spec) = f.reviewer.clone();
+        metadata.conversation_id = None;
+        f.service.start("second".into(), metadata, spec).unwrap();
+        let run = wait_for_exit(&f.service, &reviewer);
+        assert!(!String::from_utf8_lossy(&run.data).contains("--resume"));
+        assert!(f.record(&reviewer).handed_to.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fix_stops_only_the_settled_reviewer_run_it_was_given() {
+        let f = ReviewFixture::new("cat");
+        let reviewer = f.review("review");
+        let generation = f.service.snapshot(&reviewer).unwrap().generation;
+        let running = || f.service.pty.is_running(&reviewer);
+        let refuse = |generation: u64| {
+            let error = f
+                .fix_run("refused", "fixer", &reviewer, Some(generation))
+                .unwrap_err();
+            assert!(running(), "{error}");
+            assert!(f.record(&reviewer).handed_to.is_none());
+            error.to_string()
+        };
+        assert!(refuse(generation + 1).contains("ran again"));
+        let branch = |name: &str| {
+            let head = format!("ref: refs/heads/{name}\n");
+            std::fs::write(f.dir.join(".git/HEAD"), head).unwrap();
+        };
+        branch("other");
+        assert!(refuse(generation).contains("no longer checked out"));
+        branch("feature");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while f.service.snapshot(&reviewer).unwrap().status.active {
+            assert!(Instant::now() < deadline, "reviewer never settled");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let fix = f.fix("fix", "fixer", &reviewer).unwrap();
+        assert!(!running());
+        assert!(f.service.pty.is_running(&fix));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fix_that_cannot_start_leaves_the_reviewer_resumable() {
+        let mut f = ReviewFixture::new("printf 'args:%s\\n' \"$*\"");
+        let reviewer = f.review("review");
+        wait_for_exit(&f.service, &reviewer);
+        // The operating system refuses to start a process with a NUL in its environment.
+        f.fix.1.env.insert("BROKEN".into(), "a\0b".into());
+        f.fix("broken", "fixer", &reviewer).unwrap_err();
+        assert!(f.record(&reviewer).handed_to.is_none());
+        assert_eq!(f.service.list().len(), 1);
+        f.service.resume(&reviewer, "resume".into()).unwrap();
+        wait_for_exit(&f.service, &reviewer);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fix_that_cannot_continue_starts_fresh_and_leaves_the_reviewer_running() {
+        let mut f = ReviewFixture::new("printf 'args:%s\\n' \"$*\"; cat");
+        std::fs::remove_dir_all(f.dir.join("config/projects")).unwrap();
+        let reviewer = f.review("review");
+        let fix = f.fix("missing", "fixer", &reviewer).unwrap();
+        let notice = |id: &str| f.service.snapshot(id).unwrap().notice.unwrap();
+        assert_eq!(
+            notice(&fix),
+            "Started fresh · review conversation history is missing"
+        );
+        assert!(f.service.pty.is_running(&reviewer));
+        assert!(f.record(&reviewer).handed_to.is_none());
+        assert!(
+            f.record(&fix)
+                .spec
+                .command
+                .ends_with("'Fix these findings'")
+        );
+        f.fix.0.adapter = Some(Adapter::Codex);
+        let fix = f.fix("codex", "other", &reviewer).unwrap();
+        let notice = f.service.snapshot(&fix).unwrap().notice.unwrap();
+        assert_eq!(notice, "Started fresh · Fix uses another provider");
     }
 
     #[cfg(unix)]
@@ -8759,6 +9210,7 @@ for line in sys.stdin:
             restart_context: None,
             interrupted: false,
             request_ids: vec![],
+            handed_to: None,
         };
         assert!(check_resume(&record, std::slice::from_ref(&project)).is_err());
         assert!(check_resume(&record, &[project, external]).is_ok());

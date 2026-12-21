@@ -49,6 +49,7 @@ import {
   type MergeOutcome,
   type ActionReport,
   type Worktree,
+  type DeviceManifest,
   type SessionRecord,
   type SessionState,
   ACTION_BUSY,
@@ -73,10 +74,19 @@ import {
 import { graphActionIn } from './actions'
 import { agentDevices, planTerminals } from './plan'
 import { jobTerminal, namesRejection, rejectionText } from './agentModels'
-import { automaticBuild, BUILD_UNCERTAIN, PLANNER_WAIT, PLANNER_QUESTION } from './buildTransition'
+import {
+  automaticBuild,
+  BUILD_UNCERTAIN,
+  BUILDER_ACCEPTED,
+  BUILDER_WORKING,
+  PLANNER_WAIT,
+  PLANNER_QUESTION,
+} from './buildTransition'
 import { implementPlannerPlan } from './planHandoff'
 import { refreshTasks } from './tasks'
 import { fixReviewFindings } from './reviewHandoff'
+import { chooseFix, continueReview } from './fixOwner'
+import { assigned } from './agentRoles'
 import { waitingOnBackground } from './review'
 import {
   DEFAULT_BRANCHES,
@@ -475,6 +485,15 @@ function patch(
   if (update.stage && update.stage !== run.stage) update.recovery = undefined
   if ((update.stage && update.stage !== 'implement') || update.sessionId)
     update.handoffPlanner = undefined
+  // Dropping a Builder it tracked means giving it up: the same request would adopt it again.
+  if (
+    run.sessionId &&
+    'sessionId' in update &&
+    !update.sessionId &&
+    !update.buildRequest &&
+    (run.stage === 'implement' || update.stage === 'implement')
+  )
+    update.buildRequest = crypto.randomUUID()
   if (update.status && update.status !== 'running') update.restartPending = false
   // A run in place has no merge to finish its task, so finishing the run does.
   if (update.status === 'done' && inPlace(run)) update.taskDoneAtMs = Date.now()
@@ -896,6 +915,34 @@ export const agentFor = (run: Pick<AutoRun, 'device' | 'agents'>, stage: AgentRo
 /** The presets of the review stage: several reviewing together, else the review agent. */
 export const reviewAgents = (run: Pick<AutoRun, 'device' | 'agents' | 'reviewers'>) =>
   run.reviewers && run.reviewers.length > 1 ? run.reviewers : [agentFor(run, 'review')]
+/**
+ * The reviewer a run's fix continues and the preset it launches. A run fills every role, so a Fix
+ * agent counts as chosen when Agent roles named one or it isn't the default, the first reviewer.
+ * A reviewer from outside the run's own agents, or one moved off for its usage limit, never
+ * brings its agent into the run: the run's Fix agent then starts instead.
+ */
+function autoFix(
+  run: AutoRun,
+  anchor: SessionRecord,
+  findings: ReviewFindings | null,
+  presets: DeviceManifest[],
+) {
+  const deviceId = agentFor(run, 'fix')
+  const chosen = presets.find((d) => d.id === deviceId)
+  const choose = (chosen?: DeviceManifest) =>
+    chooseFix({
+      anchor,
+      records: useStore.getState().sessionRecords,
+      findings,
+      devices: presets,
+      chosen,
+    })
+  if (!run.fixChosen && deviceId === reviewAgents(run)[0]) {
+    const { owner, device } = choose()
+    if (device && runAgents(run).includes(device.id)) return { owner, deviceId: device.id }
+  }
+  return { owner: choose(chosen).owner, deviceId }
+}
 /** Every preset a run may launch, each once. */
 export const runAgents = (
   run: Pick<AutoRun, 'device' | 'agents' | 'reviewers' | 'scanners' | 'workers'>,
@@ -1042,6 +1089,9 @@ export async function startAuto(projectId: string, task: string | null, settings
     const run: AutoRun = {
       ...baseSettings,
       automaticBuild: automaticBuild(useStore.getState().workspaceSettings),
+      continueReview: continueReview(useStore.getState().workspaceSettings),
+      fixChosen: !!assigned(useStore.getState().devices, useStore.getState().agentRoles, 'fix')
+        .length,
       buildRequest: crypto.randomUUID(),
       ...(reviewChecks.length ? { reviewChecks } : {}),
       runId,
@@ -1469,6 +1519,7 @@ async function resume(
     {
       ...decision,
       ...track(kept.length ? kept : decision.sessionId ? [launchFor(run, decision.sessionId)] : []),
+      handoffPlanner: currentPlanner(run.handoffPlanner),
       reviewRound: kept.length ? run.reviewRound : undefined,
       // A run restored from before branches were recorded adopts its worktree's.
       branch: run.branch ?? snapshot.source.branch,
@@ -1821,12 +1872,35 @@ async function stopLaunches(stopping: Tracked[]) {
 const trackedForStop = (run: AutoRun) =>
   run.handoffPlanner && !run.sessionId ? [run.handoffPlanner] : launches(run)
 const stopTracked = (run: AutoRun) => stopLaunches(trackedForStop(run))
-async function cancelPendingBuild(projectId: string, task: string | null, run: AutoRun) {
-  if (run.stage !== 'implement' || run.sessionId || run.workers?.length) return
+async function cancelPendingBuild(
+  projectId: string,
+  task: string | null,
+  run: AutoRun,
+): Promise<Tracked | undefined> {
+  if (run.stage !== 'implement' || run.sessionId || run.workers?.length) return undefined
   const requestId = run.buildRequest ?? `build-${run.ownershipId ?? run.runId}`
   const status = await buildControl(projectId, task, { kind: 'cancel', requestId })
-  if (status && status.state !== 'failedBeforeDelivery' && !status.current)
+  if (status && status.state !== 'failedBeforeDelivery' && !status.launchConfirmed)
     throw new Error(`${BUILD_UNCERTAIN}. Inspect the original Builder before changing stages.`)
+  // The cancellation outlasts a Stop that fails later, and would refuse a resumed run's Build.
+  const latest = autoRun(projectId, task)
+  if (latest?.status === 'paused' && latest.buildRequest === run.buildRequest)
+    patch(projectId, task, { buildRequest: crypto.randomUUID() })
+  return status?.current && status.running
+    ? { sessionId: status.destination, requestId, owned: true }
+    : undefined
+}
+/** The accepted planner as it is now: one restarted since is no longer Auto's to stop. */
+function currentPlanner(planner: AutoRun['handoffPlanner']): AutoRun['handoffPlanner'] {
+  if (!planner) return undefined
+  const { sessions, sessionRecords } = useStore.getState()
+  const id = planner.sessionId
+  return {
+    ...planner,
+    generation:
+      sessions[id]?.generation ?? sessionRecords.find((r) => r.id === id)?.snapshot?.generation,
+    owned: owns(planner, startedOf(id)),
+  }
 }
 
 export function stopAuto(projectId: string, task: string | null): void
@@ -2032,6 +2106,7 @@ async function stopConfirmedAuto(
     throw new Error('Auto is still starting an agent. Try Stop again once the launch settles.')
   if (
     (trackedForStop(run).some((launch) => launch.owned) ||
+      (run.stage === 'implement' && !run.sessionId && !run.workers?.length) ||
       run.scanRound ||
       run.implementationRun ||
       run.implementationLaunch ||
@@ -2068,7 +2143,7 @@ async function stopConfirmedAuto(
       }
       current()
     }
-    await cancelPendingBuild(projectId, task, run)
+    const cancelled = await cancelPendingBuild(projectId, task, run)
     if (controller.validating) await graphValidationCancel(projectId, task)
     await waitForStop(
       () => controller.phase !== 'idle' || controller.validating,
@@ -2083,9 +2158,11 @@ async function stopConfirmedAuto(
     }
     // Work that settled meanwhile may have recorded sessions or provider runs; stop both.
     const latest = autoRun(projectId, task) ?? run
-    const tracked = [...trackedForStop(run), ...trackedForStop(latest)].filter(
-      (launch, i, all) => all.findIndex((l) => l.sessionId === launch.sessionId) === i,
-    )
+    const tracked = [
+      ...trackedForStop(run),
+      ...trackedForStop(latest),
+      ...(cancelled ? [cancelled] : []),
+    ].filter((launch, i, all) => all.findIndex((l) => l.sessionId === launch.sessionId) === i)
     if (tracked.some((launch) => launch.owned && launch.startedMs === undefined))
       await reconcileFreshSessions()
     const stopSession = async (launch: Tracked, requestStop = true) => {
@@ -2245,7 +2322,11 @@ async function skip(projectId: string, task: string | null, by: AutoActor) {
     if (!build || build.state !== 'complete')
       throw new Error('Every assignment must be integrated before validation or review')
   }
-  if (run.sessionId) {
+  if (run.stage === 'implement' && !run.sessionId && !run.workers?.length) {
+    await cancelPendingBuild(projectId, task, run)
+    checkSkipTarget(projectId, task, run)
+  }
+  if (trackedForStop(run).length) {
     await stopTracked(run)
     if (
       autoRun(projectId, task)?.runId !== run.runId ||
@@ -3533,8 +3614,12 @@ async function drive(projectId: string, task: string | null) {
       return
     }
     if (!agentStage(run.stage)) throw new Error(`Unsupported Auto stage ${run.stage}`)
-    const deviceId = agentFor(run, run.stage)
     const presets = agentDevices(useStore.getState().devices)
+    const fixing =
+      run.stage === 'fix' && snapshot.reviewRecord
+        ? autoFix(run, snapshot.reviewRecord, snapshot.findings, presets)
+        : undefined
+    const deviceId = fixing?.deviceId ?? agentFor(run, run.stage)
     const device = presets.find((d) => d.id === deviceId)
     if (!device) throw new AutoConfigurationError('The selected agent preset is unavailable')
     const reviewers =
@@ -3716,19 +3801,17 @@ async function drive(projectId: string, task: string | null) {
         break
       }
       case 'fix':
-        if (!snapshot.reviewRecord)
+        if (!fixing)
           throw new AutoConfigurationError('Open findings and start a review before fixing')
         launching = true
         {
-          const fixing = await fixReviewFindings(
-            snapshot.reviewRecord,
-            brief,
-            deviceId,
-            presentation,
-            { projectId, task },
-          )
-          sid = fixing.sessionId
-          launchRequest = fixing.requestId
+          const started = await fixReviewFindings(fixing.owner, brief, deviceId, presentation, {
+            projectId,
+            task,
+            continueReview: run.continueReview ?? true,
+          })
+          sid = started.sessionId
+          launchRequest = started.requestId
         }
         // A refused launch rejects; one that returned may be running even if confirming it fails,
         // so it uses up its round now.
@@ -3870,8 +3953,8 @@ async function drive(projectId: string, task: string | null) {
         pause('The source changed since review; Resume to review again')
       } else if (
         latest.stage === 'implement' &&
-        [BUILD_UNCERTAIN, PLANNER_WAIT, PLANNER_QUESTION].some((message) =>
-          String(e).includes(message),
+        [BUILD_UNCERTAIN, BUILDER_ACCEPTED, BUILDER_WORKING, PLANNER_WAIT, PLANNER_QUESTION].some(
+          (message) => String(e).includes(message),
         )
       ) {
         pause(String(e), 'needsUser')

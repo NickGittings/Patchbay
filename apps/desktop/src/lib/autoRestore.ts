@@ -35,6 +35,20 @@ function restoredBrief(value: AutoRun['sessionBrief']): AutoRun['sessionBrief'] 
   }
 }
 
+/** The planner whose plan Build accepted. Owned only with a generation to check, as sessions are. */
+function restoredPlanner(value: AutoRun['handoffPlanner']): AutoRun['handoffPlanner'] {
+  if (typeof value?.sessionId !== 'string') return undefined
+  const startedMs = finite(value.startedMs)
+  const requestId = typeof value.requestId === 'string' ? value.requestId : undefined
+  return {
+    sessionId: value.sessionId,
+    startedMs,
+    requestId,
+    generation: finite(value.generation),
+    owned: value.owned === true && (startedMs !== undefined || requestId !== undefined),
+  }
+}
+
 /** Restored controllers are inert; pause kinds preserve choices a scheduler must never override. */
 export function restoredAuto(value: unknown): AutoRun | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -161,6 +175,14 @@ export function restoredAuto(value: unknown): AutoRun | null {
     usageChoice: scheduled || usageChoice === 'stay' ? usageChoice : undefined,
     runId: r.runId,
     ...(typeof r.ownershipId === 'string' ? { ownershipId: r.ownershipId } : {}),
+    // Without its request a resumed run could not find the Builder it already dispatched.
+    ...(typeof r.buildRequest === 'string' && r.buildRequest
+      ? { buildRequest: r.buildRequest }
+      : {}),
+    ...(typeof r.continueReview === 'boolean' ? { continueReview: r.continueReview } : {}),
+    ...(typeof r.fixChosen === 'boolean' ? { fixChosen: r.fixChosen } : {}),
+    ...(typeof r.automaticBuild === 'boolean' ? { automaticBuild: r.automaticBuild } : {}),
+    handoffPlanner: r.stage === 'implement' ? restoredPlanner(r.handoffPlanner) : undefined,
     stage: r.stage,
     goal: r.goal,
     ...(typeof r.importedFrom === 'string' ? { importedFrom: r.importedFrom } : {}),

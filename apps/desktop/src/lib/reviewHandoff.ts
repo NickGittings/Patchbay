@@ -1,8 +1,9 @@
 import { requireDeviceAuth } from './providerAuth'
 import { projectStateOf, useStore } from '../store'
 import { TASK_ROOT_SCOPE, sessionId, type AutoBrief, type SessionRecord } from '../types'
-import { reviewFixTask } from './ipc'
-import { roleDevice } from './agentRoles'
+import { reviewFixTask, reviewRead } from './ipc'
+import { assigned, roleDevice } from './agentRoles'
+import { chooseFix, continueReview } from './fixOwner'
 import { agentDevices } from './plan'
 import { startTerminal } from './sessions'
 import { reviewWorktreeBusy } from './review'
@@ -11,9 +12,10 @@ import { refreshTasks } from './tasks'
 import type { HandoffTarget } from './planHandoff'
 
 /**
- * Launch a fresh implementation agent in the reviewed worktree to address its findings. The
- * backend resolves the worktree, branch and task from the review session's own record, and refuses
- * a fix it wouldn't launch before anything here changes. Auto passes its brief and preset. Returns
+ * Launch an implementation agent in the reviewed worktree to address its findings, continuing one
+ * reviewer's conversation where the service can (`chooseFix`), else a fresh one. The backend resolves the worktree, branch and task from the review session's own record, and refuses
+ * a fix it wouldn't launch before anything here changes. Auto passes its brief, preset and the
+ * reviewer it already chose, since it checks that agent's sign-in and usage first. Returns
  * the launched session's id, the launch request that started its run, and the task it works in.
  */
 export async function fixReviewFindings(
@@ -33,21 +35,26 @@ export async function fixReviewFindings(
   // the list was loaded; the backend just checked it exists.
   if (task !== null && !projectStateOf(projectId)?.tasks.some((t) => t.id === task && !t.missing))
     await refreshTasks(projectId)
+  const branch = record.metadata.branch
+  // Without readable findings the given reviewer stands for its round.
+  const findings = auto || !branch ? null : await reviewRead(projectId, branch).catch(() => null)
   const s = useStore.getState()
   const state = projectStateOf(projectId)
   if ((!target && s.project?.id !== projectId) || !state)
     throw new Error('Open the reviewed project first')
-  // Auto's fix agent, else the global fix role, else the reviewer's provider: session records
-  // keep the preset's command but not its id, so match by adapter.
+  // Auto's fix agent, else the global fix role, else the agent of the reviewer that continues.
   const agents = agentDevices(s.devices)
-  const device =
-    (deviceId && agents.find((d) => d.id === deviceId)) ||
-    roleDevice(
-      s.devices,
-      s.agentRoles,
-      'fix',
-      agents.find((d) => d.adapter === record.metadata.adapter),
-    )
+  const { owner, device: ownDevice } = auto
+    ? { owner: record, device: agents.find((d) => d.id === deviceId) }
+    : chooseFix({
+        anchor: record,
+        records: s.sessionRecords,
+        findings,
+        devices: s.devices,
+        chosen:
+          agents.find((d) => d.id === deviceId) ?? assigned(s.devices, s.agentRoles, 'fix')[0],
+      })
+  const device = ownDevice ?? roleDevice(s.devices, s.agentRoles, 'fix')
   const selectedTask = s.activeTask
   await requireDeviceAuth(device, projectId, task)
   const current = useStore.getState()
@@ -67,10 +74,16 @@ export async function fixReviewFindings(
   if (!target && switched.activeTask !== task)
     throw new Error("Couldn't switch to the reviewed worktree")
   const id = switched.addRootTerminal(device, target, 'fix')
+  const latest = switched.sessionRecords.find((r) => r.id === owner.id) ?? owner
   let requestId: string | undefined
   try {
     requestId = await startTerminal(TASK_ROOT_SCOPE, id, task, projectId, {
-      kickoff: { kind: 'fixFindings', reviewSession: record.id },
+      kickoff: { kind: 'fixFindings', reviewSession: owner.id },
+      fix: {
+        reviewer: owner.id,
+        generation: switched.sessions[owner.id]?.generation ?? latest.snapshot?.generation ?? null,
+        continueReview: target?.continueReview ?? continueReview(switched.workspaceSettings),
+      },
       auto,
       chatTeam: target?.chatTeam,
     })

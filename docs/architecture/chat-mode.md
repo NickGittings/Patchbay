@@ -576,7 +576,7 @@ wakes the lead. Chat also shows questions from the agents of running lead stages
 call `implementPlannerPlan` and `fixReviewFindings` for the team's worktree, which may not be the
 one on screen. They pass the team id to launch a single agent within the worktree the team already owns. Their requests
 stay `running` until the agent ends a turn or exits, and that result wakes the lead. `startFix` also
-refuses while any reviewer of the worktree may still be writing. `startReview` (`{ base?, focus? }`)
+refuses while any reviewer of the worktree may still be writing, and may [continue the reviewer](plan-handoff.md#continuing-a-reviewer-into-fix); the fix entry shows which. `startReview` (`{ base?, focus? }`)
 runs through `council.ts` with the review role's presets and the branch's last review base or merge destination. It requires provider sign-in. Status hooks are optional. One reviewer has no lane; several get one each, as `startReviewAgents` does. Findings go to
 the regular review files, each launch is logged with `recordStageLaunch`, and the reviewer's finish is
 a passive note because the workflow result carries the verdict and an excerpt to the lead. A

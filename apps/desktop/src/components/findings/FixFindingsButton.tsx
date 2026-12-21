@@ -6,6 +6,8 @@ import { launchFix, taskOfWorktree } from '../../lib/launchStage'
 import { useStore } from '../../store'
 import type { ReviewFindings, SessionRecord } from '../../types'
 import { fixRefusal } from '../../lib/reviewGate'
+import { assigned } from '../../lib/agentRoles'
+import { chooseFix, continueReview, describeFix } from '../../lib/fixOwner'
 
 /**
  * Fix for a review session's findings, once no reviewer still writes: "Fix in Build →" in Review,
@@ -36,6 +38,18 @@ export default function FixFindingsButton({
   const reviewing = useStore((s) =>
     reviewWorktreeBusy(s.sessionRecords, s.sessions, record.spec.cwd),
   )
+  const plan = useStore((s) =>
+    describeFix(
+      chooseFix({
+        anchor: record,
+        records: s.sessionRecords,
+        findings,
+        devices: s.devices,
+        chosen: assigned(s.devices, s.agentRoles, 'fix')[0],
+      }),
+      continueReview(s.workspaceSettings),
+    ),
+  )
   return (
     <>
       <button
@@ -46,7 +60,7 @@ export default function FixFindingsButton({
             ? 'Wait for the review to finish (or exit the reviewer); findings may still be partial'
             : refused
               ? refused
-              : 'Start a fresh agent in the reviewed worktree to address the findings'
+              : plan
         }
         onClick={() => {
           setStarting(true)

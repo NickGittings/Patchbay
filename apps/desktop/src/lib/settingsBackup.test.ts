@@ -57,6 +57,7 @@ test('portable settings match the Rust list', () => {
     'autoKeepAwake',
     'autoWorktreeCleanup',
     'automaticBuild',
+    'continueReview',
     'mergeCleanup',
     'reviewCouncil',
     'chatWorkflow',

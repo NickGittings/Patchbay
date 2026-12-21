@@ -3,6 +3,7 @@ import { useStore } from '../store'
 import type { AgentRoles, DeviceManifest } from '../types'
 import { restoredAgentRoles } from './agentRoles'
 import { AUTOMATIC_BUILD } from './buildTransition'
+import { CONTINUE_REVIEW } from './fixOwner'
 import { AGENT_MODELS } from './agentModels'
 import { restoredNotifications } from './notificationSettings'
 import { restoredUsage } from './usageSettings'
@@ -20,6 +21,7 @@ export const PORTABLE_SETTINGS = [
   'autoKeepAwake',
   'autoWorktreeCleanup',
   AUTOMATIC_BUILD,
+  CONTINUE_REVIEW,
   'mergeCleanup',
   'reviewCouncil',
   'chatWorkflow',

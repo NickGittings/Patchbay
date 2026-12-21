@@ -12,10 +12,10 @@ vi.mock('../store', () => ({
   projectStateOf: vi.fn(),
   workspaceOf: vi.fn(() => ({})),
 }))
-vi.mock('./ipc', () => ({ reviewFixTask: vi.fn() }))
+vi.mock('./ipc', () => ({ reviewFixTask: vi.fn(), reviewRead: vi.fn(async () => null) }))
 vi.mock('./sessions', () => ({ startTerminal: vi.fn() }))
 vi.mock('./tasks', () => ({ refreshTasks: vi.fn() }))
-const { reviewFixTask } = await import('./ipc')
+const { reviewFixTask, reviewRead } = await import('./ipc')
 const { startTerminal } = await import('./sessions')
 const { refreshTasks } = await import('./tasks')
 const { fixReviewFindings } = await import('./reviewHandoff')
@@ -54,14 +54,17 @@ const record: SessionRecord = {
   history: [],
   interrupted: false,
 }
-const fix = { kickoff: { kind: 'fixFindings', reviewSession: 'review' } }
+const fix = {
+  kickoff: { kind: 'fixFindings', reviewSession: 'review' },
+  fix: { reviewer: 'review', generation: null, continueReview: true },
+}
 const state = {
   project: { id: 'p', root: '/p' },
   workspaceSettings: {} as Record<string, unknown>,
   activeTask: null as string | null,
   tasks: [{ id: 'feature' }] as { id: string; missing?: boolean }[],
   devices: [claude, codex],
-  sessionRecords: [],
+  sessionRecords: [] as SessionRecord[],
   sessions: {},
   agentRoles: {} as Record<string, string[]>,
   setActiveTask: vi.fn((task: string | null, _exact?: boolean) => {
@@ -81,6 +84,8 @@ beforeEach(() => {
   state.tasks = [{ id: 'feature' }]
   state.devices = [claude, codex]
   state.agentRoles = {}
+  state.sessionRecords = []
+  state.workspaceSettings = {}
   vi.mocked(projectStateOf).mockImplementation((id) =>
     id === state.project.id ? (state as never) : undefined,
   )
@@ -299,4 +304,42 @@ test('a worktree switch during authentication keeps the newly selected worktree'
 test('the fix agent is added for the fix role, whose model each launch takes', async () => {
   await fixReviewFindings(record)
   expect(state.addRootTerminal).toHaveBeenCalledWith(codex, undefined, 'fix')
+})
+
+test('the round’s chosen reviewer hands over its run, and the setting can start fresh', async () => {
+  const lane = (id: string, generation: number): SessionRecord => ({
+    ...record,
+    id,
+    metadata: {
+      ...record.metadata,
+      adapter: 'claude',
+      command: 'claude',
+      conversationId: `${id}-conversation`,
+      lane: id,
+    },
+    snapshot: { running: false, generation } as SessionRecord['snapshot'],
+  })
+  state.sessionRecords = [lane('minor', 3), lane('major', 7)]
+  vi.mocked(reviewRead).mockResolvedValue({
+    reviewers: [
+      { lane: 'minor', finished: true, verdict: { clean: false, counts: { low: 1 } } },
+      { lane: 'major', finished: true, verdict: { clean: false, counts: { high: 2 } } },
+    ],
+  } as never)
+  await fixReviewFindings(state.sessionRecords[0])
+  const launched = {
+    kickoff: { kind: 'fixFindings', reviewSession: 'major' },
+    fix: { reviewer: 'major', generation: 7, continueReview: true },
+  }
+  expect(vi.mocked(startTerminal).mock.lastCall?.[4]).toMatchObject(launched)
+  expect(state.addRootTerminal).toHaveBeenLastCalledWith(claude, undefined, 'fix')
+  // The lead launches through the same path, only in the background.
+  await fixReviewFindings(state.sessionRecords[0], undefined, undefined, 'stay', {
+    projectId: 'p',
+    task: 'feature',
+  })
+  expect(vi.mocked(startTerminal).mock.lastCall?.[4]).toMatchObject(launched)
+  state.workspaceSettings = { continueReview: false }
+  await fixReviewFindings(state.sessionRecords[0])
+  expect(vi.mocked(startTerminal).mock.lastCall?.[4]?.fix?.continueReview).toBe(false)
 })

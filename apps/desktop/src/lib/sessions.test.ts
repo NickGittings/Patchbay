@@ -283,6 +283,21 @@ test('a handoff whose reply was lost counts as started once its session exists',
   expect(requestId).toBe(vi.mocked(ipc.taskRootStart).mock.lastCall?.[4])
   expect(requestId).toBeTruthy()
 })
+test('a fix passes its reviewer on and never mistakes another run for its own', async () => {
+  const terminalId = useStore.getState().addRootTerminal(agent)
+  const fix = { reviewer: 'review', generation: 4, continueReview: true }
+  const options = { kickoff: { kind: 'fixFindings', reviewSession: 'review' } as const, fix }
+  vi.mocked(ipc.taskRootStart).mockRejectedValueOnce(new Error('Reviewer is busy'))
+  // Some run of this terminal exists, but not one this request started.
+  vi.mocked(ipc.terminalSnapshot).mockResolvedValueOnce({ running: true } as TerminalSnapshot)
+  await expect(startTerminal(TASK_ROOT_SCOPE, terminalId, null, 'p', options)).rejects.toThrow(
+    'Reviewer is busy',
+  )
+  vi.mocked(ipc.terminalSnapshot).mockReset().mockResolvedValue(null)
+  vi.mocked(ipc.taskRootStart).mockResolvedValueOnce('')
+  await startTerminal(TASK_ROOT_SCOPE, terminalId, null, 'p', options)
+  expect(vi.mocked(ipc.taskRootStart).mock.lastCall?.[13]).toEqual(fix)
+})
 test('a failed handoff keeps no request id to retry with', async () => {
   const terminalId = useStore.getState().addRootTerminal(agent)
   vi.mocked(ipc.taskRootStart).mockRejectedValueOnce(new Error('Launch failed'))
@@ -2103,6 +2118,7 @@ test('a stale snapshot cannot confirm a lost Build reply', async () => {
         planner: 'planner',
         generation: 7,
         automatic: true,
+        manual: true,
         approvedMs: 1,
         plan: { text: 'approved', cut: false },
       },

@@ -750,12 +750,14 @@ export const taskRootStart = async (
   /** Launched by the person: never refused because a merge agent holds the worktree. */
   manual = false,
   handoff?: { approval: import('./buildTransition').BuildApproval; beforeBuild?: () => void },
+  fix?: import('./fixOwner').FixHandoff,
 ) => {
   const context =
     terminal.kind === 'agent' ? await extraContext(project, componentIds, undefined, task) : []
   handoff?.beforeBuild?.()
   return invoke<string>('task_root_start', {
     ...(handoff ? { build: handoff.approval } : {}),
+    ...(fix ? { fix } : {}),
     projectId: project.projectId,
     project,
     componentIds,

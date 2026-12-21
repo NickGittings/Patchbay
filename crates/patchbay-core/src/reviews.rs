@@ -1493,6 +1493,11 @@ fn target(session: &Session) -> Result<(PathBuf, &str)> {
     Ok((worktree, branch))
 }
 
+/// Whether the session's worktree still has its reviewed branch checked out.
+pub(crate) fn check_target(session: &Session) -> Result<()> {
+    target(session).map(drop)
+}
+
 fn no_findings(branch: &str) -> anyhow::Error {
     anyhow::anyhow!("No review findings are saved for {branch}")
 }

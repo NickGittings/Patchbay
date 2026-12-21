@@ -317,6 +317,8 @@ interface Launch {
   build?: import('./buildTransition').BuildApproval
   beforeBuild?: () => void
   buildRequest?: string
+  /** The reviewer a fix may continue. */
+  fix?: import('./fixOwner').FixHandoff
   kickoff?: Kickoff
   /** What a planner the chat lead started should plan. */
   planRequest?: string
@@ -404,6 +406,8 @@ export interface StartTerminalOptions {
   build?: import('./buildTransition').BuildApproval
   beforeBuild?: () => void
   buildRequest?: string
+  /** The reviewer a fix may continue. */
+  fix?: import('./fixOwner').FixHandoff
   kickoff?: Kickoff
   /** What a planner the chat lead started should plan. */
   planRequest?: string
@@ -435,6 +439,7 @@ export function startTerminal(
     launch.build = options.build
     launch.beforeBuild = options.beforeBuild
     launch.buildRequest = options.buildRequest
+    launch.fix = options.fix
     launch.kickoff = options.kickoff
     launch.planRequest = options.planRequest
     if (options.components) launch.highlighted = options.components
@@ -542,6 +547,19 @@ export async function startMapAgent(
       else mapPresets.set(launch.sid, previous)
     }
   }
+}
+
+/** `taskRootStart`'s trailing arguments for a Build or Fix, absent for any other launch. */
+function handoffArgs({
+  build,
+  beforeBuild,
+  fix,
+}: Launch): [
+  build?: { approval: NonNullable<Launch['build']>; beforeBuild?: () => void },
+  fix?: Launch['fix'],
+] {
+  if (build) return [{ approval: build, beforeBuild }]
+  return fix ? [undefined, fix] : []
 }
 
 /** A handoff or Auto launch, whose caller reports every failure itself. */
@@ -702,7 +720,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           purpose,
           launch.chatTeam,
           !reports(launch),
-          ...(launch.build ? [{ approval: launch.build, beforeBuild: launch.beforeBuild }] : []),
+          ...handoffArgs(launch),
         )
         if (fix) fixSessions.add(sid)
       } else if (runtime?.commandId)
@@ -769,19 +787,16 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
       // Nothing was requested, so there is nothing to check; the handoff reports it.
       if (e instanceof LaunchCancelled || (launch.build && String(e).includes(BUILD_UNCERTAIN)))
         throw e
-      // A Build or conversation replacement requires the exact request, even after exit.
+      // A Build, Fix or conversation replacement requires the exact request, even after exit.
       // Ordinary shells may have been started by another window.
-      const snapshot =
-        launch.freshConversation || launch.build
-          ? null
-          : await terminalSnapshot(sid, 0).catch(() => null)
+      const exact = launch.freshConversation || launch.build || launch.fix
+      const snapshot = exact ? null : await terminalSnapshot(sid, 0).catch(() => null)
       const fresh = componentId === TASK_ROOT_SCOPE && !!launch.kickoff
-      const started =
-        launch.freshConversation || launch.build
-          ? !!(await launchedRun(sid, requestId))
-          : fresh
-            ? !!snapshot
-            : !!snapshot?.running
+      const started = exact
+        ? !!(await launchedRun(sid, requestId))
+        : fresh
+          ? !!snapshot
+          : !!snapshot?.running
       if (started) {
         launchRequests.delete(sid)
         launch.started = true

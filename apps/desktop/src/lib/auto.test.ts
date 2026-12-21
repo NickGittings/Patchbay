@@ -1900,6 +1900,69 @@ test('snapshot reads the project plan once in the project folder', async () => {
   expect(ipc.planRead).toHaveBeenCalledExactlyOnceWith('p', undefined)
 })
 
+test.each([
+  ['the reviewer’s own agent', {}, 'r-claude', 'claude'],
+  ['a chosen Fix agent', { fixChosen: true }, 'r-codex', 'codex'],
+  // A usage limit moved Fix, or the run was given another agent: never the reviewer's.
+  ['an agent other than the default', { reviewers: ['claude', 'codex'] }, 'r-codex', 'codex'],
+  // A reviewer from outside the run can't bring in an agent the run never checked.
+  ['the run’s agent for an outside reviewer', { reviewers: undefined }, 'r-codex', 'codex'],
+] as const)('an Auto fix launches %s', async (_, patch, owner, deviceId) => {
+  load()
+  const codex = useStore.getState().devices[0]
+  const { fixReviewFindings } = await import('./reviewHandoff')
+  vi.mocked(fixReviewFindings).mockReset().mockResolvedValue({
+    sessionId: 'launched',
+    requestId: 'r',
+    task: 't',
+  })
+  const reviewer = (id: 'claude' | 'codex') => ({
+    id: `r-${id}`,
+    metadata: {
+      projectId: 'p',
+      componentId: '@review',
+      branch: 'feature',
+      adapter: id,
+      command: id,
+      lane: id,
+      conversationId: `conversation-${id}`,
+    },
+    spec: { cwd: tree.path },
+    history: [],
+  })
+  useStore.setState({
+    devices: [
+      codex,
+      { ...codex, id: 'claude', name: 'Claude', command: 'claude', adapter: 'claude' },
+    ],
+    sessionRecords: [reviewer('codex'), reviewer('claude')] as unknown as SessionRecord[],
+  })
+  vi.mocked(ipc.reviewRead).mockResolvedValue({
+    text: 'Fix it',
+    verdict: { clean: false, counts: { critical: 0, high: 2, medium: 0, low: 0 } },
+    base: 'main',
+    reviewers: ['codex', 'claude'].map((lane) => ({
+      lane,
+      finished: true,
+      verdict: { clean: false, counts: { critical: 0, high: 1, medium: 0, low: 0 } },
+    })),
+  } as never)
+  setRun({
+    stage: 'fix',
+    device: 'codex',
+    agents: { review: 'codex', fix: 'codex' },
+    reviewers: ['codex', 'claude'],
+    continueReview: false,
+    ...patch,
+  } as Partial<AutoRun>)
+  await withFollower(async () => {
+    await flush()
+    const call = vi.mocked(fixReviewFindings).mock.lastCall
+    expect([call?.[0].id, call?.[2]]).toEqual([owner, deviceId])
+    expect(call?.[4]).toEqual({ projectId: 'p', task: 't', continueReview: false })
+  })
+})
+
 test.each(['plan', 'implement', 'fix', 'merge'] as const)(
   '%s tracks a confirmed launch without claiming ownership when its start time is unavailable',
   async (stage) => {
@@ -7652,4 +7715,126 @@ test('Stop cancels the reserved direct request before a Builder session is known
   setRun({ stage: 'implement', buildRequest: 'reserved', sessionId: undefined, workers: [] })
   stopAuto('p', 't')
   expect(ipc.buildControl).toHaveBeenCalledWith('p', 't', { kind: 'cancel', requestId: 'reserved' })
+})
+
+test('Resume gives up a stopped Builder under a new Build request', async () => {
+  load()
+  vi.mocked(ipc.gitReview).mockResolvedValue({ changes: {}, affected: [] })
+  vi.mocked(ipc.planRead).mockResolvedValue({ text: '# Plan', cut: false })
+  useStore.setState({
+    sessions: { s: { running: false, startedMs: 1000, status: { stopped: true } } },
+  } as unknown as Partial<ReturnType<typeof useStore.getState>>)
+  setRun({
+    stage: 'implement',
+    status: 'paused',
+    buildRequest: 'limited',
+    sessionId: 's',
+    sessionOwned: true,
+    sessionStartedMs: 1000,
+  })
+  await resumeAuto('p', 't')
+  const resumed = autoRun('p', 't')!
+  expect(resumed).toMatchObject({ stage: 'implement', status: 'running', sessionId: undefined })
+  expect(resumed.buildRequest).toEqual(expect.any(String))
+  expect(resumed.buildRequest).not.toBe('limited')
+})
+
+test('Resume keeps an undelivered Build request and rereads a restarted planner', async () => {
+  load()
+  vi.mocked(ipc.gitReview).mockResolvedValue({ changes: {}, affected: [] })
+  vi.mocked(ipc.planRead).mockResolvedValue({ text: '# Plan', cut: false })
+  const planner = { sessionId: 'planner', startedMs: 1000, generation: 3, owned: true }
+  for (const [startedMs, generation, owned] of [
+    [1000, 3, true],
+    [2000, 4, false],
+  ] as const) {
+    useStore.setState({ sessions: { planner: { running: false, startedMs, generation } } })
+    setRun({
+      stage: 'implement',
+      status: 'paused',
+      buildRequest: 'pending',
+      sessionId: undefined,
+      handoffPlanner: planner,
+    })
+    await resumeAuto('p', 't')
+    expect(autoRun('p', 't')).toMatchObject({
+      status: 'running',
+      buildRequest: 'pending',
+      handoffPlanner: { sessionId: 'planner', generation, owned },
+    })
+  }
+})
+
+test('skipStage cancels a pending direct Build and stops an owned handoffPlanner', async () => {
+  load()
+  useStore.setState({
+    sessions: { planner: { running: true, startedMs: 1000, generation: 3 } },
+  } as unknown as Partial<ReturnType<typeof useStore.getState>>)
+  setRun({
+    stage: 'implement',
+    status: 'paused',
+    buildRequest: 'pending',
+    sessionId: undefined,
+    handoffPlanner: { sessionId: 'planner', startedMs: 1000, generation: 3, owned: true },
+  })
+  await skipStage('p', 't')
+  expect(ipc.buildControl).toHaveBeenCalledWith('p', 't', { kind: 'cancel', requestId: 'pending' })
+  expect(ipc.terminalStop).toHaveBeenCalledWith('planner')
+  expect(autoRun('p', 't')).toMatchObject({ stage: 'review', status: 'running' })
+})
+
+test('confirmed Stop waits for a running Builder cancelled by buildControl to exit', async () => {
+  load()
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 'builder-1',
+        metadata: { projectId: 'p', task: 't', componentId: '@root' },
+        requestIds: ['reserved'],
+      } as unknown as SessionRecord,
+    ],
+  })
+  vi.mocked(ipc.buildControl).mockResolvedValueOnce({
+    requestId: 'reserved',
+    destination: 'builder-1',
+    story: null,
+    source: 'planner',
+    generation: 1,
+    revision: 'rev',
+    approvedMs: 1,
+    updatedMs: 2,
+    automatic: false,
+    state: 'confirmed',
+    outcome: 'Started fresh',
+    reason: 'freshSelected',
+    launchConfirmed: true,
+    providerTurnConfirmed: null,
+    current: true,
+    running: true,
+    working: true,
+  })
+  let polls = 0
+  vi.mocked(ipc.terminalSnapshot).mockImplementation(async (id) => {
+    if (id === 'builder-1') {
+      polls++
+      return {
+        running: polls < 2,
+        startedMs: 500,
+        status: { stopped: true },
+      } as Awaited<ReturnType<typeof ipc.terminalSnapshot>>
+    }
+    return null
+  })
+  setRun({
+    stage: 'implement',
+    status: 'paused',
+    buildRequest: 'reserved',
+    sessionId: undefined,
+    workers: [],
+  })
+  await stopAuto('p', 't', autoRun('p', 't')!)
+  expect(ipc.buildControl).toHaveBeenCalledWith('p', 't', { kind: 'cancel', requestId: 'reserved' })
+  expect(polls).toBeGreaterThanOrEqual(2)
+  expect(ipc.terminalStop).not.toHaveBeenCalledWith('builder-1')
+  expect(autoRun('p', 't')).toMatchObject({ status: 'stopped' })
 })

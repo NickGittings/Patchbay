@@ -479,6 +479,8 @@ fn ask_in_chat(ctx: &ReportContext, input: &Value, questions: Vec<UserQuestion>)
 pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
 const EXIT_PLAN_MODE: &str = "ExitPlanMode";
+/// In a session's journal folder while its native plan dialog is open.
+pub(crate) const PLAN_PRESENTED: &str = "plan-presented";
 const RATE_LIMIT: &str = "rate_limit";
 const BILLING_ERROR: &str = "billing_error";
 
@@ -835,7 +837,7 @@ fn plan_signal(provider: Adapter, input: &Value) -> Option<PlanSignal<'_>> {
 /// journal folder remembers a presented plan, so only this session's dialog is withdrawn.
 fn hand_plan(ctx: &ReportContext, signal: PlanSignal<'_>, conversation: Option<String>) {
     use crate::agent_bridge::Action;
-    let presented = ctx.dir.join("plan-presented");
+    let presented = ctx.dir.join(PLAN_PRESENTED);
     let action = match signal {
         PlanSignal::Presented(plan) => {
             let _ = std::fs::write(&presented, b"");

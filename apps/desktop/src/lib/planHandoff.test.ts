@@ -661,6 +661,7 @@ const attempt = {
   launchConfirmed: true,
   current: true,
   running: false,
+  working: false,
   source: 'planner',
   generation: 3,
   approvedMs: 1,
@@ -673,14 +674,14 @@ const attempt = {
   story: null,
 } satisfies import('./buildTransition').BuildStatus
 
-test.each(['prepared', 'pending', 'confirmed'] as const)(
+test.each(['prepared', 'pending'] as const)(
   'pauses %s without a current record before accepting edits',
   async (state) => {
     vi.mocked(ipc.buildControl).mockResolvedValueOnce({
       ...attempt,
       state,
       current: false,
-      launchConfirmed: state === 'confirmed',
+      launchConfirmed: false,
     })
     const terminals = useStore.getState().rootTerminals
     planDrafts.set('p\n', { text: 'Newer', base: 'Old', overwrite: false })
@@ -708,4 +709,112 @@ test('a missing receipt after IPC prevents a second dispatch', async () => {
   await expect(implementPlannerPlan('claude')).rejects.toThrow('Missing original receipt')
   expect(startTerminal).toHaveBeenCalledOnce()
   expect(ipc.planRead).toHaveBeenCalledOnce()
+})
+
+const autoBrief = { goal: 'Goal', fixFloor: null, effortNote: '', commit: true }
+const autoBuild = () =>
+  implementPlannerPlan('claude', autoBrief, undefined, 'stay', {
+    projectId: 'p',
+    task: null,
+    autoRunId: 'run',
+  })
+const loggedBuild = () =>
+  useStore.setState({
+    simple: {
+      startedMs: 1,
+      log: [
+        { id: 'e', atMs: 1, kind: 'action', action: 'implement', sessionId: 'builder' },
+      ] as unknown as import('./simple').SimpleEntry[],
+    },
+  })
+
+test.each([
+  ['closed or resumed', { current: false }],
+  ['left open at its prompt', { running: true }],
+])('a new plan builds after a confirmed Builder was %s', async (_, status) => {
+  loggedBuild()
+  vi.mocked(ipc.buildControl).mockResolvedValueOnce({ ...attempt, ...status })
+  const result = await implementPlannerPlan('claude')
+  expect(startTerminal).toHaveBeenCalledOnce()
+  expect(result.sessionId).not.toBe('builder')
+  expect(vi.mocked(startTerminal).mock.lastCall?.[4]?.build).toMatchObject({ manual: true })
+})
+
+test('a Builder still working refuses another plan before accepting edits', async () => {
+  loggedBuild()
+  planDrafts.set('p\n', { text: 'Newer', base: 'Old', overwrite: false })
+  vi.mocked(ipc.buildControl).mockResolvedValueOnce({ ...attempt, running: true, working: true })
+  await expect(implementPlannerPlan('claude')).rejects.toThrow('still working in this worktree')
+  expect(ipc.planWrite).not.toHaveBeenCalled()
+  expect(startTerminal).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['was cancelled', { state: 'failedBeforeDelivery' as const, launchConfirmed: false }],
+  ['lost its Builder', { current: false }],
+])('Auto builds under a recorded new request when its last one %s', async (_, status) => {
+  useStore.setState({
+    auto: {
+      runId: 'run',
+      status: 'running',
+      stage: 'implement',
+      buildRequest: 'original',
+    } as import('../types').AutoRun,
+  })
+  vi.mocked(ipc.buildControl).mockResolvedValueOnce({ ...attempt, ...status })
+  const result = await autoBuild()
+  expect(result.requestId).not.toBe('original')
+  expect(useStore.getState().auto?.buildRequest).toBe(result.requestId)
+  expect(vi.mocked(startTerminal).mock.lastCall?.[4]).toMatchObject({
+    buildRequest: result.requestId,
+    build: { manual: false },
+  })
+})
+
+test('Auto gets a new request when its own was cancelled before it was reserved', async () => {
+  useStore.setState({
+    auto: {
+      runId: 'run',
+      status: 'running',
+      stage: 'implement',
+      buildRequest: 'original',
+    } as import('../types').AutoRun,
+  })
+  vi.mocked(ipc.buildControl).mockImplementation(async (_, __, action) => {
+    if (action.kind === 'reserve') throw new Error('Build cancelled')
+    return null
+  })
+  await expect(autoBuild()).rejects.toThrow('Build cancelled')
+  expect(useStore.getState().auto?.buildRequest).toEqual(expect.any(String))
+  expect(useStore.getState().auto?.buildRequest).not.toBe('original')
+})
+
+test('a missing receipt offers a Clear warning action that unblocks a subsequent Build', async () => {
+  vi.mocked(startTerminal).mockRejectedValueOnce(new Error('lost reply'))
+  vi.mocked(ipc.buildControl).mockResolvedValue(null)
+  await expect(implementPlannerPlan('claude')).rejects.toThrow('Missing original receipt')
+  await expect(implementPlannerPlan('claude')).rejects.toThrow('Missing original receipt')
+  const action = useStore.getState().messageAction
+  expect(action?.label).toBe('Clear warning')
+  action!.run()
+  vi.mocked(ipc.buildControl).mockImplementation(async (_, __, req) =>
+    req.kind === 'release' ? { ...attempt, state: 'failedBeforeDelivery' } : null,
+  )
+  await implementPlannerPlan('claude')
+  expect(startTerminal).toHaveBeenCalledTimes(2)
+})
+
+test('a superseded localStorage request clears when its archived receipt is settled', async () => {
+  localStorage.setItem('patchbay.buildDispatch["p",null]', 'older')
+  loggedBuild()
+  vi.mocked(ipc.buildControl).mockImplementation(async (_, __, action) => {
+    if (action.kind === 'inspect' && !action.requestId) return { ...attempt, requestId: 'newer' }
+    if (action.kind === 'inspect' && action.requestId === 'older')
+      return { ...attempt, requestId: 'older', state: 'confirmed', current: false }
+    return null
+  })
+  const result = await implementPlannerPlan('claude')
+  expect(startTerminal).toHaveBeenCalledOnce()
+  expect(result.sessionId).not.toBe('builder')
+  expect(localStorage.getItem('patchbay.buildDispatch["p",null]')).toBeNull()
 })

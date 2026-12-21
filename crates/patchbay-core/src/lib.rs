@@ -22,6 +22,7 @@ pub mod devices;
 pub mod events;
 pub mod extensions;
 pub mod files;
+pub mod fix;
 pub mod git;
 pub mod link_proposals;
 pub mod local_models;
