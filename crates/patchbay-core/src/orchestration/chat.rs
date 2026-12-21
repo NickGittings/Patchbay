@@ -1634,7 +1634,9 @@ pub fn command(
                             | WorkflowAction::ScheduleAutoResume
                             | WorkflowAction::CancelAutoResume
                             | WorkflowAction::SetAutoUsageResume
-                    ) {
+                    ) || (action == WorkflowAction::ResumeAuto
+                        && settings.get("device").is_some_and(|v| !v.is_null()))
+                    {
                         ensure!(
                             settings["runId"].as_str().is_some_and(|s| !s.is_empty()),
                             "Read the current runId from agent team"
@@ -6856,6 +6858,22 @@ mod tests {
             .is_err()
         );
         f.cmd(request("redirect","setAutoStage",serde_json::json!({"request":"auto","runId":"r","stage":"review","instruction":"Go to review"}))).unwrap();
+        assert!(
+            f.cmd(request(
+                "swap-missing-run",
+                "resumeAuto",
+                serde_json::json!({"request":"auto","device":"claude"})
+            ))
+            .unwrap_err()
+            .to_string()
+            .contains("runId")
+        );
+        f.cmd(request(
+            "swap-with-run",
+            "resumeAuto",
+            serde_json::json!({"request":"auto","runId":"r","device":"claude"}),
+        ))
+        .unwrap();
         for (action, target) in [("stopAuto", "plan"), ("pauseAuto", "missing")] {
             let error = f
                 .cmd(request(

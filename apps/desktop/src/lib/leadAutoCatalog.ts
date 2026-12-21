@@ -24,7 +24,11 @@ export function autonomousRedirect(run: AutoRun) {
 }
 
 export function controlOptions(run: AutoRun) {
-  const canMove = !run.stopPending && run.waitingFor !== 'agentInput' && run.stage !== 'merge'
+  const canMove =
+    !run.stopPending &&
+    run.waitingFor !== 'agentInput' &&
+    !run.inputSessionId &&
+    run.stage !== 'merge'
   return {
     pauseAuto: ['running', 'waitingOnYou'].includes(run.status),
     stopAuto: unfinished(run.status) || run.status === 'failed',

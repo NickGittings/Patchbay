@@ -597,11 +597,9 @@ async function storyWorktree(team: ChatTeam, request: Workflow, run: LeadAutoRun
 
 export async function createLeadWorktree(team: ChatTeam, settings: Workflow['settings']) {
   const { title, branch, base, components = [] } = settings
-  if (
-    !nonEmptyPreset(title) ||
-    (branch !== undefined && !nonEmptyPreset(branch)) ||
-    (base !== undefined && !nonEmptyPreset(base))
-  )
+  const branchName = branch == null ? undefined : nonEmptyPreset(branch) ? branch.trim() : null
+  const baseName = base == null ? undefined : nonEmptyPreset(base) ? base.trim() : null
+  if (!nonEmptyPreset(title) || branchName === null || baseName === null)
     throw new Error('Provide a title and valid optional branch and base')
   const state = projectStateOf(team.projectId)
   if (
@@ -611,12 +609,12 @@ export async function createLeadWorktree(team: ChatTeam, settings: Workflow['set
   )
     throw new Error('Unknown worktree components')
   const { branchFor, createBackgroundTask } = await import('./tasks')
-  const chosen = await reserveBranch(team.projectId, branch ?? (branchFor(title) || 'work'))
+  const chosen = await reserveBranch(team.projectId, branchName ?? (branchFor(title) || 'work'))
   try {
     const task = await createBackgroundTask(team.projectId, {
       title: title.trim(),
       branch: chosen,
-      base,
+      base: baseName,
       components: [...new Set<string>(components)],
     })
     return JSON.stringify({ id: task.id, branch: task.branch ?? chosen, path: task.worktree })

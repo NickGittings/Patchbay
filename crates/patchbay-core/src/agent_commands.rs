@@ -397,6 +397,7 @@ fn stories_view(root: &Path, id: Option<&str>) -> Result<Value> {
             "parent": s.parent,
             "status": status,
             "order": s.order,
+            "components": s.components,
             "task": s.task,
             "autoRunId": s.auto_run_id,
             "acceptance": s.acceptance,
@@ -453,13 +454,7 @@ fn edit_story(project: &Project, id: &str, edit: StoryEdit) -> Result<stories::S
             .any(|id| edit.remove_components.contains(id)),
         "Cannot add and remove the same component"
     );
-    for component in edit
-        .components
-        .iter()
-        .flatten()
-        .chain(&edit.add_components)
-        .chain(&edit.remove_components)
-    {
+    for component in edit.components.iter().flatten().chain(&edit.add_components) {
         anyhow::ensure!(
             project.components.iter().any(|c| c.id == *component),
             "Unknown component {component}"
@@ -469,15 +464,29 @@ fn edit_story(project: &Project, id: &str, edit: StoryEdit) -> Result<stories::S
         !(edit.close && edit.reopen || edit.status.is_some() && (edit.close || edit.reopen)),
         "Choose one of --status, --close or --reopen"
     );
-    if edit.status.is_some() {
+    let unknown_removal = edit
+        .remove_components
+        .iter()
+        .find(|component| !project.components.iter().any(|c| c.id == **component));
+    if edit.status.is_some() || unknown_removal.is_some() {
         let item = stories::load(root)?
             .into_iter()
             .find(|story| story.id == id)
             .ok_or_else(|| anyhow::anyhow!("Unknown story {id}"))?;
-        anyhow::ensure!(
-            item.kind == StoryKind::Story,
-            "Use --close or --reopen for epics and features"
-        );
+        if edit.status.is_some() {
+            anyhow::ensure!(
+                item.kind == StoryKind::Story,
+                "Use --close or --reopen for epics and features"
+            );
+        }
+        // Allow removing a stale component id that was deleted from the map while still rejecting typos.
+        for component in &edit.remove_components {
+            anyhow::ensure!(
+                project.components.iter().any(|c| c.id == *component)
+                    || item.components.contains(component),
+                "Unknown component {component}"
+            );
+        }
     }
     stories::update_with_components(
         root,
@@ -1670,7 +1679,10 @@ mod tests {
 
     #[test]
     fn lead_and_planner_can_create_edit_close_and_reopen_board_items() {
-        let (root, host, lead) = lead_host();
+        let (root, mut host, lead) = lead_host();
+        host.project.as_mut().unwrap().components.push(
+            serde_json::from_value(json!({"id": "api", "name": "API", "path": "."})).unwrap(),
+        );
         let planner = LaunchContext {
             role: Role::Planner,
             ..launch()
@@ -1743,8 +1755,59 @@ mod tests {
         assert_eq!(edited["acceptance"], json!(["New criterion"]));
         assert_eq!(edited["order"], 0);
         assert_eq!(edited["status"], "reviewing");
+        // Component edits validate map IDs, deduplicate replacements, and allow removing stale IDs.
+        stories::update(
+            &root,
+            story_id,
+            stories::StoryPatch {
+                components: Some(vec!["api".into(), "stale".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cleaned = dispatch(
+            &host,
+            &lead,
+            update(
+                story_id,
+                StoryEdit {
+                    remove_components: vec!["stale".into()],
+                    ..Default::default()
+                },
+            ),
+        )
+        .unwrap();
+        assert_eq!(cleaned["components"], json!(["api"]));
+        assert!(
+            dispatch(
+                &host,
+                &lead,
+                update(
+                    story_id,
+                    StoryEdit {
+                        remove_components: vec!["missing".into()],
+                        ..Default::default()
+                    },
+                ),
+            )
+            .is_err()
+        );
+        let replaced = dispatch(
+            &host,
+            &lead,
+            update(
+                story_id,
+                StoryEdit {
+                    components: Some(vec!["api".into(), "api".into()]),
+                    ..Default::default()
+                },
+            ),
+        )
+        .unwrap();
+        assert_eq!(replaced["components"], json!(["api"]));
         let board =
             || dispatch(&host, &lead, Action::Stories { id: None }).unwrap()["items"].clone();
+        assert_eq!(board()[2]["components"], json!(["api"]));
         for (edit, saved, shown) in [
             (
                 StoryEdit {

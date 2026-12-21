@@ -1929,7 +1929,11 @@ test('a stale Auto request cannot stop its replacement', async () => {
 })
 test('standalone worktree creation avoids branch collisions and starts no Auto run', async () => {
   const tasks = await import('./tasks')
-  const saved = mockRequestDriver('createWorktree', { title: 'Import', base: 'main' })
+  const saved = mockRequestDriver('createWorktree', {
+    title: 'Import',
+    branch: null,
+    base: ' main ',
+  })
   await refreshChatTeams('p')
   expect(tasks.createBackgroundTask).toHaveBeenCalledWith('p', {
     branch: 'import-2',

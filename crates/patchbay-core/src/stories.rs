@@ -584,7 +584,12 @@ pub(crate) fn update_with_components(
             item.acceptance = clean_acceptance(v);
         }
         if let Some(v) = patch.components {
-            item.components = v;
+            item.components.clear();
+            for component in v {
+                if !item.components.contains(&component) {
+                    item.components.push(component);
+                }
+            }
         }
         item.components.retain(|c| !remove.contains(c));
         for component in add {
@@ -1480,6 +1485,18 @@ mod tests {
         assert_eq!(patched.components, ["web"]);
         assert_eq!(patched.status, updated.status);
         assert_eq!(patched.task, updated.task);
+        let replaced = update_with_components(
+            &root,
+            &item.id,
+            StoryPatch {
+                components: Some(vec!["api".into(), "web".into(), "api".into()]),
+                ..Default::default()
+            },
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(replaced.components, ["api", "web"]);
         update(
             &root,
             &item.id,

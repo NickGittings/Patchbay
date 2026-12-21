@@ -63,7 +63,7 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
   if (
     action === 'pauseAuto' ||
     action === 'stopAuto' ||
-    (action === 'resumeAuto' && settings.device === undefined)
+    (action === 'resumeAuto' && settings.device == null)
   ) {
     return leadAutoControl(
       projectId,
@@ -147,6 +147,8 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
   const next = autoRun(projectId, task)
   if (!next || (next.ownershipId ?? next.runId) !== (run.ownershipId ?? run.runId))
     throw new Error('Auto was replaced. Check the current run.')
+  if (action === SKIP_AUTO_STAGE && next.stage === run.stage)
+    throw new Error('Auto changed before the stage could be skipped.')
   if (
     ['resumeAuto', RETRY_AUTO, SKIP_AUTO_STAGE].includes(action) &&
     !['running', 'waitingOnYou', 'done'].includes(next.status)

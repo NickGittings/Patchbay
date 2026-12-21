@@ -1930,8 +1930,11 @@ async function checkRedirect(
   if (!driveable(projectId, task, run))
     throw new Error('Switch to this worktree or enable background work first')
   const build = run.implementationRun ?? run.implementationLaunch
-  if (build && (await providerRuns(projectId)).find((r) => r.id === build)?.state !== 'complete')
-    throw new Error('Every assignment must be integrated before changing stages')
+  if (build) {
+    const existing = (await providerRuns(projectId)).find((r) => r.id === build)
+    if (existing ? existing.state !== 'complete' : run.stage === 'implement')
+      throw new Error('Every assignment must be integrated before changing stages')
+  }
   const snapshot = await autoSnapshot(projectId, task, run, false, true)
   if (snapshot.agents.some((a) => a.state === 'needsInput'))
     throw new Error('Answer the agent first')
@@ -2035,6 +2038,7 @@ async function stopConfirmedAuto(
   })
   // A stop that fails leaves the run resumable under its new id, so its stories move with it.
   storiesFollowRun(projectId, task, run.runId, redirect ? 'Changing Auto stage' : 'Stopping Auto')
+  let stoppedOwned = false
   try {
     const current = () => {
       if (autoRun(projectId, task)?.runId !== runId)
@@ -2115,6 +2119,7 @@ async function stopConfirmedAuto(
     )
     if (errors.length) throw new Error(errors.join('\n'))
     current()
+    stoppedOwned = true
     if (redirect) {
       const { stage, reason } = redirect
       await reconcileFreshSessions()
@@ -2165,7 +2170,15 @@ async function stopConfirmedAuto(
     if (autoRun(projectId, task)?.runId === runId)
       patch(projectId, task, {
         ...scheduling,
-        reason: `Could not finish stopping Auto. ${error instanceof Error ? error.message : error}`,
+        ...(redirect && stoppedOwned
+          ? {
+              status: 'paused',
+              pauseKind: 'needsUser',
+              reason: `Could not change Auto stage. ${workErrorText(error)}`,
+            }
+          : {
+              reason: `Could not finish stopping Auto. ${error instanceof Error ? error.message : error}`,
+            }),
       })
     throw error
   } finally {

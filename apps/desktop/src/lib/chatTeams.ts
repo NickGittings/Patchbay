@@ -1,3 +1,4 @@
+import { LEAD_REDIRECT } from './autoSettings'
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { leadAutoCatalog, catalogKey, type AutoCatalog } from './leadAutoCatalog'
 import { chatWorkflowEnabled } from './chatWorkflowSettings'
@@ -616,7 +617,9 @@ async function resolveChat(team: ChatTeam) {
   // before the caller reads pending lead notes instead of waiting for the background poll.
   if (
     !!result.team.workflow !== chatWorkflowEnabled() ||
-    !!result.team.autoWorktreeCleanup !== autoWorktreeCleanupEnabled()
+    !!result.team.autoWorktreeCleanup !== autoWorktreeCleanupEnabled() ||
+    !!result.team.autoCatalog?.allowAutonomous !==
+      (useStore.getState().workspaceSettings[LEAD_REDIRECT] === true)
   )
     result.team = await syncTeamCatalog(result.team).catch(() => result.team)
   const saved = projectStateOf(team.projectId)

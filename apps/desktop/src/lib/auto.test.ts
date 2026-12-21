@@ -7596,3 +7596,49 @@ test('project checkout changes name the branch in Chat', async () => {
     text: 'feature · Restarted Review',
   })
 })
+
+test('a post-stop redirect check failure clears stopPending instead of leaving Stop stuck', async () => {
+  load()
+  setRun({ status: 'running', stage: 'review' })
+  let calls = 0
+  await expect(
+    redirectAuto('p', 't', autoRun('p', 't')!, 'plan', 'lead', '', () => {
+      if (++calls === 2) throw new Error('Policy revoked')
+    }),
+  ).rejects.toThrow('Policy revoked')
+  const paused = autoRun('p', 't')!
+  expect(paused.status).toBe('paused')
+  expect(paused.stopPending).toBeUndefined()
+  expect(paused.reason).toContain('Could not change Auto stage.')
+})
+
+test('redirect after implement ignores a pruned completed provider run, but blocks missing runs during implement', async () => {
+  load()
+  const providers = await import('./orchestration')
+  vi.mocked(providers.providerRuns).mockResolvedValue([])
+  setRun({ stage: 'implement', implementationRun: 'pruned-build' })
+  await expect(redirectAuto('p', 't', autoRun('p', 't')!, 'plan')).rejects.toThrow('integrated')
+  setRun({ stage: 'review', implementationRun: 'pruned-build' })
+  await redirectAuto('p', 't', autoRun('p', 't')!, 'plan')
+  expect(autoRun('p', 't')?.stage).toBe('plan')
+})
+
+test('lead skipAutoStage fails when Auto resumes before the skip runs', async () => {
+  load()
+  setRun({ stage: 'validate', status: 'paused', sessionId: 's', sessionOwned: true })
+  const instruction = 'Skip validation'
+  const { logSimple } = await import('./simpleActions')
+  logSimple('p', null, {
+    kind: 'prompt',
+    stage: 'plan',
+    sessionId: 'lead',
+    generation: 1,
+    text: instruction,
+    mentions: [],
+  })
+  vi.mocked(ipc.terminalSnapshot).mockImplementationOnce(async () => {
+    setRun({ stage: 'validate', status: 'running', sessionId: 's', sessionOwned: true })
+    return { running: true, startedMs: 1 } as Awaited<ReturnType<typeof ipc.terminalSnapshot>>
+  })
+  await expect(requestAuto('skipAutoStage', { instruction })).rejects.toThrow('skipped')
+})

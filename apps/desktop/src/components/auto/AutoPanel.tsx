@@ -1,3 +1,4 @@
+import { sameAutoRun } from '../../lib/autoState'
 import { setAutoKeepAwake, useAutoPower } from '../../lib/autoPower'
 import { logSimple } from '../../lib/simpleActions'
 import { isAutoControl, recordAutoControl } from '../../lib/stageRecord'
@@ -386,7 +387,7 @@ export default function AutoPanel({
             </select>
           </label>
         )}
-        {change && change.key === draftKey && change.run.runId === run.runId && projectId && (
+        {change && change.key === draftKey && sameAutoRun(change.run, run) && projectId && (
           <Dialog
             className="confirm-dialog auto-stage-change"
             title={change.target === change.run.stage ? 'Restart stage' : 'Change stage'}
