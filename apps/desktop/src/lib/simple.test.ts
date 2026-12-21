@@ -423,3 +423,16 @@ test('a restart keeps which saved chat the conversation continues', () => {
   expect(restoredSimple({ startedMs: 1, log: [], chatId: 'stories' })?.chatId).toBe('stories')
   expect(restoredSimple({ startedMs: 1, log: [], chatId: 7 })?.chatId).toBeUndefined()
 })
+
+test('the fix entry says whether its reviewer continued', () => {
+  const entry = { kind: 'action', action: 'fix', stage: 'build', sessionId: 'gone' } as const
+  const log = [
+    { ...entry, id: 'old', atMs: 1 },
+    { ...entry, id: 'new', atMs: 2, text: 'Continued reviewer' },
+  ]
+  const { items } = thread({ ...snapshot([]), simple: { startedMs: 1, log } }, worktree)
+  expect(items.flatMap((i) => (i.kind === 'line' ? [i.text] : []))).toEqual([
+    'Fixing findings…',
+    'Fix · Continued reviewer',
+  ])
+})

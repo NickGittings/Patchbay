@@ -547,8 +547,6 @@ fn remove_status_file(path: Option<&Path>) {
     }
 }
 
-/// The launch environment a session's own command may set. User launch options cannot
-/// redirect the private reporter transport.
 /// A failed start that left no process running, so the launch may be tried again.
 #[derive(Debug)]
 pub(crate) struct NoProcess(anyhow::Error);
@@ -559,6 +557,8 @@ impl std::fmt::Display for NoProcess {
 }
 impl std::error::Error for NoProcess {}
 
+/// The launch environment a session's own command may set. User launch options cannot
+/// redirect the private reporter transport.
 fn user_env(spec: &SessionSpec) -> impl Iterator<Item = (&String, &String)> {
     spec.env.iter().filter(|(k, _)| {
         !k.eq_ignore_ascii_case(COMMAND_ENV)

@@ -2212,7 +2212,6 @@ impl Service {
         else {
             return self.start_fresh(request, metadata, spec, context, StartMode::Normal);
         };
-        crate::adapters::require_executable(&command, &spec.cwd, &spec.env)?;
         metadata.conversation_id = Some(conversation);
         // Like a resume, keep the launch command: a later Resume or New conversation uses it.
         let original = std::mem::replace(&mut spec.command, command);
@@ -3593,13 +3592,13 @@ fn prepare_resume(
         crate::adapters::HistoryUnavailable("Provider conversation ID is unavailable".into())
     })?;
     spec.command = adapter.resume_with_env(resume_command, conversation, &spec.cwd, &spec.env)?;
+    crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
     // A fix may hold a former reviewer's conversation, whose read-only briefing must stay gone.
     if metadata.component_id == crate::model::TASK_ROOT_SCOPE && metadata.branch.is_some() {
         let option =
             crate::adapters::fresh_prompt_option(adapter, resume_command, &spec.cwd, &spec.env)?;
         spec.command.push_str(&option);
     }
-    crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
     Ok(original)
 }
 
@@ -7616,6 +7615,13 @@ mod tests {
             let records = self.service.list();
             records.into_iter().find(|r| r.id == id).unwrap()
         }
+        fn settle(&self, id: &str) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while self.service.snapshot(id).unwrap().status.active {
+                assert!(Instant::now() < deadline, "session never settled");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         fn fix(&self, request: &str, terminal: &str, reviewer: &str) -> Result<String> {
             let generation = self.service.snapshot(reviewer).map(|s| s.generation);
             self.fix_run(request, terminal, reviewer, generation)
@@ -7727,11 +7733,7 @@ mod tests {
         branch("other");
         assert!(refuse(generation).contains("no longer checked out"));
         branch("feature");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while f.service.snapshot(&reviewer).unwrap().status.active {
-            assert!(Instant::now() < deadline, "reviewer never settled");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        f.settle(&reviewer);
         let fix = f.fix("fix", "fixer", &reviewer).unwrap();
         assert!(!running());
         assert!(f.service.pty.is_running(&fix));
@@ -7740,16 +7742,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fix_that_cannot_start_leaves_the_reviewer_resumable() {
-        let mut f = ReviewFixture::new("printf 'args:%s\\n' \"$*\"");
+        let mut f = ReviewFixture::new("cat");
         let reviewer = f.review("review");
-        wait_for_exit(&f.service, &reviewer);
-        // The operating system refuses to start a process with a NUL in its environment.
-        f.fix.1.env.insert("BROKEN".into(), "a\0b".into());
+        f.settle(&reviewer);
+        // The operating system refuses to start a process with a NUL in its arguments. Only the
+        // kickoff has one, so every check passes and the reviewer is stopped first.
+        f.fix.1.command = f.fix.1.command.replace("these", "\0");
         f.fix("broken", "fixer", &reviewer).unwrap_err();
+        assert!(!f.service.pty.is_running(&reviewer));
         assert!(f.record(&reviewer).handed_to.is_none());
         assert_eq!(f.service.list().len(), 1);
         f.service.resume(&reviewer, "resume".into()).unwrap();
-        wait_for_exit(&f.service, &reviewer);
+        f.settle(&reviewer);
+        // A missing provider is named, before anything stops.
+        std::fs::remove_file(f.dir.join("claude")).unwrap();
+        let error = f.fix("missing", "fixer", &reviewer).unwrap_err();
+        assert!(error.to_string().contains("is missing"), "{error}");
+        assert!(!f.service.snapshot(&reviewer).unwrap().status.stopped);
     }
 
     #[cfg(unix)]

@@ -725,7 +725,7 @@ const actionText = (entry: Extract<SimpleEntry, { kind: 'action' }>) =>
     plan: `Planning${entry.text ? ` ${entry.text}` : ''}…`,
     implement: entry.text ? `Build · ${entry.text}` : 'Building…',
     review: 'Reviewing…',
-    fix: 'Fixing findings…',
+    fix: entry.text ? `Fix · ${entry.text}` : 'Fixing findings…',
     merge: 'Checking and merging…',
     validate: 'Running validation…',
     autopilot: 'Auto started.',

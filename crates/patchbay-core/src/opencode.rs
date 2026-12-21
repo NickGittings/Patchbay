@@ -276,14 +276,14 @@ fn same_file(a: &Path, b: &Path) -> Result<bool> {
         && std::fs::read(a)? == std::fs::read(b)?)
 }
 
-struct Output {
-    ok: bool,
-    stdout: Vec<u8>,
+pub(crate) struct Output {
+    pub(crate) ok: bool,
+    pub(crate) stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
 /// Run `command` as a terminal would, through the login shell, for at most `limit`.
-fn run(
+pub(crate) fn run(
     command: &str,
     cwd: &Path,
     env: &BTreeMap<String, String>,
@@ -314,11 +314,14 @@ fn run(
     fn read(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(pipe) = pipe {
-                let _ = pipe.take(256 * 1024).read_to_end(&mut bytes);
+            let Some(pipe) = pipe else { return };
+            let mut pipe = pipe.take(256 * 1024);
+            let mut bytes = [0; 8 * 1024];
+            while let Ok(count @ 1..) = pipe.read(&mut bytes) {
+                if send.send(bytes[..count].to_vec()).is_err() {
+                    break;
+                }
             }
-            let _ = send.send(bytes);
         });
         receive
     }
@@ -335,10 +338,14 @@ fn run(
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    // Something the shell started may keep its pipes open.
+    // Something the shell started may keep its pipes open; what was printed still counts.
+    let until = Instant::now() + Duration::from_secs(1);
     let rest = |pipe: std::sync::mpsc::Receiver<Vec<u8>>| {
-        pipe.recv_timeout(Duration::from_secs(1))
-            .unwrap_or_default()
+        let mut bytes = Vec::new();
+        while let Ok(chunk) = pipe.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            bytes.extend(chunk);
+        }
+        bytes
     };
     Ok(Output {
         ok: status.success(),

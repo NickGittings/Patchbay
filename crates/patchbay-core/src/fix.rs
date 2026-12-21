@@ -129,6 +129,7 @@ pub(crate) fn route(
     };
     match adapter.resume_with_env(resume, &conversation, &spec.cwd, &spec.env) {
         Ok(resumed) => {
+            crate::adapters::require_executable(resume, &spec.cwd, &spec.env)?;
             // Its own review briefing would otherwise outrank the Fix one.
             let option =
                 crate::adapters::fresh_prompt_option(adapter, resume, &spec.cwd, &spec.env)?;

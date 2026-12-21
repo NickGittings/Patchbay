@@ -13,10 +13,11 @@ import type { HandoffTarget } from './planHandoff'
 
 /**
  * Launch an implementation agent in the reviewed worktree to address its findings, continuing one
- * reviewer's conversation where the service can (`chooseFix`), else a fresh one. The backend resolves the worktree, branch and task from the review session's own record, and refuses
- * a fix it wouldn't launch before anything here changes. Auto passes its brief, preset and the
- * reviewer it already chose, since it checks that agent's sign-in and usage first. Returns
- * the launched session's id, the launch request that started its run, and the task it works in.
+ * reviewer's conversation where the service can (`chooseFix`), else a fresh one. The backend
+ * resolves the worktree, branch and task from the review session's own record, and refuses a fix
+ * it wouldn't launch before anything here changes. Auto passes its brief, preset and the reviewer
+ * it already chose, since it checks that agent's sign-in and usage first. Returns the launched
+ * session's id, the launch request that started its run, and the task it works in.
  */
 export async function fixReviewFindings(
   record: SessionRecord,
