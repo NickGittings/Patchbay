@@ -197,7 +197,8 @@
     // Several presets offer reviewer checkboxes; review with this one alone.
     const reviewerBoxes = () => [...reviewForm.querySelectorAll('.agent-job-agents input')]
     assert(reviewerBoxes().length > 1, 'missing reviewer checkboxes')
-    state().setAgentRoles({ review: ['review-smoke'] })
+    // Without a Fix agent, Fix launches the reviewer's own preset.
+    state().setAgentRoles({ review: ['review-smoke'], fix: ['fix-smoke'] })
     await until('review dialog follows role defaults', () =>
       reviewerBoxes().every((box) => box.checked === (box.value === 'review-smoke')),
     )

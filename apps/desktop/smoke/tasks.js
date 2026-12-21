@@ -737,6 +737,9 @@
           'cat "$PATCHBAY_CONTEXT_FILE"; "$PATCHBAY_CLI" agent context; printf "draft-probe-ready\\n"; exec cat',
       },
     ])
+    // Build only retires the planner it hands off, and refuses beside another running one.
+    await smoke.terminalStop(plannerSid)
+    await until('previous planner stopped', () => state().sessions[plannerSid]?.running === false)
     state().setPlanActive('draft-probe')
     const roots = state().rootTerminals.length
     click(

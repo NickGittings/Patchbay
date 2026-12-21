@@ -631,6 +631,11 @@
     await until('worktree plan written', async () =>
       (await planRead(projectId, task.id)).text.includes('# Story implementation'),
     )
+    // Without provider hooks, Build only retires a planner once its output goes quiet.
+    await until(
+      'worktree planner quiet',
+      () => state().sessions[taskPlanner]?.status?.active === false,
+    )
     click(
       await until('Implement in worktree', () =>
         [...document.querySelectorAll('.plan-implement button')].find((b) =>
