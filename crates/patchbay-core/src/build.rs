@@ -249,6 +249,22 @@ fn read(path: &Path) -> Result<Option<Attempt>> {
 fn cancelled(path: &Path, request: &str) -> Result<PathBuf> {
     Ok(archive(path, request)?.with_extension("cancelled"))
 }
+/// Refuse beside any Builder still working here, including one from an archived request: it may
+/// have been left at its prompt and given more work since.
+fn check_idle(path: &Path, project: &str, task: Option<&str>, records: &[Record]) -> Result<()> {
+    for record in records.iter().filter(|r| {
+        r.metadata.project_id == project
+            && r.metadata.task.as_deref() == task
+            && r.metadata.component_id == crate::model::TASK_ROOT_SCOPE
+            && open(r)
+            && working(r)
+    }) {
+        for request in &record.request_ids {
+            ensure!(!archive(path, request)?.try_exists()?, BUILDER_WORKING);
+        }
+    }
+    Ok(())
+}
 
 impl Control {
     // Published before waiting on the session operation lock, including while the planner exits.
@@ -305,6 +321,7 @@ impl Control {
                         )?;
                     }
                 }
+                check_idle(&path, project, task, records)?;
                 let attempt = Attempt {
                     request_id,
                     destination,
@@ -466,6 +483,10 @@ impl Status {
         self.running.then_some(&self.attempt.destination)
     }
 }
+/// Mirrored by `BUILDER_WORKING` in lib/buildTransition.ts.
+const BUILDER_WORKING: &str =
+    "A Builder is still working in this worktree. Wait for it to finish or stop it.";
+
 impl Attempt {
     pub(crate) fn before_spawn(
         &mut self,
@@ -512,23 +533,20 @@ impl Attempt {
             "Build delivery uncertain. Inspect the original Builder before continuing."
         );
         let builder = record.filter(|r| open(r));
-        // Mirrored by BUILDER_ACCEPTED and BUILDER_WORKING in lib/buildTransition.ts.
+        // Mirrored by BUILDER_ACCEPTED in lib/buildTransition.ts.
         ensure!(
             self.request_id != request
                 && self.updated_ms < next.approved_ms
                 && (builder.is_none() || self.revision != next.revision),
             "A Builder already accepted this plan. Continue in its terminal, or stop it to build again."
         );
-        ensure!(
-            !builder.is_some_and(working),
-            "A Builder is still working in this worktree. Wait for it to finish or stop it."
-        );
+        ensure!(!builder.is_some_and(working), BUILDER_WORKING);
         Ok(())
     }
 }
 
 /// Running, and not already being stopped.
-fn open(record: &Record) -> bool {
+pub(crate) fn open(record: &Record) -> bool {
     record
         .snapshot
         .as_ref()
@@ -680,6 +698,7 @@ impl Transition {
             "Build reservation changed. Inspect the original Builder."
         );
         ensure!(!cancelled(&path, request)?.try_exists()?, "Build cancelled");
+        check_idle(&path, &builder.project_id, task, records)?;
         let Source { planner, stop } =
             self.source(records, &builder.project_id, task, &spec.cwd, plan_dialog)?;
         let code = reason(
@@ -838,6 +857,45 @@ mod tests {
             let working = refusal("new", "def", Some(builder(&["old"], true, &status)));
             assert!(working.unwrap().contains("still working"), "{status}");
         }
+    }
+
+    #[test]
+    fn an_older_builder_working_again_refuses_a_build_after_a_cancelled_one() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        crate::workspace::private_dir(&dir).unwrap();
+        let reserve = |request: &str, records: &[Record]| {
+            Control::Reserve {
+                request_id: request.into(),
+                destination: request.into(),
+                story: None,
+                transition: next(request),
+            }
+            .apply(&dir, "p", None, records)
+        };
+        let release = |request: &str| {
+            let request_id = request.into();
+            Control::Release { request_id }
+                .apply(&dir, "p", None, &[])
+                .unwrap();
+        };
+        let old = |active: bool| {
+            let mut old = builder(&["old"], true, &serde_json::json!({"active": active}));
+            old.metadata.component_id = crate::model::TASK_ROOT_SCOPE.into();
+            [old]
+        };
+        reserve("old", &[]).unwrap();
+        release("old");
+        reserve("cancelled", &old(false)).unwrap();
+        release("cancelled");
+        let error = reserve("new", &old(true)).err().unwrap();
+        assert!(error.to_string().contains("still working"), "{error}");
+        // A root agent no Build started may keep working, as may one left at its prompt.
+        let mut own = old(true);
+        own[0].request_ids = vec!["terminal".into()];
+        reserve("new", &own).unwrap();
+        release("new");
+        reserve("newer", &old(false)).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

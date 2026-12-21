@@ -505,10 +505,16 @@ pub struct PlannerScanOptions {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartMode<'a> {
     Build(&'a crate::build::Transition),
-    Fix(&'a crate::fix::Handoff),
+    /// `continues` resumes the reviewer's conversation, stopping it first.
+    Fix {
+        handoff: &'a crate::fix::Handoff,
+        continues: bool,
+    },
     Normal,
     Managed,
-    NewConversation { generation: Option<u64> },
+    NewConversation {
+        generation: Option<u64>,
+    },
 }
 impl StartMode<'_> {
     fn new_conversation(self) -> bool {
@@ -1958,7 +1964,7 @@ impl Service {
                 r.metadata.adapter == Some(adapter)
                     && r.metadata.conversation_id.as_ref() == Some(conversation)
                     // A fix stops the reviewer it continues, below.
-                    && !matches!(mode, StartMode::Fix(handoff) if handoff.reviewer == r.id)
+                    && !matches!(mode, StartMode::Fix { handoff, continues: true } if handoff.reviewer == r.id)
                     && self.pty.is_running(&r.id)
             });
             anyhow::ensure!(
@@ -1996,9 +2002,9 @@ impl Service {
             }
             self.pty.stop_generation(&id, snapshot.generation)?;
         }
-        if let StartMode::Fix(handoff) = mode
+        if let StartMode::Fix { handoff, continues } = mode
             && let Some(generation) =
-                crate::fix::takeover(handoff, &self.summaries(), &metadata, &spec)?
+                crate::fix::claim(handoff, continues, &self.summaries(), &metadata, &spec)?
         {
             self.pty.stop_generation(&handoff.reviewer, generation)?;
         }
@@ -2122,7 +2128,10 @@ impl Service {
             trim_history(&mut r.history);
         }
         // Only a fix that started owns the conversation; a refused one leaves it to the reviewer.
-        if let StartMode::Fix(handoff) = mode
+        if let StartMode::Fix {
+            handoff,
+            continues: true,
+        } = mode
             && let Some(r) = self.records.lock().unwrap().get_mut(&handoff.reviewer)
         {
             r.handed_to = Some(id.clone());
@@ -2210,7 +2219,11 @@ impl Service {
             command,
         } = route
         else {
-            return self.start_fresh(request, metadata, spec, context, StartMode::Normal);
+            let mode = StartMode::Fix {
+                handoff,
+                continues: false,
+            };
+            return self.start_fresh(request, metadata, spec, context, mode);
         };
         metadata.conversation_id = Some(conversation);
         // Like a resume, keep the launch command: a later Resume or New conversation uses it.
@@ -2220,7 +2233,10 @@ impl Service {
             metadata,
             spec,
             Some(original),
-            StartMode::Fix(handoff),
+            StartMode::Fix {
+                handoff,
+                continues: true,
+            },
             context,
         )
     }
@@ -7741,6 +7757,45 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn two_windows_cannot_start_two_fixes_for_one_review() {
+        let f = ReviewFixture::new("cat");
+        let reviewer = f.review("review");
+        f.settle(&reviewer);
+        let results = std::thread::scope(|scope| {
+            ["one", "two"]
+                .map(|name| scope.spawn(|| f.fix(name, name, &reviewer)))
+                .map(|window| window.join().unwrap())
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        // The other window asking again meets a reviewer already handed over, and still waits.
+        let error = f.fix("later", "later", &reviewer).unwrap_err();
+        assert!(error.to_string().contains("still working"), "{error}");
+        assert_eq!(f.service.list().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_fix_is_checked_like_a_continued_one() {
+        let mut f = ReviewFixture::new("cat");
+        f.fix.0.adapter = Some(Adapter::Codex);
+        let reviewer = f.review("review");
+        f.settle(&reviewer);
+        let generation = f.service.snapshot(&reviewer).unwrap().generation;
+        let error = f
+            .fix_run("stale", "fixer", &reviewer, Some(generation + 1))
+            .unwrap_err();
+        assert!(error.to_string().contains("ran again"), "{error}");
+        std::fs::write(f.dir.join(".git/HEAD"), "ref: refs/heads/other\n").unwrap();
+        let error = f.fix("moved", "fixer", &reviewer).unwrap_err();
+        assert!(
+            error.to_string().contains("no longer checked out"),
+            "{error}"
+        );
+        assert_eq!(f.service.list().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_fix_that_cannot_start_leaves_the_reviewer_resumable() {
         let mut f = ReviewFixture::new("cat");
         let reviewer = f.review("review");
@@ -7767,6 +7822,7 @@ mod tests {
         let mut f = ReviewFixture::new("printf 'args:%s\\n' \"$*\"; cat");
         std::fs::remove_dir_all(f.dir.join("config/projects")).unwrap();
         let reviewer = f.review("review");
+        f.settle(&reviewer);
         let fix = f.fix("missing", "fixer", &reviewer).unwrap();
         let notice = |id: &str| f.service.snapshot(id).unwrap().notice.unwrap();
         assert_eq!(
@@ -7782,6 +7838,7 @@ mod tests {
                 .ends_with("'Fix these findings'")
         );
         f.fix.0.adapter = Some(Adapter::Codex);
+        f.service.pty.kill(&fix);
         let fix = f.fix("codex", "other", &reviewer).unwrap();
         let notice = f.service.snapshot(&fix).unwrap().notice.unwrap();
         assert_eq!(notice, "Started fresh · Fix uses another provider");

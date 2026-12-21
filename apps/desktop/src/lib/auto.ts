@@ -85,7 +85,7 @@ import {
 import { implementPlannerPlan } from './planHandoff'
 import { refreshTasks } from './tasks'
 import { fixReviewFindings } from './reviewHandoff'
-import { chooseFix, continueReview } from './fixOwner'
+import { chooseFix, continueReview, FIXER_WORKING, REVIEWER_WORKING } from './fixOwner'
 import { assigned } from './agentRoles'
 import { waitingOnBackground } from './review'
 import {
@@ -3956,6 +3956,11 @@ async function drive(projectId: string, task: string | null) {
         [BUILD_UNCERTAIN, BUILDER_ACCEPTED, BUILDER_WORKING, PLANNER_WAIT, PLANNER_QUESTION].some(
           (message) => String(e).includes(message),
         )
+      ) {
+        pause(String(e), 'needsUser')
+      } else if (
+        latest.stage === 'fix' &&
+        [FIXER_WORKING, REVIEWER_WORKING].some((message) => String(e).includes(message))
       ) {
         pause(String(e), 'needsUser')
       } else if (launching)

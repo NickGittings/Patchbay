@@ -16,6 +16,10 @@ export const CONTINUE_REVIEW = 'continueReview'
 export const continueReview = (settings: Record<string, unknown>) =>
   settings[CONTINUE_REVIEW] !== false
 
+// Mirror the refusals in fix::claim.
+export const FIXER_WORKING = 'A Fix agent is still working in this worktree'
+export const REVIEWER_WORKING = 'A reviewer is still working in this worktree'
+
 /** Mirrors `fix::Handoff`. The service decides whether the conversation can continue. */
 export interface FixHandoff {
   reviewer: string

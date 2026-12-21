@@ -3188,6 +3188,29 @@ test.each(['refused', 'empty', 'unconfirmed'] as const)(
   },
 )
 
+test('Auto waits for the user when another agent still holds the worktree a fix needs', async () => {
+  load()
+  const { fixReviewFindings } = await import('./reviewHandoff')
+  const { REVIEW_SCOPE } = await import('../types')
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 'reviewer',
+        metadata: { projectId: 'p', componentId: REVIEW_SCOPE, branch: 'feature' },
+        spec: { cwd: tree.path },
+      },
+    ] as never,
+  })
+  vi.mocked(fixReviewFindings).mockRejectedValue(
+    new Error('A Fix agent is still working in this worktree. Wait for it to finish or stop it.'),
+  )
+  setRun({ stage: 'fix' })
+  await withFollower(async () => {
+    await flush()
+    expect(autoRun('p', 't')).toMatchObject({ status: 'paused', pauseKind: 'needsUser', round: 0 })
+  })
+})
+
 test('Start proceeds after Stop while a stale drive still waits, which then leaves the new run alone', async () => {
   load()
   let release!: (value: Worktree[]) => void
