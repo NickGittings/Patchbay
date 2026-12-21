@@ -73,6 +73,7 @@ export async function logLaunch(
         : undefined
   logSimple(projectId, task, {
     ...entry,
+    ...(entry.action === 'implement' && requestId ? { id: `build-${requestId}` } : {}),
     ...(entry.action === 'implement' ? { text: run?.notice ?? entry.text ?? 'Started fresh' } : {}),
     generation: run?.generation,
     atMs: entry.atMs ?? (options?.atRunStart ? run?.startedMs : undefined),
@@ -89,13 +90,13 @@ export function logSimple(projectId: string, task: string | null, entry: Entry) 
   if (
     entry.kind === 'action' &&
     entry.action === 'implement' &&
-    entry.generation !== undefined &&
-    simple.log.some(
+    [...simple.log, ...(simple.retainedWorkflow ?? [])].some(
       (e) =>
         e.kind === 'action' &&
         e.action === 'implement' &&
         e.sessionId === entry.sessionId &&
-        e.generation === entry.generation,
+        ((entry.id !== undefined && e.id === entry.id) ||
+          (entry.generation !== undefined && e.generation === entry.generation)),
     )
   )
     return

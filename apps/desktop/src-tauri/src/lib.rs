@@ -2279,6 +2279,77 @@ async fn terminal_start(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum BuildAction {
+    Inspect {
+        request_id: Option<String>,
+    },
+    Reserve {
+        request_id: String,
+        terminal_id: String,
+        story: Option<String>,
+        build: patchbay_core::build::Approval,
+    },
+    Release {
+        request_id: String,
+    },
+    Cancel {
+        request_id: String,
+    },
+}
+
+#[tauri::command]
+async fn build_control(
+    state: State<'_, AppState>,
+    project_id: String,
+    task: Option<String>,
+    action: BuildAction,
+) -> CmdResult<serde_json::Value> {
+    use patchbay_core::build::Control;
+    let (root, _) = task_repo(&state, &project_id)?;
+    let bridge = state.service.clone();
+    blocking(move || {
+        let control = match action {
+            BuildAction::Inspect { request_id } => Control::Inspect { request_id },
+            BuildAction::Cancel { request_id } => Control::Cancel { request_id },
+            BuildAction::Release { request_id } => Control::Release { request_id },
+            BuildAction::Reserve {
+                request_id,
+                terminal_id,
+                story,
+                build,
+            } => {
+                let checkout = match task.as_deref() {
+                    Some(id) => task_worktree_root(&root, id)?,
+                    None => root,
+                };
+                Control::Reserve {
+                    request_id,
+                    story,
+                    destination: model::task_session_id(
+                        &project_id,
+                        model::TASK_ROOT_SCOPE,
+                        &terminal_id,
+                        task.as_deref(),
+                    ),
+                    transition: build.prepare(&checkout, task.as_deref()).map_err(err)?,
+                }
+            }
+        };
+        bridge.call(Request::BuildControl {
+            project_id,
+            task,
+            control: Box::new(control),
+        })
+    })
+    .await
+}
+
 /// Coordinators keep their authenticated provider-run launch. Retire only the
 /// generation that supplied this worktree plan, with the same checks as a direct Build.
 #[tauri::command]
@@ -4383,6 +4454,7 @@ pub fn run() {
                 plan_transfer,
                 plan_transfer_pending,
                 task_root_start,
+                build_control,
                 finish_planning,
                 merge_destination_resolve,
                 merge_source_changes,

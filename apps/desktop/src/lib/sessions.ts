@@ -1,3 +1,5 @@
+import { preparingBuilds, BUILD_UNCERTAIN } from './buildTransition'
+import { buildControl } from './ipc'
 import { teamFor, resetLead, useChatTeams } from './chatTeams'
 import { beginAgentChat, claimAgentChat, endAgentChat } from './agentChats'
 import { leadTileClosed, withClosedLead } from './simple'
@@ -667,7 +669,8 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         componentId !== PLAN_SCOPE &&
         componentId !== MAP_SCOPE &&
         terminal?.kind === 'agent' &&
-        !fix
+        !fix &&
+        !launch.build
       )
         await savePlanDraft(launch.projectId, launch.task)
       if (requestedEpoch !== epoch || isClosing(launch)) return await cancelled(launch)
@@ -764,7 +767,8 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
       launch.started = true
     } catch (e) {
       // Nothing was requested, so there is nothing to check; the handoff reports it.
-      if (e instanceof LaunchCancelled) throw e
+      if (e instanceof LaunchCancelled || (launch.build && String(e).includes(BUILD_UNCERTAIN)))
+        throw e
       // A Build or conversation replacement requires the exact request, even after exit.
       // Ordinary shells may have been started by another window.
       const snapshot =
@@ -923,10 +927,16 @@ function exitOfClosedRun(sid: string, generation: number) {
   return closed === undefined || closed === generation
 }
 
-export const stopTerminal = (sessionId: string) =>
-  void terminalStop(sessionId).catch((e) =>
-    useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
-  )
+export function stopTerminal(sessionId: string) {
+  const pending = preparingBuilds.get(sessionId)
+  const stop = pending
+    ? buildControl(pending.projectId, pending.task, {
+        kind: 'cancel',
+        requestId: pending.requestId,
+      })
+    : terminalStop(sessionId)
+  void stop.catch((e) => useStore.getState().setMessage(String(e), undefined, undefined, 'error'))
+}
 
 /** The Chat lead, or the project folder's Chat agent while no team coordinates it. */
 function isChatLead(

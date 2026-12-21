@@ -1,18 +1,25 @@
-import { automaticBuild, BUILD_UNCERTAIN } from './buildTransition'
+import {
+  automaticBuild,
+  BUILD_UNCERTAIN,
+  preparingBuilds,
+  type BuildStatus,
+} from './buildTransition'
 import { agentGoal } from './untrusted'
 import { requireDeviceAuth } from './providerAuth'
 import { createProviderRun, providerRuns, startProviderJob } from './orchestration'
-import { roleDevices } from './agentRoles'
+import { roleDevice, roleDevices } from './agentRoles'
 import { findStory, startedStatus, updateStory } from './stories'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import { TASK_ROOT_SCOPE, plannerSessionId, sessionId } from '../types'
-import { planRead, proposalApply, proposalRead, finishPlanning } from './ipc'
-import { roleDevice } from './agentRoles'
+import { buildControl, planRead, proposalApply, proposalRead, finishPlanning } from './ipc'
+import { workflowLog } from './simple'
 import { agentDevices, plannerDevice } from './plan'
 import { savePlanDraft } from './planDrafts'
 import { startTerminal } from './sessions'
 import { refuseWhileAutoRuns } from './workBlocker'
 import { refreshTasks } from './tasks'
+
+const BUILD_DISPATCH = 'patchbay.buildDispatch'
 
 export type HandoffTarget = {
   projectId: string
@@ -80,7 +87,8 @@ async function handoffPlannerPlan(
     }
     return state
   }
-  const markStoryBuilding = async () => {
+  const markStoryBuilding = async (approvedStory = story) => {
+    const story = approvedStory
     if (story) {
       try {
         const item = await findStory(projectId, story)
@@ -106,24 +114,95 @@ async function handoffPlannerPlan(
       }
     }
   }
-  const previous =
-    buildRequest && !target?.providerRunId
-      ? useStore
-          .getState()
-          .sessionRecords.find(
-            (r) =>
-              r.metadata.projectId === projectId &&
-              (r.metadata.task ?? null) === task &&
-              r.metadata.componentId === TASK_ROOT_SCOPE &&
-              r.requestIds?.includes(buildRequest),
-          )
-      : undefined
-  if (previous) {
-    if (!previous.snapshot || previous.requestIds?.at(-1) !== buildRequest)
-      throw new Error(`${BUILD_UNCERTAIN}. Inspect the original Builder.`)
-    current()
-    await markStoryBuilding()
-    return { sessionId: previous.id, requestId: buildRequest, implementationRun: undefined }
+  current()
+  const key = BUILD_DISPATCH + JSON.stringify([projectId, task])
+  const outstanding = globalThis.localStorage?.getItem(key)
+  const clear = (id: string) => {
+    if (globalThis.localStorage?.getItem(key) === id) globalThis.localStorage.removeItem(key)
+  }
+  const inspect = (attempt: BuildStatus): never => {
+    const prepared = attempt.state === 'prepared'
+    const message = prepared
+      ? 'Build preparation is still reserved. Cancel it before trying again.'
+      : `${BUILD_UNCERTAIN}. Inspect the original Builder (${attempt.destination}).`
+    useStore.getState().setMessage(
+      message,
+      true,
+      {
+        label: prepared ? 'Cancel preparation' : 'Inspect Builder',
+        projectId,
+        run: () => {
+          if (prepared) {
+            void buildControl(projectId, task, { kind: 'release', requestId: attempt.requestId })
+              .then((result) => {
+                if (result?.state === 'failedBeforeDelivery') {
+                  clear(attempt.requestId)
+                  useStore.getState().setMessage('Preparation cancelled')
+                } else
+                  useStore.getState().setMessage('Build may have started. Inspect the Builder.')
+              })
+              .catch((e) =>
+                useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+              )
+          } else
+            void import('./attention').then(({ revealTerminal }) =>
+              revealTerminal({ sid: attempt.destination, componentId: TASK_ROOT_SCOPE, task }),
+            )
+        },
+      },
+      'error',
+    )
+    throw new Error(
+      `${BUILD_UNCERTAIN}. ${prepared ? 'Cancel the pending preparation.' : 'Inspect the original Builder.'}`,
+    )
+  }
+  const latest = await buildControl(projectId, task, { kind: 'inspect' })
+  current()
+  if (outstanding && latest?.requestId !== outstanding)
+    throw new Error(`${BUILD_UNCERTAIN}. Missing original receipt. Inspect Build.`)
+  if (latest?.state === 'failedBeforeDelivery') clear(latest.requestId)
+  else if (latest) {
+    if (!latest.launchConfirmed || !latest.current) inspect(latest)
+    const logged = workflowLog(workspace.simple).some(
+      (e) => e.kind === 'action' && e.action === 'implement' && e.sessionId === latest.destination,
+    )
+    if (buildRequest === latest.requestId || (!buildRequest && (!logged || outstanding))) {
+      await markStoryBuilding(latest.story)
+      clear(latest.requestId)
+      if (presentation === 'follow') useStore.getState().setView('implementation')
+      return {
+        sessionId: latest.destination,
+        requestId: latest.requestId,
+        implementationRun: undefined,
+      }
+    }
+    if (latest.running || !logged || outstanding) inspect(latest)
+  }
+  if (buildRequest && !target?.providerRunId) {
+    if (latest && latest.requestId !== buildRequest) {
+      const older = await buildControl(projectId, task, {
+        kind: 'inspect',
+        requestId: buildRequest,
+      })
+      if (older && older.state !== 'failedBeforeDelivery') inspect(older)
+    }
+    // Older Auto launches may have a record without a receipt.
+    const previous = useStore
+      .getState()
+      .sessionRecords.find(
+        (r) =>
+          r.metadata.projectId === projectId &&
+          (r.metadata.task ?? null) === task &&
+          r.metadata.componentId === TASK_ROOT_SCOPE &&
+          r.requestIds?.includes(buildRequest),
+      )
+    if (previous) {
+      if (!previous.snapshot || previous.requestIds?.at(-1) !== buildRequest)
+        throw new Error(`${BUILD_UNCERTAIN}. Inspect the original Builder.`)
+      current()
+      await markStoryBuilding()
+      return { sessionId: previous.id, requestId: buildRequest, implementationRun: undefined }
+    }
   }
   const authWorkers = workerIds
     ? agentDevices(initial.devices).filter((d) => workerIds.includes(d.id))
@@ -211,17 +290,34 @@ async function handoffPlannerPlan(
     }
   } else {
     const terminalId = useStore.getState().addRootTerminal(device, target, 'implement')
-    let requestId: string | undefined
+    const requestId = buildRequest ?? crypto.randomUUID()
+    const destination = sessionId(TASK_ROOT_SCOPE, terminalId, task, projectId)
+    preparingBuilds.set(destination, { projectId, task, requestId })
+    let dispatched = false
     try {
-      requestId = await startTerminal(TASK_ROOT_SCOPE, terminalId, task, projectId, {
+      await buildControl(projectId, task, { kind: 'reserve', requestId, terminalId, build, story })
+      dispatched = true
+      globalThis.localStorage?.setItem(key, requestId)
+      current()
+      await startTerminal(TASK_ROOT_SCOPE, terminalId, task, projectId, {
         kickoff: { kind: 'implementPlan' },
         build,
         beforeBuild: current,
-        buildRequest,
+        buildRequest: requestId,
         auto,
         chatTeam: target?.chatTeam,
       })
     } catch (e) {
+      if (dispatched) {
+        const status = await buildControl(projectId, task, { kind: 'release', requestId }).catch(
+          () => {
+            throw new Error(`${BUILD_UNCERTAIN}. Inspect the original Builder.`)
+          },
+        )
+        if (status && status.state !== 'failedBeforeDelivery') inspect(status)
+        if (!status) throw new Error(`${BUILD_UNCERTAIN}. Missing original receipt.`)
+        clear(requestId)
+      }
       if (String(e).includes(BUILD_UNCERTAIN)) throw e
       // Leave nothing behind for a build that didn't start.
       const failed = useStore.getState()
@@ -229,8 +325,11 @@ async function handoffPlannerPlan(
       else if (failed.project?.id === projectId && failed.activeTask === task)
         failed.removeTaskTerminal(TASK_ROOT_SCOPE, terminalId)
       throw e
+    } finally {
+      preparingBuilds.delete(destination)
     }
-    launched = { sessionId: sessionId(TASK_ROOT_SCOPE, terminalId, task, projectId), requestId }
+    clear(requestId)
+    launched = { sessionId: destination, requestId }
   }
   await markStoryBuilding()
   // The agent is running now, so a later switch away only skips the view change; its caller

@@ -16,3 +16,47 @@ export interface BuildApproval {
   automatic: boolean
   approvedMs: number
 }
+
+export type BuildAction =
+  | { kind: 'inspect'; requestId?: string }
+  | {
+      kind: 'reserve'
+      requestId: string
+      terminalId: string
+      build: BuildApproval
+      story: string | null
+    }
+  | { kind: 'cancel' | 'release'; requestId: string }
+
+export interface BuildStatus {
+  requestId: string
+  destination: string
+  story: string | null
+  source: string | null
+  generation: number | null
+  revision: string
+  approvedMs: number
+  updatedMs: number
+  automatic: boolean
+  state: 'prepared' | 'pending' | 'confirmed' | 'failedBeforeDelivery'
+  outcome: string
+  reason:
+    | 'freshSelected'
+    | 'missingPlanner'
+    | 'providerChanged'
+    | 'modelChanged'
+    | 'presetChanged'
+    | 'scopeChanged'
+    | 'unknownModel'
+    | 'unverified'
+    | null
+  launchConfirmed: boolean
+  providerTurnConfirmed: boolean | null
+  current: boolean
+  running: boolean
+}
+
+export const preparingBuilds = new Map<
+  string,
+  { projectId: string; task: string | null; requestId: string }
+>()

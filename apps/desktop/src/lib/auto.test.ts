@@ -41,6 +41,7 @@ vi.mock('./orchestration', () => ({
   providerRuns: vi.fn(),
 }))
 vi.mock('./ipc', () => ({
+  buildControl: vi.fn().mockResolvedValue(null),
   usageRead: vi.fn().mockResolvedValue(null),
   agentHooksCheck: vi.fn(),
   agentProvider: vi.fn(),
@@ -7644,4 +7645,11 @@ test('lead skipAutoStage fails when Auto resumes before the skip runs', async ()
     return { running: true, startedMs: 1 } as Awaited<ReturnType<typeof ipc.terminalSnapshot>>
   })
   await expect(requestAuto('skipAutoStage', { instruction })).rejects.toThrow('skipped')
+})
+
+test('Stop cancels the reserved direct request before a Builder session is known', () => {
+  load()
+  setRun({ stage: 'implement', buildRequest: 'reserved', sessionId: undefined, workers: [] })
+  stopAuto('p', 't')
+  expect(ipc.buildControl).toHaveBeenCalledWith('p', 't', { kind: 'cancel', requestId: 'reserved' })
 })

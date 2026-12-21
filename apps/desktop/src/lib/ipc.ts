@@ -719,6 +719,17 @@ export const setExtensionHosts = (id: string, hosts: string[]) =>
 /** Refuses a clean review unless `cleanOk`: Auto fixing validation failures beside it. */
 export const reviewFixTask = (sessionId: string, projectId: string, cleanOk = false) =>
   invoke<string | null>('review_fix_task', { sessionId, projectId, cleanOk })
+export const buildControl = (
+  projectId: string,
+  task: string | null,
+  action: import('./buildTransition').BuildAction,
+) =>
+  invoke<import('./buildTransition').BuildStatus | null>('build_control', {
+    projectId,
+    task,
+    action,
+  })
+
 export const finishPlanning = (
   projectId: string,
   task: string | null,

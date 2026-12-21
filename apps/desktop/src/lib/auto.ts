@@ -55,6 +55,7 @@ import {
 } from '../types'
 import {
   agentProvider,
+  buildControl,
   gitBranches,
   gitReview,
   gitWorktrees,
@@ -1820,6 +1821,14 @@ async function stopLaunches(stopping: Tracked[]) {
 const trackedForStop = (run: AutoRun) =>
   run.handoffPlanner && !run.sessionId ? [run.handoffPlanner] : launches(run)
 const stopTracked = (run: AutoRun) => stopLaunches(trackedForStop(run))
+async function cancelPendingBuild(projectId: string, task: string | null, run: AutoRun) {
+  if (run.stage !== 'implement' || run.sessionId || run.workers?.length) return
+  const requestId = run.buildRequest ?? `build-${run.ownershipId ?? run.runId}`
+  const status = await buildControl(projectId, task, { kind: 'cancel', requestId })
+  if (status && status.state !== 'failedBeforeDelivery' && !status.current)
+    throw new Error(`${BUILD_UNCERTAIN}. Inspect the original Builder before changing stages.`)
+}
+
 export function stopAuto(projectId: string, task: string | null): void
 export function stopAuto(
   projectId: string,
@@ -1853,6 +1862,9 @@ export function stopAuto(
   if (run) {
     // The stopped run keeps its stories, so the lead's note about how it ended still finds them.
     storiesFollowRun(projectId, task, run.runId, 'Auto stopped')
+    void cancelPendingBuild(projectId, task, run).catch((e) =>
+      useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+    )
     void stopTracked(run)
     for (const id of [run.scanRound, run.implementationRun ?? run.implementationLaunch].filter(
       (id): id is string => !!id,
@@ -2056,6 +2068,7 @@ async function stopConfirmedAuto(
       }
       current()
     }
+    await cancelPendingBuild(projectId, task, run)
     if (controller.validating) await graphValidationCancel(projectId, task)
     await waitForStop(
       () => controller.phase !== 'idle' || controller.validating,

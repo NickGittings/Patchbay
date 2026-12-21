@@ -62,3 +62,12 @@ test('a launch without a request claims no run', async () => {
   expect(log()[0].generation).toBeUndefined()
   expect(ipc.sessionsList).not.toHaveBeenCalled()
 })
+
+test('replaying a Build request adds one action even when the first snapshot was unavailable', async () => {
+  const build = { ...resume, action: 'implement', stage: 'build' } as const
+  vi.mocked(ipc.sessionsList).mockResolvedValueOnce([])
+  await logLaunch('p', null, build, 'request')
+  vi.mocked(ipc.sessionsList).mockResolvedValueOnce([record(2, 5, ['request'])])
+  await logLaunch('p', null, build, 'request')
+  expect(log()).toHaveLength(1)
+})

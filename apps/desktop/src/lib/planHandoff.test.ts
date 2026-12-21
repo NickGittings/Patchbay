@@ -8,6 +8,7 @@ import { useStore } from '../store'
 import { PLAN_SCOPE, TASK_ROOT_SCOPE, sessionId, type DeviceManifest } from '../types'
 
 vi.mock('./ipc', () => ({
+  buildControl: vi.fn(),
   planRead: vi.fn(),
   planWrite: vi.fn(),
   proposalRead: vi.fn(),
@@ -40,6 +41,15 @@ const claude: DeviceManifest = {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  const storage = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  })
+  vi.mocked(ipc.buildControl).mockImplementation(async (_, __, action) =>
+    action.kind === 'release' ? { ...attempt, state: 'failedBeforeDelivery' } : null,
+  )
   vi.mocked(ipc.storyList).mockImplementation(async () => useStore.getState().stories)
   planDrafts.clear()
   useStore.setState(useStore.getInitialState())
@@ -89,6 +99,7 @@ test('one click hands off a whole-project plan using the planner provider', asyn
     {
       build: expect.objectContaining({ automatic: false }),
       beforeBuild: expect.any(Function),
+      buildRequest: expect.any(String),
       kickoff: { kind: 'implementPlan' },
     },
   )
@@ -226,6 +237,7 @@ test('Build uses the worktree plan without copying the project draft', async () 
     {
       build: expect.objectContaining({ automatic: false }),
       beforeBuild: expect.any(Function),
+      buildRequest: expect.any(String),
       kickoff: { kind: 'implementPlan' },
     },
   )
@@ -265,16 +277,17 @@ test('Auto implements the project plan and returns the launched session', async 
     effortNote: 'Add tests',
     commit: true,
   }
-  vi.mocked(startTerminal).mockResolvedValueOnce('request')
+  vi.mocked(startTerminal).mockImplementationOnce(async (...args) => args[4]?.buildRequest)
   const launched = await implementPlannerPlan('claude', auto)
   const terminalId = useStore.getState().rootTerminals.at(-1)!.id
   expect(launched).toEqual({
     sessionId: sessionId(TASK_ROOT_SCOPE, terminalId, 'later', 'p'),
-    requestId: 'request',
+    requestId: vi.mocked(startTerminal).mock.lastCall?.[4]?.buildRequest,
   })
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, terminalId, 'later', 'p', {
     build: expect.objectContaining({ automatic: false }),
     beforeBuild: expect.any(Function),
+    buildRequest: expect.any(String),
     kickoff: { kind: 'implementPlan' },
     auto,
   })
@@ -339,6 +352,7 @@ test('manual and Auto implementation send the same kickoff', async () => {
       {
         build: expect.objectContaining({ automatic: false }),
         beforeBuild: expect.any(Function),
+        buildRequest: expect.any(String),
         kickoff: { kind: 'implementPlan' },
         auto: brief,
       },
@@ -443,6 +457,7 @@ test('an explicit handoff copies the plan and creates a terminal in a background
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, terminal.id, 'background', 'p', {
     build: expect.objectContaining({ automatic: false }),
     beforeBuild: expect.any(Function),
+    buildRequest: expect.any(String),
     kickoff: { kind: 'implementPlan' },
   })
 })
@@ -467,6 +482,7 @@ test('an explicit handoff stays pinned across project and worktree changes durin
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, expect.any(String), 'bg', 'p', {
     build: expect.objectContaining({ automatic: false }),
     beforeBuild: expect.any(Function),
+    buildRequest: expect.any(String),
     kickoff: { kind: 'implementPlan' },
   })
 })
@@ -636,4 +652,60 @@ test('Auto reconciles an exact request across controller restart before acceptin
   expect(result.sessionId).toBe('original')
   expect(ipc.planRead).not.toHaveBeenCalled()
   expect(startTerminal).not.toHaveBeenCalled()
+})
+
+const attempt = {
+  requestId: 'original',
+  destination: 'builder',
+  state: 'confirmed',
+  launchConfirmed: true,
+  current: true,
+  running: false,
+  source: 'planner',
+  generation: 3,
+  approvedMs: 1,
+  updatedMs: 2,
+  revision: 'digest',
+  outcome: 'Started fresh',
+  automatic: false,
+  providerTurnConfirmed: null,
+  reason: 'freshSelected',
+  story: null,
+} satisfies import('./buildTransition').BuildStatus
+
+test.each(['prepared', 'pending', 'confirmed'] as const)(
+  'pauses %s without a current record before accepting edits',
+  async (state) => {
+    vi.mocked(ipc.buildControl).mockResolvedValueOnce({
+      ...attempt,
+      state,
+      current: false,
+      launchConfirmed: state === 'confirmed',
+    })
+    const terminals = useStore.getState().rootTerminals
+    planDrafts.set('p\n', { text: 'Newer', base: 'Old', overwrite: false })
+    await expect(implementPlannerPlan('claude')).rejects.toThrow('Build delivery uncertain')
+    expect(ipc.planWrite).not.toHaveBeenCalled()
+    expect(startTerminal).not.toHaveBeenCalled()
+    expect(useStore.getState().rootTerminals).toBe(terminals)
+  },
+)
+
+test('a lost launch reply recovers the original destination without using a newer story or draft', async () => {
+  vi.mocked(ipc.buildControl).mockResolvedValueOnce(attempt)
+  useStore.setState({ planStory: 'new', planStoryTerminal: 'claude' })
+  const result = await implementPlannerPlan('claude')
+  expect(result).toMatchObject({ sessionId: 'builder', requestId: 'original' })
+  expect(ipc.planRead).not.toHaveBeenCalled()
+  expect(ipc.storyUpdate).not.toHaveBeenCalled()
+  expect(startTerminal).not.toHaveBeenCalled()
+})
+
+test('a missing receipt after IPC prevents a second dispatch', async () => {
+  vi.mocked(startTerminal).mockRejectedValueOnce(new Error('lost reply'))
+  vi.mocked(ipc.buildControl).mockResolvedValue(null)
+  await expect(implementPlannerPlan('claude')).rejects.toThrow('Missing original receipt')
+  await expect(implementPlannerPlan('claude')).rejects.toThrow('Missing original receipt')
+  expect(startTerminal).toHaveBeenCalledOnce()
+  expect(ipc.planRead).toHaveBeenCalledOnce()
 })

@@ -67,4 +67,7 @@ Changing a model field or command means updating both sides.
 
 ### Plan approval and Build dispatch
 
-`lib/buildTransition.ts::BuildApproval` mirrors `build::Approval` on `task_root_start` and `finish_planning`. The frontend supplies the scoped plan, opaque planner ID, optional generation, automatic preference and approval time in milliseconds. The service receives a revision digest through `Request::Build` or `Request::FinishPlanning`. Protocol 40 (41 on Windows) retains the retirement wire format and reads existing records unchanged. The portable settings lists include `automaticBuild`. See [Plan handoff](plan-handoff.md) for receipt states and recovery.
+`lib/buildTransition.ts::BuildApproval` mirrors `build::Approval` on `task_root_start` and `finish_planning`. The frontend supplies the scoped plan, opaque planner ID, optional generation, automatic preference and approval time in milliseconds. The service receives a revision digest through `Request::Build` or `Request::FinishPlanning`. Protocol 42 (43 on Windows) adds `Request::BuildControl` and retains the retirement wire format and reads existing records unchanged. The portable settings lists include `automaticBuild`. See [Plan handoff](plan-handoff.md) for receipt states and recovery.
+
+
+`build_control` ↔ `lib/ipc.ts::buildControl` uses `BuildAction` for inspect, reserve, release and cancel. The desktop derives the destination ID and accepted revision for core. `build::Status` ↔ `lib/buildTransition.ts::BuildStatus` includes the receipt, reason code, launch confirmation, nullable provider turn confirmation and current/running flags. Legacy receipts default to no reason or story and the fresh preference.

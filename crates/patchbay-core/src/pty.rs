@@ -888,7 +888,7 @@ impl PtyManager {
     /// # Panics
     /// Panics if an internal lock is poisoned.
     pub fn spawn(self: &Arc<Self>, spec: SessionSpec, sink: Arc<dyn EventSink>) -> Result<()> {
-        self.spawn_inner(spec, sink, false)
+        self.spawn_inner(spec, sink, false, || Ok(()))
     }
 
     /// [`Self::spawn`] for a graph action's service: when its shell exits,
@@ -906,14 +906,15 @@ impl PtyManager {
         spec: SessionSpec,
         sink: Arc<dyn EventSink>,
     ) -> Result<()> {
-        self.spawn_inner(spec, sink, true)
+        self.spawn_inner(spec, sink, true, || Ok(()))
     }
 
-    fn spawn_inner(
+    pub(crate) fn spawn_inner(
         self: &Arc<Self>,
         spec: SessionSpec,
         sink: Arc<dyn EventSink>,
         reap_workers: bool,
+        before_spawn: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let generation = {
             let sessions = self.sessions.lock().unwrap();
@@ -927,7 +928,7 @@ impl PtyManager {
         };
         // Taken before the process starts, so edits it makes count as after the run began.
         let started_ms = now_ms();
-        let started = self.start_process(&spec, generation);
+        let started = self.start_process(&spec, generation, before_spawn);
         let mut sessions = self.sessions.lock().unwrap();
         // A reset while starting clears the reservation (and may let a newer spawn
         // take the id), so only claim the id if the reservation is still ours.
@@ -1338,6 +1339,7 @@ impl PtyManager {
         &self,
         spec: &SessionSpec,
         generation: u64,
+        before_spawn: impl FnOnce() -> Result<()>,
     ) -> Result<(
         Box<dyn MasterPty + Send>,
         Box<dyn portable_pty::Child + Send + Sync>,
@@ -1462,6 +1464,7 @@ impl PtyManager {
             None
         };
 
+        before_spawn()?;
         let mut child = pair.slave.spawn_command(cmd)?;
         let muse_launch = if let Some((launches_dir, spawning_guard)) = muse_launches {
             let registered = (|| -> Result<MuseLaunch> {

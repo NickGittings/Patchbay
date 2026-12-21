@@ -54,7 +54,7 @@ pub use briefing::with_pending_briefing;
 // Protocol 38 retains failed turns and tracks parallel Antigravity confirmations by tool call.
 // Windows needs a helper that applies the saved permission switch on every spawn.
 // 40/41 adds a generation-checked Build dispatch. Retirement is unchanged.
-pub const PROTOCOL: u32 = if cfg!(windows) { 41 } else { 40 };
+pub const PROTOCOL: u32 = if cfg!(windows) { 43 } else { 42 };
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -543,6 +543,11 @@ pub enum Request {
         project_id: String,
         token: String,
     },
+    BuildControl {
+        project_id: String,
+        task: Option<String>,
+        control: Box<crate::build::Control>,
+    },
     FinishPlanning {
         project_id: String,
         task: Option<String>,
@@ -929,7 +934,8 @@ impl Client {
         let timeout = match request {
             // Validators and readiness gates take as long as they take.
             Request::ActionRun { .. } => None,
-            Request::FinishPlanning { .. }
+            Request::BuildControl { .. }
+            | Request::FinishPlanning { .. }
             | Request::Build { .. }
             | Request::Start { .. }
             | Request::BranchApply { .. }
@@ -1216,6 +1222,7 @@ pub struct Service {
     /// its spawn succeeded, so a lookup by request id never reports a launch that may
     /// still fail and be rolled back.
     spawning: Mutex<Option<(String, String)>>,
+    builds: crate::build::Reservations,
     events: Mutex<Events>,
     viewers: Mutex<BTreeMap<String, Vec<Viewer>>>,
     /// Open connections per client name; viewers are dropped with the last one.
@@ -1333,6 +1340,7 @@ impl Service {
             actions: Mutex::default(),
             records: Mutex::new(records),
             spawning: Mutex::default(),
+            builds: crate::build::Reservations::default(),
             events: Mutex::default(),
             viewers: Mutex::default(),
             connections: Mutex::default(),
@@ -1415,6 +1423,9 @@ impl Service {
     fn stop_all(&self, shutdown: bool, stop_running: bool) -> Result<()> {
         // Serialize bulk requests without holding locks needed by launches or rollback.
         let _bulk_stop = self.bulk_stop.lock().unwrap();
+        if stop_running {
+            self.builds.cancel(None)?;
+        }
         {
             let _operation = self.operation.lock().unwrap();
             anyhow::ensure!(stop_running || !self.pty.has_running(), SHUTDOWN_REFUSED);
@@ -1864,6 +1875,13 @@ impl Service {
         if let Some(r) = self.records.lock().unwrap().get(&id)
             && r.request_ids.contains(&request)
         {
+            if matches!(mode, StartMode::Build(_)) {
+                anyhow::ensure!(
+                    r.request_ids.last() == Some(&request)
+                        && (r.snapshot.is_some() || self.pty.summary(&id).is_some()),
+                    "Build delivery uncertain. Inspect the original Builder."
+                );
+            }
             return Ok(id);
         }
         if let StartMode::NewConversation {
@@ -1961,7 +1979,7 @@ impl Service {
             }
             self.pty.stop_generation(&id, snapshot.generation)?;
         }
-        let attempt = if let StartMode::Build(transition) = mode {
+        let mut attempt = if let StartMode::Build(transition) = mode {
             let (path, attempt, stop) =
                 transition.begin(&self.dir, &self.summaries(), &request, &metadata, &mut spec)?;
             if let Some((source, generation)) = stop
@@ -1970,7 +1988,7 @@ impl Service {
                 attempt.finish(&path, crate::build::State::FailedBeforeDelivery)?;
                 return Err(error);
             }
-            Some((path, attempt))
+            Some((path, attempt, spec.cwd.clone(), metadata.task.clone()))
         } else {
             None
         };
@@ -2039,22 +2057,16 @@ impl Service {
         if let Some(command) = runtime_command {
             spec.command = command;
         }
-        let spawned = if mode == StartMode::Managed {
-            self.pty.spawn_managed(spec, self.clone())
-        } else {
-            self.pty.spawn(spec, self.clone())
-        };
-        if let Some((path, attempt)) = attempt {
-            // A failed receipt write leaves the pending marker for exact request recovery.
-            let _ = attempt.finish(
-                &path,
-                if spawned.is_ok() {
-                    crate::build::State::Confirmed
-                } else {
-                    crate::build::State::FailedBeforeDelivery
-                },
-            );
-        }
+        let mut delivering = false;
+        let spawned = self
+            .pty
+            .spawn_inner(spec, self.clone(), mode == StartMode::Managed, || {
+                if let Some((path, attempt, root, task)) = &mut attempt {
+                    attempt.before_spawn(path, root, task.as_deref())?;
+                    delivering = true;
+                }
+                Ok(())
+            });
         if let Err(e) = spawned {
             let mut records = self.records.lock().unwrap();
             let failed = records.remove(&id).unwrap();
@@ -2063,6 +2075,14 @@ impl Service {
                 r.history = failed.history;
                 r.history.truncate(previous_history_len);
                 records.insert(id, r);
+            }
+            drop(records);
+            if let Some((path, attempt, ..)) = attempt {
+                anyhow::ensure!(
+                    !delivering,
+                    "Build delivery uncertain. Inspect the original Builder."
+                );
+                attempt.finish(&path, crate::build::State::FailedBeforeDelivery)?;
             }
             return Err(e);
         }
@@ -2076,13 +2096,15 @@ impl Service {
         {
             self.remove_unused_briefing(&file);
         }
-        // Persist the exact Build request before acknowledging it. An I/O failure after
-        // spawn cannot turn into a refusal: the durable receipt still prevents a retry.
-        if matches!(mode, StartMode::Build(_)) {
-            let _ = self.persist();
-        }
-        // The serve loop retries dirty records.
         self.dirty.store(true, Ordering::Release);
+        if let Some((path, attempt, ..)) = attempt {
+            let persisted = self.persist();
+            let confirmed = attempt.finish(&path, crate::build::State::Confirmed);
+            anyhow::ensure!(
+                persisted.is_ok() && confirmed.is_ok(),
+                "Build delivery uncertain. Builder started but its session or receipt could not be saved. Inspect the original Builder."
+            );
+        }
         Ok(id)
     }
     fn new_conversation(
@@ -2564,6 +2586,26 @@ impl Service {
                     .cloned();
                 serde_json::to_value(snapshot)?
             }
+            Request::BuildControl {
+                project_id,
+                task,
+                control,
+            } => {
+                control.invalidate(&self.dir, &project_id, task.as_deref())?;
+                let cancel = matches!(*control, crate::build::Control::Cancel { .. });
+                let _operation = self.operation.lock().unwrap();
+                let status =
+                    control.apply(&self.dir, &project_id, task.as_deref(), &self.summaries())?;
+                if let Some(status) = &status {
+                    self.builds
+                        .update(&self.dir, &project_id, task.as_deref(), status)?;
+                }
+                if cancel && let Some(owner) = status.as_ref().and_then(crate::build::Status::owner)
+                {
+                    self.pty.stop(owner);
+                }
+                serde_json::to_value(status)?
+            }
             Request::FinishPlanning {
                 project_id,
                 task,
@@ -2586,13 +2628,15 @@ impl Service {
                 transition,
             } => {
                 let context = restart_context(&metadata, &spec).ok().flatten();
-                serde_json::to_value(self.start_fresh(
-                    request_id,
+                let result = self.start_fresh(
+                    request_id.clone(),
                     *metadata,
                     spec,
                     context,
                     StartMode::Build(&transition),
-                )?)?
+                );
+                self.builds.finish(&request_id);
+                serde_json::to_value(result?)?
             }
             Request::Start {
                 request_id,
@@ -2744,6 +2788,7 @@ impl Service {
                 serde_json::Value::Null
             }
             Request::Stop { id } => {
+                self.builds.cancel(Some(&id))?;
                 let project = self
                     .records
                     .lock()
@@ -7089,6 +7134,88 @@ mod tests {
                 transition: Box::new(transition),
             }
         };
+        let reserve = |request: &str, transition| Request::BuildControl {
+            project_id: meta.project_id.clone(),
+            task: meta.task.clone(),
+            control: Box::new(crate::build::Control::Reserve {
+                story: None,
+                request_id: request.into(),
+                destination: crate::model::task_session_id(
+                    &meta.project_id,
+                    &meta.component_id,
+                    "agent",
+                    meta.task.as_deref(),
+                ),
+                transition,
+            }),
+        };
+        let release = |request: &str| Request::BuildControl {
+            project_id: meta.project_id.clone(),
+            task: meta.task.clone(),
+            control: Box::new(crate::build::Control::Release {
+                request_id: request.into(),
+            }),
+        };
+        let control = |action| Request::BuildControl {
+            project_id: meta.project_id.clone(),
+            task: meta.task.clone(),
+            control: Box::new(action),
+        };
+        let inspect = |request: &str| {
+            control(crate::build::Control::Inspect {
+                request_id: Some(request.into()),
+            })
+        };
+        let cancel = |request: &str| {
+            control(crate::build::Control::Cancel {
+                request_id: request.into(),
+            })
+        };
+        service.handle("client", cancel("early")).unwrap();
+        assert!(
+            service
+                .handle("client", reserve("early", approve(None)))
+                .is_err()
+        );
+        service
+            .handle("client", reserve("cancel", approve(None)))
+            .unwrap();
+        assert!(
+            service
+                .handle("other", reserve("overlap", approve(None)))
+                .is_err()
+        );
+        assert_eq!(
+            service.handle("client", cancel("cancel")).unwrap()["state"],
+            "failedBeforeDelivery"
+        );
+        assert!(
+            service
+                .handle("client", build("cancel", "agent", approve(None)))
+                .is_err()
+        );
+        assert!(!dir.join("turns").exists());
+        let prepared = service
+            .handle("client", reserve("other-window", approve(None)))
+            .unwrap();
+        service
+            .handle(
+                "other",
+                Request::Stop {
+                    id: prepared["destination"].as_str().unwrap().into(),
+                },
+            )
+            .unwrap();
+        assert!(
+            service
+                .handle("client", build("other-window", "agent", approve(None)))
+                .is_err()
+        );
+        service.handle("client", release("other-window")).unwrap();
+        assert!(!dir.join("turns").exists());
+        service
+            .handle("client", reserve("old", approve(None)))
+            .unwrap();
         let stale = approve(None);
         plans::write(&dir, scope, "Edited private plan").unwrap();
         assert!(
@@ -7098,6 +7225,10 @@ mod tests {
                 .to_string()
                 .contains("changed")
         );
+        service.handle("client", release("old")).unwrap();
+        service
+            .handle("client", reserve("stale", approve(Some(7))))
+            .unwrap();
         assert!(
             service
                 .handle("client", build("stale", "agent", approve(Some(7))))
@@ -7105,6 +7236,10 @@ mod tests {
                 .to_string()
                 .contains("generation")
         );
+        service.handle("client", release("stale")).unwrap();
+        service
+            .handle("client", reserve("request", approve(None)))
+            .unwrap();
         let result = service
             .handle("client", build("request", "agent", approve(None)))
             .unwrap();
@@ -7134,12 +7269,61 @@ mod tests {
         let receipt = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
-            .find(|e| e.file_name().to_string_lossy().starts_with("build-"))
+            .find(|e| {
+                e.file_name().to_string_lossy().starts_with("build-")
+                    && e.file_name().to_string_lossy().matches('.').count() == 1
+            })
             .unwrap();
         let log = std::fs::read_to_string(receipt.path()).unwrap();
         assert!(!log.contains("private plan") && !log.contains("echo once"));
+        let status = restored.handle("client", inspect("request")).unwrap();
+        assert_eq!(status["state"], "confirmed");
+        assert_eq!(status["launchConfirmed"], true);
+        assert_eq!(status["current"], true);
+        assert_eq!(status["reason"], "missingPlanner");
+        assert!(status["providerTurnConfirmed"].is_null());
+        assert_eq!(
+            restored.handle("client", inspect("cancel")).unwrap()["state"],
+            "failedBeforeDelivery"
+        );
         assert!(log.contains("confirmed"));
         drop(restored);
+
+        // Replay each side of the two independent durable writes. A saved snapshot
+        // proves a launch even if the final receipt was lost. Neither file alone
+        // permits sending a second kickoff for an unresolved request.
+        let mut pending: serde_json::Value = serde_json::from_str(&log).unwrap();
+        pending["state"] = "pending".into();
+        atomic_write(&receipt.path(), &serde_json::to_vec(&pending).unwrap()).unwrap();
+        let restored = Service::load(&dir).unwrap();
+        let status = restored.handle("client", inspect("request")).unwrap();
+        assert_eq!(status["state"], "pending");
+        assert_eq!(status["launchConfirmed"], true);
+        assert_eq!(status["current"], true);
+        drop(restored);
+        atomic_write(&dir.join("sessions.json"), b"{}").unwrap();
+        for state in ["pending", "confirmed"] {
+            pending["state"] = state.into();
+            atomic_write(&receipt.path(), &serde_json::to_vec(&pending).unwrap()).unwrap();
+            let restored = Service::load(&dir).unwrap();
+            let status = restored.handle("client", inspect("request")).unwrap();
+            assert_eq!(status["current"], false);
+            assert_eq!(status["launchConfirmed"], state == "confirmed");
+            assert!(
+                restored
+                    .handle("other", reserve("replacement", approve(None)))
+                    .is_err()
+            );
+            assert!(
+                restored
+                    .handle("client", build("request", "agent", approve(None)))
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("turns")).unwrap().trim(),
+            "once"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
