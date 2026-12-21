@@ -97,7 +97,7 @@ test('one click hands off a whole-project plan using the planner provider', asyn
     null,
     'p',
     {
-      build: expect.objectContaining({ automatic: false }),
+      build: expect.objectContaining({ approvedMs: expect.any(Number) }),
       beforeBuild: expect.any(Function),
       buildRequest: expect.any(String),
       kickoff: { kind: 'implementPlan' },
@@ -235,7 +235,7 @@ test('Build uses the worktree plan without copying the project draft', async () 
     'later',
     'p',
     {
-      build: expect.objectContaining({ automatic: false }),
+      build: expect.objectContaining({ approvedMs: expect.any(Number) }),
       beforeBuild: expect.any(Function),
       buildRequest: expect.any(String),
       kickoff: { kind: 'implementPlan' },
@@ -285,7 +285,7 @@ test('Auto implements the project plan and returns the launched session', async 
     requestId: vi.mocked(startTerminal).mock.lastCall?.[4]?.buildRequest,
   })
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, terminalId, 'later', 'p', {
-    build: expect.objectContaining({ automatic: false }),
+    build: expect.objectContaining({ approvedMs: expect.any(Number) }),
     beforeBuild: expect.any(Function),
     buildRequest: expect.any(String),
     kickoff: { kind: 'implementPlan' },
@@ -350,7 +350,7 @@ test('manual and Auto implementation send the same kickoff', async () => {
       null,
       'p',
       {
-        build: expect.objectContaining({ automatic: false }),
+        build: expect.objectContaining({ approvedMs: expect.any(Number) }),
         beforeBuild: expect.any(Function),
         buildRequest: expect.any(String),
         kickoff: { kind: 'implementPlan' },
@@ -455,7 +455,7 @@ test('an explicit handoff copies the plan and creates a terminal in a background
   expect(s.dirty).toBe(false)
   expect(ipc.planWrite).not.toHaveBeenCalled()
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, terminal.id, 'background', 'p', {
-    build: expect.objectContaining({ automatic: false }),
+    build: expect.objectContaining({ approvedMs: expect.any(Number) }),
     beforeBuild: expect.any(Function),
     buildRequest: expect.any(String),
     kickoff: { kind: 'implementPlan' },
@@ -480,7 +480,7 @@ test('an explicit handoff stays pinned across project and worktree changes durin
   expect(s.rootTerminals.some((t) => t.command === claude.command)).toBe(false)
   expect(s.projects.p.state!.taskWorkspaces.bg.rootTerminals).toHaveLength(2)
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, expect.any(String), 'bg', 'p', {
-    build: expect.objectContaining({ automatic: false }),
+    build: expect.objectContaining({ approvedMs: expect.any(Number) }),
     beforeBuild: expect.any(Function),
     buildRequest: expect.any(String),
     kickoff: { kind: 'implementPlan' },
@@ -583,10 +583,9 @@ test('the Builder is added for the implement role, whose model each launch takes
   expect(useStore.getState().rootTerminals.at(-1)).not.toHaveProperty('model')
 })
 
-test('Automatic sends the accepted editor revision and recorded generation to Build', async () => {
+test('Build sends the accepted editor revision and recorded generation to Build', async () => {
   const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
   useStore.setState({
-    workspaceSettings: { automaticBuild: true },
     sessions: { [sid]: { generation: 12, running: false } },
   })
   const plan = { text: 'Edited plan', cut: false, savedMs: 34 }
@@ -595,22 +594,19 @@ test('Automatic sends the accepted editor revision and recorded generation to Bu
   expect(vi.mocked(startTerminal).mock.lastCall?.[4]?.build).toMatchObject({
     planner: sid,
     generation: 12,
-    automatic: true,
     plan,
   })
 })
 
-test('Auto uses its captured preference and Stop cancels after extension preparation', async () => {
+test('Stop cancels after extension preparation', async () => {
   const auto = {
     runId: 'run',
     status: 'running',
     stage: 'implement',
-    automaticBuild: true,
   } as import('../types').AutoRun
-  useStore.setState({ auto, workspaceSettings: { automaticBuild: false } })
+  useStore.setState({ auto })
   vi.mocked(startTerminal).mockImplementationOnce(
     async (_component, _terminal, _task, _project, options) => {
-      expect(options?.build?.automatic).toBe(true)
       useStore.setState({ auto: { ...auto, status: 'stopped' } })
       options?.beforeBuild?.()
       return 'unexpected'
@@ -622,7 +618,7 @@ test('Auto uses its captured preference and Stop cancels after extension prepara
       { goal: 'Goal', fixFloor: null, effortNote: '', commit: true },
       undefined,
       'stay',
-      { projectId: 'p', task: null, automaticBuild: true, autoRunId: 'run' },
+      { projectId: 'p', task: null, autoRunId: 'run' },
     ),
   ).rejects.toThrow('no longer owns')
   expect(ipc.storyUpdate).not.toHaveBeenCalled()
@@ -668,9 +664,7 @@ const attempt = {
   updatedMs: 2,
   revision: 'digest',
   outcome: 'Started fresh',
-  automatic: false,
   providerTurnConfirmed: null,
-  reason: 'freshSelected',
   story: null,
 } satisfies import('./buildTransition').BuildStatus
 

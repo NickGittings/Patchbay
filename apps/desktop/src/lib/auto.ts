@@ -75,7 +75,6 @@ import { graphActionIn } from './actions'
 import { agentDevices, planTerminals } from './plan'
 import { jobTerminal, namesRejection, rejectionText } from './agentModels'
 import {
-  automaticBuild,
   BUILD_UNCERTAIN,
   BUILDER_ACCEPTED,
   BUILDER_WORKING,
@@ -1091,7 +1090,6 @@ export async function startAuto(projectId: string, task: string | null, settings
     const { storyId, ...baseSettings } = settings
     const run: AutoRun = {
       ...baseSettings,
-      automaticBuild: automaticBuild(useStore.getState().workspaceSettings),
       continueReview: continueReview(useStore.getState().workspaceSettings),
       fixChosen:
         settings.fixChosen ||
@@ -3787,7 +3785,6 @@ async function drive(projectId: string, task: string | null) {
             {
               projectId,
               task,
-              automaticBuild: run.automaticBuild ?? false,
               autoRunId: runId,
               ...(providerRunId ? { providerRunId } : {}),
             },

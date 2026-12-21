@@ -12,7 +12,6 @@ import {
 import { LEAD_HOME_TASK, updateTeamSettings, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
 import { approvePermissionsEnabled, DANGEROUSLY_APPROVE_PERMISSIONS } from '../lib/agentPermissions'
-import { AUTOMATIC_BUILD } from '../lib/buildTransition'
 import { CONTINUE_REVIEW, continueReview } from '../lib/fixOwner'
 import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
 import { AGENT_ROLES } from '../types'
@@ -29,7 +28,6 @@ export function useRoleDraft() {
       roles: s.agentRoles,
       models: restoredAgentModels(settings[AGENT_MODELS]),
       settings: {
-        [AUTOMATIC_BUILD]: settings[AUTOMATIC_BUILD] === true,
         [CONTINUE_REVIEW]: continueReview(settings),
         chatAgent: settings.chatAgent,
         reviewCouncil: settings.reviewCouncil,

@@ -344,9 +344,9 @@ test('a restored run keeps its Fix conversation choices and drops damaged ones',
   expect(damaged?.fixChosen).toBeUndefined()
 })
 
-test('a restored Build keeps its request, its preference and the planner it accepted', () => {
+test('a restored Build keeps its request and the planner it accepted', () => {
   const planner = { sessionId: 'planner', startedMs: 5, requestId: 'q', generation: 3, owned: true }
-  const build = { stage: 'implement', buildRequest: 'b', automaticBuild: true }
+  const build = { stage: 'implement', buildRequest: 'b' }
   const restored = restoredAuto({ ...saved, ...build, handoffPlanner: planner })
   expect(restored).toMatchObject({ ...build, handoffPlanner: planner })
   expect(restoredAuto(JSON.parse(JSON.stringify(restored)))).toMatchObject({
@@ -362,10 +362,8 @@ test('a restored Build keeps its request, its preference and the planner it acce
     ...saved,
     ...build,
     buildRequest: 7,
-    automaticBuild: 'yes',
     handoffPlanner: { owned: true },
   })
   expect(damaged?.buildRequest).toBeUndefined()
-  expect(damaged?.automaticBuild).toBeUndefined()
   expect(damaged?.handoffPlanner).toBeUndefined()
 })

@@ -2131,7 +2131,6 @@ test('a stale snapshot cannot confirm a lost Build reply', async () => {
       build: {
         planner: 'planner',
         generation: 7,
-        automatic: true,
         manual: true,
         approvedMs: 1,
         plan: { text: 'approved', cut: false },

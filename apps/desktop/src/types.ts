@@ -216,7 +216,6 @@ export interface AutoLaunch {
   observedWorking?: boolean
 }
 export interface AutoRun {
-  automaticBuild?: boolean
   /** The Fix conversation setting when the run started; absent continues the reviewer. */
   continueReview?: boolean
   /** The run or Agent roles named a Fix agent when it started, rather than defaulting to a reviewer. */

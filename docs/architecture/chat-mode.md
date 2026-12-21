@@ -726,4 +726,4 @@ For `setAutoStage` and `skipAutoStage` the lead supplies the latest explicit use
 
 ### Build history
 
-Chat uses the shared [Build conversation preference and handoff](plan-handoff.md). The lead remains separate. The implementation action takes its outcome from the matching Builder launch notice and its time from the launch snapshot when available. Reconciliation checks visible and retained workflow actions. It deduplicates Build by launch request even when the first snapshot was missing, and by destination generation when available. Planner replies stay with their original session and Build uses a separate task-root terminal.
+Chat uses the shared [Build handoff](plan-handoff.md). The lead remains separate. The implementation action takes its outcome from the matching Builder launch notice and its time from the launch snapshot when available. Reconciliation checks visible and retained workflow actions. It deduplicates Build by launch request even when the first snapshot was missing, and by destination generation when available. Planner replies stay with their original session and Build uses a separate task-root terminal.

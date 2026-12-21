@@ -1,6 +1,5 @@
 import type { PlanText } from '../types'
 
-export const AUTOMATIC_BUILD = 'automaticBuild'
 // Mirrors the session service's interaction refusal and the desktop bridge's delivery warning.
 export const PLANNER_WAIT = 'Wait for the planner to finish'
 export const PLANNER_QUESTION = 'Answer the planner’s pending question'
@@ -9,15 +8,12 @@ export const BUILD_UNCERTAIN = 'Build delivery uncertain'
 export const BUILDER_ACCEPTED = 'A Builder already accepted this plan'
 export const BUILDER_WORKING = 'A Builder is still working in this worktree'
 export const BUILD_CANCELLED = 'Build cancelled'
-export const automaticBuild = (settings: Record<string, unknown>) =>
-  settings[AUTOMATIC_BUILD] === true
 
 /** Mirrors build::Approval. The service calculates the revision before dispatch. */
 export interface BuildApproval {
   plan: PlanText
   planner: string
   generation?: number
-  automatic: boolean
   approvedMs: number
   /** Approved outside Auto, which may also stop a planner that reports no status. */
   manual: boolean
@@ -43,19 +39,8 @@ export interface BuildStatus {
   revision: string
   approvedMs: number
   updatedMs: number
-  automatic: boolean
   state: 'prepared' | 'pending' | 'confirmed' | 'failedBeforeDelivery'
   outcome: string
-  reason:
-    | 'freshSelected'
-    | 'missingPlanner'
-    | 'providerChanged'
-    | 'modelChanged'
-    | 'presetChanged'
-    | 'scopeChanged'
-    | 'unknownModel'
-    | 'unverified'
-    | null
   launchConfirmed: boolean
   providerTurnConfirmed: boolean | null
   current: boolean

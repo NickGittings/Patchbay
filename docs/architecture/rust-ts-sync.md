@@ -67,10 +67,10 @@ Changing a model field or command means updating both sides.
 
 ### Plan approval and Build dispatch
 
-`lib/buildTransition.ts::BuildApproval` mirrors `build::Approval` on `task_root_start` and `finish_planning`. The frontend supplies the scoped plan, opaque planner ID, optional generation, automatic preference, approval time in milliseconds and whether it was approved by hand. The service receives a revision digest through `Request::Build` or `Request::FinishPlanning`. Protocol 42 (43 on Windows) adds `Request::BuildControl` and retains the retirement wire format and reads existing records unchanged. The portable settings lists include `automaticBuild`. See [Plan handoff](plan-handoff.md) for receipt states and recovery.
+`lib/buildTransition.ts::BuildApproval` mirrors `build::Approval` on `task_root_start` and `finish_planning`. The frontend supplies the scoped plan, opaque planner ID, optional generation, approval time in milliseconds and whether it was approved by hand. The service receives a revision digest through `Request::Build` or `Request::FinishPlanning`. Protocol 42 (43 on Windows) adds `Request::BuildControl` and retains the retirement wire format and reads existing records unchanged. Protocol 46 (47 on Windows) drops the unused Build conversation preference. See [Plan handoff](plan-handoff.md) for receipt states and recovery.
 
 
-`build_control` ↔ `lib/ipc.ts::buildControl` uses `BuildAction` for inspect, reserve, release and cancel. The desktop derives the destination ID and accepted revision for core. `build::Status` ↔ `lib/buildTransition.ts::BuildStatus` includes the receipt, reason code, launch confirmation, nullable provider turn confirmation and current/running/working flags. `BUILDER_ACCEPTED`, `BUILDER_WORKING` and `BUILD_CANCELLED` match the refusals in `build.rs`. Legacy receipts default to no reason or story and the fresh preference.
+`build_control` ↔ `lib/ipc.ts::buildControl` uses `BuildAction` for inspect, reserve, release and cancel. The desktop derives the destination ID and accepted revision for core. `build::Status` ↔ `lib/buildTransition.ts::BuildStatus` includes the receipt, launch confirmation, nullable provider turn confirmation and current/running/working flags. `BUILDER_ACCEPTED`, `BUILDER_WORKING` and `BUILD_CANCELLED` match the refusals in `build.rs`. Legacy receipts default to no story; the reason and preference that older ones hold are ignored.
 
 ### Continuing a reviewer into Fix
 

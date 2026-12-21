@@ -888,7 +888,7 @@ test.each([false, true])(
         expect.objectContaining({ goal: 'Implement the description', commit: true }),
         'codex',
         chatMode ? 'stay' : 'follow',
-        { projectId: 'p', task: 't', automaticBuild: false, autoRunId: expect.any(String) },
+        { projectId: 'p', task: 't', autoRunId: expect.any(String) },
       )
     })
   },
@@ -7858,10 +7858,8 @@ test('confirmed Stop waits for a running Builder cancelled by buildControl to ex
     revision: 'rev',
     approvedMs: 1,
     updatedMs: 2,
-    automatic: false,
     state: 'confirmed',
     outcome: 'Started fresh',
-    reason: 'freshSelected',
     launchConfirmed: true,
     providerTurnConfirmed: null,
     current: true,

@@ -17,7 +17,6 @@ pub struct Approval {
     pub plan: plans::Plan,
     pub planner: String,
     pub generation: Option<u64>,
-    pub automatic: bool,
     pub approved_ms: u64,
     /// Approved outside Auto. See [`settled`] for what each may retire.
     #[serde(default)]
@@ -29,7 +28,6 @@ pub struct Approval {
 pub struct Transition {
     planner: String,
     generation: Option<u64>,
-    automatic: bool,
     approved_ms: u64,
     revision: String,
     #[serde(default)]
@@ -74,97 +72,10 @@ impl Approval {
             revision: revision(root, task, Some(&self.plan))?,
             planner: self.planner,
             generation: self.generation,
-            automatic: self.automatic,
             approved_ms: self.approved_ms,
             manual: self.manual,
         })
     }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-enum Reason {
-    FreshSelected,
-    MissingPlanner,
-    ProviderChanged,
-    ModelChanged,
-    PresetChanged,
-    ScopeChanged,
-    UnknownModel,
-    Unverified,
-}
-impl std::fmt::Display for Reason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::FreshSelected => "Start fresh selected",
-            Self::MissingPlanner => "no recorded planner",
-            Self::ProviderChanged => "provider changed",
-            Self::ModelChanged => "model changed",
-            Self::PresetChanged => "preset changed",
-            Self::ScopeChanged => "scope changed",
-            Self::UnknownModel => "default model unverified",
-            Self::Unverified => "provider continuity unverified",
-        })
-    }
-}
-
-// Evidence is scoped to one exact pair of launches. Never infer active identity
-// from a preset, a matching command or a previous provider turn.
-#[derive(Default, Clone, Copy)]
-struct Evidence {
-    active_identity: bool,
-    live_transition: bool,
-    exact_history: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Route {
-    Fresh(Reason),
-    Live,
-    Resume,
-}
-
-fn decide(reason: Reason, evidence: Evidence) -> Route {
-    if reason != Reason::Unverified || !evidence.active_identity {
-        Route::Fresh(reason)
-    } else if evidence.live_transition {
-        Route::Live
-    } else if evidence.exact_history {
-        Route::Resume
-    } else {
-        Route::Fresh(Reason::Unverified)
-    }
-}
-
-fn reason(
-    automatic: bool,
-    planner: Option<(&Metadata, &SessionSpec)>,
-    builder: &Metadata,
-    spec: &SessionSpec,
-) -> Reason {
-    if !automatic {
-        return Reason::FreshSelected;
-    }
-    let Some((source, original)) = planner else {
-        return Reason::MissingPlanner;
-    };
-    if source.adapter != builder.adapter {
-        return Reason::ProviderChanged;
-    }
-    if source.model != builder.model {
-        return Reason::ModelChanged;
-    }
-    if source.device != builder.device || source.command != builder.command {
-        return Reason::PresetChanged;
-    }
-    if original.cwd != spec.cwd || original.dirs != spec.dirs {
-        return Reason::ScopeChanged;
-    }
-    if source.model.is_none() {
-        return Reason::UnknownModel;
-    }
-    // No adapter currently attests account, active model, grants and role replacement.
-    Reason::Unverified
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
@@ -190,10 +101,6 @@ pub struct Attempt {
     updated_ms: u64,
     outcome: String,
     state: State,
-    #[serde(default)]
-    reason: Option<Reason>,
-    #[serde(default)]
-    automatic: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -357,8 +264,6 @@ impl Control {
                     approved_ms: transition.approved_ms,
                     updated_ms: crate::status::unix_ms(std::time::SystemTime::now()),
                     state: State::Prepared,
-                    automatic: transition.automatic,
-                    reason: None,
                     outcome: String::new(),
                 };
                 crate::workspace::atomic_write(&path, &serde_json::to_vec(&attempt)?)?;
@@ -632,19 +537,16 @@ pub(crate) fn settled(status: &SessionStatus, manual: bool, plan_dialog: bool) -
 }
 
 type Dispatch = (PathBuf, Attempt, Option<(String, u64)>);
-pub(crate) struct Source<'a> {
-    planner: Option<&'a Record>,
-    pub(crate) stop: Option<(String, u64)>,
-}
 impl Transition {
-    pub(crate) fn source<'a>(
+    /// The planner run to stop before building, if it still runs.
+    pub(crate) fn planner_run(
         &self,
-        records: &'a [Record],
+        records: &[Record],
         project_id: &str,
         task: Option<&str>,
         root: &Path,
         plan_dialog: &dyn Fn(u64) -> bool,
-    ) -> Result<Source<'a>> {
+    ) -> Result<Option<(String, u64)>> {
         ensure!(
             revision(root, task, None)? == self.revision,
             "Checkout, plan or assignments changed during Build"
@@ -700,7 +602,7 @@ impl Transition {
             // Closing the dialog makes the provider withdraw a plan it only presented.
             plans::accept(root, planning::artifact_task(task))?;
         }
-        Ok(Source { planner, stop })
+        Ok(stop)
     }
 
     pub(crate) fn begin(
@@ -736,7 +638,6 @@ impl Transition {
                 && attempt.source.as_deref() == Some(&self.planner)
                 && attempt.generation == self.generation
                 && attempt.revision == self.revision
-                && attempt.automatic == self.automatic
                 && attempt.approved_ms == self.approved_ms,
             "Build reservation changed. Inspect the original Builder."
         );
@@ -744,20 +645,8 @@ impl Transition {
         check_idle(dir, records, |r| {
             r.metadata.project_id == builder.project_id && r.metadata.task == builder.task
         })?;
-        let Source { planner, stop } =
-            self.source(records, &builder.project_id, task, &spec.cwd, plan_dialog)?;
-        let code = reason(
-            self.automatic,
-            planner.map(|r| (&r.metadata, &r.spec)),
-            builder,
-            spec,
-        );
-        // Until an adapter can attest this launch, neither route is eligible.
-        let Route::Fresh(code) = decide(code, Evidence::default()) else {
-            anyhow::bail!("This Builder requires a verified handoff operation")
-        };
-        let outcome = format!("Started fresh · {code}");
-        attempt.reason = Some(code);
+        let stop = self.planner_run(records, &builder.project_id, task, &spec.cwd, plan_dialog)?;
+        let outcome = String::from("Started fresh");
         spec.notice = Some(
             spec.notice
                 .take()
@@ -772,46 +661,12 @@ impl Transition {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_verified_identity_can_use_independent_live_and_history_evidence() {
-        let mut evidence = Evidence {
-            active_identity: false,
-            live_transition: true,
-            exact_history: true,
-        };
-        assert_eq!(
-            decide(Reason::Unverified, evidence),
-            Route::Fresh(Reason::Unverified)
-        );
-        evidence.active_identity = true;
-        for reason in [
-            Reason::FreshSelected,
-            Reason::MissingPlanner,
-            Reason::UnknownModel,
-            Reason::ScopeChanged,
-            Reason::ModelChanged,
-            Reason::ProviderChanged,
-            Reason::PresetChanged,
-        ] {
-            assert_eq!(decide(reason, evidence), Route::Fresh(reason));
-        }
-        assert_eq!(decide(Reason::Unverified, evidence), Route::Live);
-        evidence.live_transition = false;
-        assert_eq!(decide(Reason::Unverified, evidence), Route::Resume);
-        evidence.exact_history = false;
-        assert_eq!(
-            decide(Reason::Unverified, evidence),
-            Route::Fresh(Reason::Unverified)
-        );
-    }
-
     fn approval(dir: &Path, plan: &str) -> Transition {
         plans::write(dir, planning::artifact_task(None), plan).unwrap();
         Approval {
             plan: plans::read(dir, planning::artifact_task(None)).unwrap(),
             planner: "planner".into(),
             generation: None,
-            automatic: false,
             approved_ms: 3,
             manual: true,
         }
@@ -823,7 +678,6 @@ mod tests {
         Transition {
             planner: "planner".into(),
             generation: None,
-            automatic: false,
             approved_ms: 3,
             revision: revision.into(),
             manual: true,
@@ -855,7 +709,6 @@ mod tests {
         // A receipt from before reasons were recorded.
         let bytes = br#"{"requestId":"old","destination":"builder","revision":"abc","approvedMs":1,"updatedMs":2,"outcome":"Started fresh","state":"confirmed"}"#;
         let attempt: Attempt = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(attempt.reason, None);
         let idle =
             serde_json::json!({"agent": {"state": "idle", "sinceMs": 1, "authoritative": true}});
         let refusal = |request: &str, revision: &str, record: Option<Record>| {
@@ -1045,7 +898,6 @@ mod tests {
             plan: plans::read(&dir, scope).unwrap(),
             planner: "planner".into(),
             generation: None,
-            automatic: false,
             approved_ms: 1,
             manual: true,
         }
@@ -1130,49 +982,12 @@ mod tests {
             updated_ms: 2,
             outcome: "Started fresh".into(),
             state: State::Pending,
-            automatic: false,
-            reason: None,
         };
         let restored: Attempt =
             serde_json::from_slice(&serde_json::to_vec(&attempt).unwrap()).unwrap();
         assert!(restored.check("other", &next("other"), &[]).is_err());
         attempt.state = State::FailedBeforeDelivery;
         assert!(attempt.check("other", &next("other"), &[]).is_ok());
-    }
-
-    #[test]
-    fn neither_matching_defaults_nor_explicit_models_enable_unverified_reuse() {
-        let mut source: Metadata=serde_json::from_value(serde_json::json!({
-            "projectId":"p","projectName":"project","projectRoot":"/p","componentId":"plan","terminalId":"one","name":"Agent","kind":"agent","adapter":"claude"
-        })).unwrap();
-        let spec:SessionSpec=serde_json::from_value(serde_json::json!({
-            "id":"one","command":"claude","cwd":"/p","env":{},"ready_when":"","service":false,"notice":null
-        })).unwrap();
-        assert_eq!(reason(false, None, &source, &spec), Reason::FreshSelected);
-        assert_eq!(
-            reason(true, Some((&source, &spec)), &source, &spec),
-            Reason::UnknownModel
-        );
-        source.model = Some("one".into());
-        let mut builder = source.clone();
-        let mut launch = spec.clone();
-        let source = Some((&source, &spec));
-        assert_eq!(reason(true, source, &builder, &launch), Reason::Unverified);
-        launch.dirs.push("/external".into());
-        assert_eq!(
-            reason(true, source, &builder, &launch),
-            Reason::ScopeChanged
-        );
-        builder.model = Some("two".into());
-        assert_eq!(
-            reason(true, source, &builder, &launch),
-            Reason::ModelChanged
-        );
-        builder.adapter = None;
-        assert_eq!(
-            reason(true, source, &builder, &launch),
-            Reason::ProviderChanged
-        );
     }
 
     #[test]

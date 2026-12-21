@@ -55,7 +55,8 @@ pub use briefing::with_pending_briefing;
 // Windows needs a helper that applies the saved permission switch on every spawn.
 // 42/43 adds generation-checked Build dispatch and BuildControl. Retirement is unchanged.
 // 44/45 adds `Fix`, which continues a reviewer's conversation.
-pub const PROTOCOL: u32 = if cfg!(windows) { 45 } else { 44 };
+// 46/47 drops the unused Build conversation preference from `Transition`.
+pub const PROTOCOL: u32 = if cfg!(windows) { 47 } else { 46 };
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -2759,16 +2760,13 @@ impl Service {
                 crate::build::check_idle(&self.dir, &self.summaries(), |r| {
                     r.metadata.project_id == project_id && r.metadata.task == task
                 })?;
-                if let Some((id, generation)) = transition
-                    .source(
-                        &self.summaries(),
-                        &project_id,
-                        task.as_deref(),
-                        &root,
-                        &|generation| self.pty.plan_dialog_open(generation),
-                    )?
-                    .stop
-                {
+                if let Some((id, generation)) = transition.planner_run(
+                    &self.summaries(),
+                    &project_id,
+                    task.as_deref(),
+                    &root,
+                    &|generation| self.pty.plan_dialog_open(generation),
+                )? {
                     self.pty.stop_generation(&id, generation)?;
                 }
                 serde_json::Value::Null
@@ -7290,7 +7288,6 @@ mod tests {
                 plan: plans::read(&dir, scope).unwrap(),
                 planner: "planner".into(),
                 generation,
-                automatic: true,
                 approved_ms: 1,
                 manual: true,
             }
@@ -7420,10 +7417,7 @@ mod tests {
             .handle("client", build("request", "agent", approve(None)))
             .unwrap();
         let snapshot = wait_for_exit(&service, result.as_str().unwrap());
-        assert_eq!(
-            snapshot.notice.as_deref(),
-            Some("Started fresh · no recorded planner")
-        );
+        assert_eq!(snapshot.notice.as_deref(), Some("Started fresh"));
         assert!(
             service
                 .handle("other", build("duplicate", "other", approve(None)))
@@ -7456,7 +7450,6 @@ mod tests {
         assert_eq!(status["state"], "confirmed");
         assert_eq!(status["launchConfirmed"], true);
         assert_eq!(status["current"], true);
-        assert_eq!(status["reason"], "missingPlanner");
         assert!(status["providerTurnConfirmed"].is_null());
         assert_eq!(
             restored.handle("client", inspect("cancel")).unwrap()["state"],
@@ -7531,7 +7524,6 @@ mod tests {
                 plan: plans::read(&dir, planning::artifact_task(None)).unwrap(),
                 planner: "planner".into(),
                 generation: None,
-                automatic: false,
                 approved_ms: 1,
                 manual: true,
             }

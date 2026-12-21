@@ -181,7 +181,6 @@ export function restoredAuto(value: unknown): AutoRun | null {
       : {}),
     ...(typeof r.continueReview === 'boolean' ? { continueReview: r.continueReview } : {}),
     ...(typeof r.fixChosen === 'boolean' ? { fixChosen: r.fixChosen } : {}),
-    ...(typeof r.automaticBuild === 'boolean' ? { automaticBuild: r.automaticBuild } : {}),
     handoffPlanner: r.stage === 'implement' ? restoredPlanner(r.handoffPlanner) : undefined,
     stage: r.stage,
     goal: r.goal,

@@ -1,5 +1,4 @@
 import {
-  automaticBuild,
   BUILD_CANCELLED,
   BUILD_UNCERTAIN,
   BUILDER_WORKING,
@@ -29,7 +28,6 @@ const projectAuto = (projectId: string, task: string | null) => {
 export type HandoffTarget = {
   projectId: string
   task: string | null
-  automaticBuild?: boolean
   /** Auto's saved Fix conversation choice; other fixes read the setting. */
   continueReview?: boolean
   autoRunId?: string
@@ -64,9 +62,6 @@ async function handoffPlannerPlan(
     ? reserved.generation
     : (initial.sessions[sid]?.generation ??
       initial.sessionRecords.find((r) => r.id === sid)?.snapshot?.generation)
-  const automatic = auto
-    ? target?.automaticBuild === true
-    : automaticBuild(initial.workspaceSettings)
   // Older saved runs have a stable worktree lease but no dedicated Build request.
   let buildRequest = target?.autoRunId
     ? (workspace.auto?.buildRequest ?? `build-${workspace.auto?.ownershipId ?? target.autoRunId}`)
@@ -295,7 +290,7 @@ async function handoffPlannerPlan(
     : auto || target?.chatTeam
       ? []
       : roleDevices(initial.devices, useStore.getState().agentRoles, 'worker')
-  const build = { planner: sid, generation, automatic, approvedMs, plan, manual: !auto }
+  const build = { planner: sid, generation, approvedMs, plan, manual: !auto }
   let launched: { sessionId: string; requestId?: string; implementationRun?: string }
   if (workers.length) {
     const project = projectOf(projectId)

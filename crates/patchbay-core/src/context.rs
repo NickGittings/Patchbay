@@ -1123,7 +1123,10 @@ pub fn plan_context(
     out.push_str(
         "\nYou are planning, not implementing: explore, ask questions and produce a plan; \
          don't edit project files unless asked. Implementation begins through Patchbay's \
-         Implement action, not by switching this planner to auto mode.",
+         Implement action, not by switching this planner to auto mode. A new agent that \
+         hasn't seen this conversation builds from the plan, so name the files to change or \
+         reuse and briefly record the findings, decisions and constraints it would \
+         otherwise have to rediscover.",
     );
     // Only a repo has somewhere to keep the plan (`plan_session_spec_for` sets the variable).
     if crate::plans::plan_file(Path::new(&project.root), None).is_ok() {
