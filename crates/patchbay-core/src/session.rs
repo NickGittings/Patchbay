@@ -1837,6 +1837,10 @@ impl Service {
             .unwrap()
             .get(&id)
             .is_some_and(|r| r.request_ids.contains(&request));
+        if !retried && matches!(mode, StartMode::Build(_)) {
+            // Resolve credentials without retaining them before retiring the planner.
+            let _ = crate::profiles::launch_token(&spec.command)?;
+        }
         if !retried && (mode.new_conversation() || !self.pty.is_running(&id)) {
             crate::opencode::check_launch(&spec.command, &spec.cwd, &spec.env)?;
         }

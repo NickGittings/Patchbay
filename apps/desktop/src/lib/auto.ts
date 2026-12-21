@@ -72,7 +72,7 @@ import {
 import { graphActionIn } from './actions'
 import { agentDevices, planTerminals } from './plan'
 import { jobTerminal, namesRejection, rejectionText } from './agentModels'
-import { automaticBuild, BUILD_UNCERTAIN } from './buildTransition'
+import { automaticBuild, BUILD_UNCERTAIN, PLANNER_WAIT, PLANNER_QUESTION } from './buildTransition'
 import { implementPlannerPlan } from './planHandoff'
 import { refreshTasks } from './tasks'
 import { fixReviewFindings } from './reviewHandoff'
@@ -1041,6 +1041,7 @@ export async function startAuto(projectId: string, task: string | null, settings
     const run: AutoRun = {
       ...baseSettings,
       automaticBuild: automaticBuild(useStore.getState().workspaceSettings),
+      buildRequest: crypto.randomUUID(),
       ...(reviewChecks.length ? { reviewChecks } : {}),
       runId,
       ownershipId: runId,
@@ -1816,8 +1817,9 @@ async function stopLaunches(stopping: Tracked[]) {
   return gone
 }
 /** Stop every session the run tracks while its process generation still belongs to the run. */
-const stopTracked = (run: AutoRun) =>
-  stopLaunches(run.handoffPlanner && !run.sessionId ? [run.handoffPlanner] : launches(run))
+const trackedForStop = (run: AutoRun) =>
+  run.handoffPlanner && !run.sessionId ? [run.handoffPlanner] : launches(run)
+const stopTracked = (run: AutoRun) => stopLaunches(trackedForStop(run))
 export function stopAuto(projectId: string, task: string | null): void
 export function stopAuto(
   projectId: string,
@@ -2017,7 +2019,7 @@ async function stopConfirmedAuto(
   if (controller.phase === 'launching' || controller.starting)
     throw new Error('Auto is still starting an agent. Try Stop again once the launch settles.')
   if (
-    (launches(run).some((launch) => launch.owned) ||
+    (trackedForStop(run).some((launch) => launch.owned) ||
       run.scanRound ||
       run.implementationRun ||
       run.implementationLaunch ||
@@ -2068,7 +2070,7 @@ async function stopConfirmedAuto(
     }
     // Work that settled meanwhile may have recorded sessions or provider runs; stop both.
     const latest = autoRun(projectId, task) ?? run
-    const tracked = [...launches(run), ...launches(latest)].filter(
+    const tracked = [...trackedForStop(run), ...trackedForStop(latest)].filter(
       (launch, i, all) => all.findIndex((l) => l.sessionId === launch.sessionId) === i,
     )
     if (tracked.some((launch) => launch.owned && launch.startedMs === undefined))
@@ -2144,6 +2146,8 @@ async function stopConfirmedAuto(
           launchAtMs: undefined,
           planMark: undefined,
           plannerTurn: false,
+          buildRequest: crypto.randomUUID(),
+          handoffPlanner: undefined,
           implementationLaunch: undefined,
           implementationRun: undefined,
           scanRound: stage === 'scan' || run.stage === 'scan' ? undefined : run.scanRound,
@@ -3851,7 +3855,12 @@ async function drive(projectId: string, task: string | null) {
         )
           return
         pause('The source changed since review; Resume to review again')
-      } else if (latest.stage === 'implement' && String(e).includes(BUILD_UNCERTAIN)) {
+      } else if (
+        latest.stage === 'implement' &&
+        [BUILD_UNCERTAIN, PLANNER_WAIT, PLANNER_QUESTION].some((message) =>
+          String(e).includes(message),
+        )
+      ) {
         pause(String(e), 'needsUser')
       } else if (launching)
         patch(projectId, task, { status: 'failed', reason: String(e) }, String(e))

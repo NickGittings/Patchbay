@@ -217,6 +217,8 @@ export interface AutoLaunch {
 }
 export interface AutoRun {
   automaticBuild?: boolean
+  /** Stable through Resume, replaced by a deliberate redirect. */
+  buildRequest?: string
   handoffPlanner?: AutoLaunch & { generation?: number; owned: boolean }
   /** Resolve routine decisions and recover while this project is open. */
   autonomous?: boolean

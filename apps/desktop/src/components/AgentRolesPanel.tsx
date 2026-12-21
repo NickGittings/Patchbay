@@ -263,7 +263,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                 key={role}
                 role={role}
                 agents={agents}
-                pair={!!id && !missing}
+                pair={role !== 'implement' && !!id && !missing}
                 presets={
                   role === 'task' && !(id && !missing) && leadDefault
                     ? [leadDefault]
@@ -293,6 +293,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                   <label className="settings-field">
                     Build conversation
                     <select
+                      title="Automatic starts fresh until a provider can verify a safe handoff. Auto uses this setting when a run starts."
                       value={settings[AUTOMATIC_BUILD] ? 'automatic' : 'fresh'}
                       onChange={(e) =>
                         setSettings({

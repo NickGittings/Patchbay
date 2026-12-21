@@ -723,3 +723,7 @@ See [Scheduler](scheduler.md#waking-for-a-usage-reset).
 For `setAutoStage` and `skipAutoStage` the lead supplies the latest explicit user instruction from the same lead session and generation. The desktop checks the quoted text against Chat history. The lead interprets the intent. The workspace toggle in Settings → Agent roles defaults off. When enabled, `setAutoStage` can use `autonomous: true` on a running or interruption-paused autonomous run without a scheduled resume. Imported stories and user pauses stay protected. The lead cannot change the toggle. Stage changes appear in the Auto log and the worktree history. Chat also shows the change in the project conversation with the branch name.
 
 `retryAuto` retries a failed run through Resume. A usage pause supports `resumeAuto` with an installed `device`. Both preserve the existing authentication, hook and worktree checks. The lead cannot resume through a merge approval wait or an unanswered agent question. A retry or redirect keeps the original request informed of subsequent outcomes through its saved ownership ID.
+
+### Build history
+
+Chat uses the shared [Build conversation preference and handoff](plan-handoff.md). The lead remains separate. The implementation action takes its outcome from the matching Builder launch notice and its time from the launch snapshot when available. Reconciliation skips an already logged implementation for that destination generation. Planner replies stay with their original session and Build uses a separate task-root terminal.

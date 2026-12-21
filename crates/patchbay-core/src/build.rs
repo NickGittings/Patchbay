@@ -153,6 +153,19 @@ impl Attempt {
     }
 }
 
+fn settled(report: Option<&crate::status::AgentReport>) -> bool {
+    report.is_some_and(|a| {
+        a.authoritative
+            && !a.background_work
+            && !a.approval_pending
+            && a.questions.as_ref().is_none_or(Vec::is_empty)
+            && matches!(
+                a.state,
+                AgentState::Idle | AgentState::Review | AgentState::Ended
+            )
+    })
+}
+
 type Dispatch = (PathBuf, Attempt, Option<(String, u64)>);
 pub(crate) struct Source<'a> {
     planner: Option<&'a Record>,
@@ -200,18 +213,7 @@ impl Transition {
                     "Planner checkout changed"
                 );
                 ensure!(
-                    snapshot
-                        .status
-                        .agent
-                        .as_ref()
-                        .is_some_and(|a| a.authoritative
-                            && !a.background_work
-                            && !a.approval_pending
-                            && a.questions.as_ref().is_none_or(Vec::is_empty)
-                            && matches!(
-                                a.state,
-                                AgentState::Idle | AgentState::Review | AgentState::Ended
-                            )),
+                    settled(snapshot.status.agent.as_ref()),
                     "Wait for the planner to finish and answer any questions or approvals, or stop it manually."
                 );
                 stop = Some((record.id.clone(), snapshot.generation));
@@ -298,6 +300,26 @@ impl Transition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silence_work_and_pending_dialogs_never_authorize_a_stop() {
+        assert!(!settled(None));
+        let mut report: crate::status::AgentReport =
+            serde_json::from_value(serde_json::json!({"state":"idle","sinceMs":1})).unwrap();
+        assert!(!settled(Some(&report)));
+        report.authoritative = true;
+        assert!(settled(Some(&report)));
+        report.approval_pending = true;
+        assert!(!settled(Some(&report)));
+        report.approval_pending = false;
+        report.background_work = true;
+        assert!(!settled(Some(&report)));
+        report.background_work = false;
+        for state in [AgentState::Working, AgentState::NeedsInput] {
+            report.state = state;
+            assert!(!settled(Some(&report)));
+        }
+    }
 
     #[test]
     fn pending_without_a_matching_record_blocks_after_restart_but_failed_spawn_allows_retry() {

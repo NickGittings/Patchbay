@@ -64,3 +64,7 @@ Changing a model field or command means updating both sides.
 ### Lead Auto and worktree requests
 
 `WorkflowAction` adds `setAutoStage`, `skipAutoStage`, `retryAuto`, `scheduleAutoResume`, `cancelAutoResume`, `setAutoUsageResume` and `createWorktree`. Cancellation belongs to the halting set in Rust and TypeScript. The desktop publishes `autoCatalog` on the team catalog using the existing control path. The core stores the optional snapshot for authenticated lead reads. Keep the allowed destination names aligned with `REDIRECT_STAGES` and use `implement` for Build and `mergeGate` for Merge approval. `StoryEdit` carries optional `components` and incremental `addComponents` and `removeComponents` from the CLI.
+
+### Plan approval and Build dispatch
+
+`lib/buildTransition.ts::BuildApproval` mirrors `build::Approval` on `task_root_start` and `finish_planning`. The frontend supplies the scoped plan, opaque planner ID, optional generation, automatic preference and approval time in milliseconds. The service receives a revision digest through `Request::Build` or `Request::FinishPlanning`. Protocol 40 (41 on Windows) retains the retirement wire format and reads existing records unchanged. The portable settings lists include `automaticBuild`. See [Plan handoff](plan-handoff.md) for receipt states and recovery.

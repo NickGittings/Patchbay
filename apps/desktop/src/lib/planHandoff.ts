@@ -53,9 +53,9 @@ async function handoffPlannerPlan(
   const automatic = auto
     ? target?.automaticBuild === true
     : automaticBuild(initial.workspaceSettings)
-  // A resumed controller has a new runId, but the worktree lease stays with this run.
+  // Older saved runs have a stable worktree lease but no dedicated Build request.
   const buildRequest = target?.autoRunId
-    ? `build-${workspace.auto?.ownershipId ?? target.autoRunId}`
+    ? (workspace.auto?.buildRequest ?? `build-${workspace.auto?.ownershipId ?? target.autoRunId}`)
     : undefined
   const story = workspace.planStoryTerminal === plannerId ? workspace.planStory : null
   const device =
