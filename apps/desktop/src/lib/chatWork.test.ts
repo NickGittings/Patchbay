@@ -173,6 +173,7 @@ test('Continue moves on any run continuable names, never one waiting on an agent
   // The user may retry a failed run, as the Auto panel's Resume does; the lead may not.
   expect(canContinueAuto(auto('failed'))).toBe(true)
   expect(canContinueAuto(auto('failed'), 'lead')).toBe(false)
+  expect(canContinueAuto({ ...auto('waitingOnYou'), stage: 'mergeGate' }, 'lead')).toBe(false)
 })
 
 test('auto-resume blocks on uncertain deliveries, uncertain requests, and failed lead replacement', () => {

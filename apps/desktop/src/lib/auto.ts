@@ -28,6 +28,7 @@ import {
   AUTO_AGENT_ROLES,
   type TerminalSpec,
   PLAN_SCOPE,
+  SET_AUTO_STAGE,
   TASK_ROOT_SCOPE,
   REVIEW_SCOPE,
   MERGE_SCOPE,
@@ -43,7 +44,6 @@ import {
   type AutoStage,
   type MergeRequest,
   type Project,
-  type EffortSettings,
   type Severity,
   type ReviewFindings,
   type MergeOutcome,
@@ -95,6 +95,7 @@ import { reconcileFreshSessions, startTerminal } from './sessions'
 
 import {
   EFFORT,
+  effortSettings,
   integrated,
   STAGE_LABELS,
   redirectBlocker,
@@ -115,11 +116,8 @@ import { cleanupJobs, reportWorktreeCleanup } from './mergeCleanup'
 import { autoWorktreeCleanupEnabled } from './worktreeCleanup'
 import { withTerminalAuthority } from './simpleComposer'
 import type { AgentProvider } from '../types'
-export { EFFORT, STAGES, STAGE_LABELS } from './autoSettings'
+export { EFFORT, STAGES, STAGE_LABELS, effortSettings } from './autoSettings'
 
-export function effortSettings(run: Pick<AutoRun, 'effort' | 'overrides'>): EffortSettings {
-  return { ...EFFORT[run.effort], ...run.overrides }
-}
 export const blockingCount = (findings: ReviewFindings | null, floor: Severity) =>
   verdictBlocking(findings?.verdict, floor)
 /** One finding per failed validation terminal, for the fix agent's briefing. */
@@ -1468,7 +1466,9 @@ async function resume(
       reviewRound: kept.length ? run.reviewRound : undefined,
       // A run restored from before branches were recorded adopts its worktree's.
       branch: run.branch ?? snapshot.source.branch,
-      reviewedHead: mergeableHead(snapshot, run),
+      // Resume cannot grant approval that a skip or redirect deliberately withheld.
+      reviewedHead:
+        run.stage === 'mergeGate' && !run.reviewedHead ? undefined : mergeableHead(snapshot, run),
       runId: crypto.randomUUID(),
       ownershipId: run.ownershipId ?? run.runId,
       launchAtMs: kept.length || decision.sessionId === run.sessionId ? run.launchAtMs : undefined,
@@ -1980,7 +1980,7 @@ export async function redirectAuto(
     (reason ? ' — ' + reason : '')
   await stopConfirmedAuto(projectId, task, expected, by, { stage, reason: text, check })
   const { logAutoChange } = await import('./simpleActions')
-  logAutoChange(projectId, task, stage, 'setAutoStage', by === 'lead' ? 'lead' : 'manual', text)
+  logAutoChange(projectId, task, stage, SET_AUTO_STAGE, by === 'lead' ? 'lead' : 'manual', text)
 }
 
 /** Stop owned work before releasing the lease or redirecting within it. */
@@ -2000,6 +2000,8 @@ async function stopConfirmedAuto(
     redirect &&
     (controller.controls ||
       run.stopPending ||
+      run.pauseKind !== expected.pauseKind ||
+      run.resumeTrigger !== expected.resumeTrigger ||
       run.waitingFor === 'agentInput' ||
       run.sessionId !== expected.sessionId ||
       run.implementationLaunch !== expected.implementationLaunch ||
@@ -2192,12 +2194,17 @@ async function skip(projectId: string, task: string | null, by: AutoActor) {
     if (!run.scanRound) throw new Error('Start scanning before continuing with findings')
     await controlProviderRun(projectId, run.scanRound, { kind: 'continueScan' })
     checkSkipTarget(projectId, task, run)
-    patch(projectId, task, {
-      ...track([]),
-      stage: 'plan',
-      status: 'running',
-      reason: 'Continuing with available scan findings',
-    })
+    patch(
+      projectId,
+      task,
+      {
+        ...track([]),
+        stage: 'plan',
+        status: 'running',
+        reason: 'Continuing with available scan findings',
+      },
+      reason,
+    )
     return
   }
   const buildId = run.implementationRun ?? run.implementationLaunch
@@ -3941,7 +3948,12 @@ export function scheduleAutoResume(projectId: string, task: string | null, atMs:
   if (run?.stopPending) throw new Error('Finish stopping Auto before scheduling a resume')
   if (run?.status !== 'paused' || run.pauseKind === 'needsUser')
     throw new Error('Resolve the issue or pause the run before scheduling')
-  if (!Number.isFinite(atMs) || atMs <= Date.now()) throw new Error('Choose a future date and time')
+  if (
+    !Number.isSafeInteger(atMs) ||
+    !Number.isFinite(new Date(atMs).getTime()) ||
+    atMs <= Date.now()
+  )
+    throw new Error('Choose a future date and time')
   patch(
     projectId,
     task,

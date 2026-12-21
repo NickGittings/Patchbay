@@ -7548,3 +7548,51 @@ test('only a usage pause accepts a lead preset swap', async () => {
   await requestAuto('resumeAuto', { device: 'claude' })
   expect(autoRun('p', 't')?.reviewers).toEqual(['claude', 'other'])
 })
+
+test('a schedule created during redirect preflight keeps its pause', async () => {
+  load()
+  setRun({ status: 'paused', pauseKind: 'interrupted', autonomous: true })
+  const atMs = Date.now() + 60000
+  const pending = redirectAuto('p', 't', autoRun('p', 't')!, 'plan', 'lead')
+  scheduleAutoResume('p', 't', atMs)
+  await expect(pending).rejects.toThrow('changed')
+  expect(autoRun('p', 't')).toMatchObject({
+    status: 'paused',
+    runId: 'run',
+    resumeTrigger: { atMs },
+  })
+  expect(() => scheduleAutoResume('p', 't', Number.MAX_SAFE_INTEGER)).toThrow('future')
+})
+
+test('Resume keeps explicit approval after redirecting a clean automatic run', async () => {
+  load()
+  vi.mocked(ipc.reviewRead).mockResolvedValue(findings())
+  setRun({
+    effort: 'light',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    reviewedHead: 'abc',
+  })
+  await redirectAuto('p', 't', autoRun('p', 't')!, 'mergeGate')
+  await resumeAuto('p', 't')
+  const resumed = autoRun('p', 't')!
+  expect(resumed.stage).toBe('mergeGate')
+  expect(nextStep(resumed).status).toBe('waitingOnYou')
+})
+
+test('a lead scan skip records the actor in Auto history', async () => {
+  const { providers } = await autonomousScan()
+  setRun({ stage: 'scan', scanRound: 'scan', status: 'paused' })
+  vi.mocked(providers.controlProviderRun).mockResolvedValueOnce({} as never)
+  await skipStage('p', 't', 'lead')
+  expect(autoRun('p', 't')?.log.at(-1)?.text).toContain('skipped by the lead')
+})
+
+test('project checkout changes name the branch in Chat', async () => {
+  load()
+  useStore.getState().patchTask('p', null, { auto: run({ branch: 'feature' }) })
+  const { logAutoChange } = await import('./simpleActions')
+  logAutoChange('p', null, 'review', 'setAutoStage', 'lead', 'Restarted Review')
+  expect(useStore.getState().taskWorkspaces[''].simple?.log.at(-1)).toMatchObject({
+    text: 'feature · Restarted Review',
+  })
+})

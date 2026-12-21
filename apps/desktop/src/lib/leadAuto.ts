@@ -11,6 +11,7 @@ import {
 import { assigned, autoRoleAgents } from './agentRoles'
 import { agentDevices } from './plan'
 import {
+  EFFORT,
   REDIRECT_STAGES,
   MAX_ROUNDS,
   MERGE_APPROVAL_REASON,
@@ -343,6 +344,13 @@ export async function prepare(team: ChatTeam, request: Workflow) {
   } = request.settings
   if (requested.stage !== undefined && !REDIRECT_STAGES.some((s) => s === requested.stage))
     throw new Error('Choose a valid Auto stage. Only the user can approve a merge.')
+  if (
+    requested.effort !== undefined &&
+    (typeof requested.effort !== 'string' || !Object.hasOwn(EFFORT, requested.effort))
+  )
+    throw new Error('Choose a valid Auto effort')
+  if (requested.goal !== undefined && typeof requested.goal !== 'string')
+    throw new Error('Auto goal must be text')
   for (const key of Object.keys(requested))
     if (
       !['stage', 'goal', 'effort', 'autonomous', 'background', 'resumeOnUsageReset'].includes(key)
@@ -784,9 +792,9 @@ async function stopping(team: ChatTeam, task: string | null, run: AutoRun | null
  * wakes it.
  */
 export async function followLeadAuto(team: ChatTeam, request: Workflow) {
-  if (!request.result?.endsWith(FOLLOWED)) return
   const follow = savedFollow(request.follow)
   if (follow) return followRun(team, request, follow)
+  if (!request.result?.endsWith(FOLLOWED)) return
   // Requests settled before follow records were saved are followed through their story, to its
   // end, with the one note those builds sent.
   if (typeof request.settings.story !== 'string') return

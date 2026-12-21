@@ -1,3 +1,12 @@
+import {
+  SET_AUTO_STAGE,
+  SKIP_AUTO_STAGE,
+  RETRY_AUTO,
+  SCHEDULE_AUTO_RESUME,
+  CANCEL_AUTO_RESUME,
+  SET_AUTO_USAGE_RESUME,
+} from '../types'
+import { AUTO_CONTROL } from './simple'
 import { projectStateOf, workspaceOf } from '../store'
 import type { ChatTeam } from './chatTeams'
 import { leadAutoControl } from './chatWork'
@@ -77,7 +86,7 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
     )
   let text: string
   switch (action) {
-    case 'setAutoStage': {
+    case SET_AUTO_STAGE: {
       const stage = REDIRECT_STAGES.find((s) => s === settings.stage)
       if (!stage) throw new Error('Choose a supported Auto stage')
       const check = () => {
@@ -98,13 +107,13 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
       )
       return 'Auto moved to ' + STAGE_LABELS[stage] + '.'
     }
-    case 'skipAutoStage':
+    case SKIP_AUTO_STAGE:
       requireInstruction(team, settings.instruction)
       if (!options.skipAutoStage) throw unavailable()
       await skipStage(projectId, task, 'lead')
       text = 'Skipped ' + STAGE_LABELS[run.stage]
       break
-    case 'retryAuto':
+    case RETRY_AUTO:
       if (!options.retryAuto) throw unavailable()
       await resumeAuto(projectId, task)
       text = 'Retried Auto'
@@ -114,7 +123,7 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
       await resumeAutoWithAgent(projectId, task, settings.device)
       text = 'Resumed Auto with ' + settings.device
       break
-    case 'scheduleAutoResume':
+    case SCHEDULE_AUTO_RESUME:
       if (!options.scheduleAutoResume || typeof settings.atMs !== 'number') throw unavailable()
       scheduleAutoResume(projectId, task, settings.atMs)
       text =
@@ -122,12 +131,12 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
         new Date(settings.atMs).toLocaleString(undefined, { timeZoneName: 'short' }) +
         '. Keep Patchbay open and this worktree active or enabled for background work.'
       break
-    case 'cancelAutoResume':
+    case CANCEL_AUTO_RESUME:
       if (!options.cancelAutoResume) throw unavailable()
       cancelAutoResume(projectId, task)
       text = 'Canceled the scheduled resume'
       break
-    case 'setAutoUsageResume':
+    case SET_AUTO_USAGE_RESUME:
       if (!options.setAutoUsageResume || typeof settings.enabled !== 'boolean') throw unavailable()
       setAutoUsageResume(projectId, task, settings.enabled)
       text = (settings.enabled ? 'Enabled' : 'Disabled') + ' resume on usage reset'
@@ -139,10 +148,10 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
   if (!next || (next.ownershipId ?? next.runId) !== (run.ownershipId ?? run.runId))
     throw new Error('Auto was replaced. Check the current run.')
   if (
-    ['resumeAuto', 'retryAuto', 'skipAutoStage'].includes(action) &&
+    ['resumeAuto', RETRY_AUTO, SKIP_AUTO_STAGE].includes(action) &&
     !['running', 'waitingOnYou', 'done'].includes(next.status)
   )
     throw new Error(next.reason ?? 'Auto has not continued.')
-  logAutoChange(projectId, task, next.stage, 'autoControl', 'lead', 'Lead · ' + text)
+  logAutoChange(projectId, task, next.stage, AUTO_CONTROL, 'lead', 'Lead · ' + text)
   return text
 }

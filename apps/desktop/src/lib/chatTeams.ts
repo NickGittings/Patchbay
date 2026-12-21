@@ -21,6 +21,13 @@ import { invoke } from '@tauri-apps/api/core'
 import { create } from 'zustand'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import {
+  SET_AUTO_STAGE,
+  SKIP_AUTO_STAGE,
+  RETRY_AUTO,
+  SCHEDULE_AUTO_RESUME,
+  CANCEL_AUTO_RESUME,
+  SET_AUTO_USAGE_RESUME,
+  CREATE_WORKTREE,
   LEAD_RECIPIENT,
   type AgentProvider,
   type Project,
@@ -263,7 +270,7 @@ export const HALTING_ACTIONS: readonly string[] = [
   'stopAuto',
   'closeAgent',
   'setWorktreeCleanup',
-  'cancelAutoResume',
+  CANCEL_AUTO_RESUME,
 ]
 /** Lead request states still under way: they keep the lead at work. */
 export const UNSETTLED_REQUESTS: readonly WorkflowState[] = [
@@ -277,12 +284,12 @@ const AUTO_CONTROLS: readonly string[] = [
   'pauseAuto',
   'resumeAuto',
   'stopAuto',
-  'retryAuto',
-  'setAutoStage',
-  'skipAutoStage',
-  'scheduleAutoResume',
-  'cancelAutoResume',
-  'setAutoUsageResume',
+  RETRY_AUTO,
+  SET_AUTO_STAGE,
+  SKIP_AUTO_STAGE,
+  SCHEDULE_AUTO_RESUME,
+  CANCEL_AUTO_RESUME,
+  SET_AUTO_USAGE_RESUME,
 ]
 
 export { LEAD_HOME_TASK }
@@ -1295,7 +1302,10 @@ async function driveLeadRequests(team: ChatTeam) {
       await settleLeadAuto(scoped, request).catch(() => {})
       continue
     }
-    if (request.action === 'startAuto' && request.state === 'failed') {
+    if (
+      request.action === 'startAuto' &&
+      (request.state === 'failed' || (request.state === 'completed' && request.follow))
+    ) {
       const { followLeadAuto } = await import('./leadAuto')
       await followLeadAuto(scoped, request).catch(() => {})
       continue
@@ -1421,7 +1431,7 @@ async function driveLeadRequests(team: ChatTeam) {
           ],
         })
         controlled = 'Task accepted; wait for its team-report result.'
-      } else if (request.action === 'createWorktree') {
+      } else if (request.action === CREATE_WORKTREE) {
         controlled = await (await import('./leadAuto')).createLeadWorktree(team, request.settings)
       } else if (AUTO_CONTROLS.includes(request.action)) {
         // `request` names the startAuto whose run to control, such as a story's own worktree.
@@ -1467,7 +1477,7 @@ async function driveLeadRequests(team: ChatTeam) {
         state:
           !leadStage &&
           !AUTO_CONTROLS.includes(request.action) &&
-          request.action !== 'createWorktree' &&
+          request.action !== CREATE_WORKTREE &&
           !newWorktree &&
           [
             'An unfinished provider run controls this worktree',

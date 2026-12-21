@@ -1,7 +1,7 @@
 import { projectStateOf, useStore } from '../store'
 import { autoRuns } from './autoState'
 import {
-  EFFORT,
+  effortSettings,
   LEAD_REDIRECT,
   REDIRECT_STAGES,
   redirectBlocker,
@@ -66,8 +66,7 @@ export async function leadAutoCatalog(
     allowAutonomous,
     runs: await Promise.all(
       runs.map(async ({ task, run }) => {
-        const maxRounds =
-          run.overrides?.maxRounds ?? EFFORT[run.effort]?.maxRounds ?? EFFORT.standard.maxRounds
+        const maxRounds = effortSettings(run).maxRounds
         const findings = await latestReview(projectId, run)
         return {
           worktree: task,

@@ -4,7 +4,7 @@ import { isAutoControl, recordAutoControl } from '../../lib/stageRecord'
 import { simpleStageOf, type SimpleAction } from '../../lib/simple'
 import { useEffect, useState } from 'react'
 import { useStore } from '../../store'
-import { parseSessionId, type ActionReport, type AutoRun } from '../../types'
+import { SET_AUTO_STAGE, parseSessionId, type ActionReport, type AutoRun } from '../../types'
 import {
   autoRun,
   cancelAutoResume,
@@ -110,6 +110,13 @@ function ResumeOnAgent({
   )
 }
 
+const ADVANCING_ACTIONS: readonly SimpleAction[] = [
+  'mergeApproval',
+  'resumeAuto',
+  'skipStage',
+  SET_AUTO_STAGE,
+]
+
 export default function AutoPanel({
   onIntegrations,
   simple = false,
@@ -153,12 +160,9 @@ export default function AutoPanel({
   // advance the run (merge, resume, skip) exclude each other; Pause and Stop stay available so
   // they can still cancel a slow Resume.
   const [pending, setPending] = useState<ReadonlySet<SimpleAction>>(new Set())
-  const advancing = (
-    ['mergeApproval', 'resumeAuto', 'skipStage', 'setAutoStage'] as SimpleAction[]
-  ).some((a) => pending.has(a))
+  const advancing = ADVANCING_ACTIONS.some((a) => pending.has(a))
   const blocked = (action: SimpleAction) =>
-    pending.has(action) ||
-    (advancing && ['mergeApproval', 'resumeAuto', 'skipStage', 'setAutoStage'].includes(action))
+    pending.has(action) || (advancing && ADVANCING_ACTIONS.includes(action))
   const act = (
     action: SimpleAction,
     fn: (id: string, task: string | null) => void | Promise<void>,
@@ -168,7 +172,7 @@ export default function AutoPanel({
     void Promise.resolve()
       .then(() => fn(projectId, task))
       .then(() => {
-        if (action === 'setAutoStage') return
+        if (action === SET_AUTO_STAGE) return
         if (isAutoControl(action))
           void recordAutoControl(projectId, task, action, run, simple ? 'chat' : 'manual')
         // Merge approval and skips are Chat's own narration.
@@ -394,10 +398,10 @@ export default function AutoPanel({
                 </button>
                 <button
                   className="primary"
-                  disabled={blocked('setAutoStage') || stopping}
+                  disabled={blocked(SET_AUTO_STAGE) || stopping}
                   onClick={() => {
                     setChange(undefined)
-                    act('setAutoStage', (id, t) => redirectAuto(id, t, change.run, change.target))
+                    act(SET_AUTO_STAGE, (id, t) => redirectAuto(id, t, change.run, change.target))
                   }}
                 >
                   {change.target === change.run.stage ? 'Restart' : 'Change stage'}

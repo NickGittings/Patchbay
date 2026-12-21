@@ -23,10 +23,15 @@ export const continuable = (run: Pick<AutoRun, 'status' | 'waitingFor'>) =>
  * resume a run whose Stop hasn't finished.
  */
 export const canContinueAuto = (
-  run: Pick<AutoRun, 'status' | 'waitingFor' | 'stopPending'>,
+  run: Pick<AutoRun, 'status' | 'waitingFor' | 'stopPending' | 'stage'>,
   by: 'user' | 'lead' = 'user',
 ) =>
-  by === 'lead' ? continuable(run) && !run.stopPending : continuable(run) || run.status === 'failed'
+  by === 'lead'
+    ? continuable(run) &&
+      !run.stopPending &&
+      run.stage !== 'mergeGate' &&
+      run.waitingFor !== 'agentInput'
+    : continuable(run) || run.status === 'failed'
 /** The source branch's work is in its destination. */
 export const integrated = (outcome: MergeOutcome | undefined) =>
   outcome === 'merged' || outcome === 'alreadyIntegrated'
@@ -61,6 +66,9 @@ export const EFFORT: Record<AutoRun['effort'], EffortSettings & { note: string }
   },
 }
 
+export function effortSettings(run: Pick<AutoRun, 'effort' | 'overrides'>): EffortSettings {
+  return { ...(EFFORT[run.effort] ?? EFFORT.standard), ...run.overrides }
+}
 export const defaultAutoEffort = (simple: boolean) => (simple ? 'light' : 'standard')
 
 /** Simple mode exposes only the fix budget. */
@@ -99,12 +107,7 @@ export function redirectBlocker(run: AutoRun, stage: RedirectStage) {
   if (run.waitingFor === 'agentInput' || run.inputSessionId) return 'Answer the agent first'
   if (stage === 'scan' && !run.scanners?.length) return 'No scanners configured'
   if (stage === 'plan' && !run.goal?.trim()) return 'Describe the goal first'
-  if (
-    stage === 'fix' &&
-    run.round >=
-      (run.overrides?.maxRounds ?? EFFORT[run.effort]?.maxRounds ?? EFFORT.standard.maxRounds)
-  )
-    return 'Fix budget exhausted'
+  if (stage === 'fix' && run.round >= effortSettings(run).maxRounds) return 'Fix budget exhausted'
   if (stage === 'mergeGate' && run.baseCommit) return 'Runs in place have no merge'
   if (stage === 'mergeGate' && run.validationFindings) return 'Resolve validation failures first'
 }

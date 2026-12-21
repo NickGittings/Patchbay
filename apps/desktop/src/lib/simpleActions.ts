@@ -1,5 +1,6 @@
-import { projectStateOf, useStore } from '../store'
-import { boundedSimple, simpleStageOf, type SimpleEntry } from './simple'
+import { SET_AUTO_STAGE } from '../types'
+import { projectStateOf, useStore, workspaceOf } from '../store'
+import { AUTO_CONTROL, boundedSimple, simpleStageOf, type SimpleEntry } from './simple'
 import type { AutoStage } from '../types'
 import { sessionsList } from './ipc'
 import { sessionFromSnapshot } from './sessionState'
@@ -112,17 +113,19 @@ export function logAutoChange(
   projectId: string,
   task: string | null,
   stage: AutoStage,
-  action: 'setAutoStage' | 'autoControl',
+  action: typeof SET_AUTO_STAGE | typeof AUTO_CONTROL,
   origin: 'lead' | 'manual',
   text: string,
 ) {
   const entry = { kind: 'action' as const, action, stage: simpleStageOf(stage), origin, text }
-  logSimple(projectId, task, entry)
+  const state = projectStateOf(projectId)
+  const branch = state && workspaceOf(state, task).auto?.branch
+  logSimple(projectId, task, !task && branch ? { ...entry, text: branch + ' · ' + text } : entry)
   if (task) {
-    const tree = projectStateOf(projectId)?.tasks.find((t) => t.id === task)
+    const tree = state?.tasks.find((t) => t.id === task)
     logSimple(projectId, null, {
       ...entry,
-      text: (tree?.branch ?? tree?.title ?? task) + ' · ' + text,
+      text: (branch ?? tree?.branch ?? tree?.title ?? task) + ' · ' + text,
     })
   }
 }

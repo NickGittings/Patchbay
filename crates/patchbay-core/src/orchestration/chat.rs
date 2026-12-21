@@ -10978,7 +10978,7 @@ mod tests {
     }
 
     #[test]
-    fn a_catalog_round_trips_the_worktree_cleanup_setting_to_the_team() {
+    fn a_catalog_round_trips_auto_runs_and_worktree_cleanup_to_the_team() {
         let f = Fixture::new();
         let catalog = |extra: serde_json::Value| -> Control {
             let mut value = serde_json::json!({"kind": "catalog", "presets": []});
@@ -10988,12 +10988,14 @@ mod tests {
                 .extend(extra.as_object().unwrap().clone());
             serde_json::from_value(value).unwrap()
         };
+        let runs = serde_json::json!({"allowAutonomous": true, "runs": [{"runId": "run"}]});
         let on = ctl(
             &f,
-            catalog(serde_json::json!({"autoWorktreeCleanup": true})),
+            catalog(serde_json::json!({"autoWorktreeCleanup": true, "autoCatalog": runs})),
         )
         .unwrap();
         assert!(on.auto_worktree_cleanup);
+        assert_eq!(serde_json::to_value(&on).unwrap()["autoCatalog"], runs);
         assert_eq!(
             serde_json::to_value(&on).unwrap()["autoWorktreeCleanup"],
             true
@@ -11001,6 +11003,7 @@ mod tests {
         // A catalog without it means the setting is off.
         let off = ctl(&f, catalog(serde_json::json!({}))).unwrap();
         assert!(!off.auto_worktree_cleanup);
+        assert!(off.auto_catalog.is_null());
     }
 
     #[test]

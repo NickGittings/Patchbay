@@ -725,6 +725,7 @@ function mockRequestDriver(action: WorkflowAction, settings = {}) {
           throw new Error('Already claimed')
         request.state = control.state
         request.result = control.result
+        request.follow = control.follow
       }
     }
     return saved as never
@@ -1291,7 +1292,18 @@ test('a running lead Auto request settles once its run waits for merge approval'
   expect(saved.requests![0]).toMatchObject({
     state: 'completed',
     result: expect.stringContaining('waiting for the user'),
+    follow: expect.objectContaining({ ownershipId: 'run' }),
   })
+  useStore.getState().patchTask('p', null, {
+    auto: { runId: 'next', ownershipId: 'run', status: 'done', stage: 'done' } as AutoRun,
+  })
+  await refreshChatTeams('p')
+  expect(invoke).toHaveBeenCalledWith(
+    'chat_team_control',
+    expect.objectContaining({
+      control: expect.objectContaining({ kind: 'note', text: expect.stringContaining('is done') }),
+    }),
+  )
   expect(startAuto).not.toHaveBeenCalled()
 })
 
@@ -1934,3 +1946,32 @@ test.each(['merge', 'done', 'nonsense'])('lead cannot start Auto at %s', async (
   expect(saved.requests![0].state).toBe('failed')
   expect(startAuto).not.toHaveBeenCalled()
 })
+
+test('the team catalog publishes the current Auto execution', async () => {
+  useStore
+    .getState()
+    .patchTask('p', null, { auto: { runId: 'run', stage: 'plan', status: 'running' } as AutoRun })
+  vi.mocked(invoke).mockResolvedValue(team())
+  await initializeTeam('p', null, record)
+  expect(invoke).toHaveBeenCalledWith(
+    'chat_team_control',
+    expect.objectContaining({
+      control: expect.objectContaining({
+        kind: 'catalog',
+        autoCatalog: expect.objectContaining({
+          runs: [expect.objectContaining({ runId: 'run', worktree: null })],
+        }),
+      }),
+    }),
+  )
+})
+
+test.each([{ effort: 'unknown' }, { goal: 42 }])(
+  'lead rejects invalid Auto settings %j',
+  async (settings) => {
+    const saved = mockRequestDriver('startAuto', settings)
+    await refreshChatTeams('p')
+    expect(saved.requests![0].state).toBe('failed')
+    expect(startAuto).not.toHaveBeenCalled()
+  },
+)

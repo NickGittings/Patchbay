@@ -4,6 +4,13 @@
 export const BUILTIN_SOURCE = 'builtin'
 /** Mirrors the reserved recipient in core's chat orchestration. */
 export const LEAD_RECIPIENT = 'lead'
+export const SET_AUTO_STAGE = 'setAutoStage'
+export const SKIP_AUTO_STAGE = 'skipAutoStage'
+export const RETRY_AUTO = 'retryAuto'
+export const SCHEDULE_AUTO_RESUME = 'scheduleAutoResume'
+export const CANCEL_AUTO_RESUME = 'cancelAutoResume'
+export const SET_AUTO_USAGE_RESUME = 'setAutoUsageResume'
+export const CREATE_WORKTREE = 'createWorktree'
 export type WorkflowAction =
   | 'startAgent'
   | 'startTask'
@@ -16,13 +23,13 @@ export type WorkflowAction =
   | 'startAuto'
   | 'pauseAuto'
   | 'resumeAuto'
-  | 'setAutoStage'
-  | 'skipAutoStage'
-  | 'retryAuto'
-  | 'scheduleAutoResume'
-  | 'cancelAutoResume'
-  | 'setAutoUsageResume'
-  | 'createWorktree'
+  | typeof SET_AUTO_STAGE
+  | typeof SKIP_AUTO_STAGE
+  | typeof RETRY_AUTO
+  | typeof SCHEDULE_AUTO_RESUME
+  | typeof CANCEL_AUTO_RESUME
+  | typeof SET_AUTO_USAGE_RESUME
+  | typeof CREATE_WORKTREE
   | 'stopAuto'
   | 'closeAgent'
   | 'setWorktreeCleanup'

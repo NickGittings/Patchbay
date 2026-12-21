@@ -1,6 +1,7 @@
+import { SET_AUTO_STAGE } from '../types'
 import type { ChatTeam } from './chatTeams'
 import type { ProviderRun } from './orchestration'
-import { timelineOrder, type SimpleState, type TimelineItem } from './simple'
+import { AUTO_CONTROL, timelineOrder, type SimpleState, type TimelineItem } from './simple'
 
 type FilesItem = Extract<TimelineItem, { kind: 'files' }>
 
@@ -79,7 +80,7 @@ export function leadThread({
       (item.kind === 'agent' &&
         // The user's own messages always stay, whoever received them.
         (leads.has(item.sessionId) || item.entries.some((e) => e.kind === 'prompt'))) ||
-      (item.kind === 'line' && (item.action === 'setAutoStage' || item.action === 'autoControl')) ||
+      (item.kind === 'line' && (item.action === SET_AUTO_STAGE || item.action === AUTO_CONTROL)) ||
       (item.kind === 'files' && !liveFileTaskIds.has(item.taskId)),
   )
   const items = [...keptSaved, ...liveConversation, ...liveFiles]

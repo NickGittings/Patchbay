@@ -8,7 +8,14 @@ import type {
   SessionState,
   Verdict,
 } from '../types'
-import { MAP_SCOPE, MERGE_SCOPE, PLAN_SCOPE, REVIEW_SCOPE, plannerChatTask } from '../types'
+import {
+  SET_AUTO_STAGE,
+  MAP_SCOPE,
+  MERGE_SCOPE,
+  PLAN_SCOPE,
+  REVIEW_SCOPE,
+  plannerChatTask,
+} from '../types'
 import { agentChatTask } from './agentChats'
 import { sessionTimeMs } from './sessionList'
 import { shortTitle } from './shortTitle'
@@ -23,6 +30,7 @@ export const SIMPLE_ROLE_LABEL: Record<SimpleStage, string> = {
   merge: 'Merge agent',
 }
 
+export const AUTO_CONTROL = 'autoControl'
 export const SIMPLE_ACTIONS = [
   'plan',
   'implement',
@@ -39,8 +47,8 @@ export const SIMPLE_ACTIONS = [
   'stopAuto',
   'mergeApproval',
   'skipStage',
-  'setAutoStage',
-  'autoControl',
+  SET_AUTO_STAGE,
+  AUTO_CONTROL,
   'selectAgent',
   'handoff',
 ] as const
