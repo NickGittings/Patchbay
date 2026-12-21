@@ -53,7 +53,8 @@ pub use briefing::with_pending_briefing;
 // Protocol 37 adds the `opencode` adapter, which an older service can't read.
 // Protocol 38 retains failed turns and tracks parallel Antigravity confirmations by tool call.
 // Windows needs a helper that applies the saved permission switch on every spawn.
-pub const PROTOCOL: u32 = if cfg!(windows) { 39 } else { 38 };
+// 40/41 adds a generation-checked Build dispatch. Retirement is unchanged.
+pub const PROTOCOL: u32 = if cfg!(windows) { 41 } else { 40 };
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -498,12 +499,13 @@ pub struct PlannerScanOptions {
     pub brief: Option<crate::context::AutoBrief>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StartMode {
+enum StartMode<'a> {
+    Build(&'a crate::build::Transition),
     Normal,
     Managed,
     NewConversation { generation: Option<u64> },
 }
-impl StartMode {
+impl StartMode<'_> {
     fn new_conversation(self) -> bool {
         matches!(self, Self::NewConversation { .. })
     }
@@ -540,6 +542,18 @@ pub enum Request {
     MaintenanceRelease {
         project_id: String,
         token: String,
+    },
+    FinishPlanning {
+        project_id: String,
+        task: Option<String>,
+        root: PathBuf,
+        transition: Box<crate::build::Transition>,
+    },
+    Build {
+        request_id: String,
+        metadata: Box<Metadata>,
+        spec: SessionSpec,
+        transition: Box<crate::build::Transition>,
     },
     Start {
         request_id: String,
@@ -915,7 +929,9 @@ impl Client {
         let timeout = match request {
             // Validators and readiness gates take as long as they take.
             Request::ActionRun { .. } => None,
-            Request::Start { .. }
+            Request::FinishPlanning { .. }
+            | Request::Build { .. }
+            | Request::Start { .. }
             | Request::BranchApply { .. }
             | Request::MergeCleanup { .. }
             | Request::Restart { .. }
@@ -1681,7 +1697,7 @@ impl Service {
     ) -> Result<String> {
         // An unreadable fingerprint disables automatic resume without blocking launch.
         let restart_context = restart_context(&metadata, &spec).ok().flatten();
-        self.start_fresh(request, metadata, spec, restart_context)
+        self.start_fresh(request, metadata, spec, restart_context, StartMode::Normal)
     }
     /// [`Self::start`] with its restart fingerprint already computed.
     fn start_fresh(
@@ -1690,20 +1706,14 @@ impl Service {
         metadata: Metadata,
         mut spec: SessionSpec,
         restart_context: Option<String>,
+        mode: StartMode<'_>,
     ) -> Result<String> {
         let _pending = briefing::PendingBriefing::new(&spec);
         // Keep a service-owned copy before spawning. A timed-out sender can always remove
         // its pending file without invalidating a launch that the service accepted.
         crate::context::retain_owned_briefing(&mut spec)?;
         let candidate = crate::context::owned_briefing(&spec);
-        let result = self.start_with_command(
-            request,
-            metadata,
-            spec,
-            None,
-            StartMode::Normal,
-            restart_context,
-        );
+        let result = self.start_with_command(request, metadata, spec, None, mode, restart_context);
         // A rejected or idempotent launch must not leave its pending briefing behind.
         if let Some(file) = candidate {
             self.remove_unused_briefing(&file);
@@ -1802,7 +1812,7 @@ impl Service {
         mut metadata: Metadata,
         mut spec: SessionSpec,
         original_command: Option<String>,
-        mode: StartMode,
+        mode: StartMode<'_>,
         restart_context: Option<String>,
     ) -> Result<String> {
         anyhow::ensure!(!request.is_empty(), "Launch request ID required");
@@ -1947,6 +1957,19 @@ impl Service {
             }
             self.pty.stop_generation(&id, snapshot.generation)?;
         }
+        let attempt = if let StartMode::Build(transition) = mode {
+            let (path, attempt, stop) =
+                transition.begin(&self.dir, &self.summaries(), &request, &metadata, &mut spec)?;
+            if let Some((source, generation)) = stop
+                && let Err(error) = self.pty.stop_generation(&source, generation)
+            {
+                attempt.finish(&path, crate::build::State::FailedBeforeDelivery)?;
+                return Err(error);
+            }
+            Some((path, attempt))
+        } else {
+            None
+        };
         spec.env.remove(crate::context::CHECKED_PERMISSIONS_ENV);
         // Every launch path (desktop, CLI, extensions and graph actions) records the task name.
         // A resumed or older request can keep its retained title if the task is no longer stored.
@@ -2017,6 +2040,17 @@ impl Service {
         } else {
             self.pty.spawn(spec, self.clone())
         };
+        if let Some((path, attempt)) = attempt {
+            // A failed receipt write leaves the pending marker for exact request recovery.
+            let _ = attempt.finish(
+                &path,
+                if spawned.is_ok() {
+                    crate::build::State::Confirmed
+                } else {
+                    crate::build::State::FailedBeforeDelivery
+                },
+            );
+        }
         if let Err(e) = spawned {
             let mut records = self.records.lock().unwrap();
             let failed = records.remove(&id).unwrap();
@@ -2038,7 +2072,12 @@ impl Service {
         {
             self.remove_unused_briefing(&file);
         }
-        // The serve loop persists shortly; a launch never waits on a full rewrite.
+        // Persist the exact Build request before acknowledging it. An I/O failure after
+        // spawn cannot turn into a refusal: the durable receipt still prevents a retry.
+        if matches!(mode, StartMode::Build(_)) {
+            let _ = self.persist();
+        }
+        // The serve loop retries dirty records.
         self.dirty.store(true, Ordering::Release);
         Ok(id)
     }
@@ -2290,7 +2329,7 @@ impl Service {
                 }
             }
         }
-        self.start_fresh(request_id, metadata, spec, context)
+        self.start_fresh(request_id, metadata, spec, context, StartMode::Normal)
     }
 
     fn refresh_restart_conversation(&self, id: &str) {
@@ -2520,6 +2559,36 @@ impl Service {
                     .and_then(|r| r.history.get(incarnation))
                     .cloned();
                 serde_json::to_value(snapshot)?
+            }
+            Request::FinishPlanning {
+                project_id,
+                task,
+                root,
+                transition,
+            } => {
+                let _operation = self.operation.lock().unwrap();
+                if let Some((id, generation)) = transition
+                    .source(&self.summaries(), &project_id, task.as_deref(), &root)?
+                    .stop
+                {
+                    self.pty.stop_generation(&id, generation)?;
+                }
+                serde_json::Value::Null
+            }
+            Request::Build {
+                request_id,
+                metadata,
+                spec,
+                transition,
+            } => {
+                let context = restart_context(&metadata, &spec).ok().flatten();
+                serde_json::to_value(self.start_fresh(
+                    request_id,
+                    *metadata,
+                    spec,
+                    context,
+                    StartMode::Build(&transition),
+                )?)?
             }
             Request::Start {
                 request_id,
@@ -6971,6 +7040,102 @@ mod tests {
             assert!(options.scan_round.is_none() && options.brief.is_none());
         }
         service.pty.reset();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_accepts_one_revision_once_and_recovers_the_same_request_after_restart() {
+        use crate::{build::Approval, planning, plans};
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let service = Service::load(&dir).unwrap();
+        let scope = planning::artifact_task(None);
+        plans::write(&dir, scope, "Private plan").unwrap();
+        let approve = |generation| {
+            Approval {
+                plan: plans::read(&dir, scope).unwrap(),
+                planner: "planner".into(),
+                generation,
+                automatic: true,
+                approved_ms: 1,
+            }
+            .prepare(&dir, None)
+            .unwrap()
+        };
+        let (mut meta, spec) = restart_fixture(&dir, "echo once >> turns");
+        meta.component_id = crate::model::TASK_ROOT_SCOPE.into();
+        meta.conversation_id = None;
+        let build = |request: &str, terminal: &str, transition| {
+            let mut metadata = meta.clone();
+            metadata.terminal_id = terminal.into();
+            Request::Build {
+                request_id: request.into(),
+                metadata: Box::new(metadata),
+                spec: spec.clone(),
+                transition: Box::new(transition),
+            }
+        };
+        let stale = approve(None);
+        plans::write(&dir, scope, "Edited private plan").unwrap();
+        assert!(
+            service
+                .handle("client", build("old", "agent", stale))
+                .unwrap_err()
+                .to_string()
+                .contains("changed")
+        );
+        assert!(
+            service
+                .handle("client", build("stale", "agent", approve(Some(7))))
+                .unwrap_err()
+                .to_string()
+                .contains("generation")
+        );
+        let result = service
+            .handle("client", build("request", "agent", approve(None)))
+            .unwrap();
+        let snapshot = wait_for_exit(&service, result.as_str().unwrap());
+        assert_eq!(
+            snapshot.notice.as_deref(),
+            Some("Started fresh · no recorded planner")
+        );
+        assert!(
+            service
+                .handle("other", build("duplicate", "other", approve(None)))
+                .is_err()
+        );
+        service.persist().unwrap();
+        drop(service);
+        let restored = Service::load(&dir).unwrap();
+        assert_eq!(
+            restored
+                .handle("client", build("request", "agent", approve(None)))
+                .unwrap(),
+            result
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("turns")).unwrap().trim(),
+            "once"
+        );
+        let receipt = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("build-"))
+            .unwrap();
+        let log = std::fs::read_to_string(receipt.path()).unwrap();
+        assert!(!log.contains("private plan") && !log.contains("echo once"));
+        assert!(log.contains("confirmed"));
+        drop(restored);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

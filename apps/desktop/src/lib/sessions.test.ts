@@ -2091,3 +2091,22 @@ test('a root terminal that is not the Chat lead is stopped and forgotten', async
   await removeTaskTerminal(TASK_ROOT_SCOPE, 'other', sid)
   expect(ipc.sessionForget).toHaveBeenCalledWith(sid)
 })
+
+test('a stale snapshot cannot confirm a lost Build reply', async () => {
+  const terminalId = useStore.getState().addRootTerminal(agent)
+  vi.mocked(ipc.taskRootStart).mockRejectedValueOnce(new Error('Build delivery uncertain'))
+  vi.mocked(ipc.terminalSnapshot).mockResolvedValueOnce({ running: true } as TerminalSnapshot)
+  await expect(
+    startTerminal(TASK_ROOT_SCOPE, terminalId, null, 'p', {
+      kickoff: { kind: 'implementPlan' },
+      build: {
+        planner: 'planner',
+        generation: 7,
+        automatic: true,
+        approvedMs: 1,
+        plan: { text: 'approved', cut: false },
+      },
+    }),
+  ).rejects.toThrow('Build delivery uncertain')
+  expect(ipc.taskRootStart).toHaveBeenCalledOnce()
+})

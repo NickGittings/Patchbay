@@ -80,7 +80,7 @@ struct AppState {
     service: Arc<service::Bridge>,
     agent_commands: Mutex<Option<Arc<patchbay_core::agent_bridge::Server>>>,
     activities: patchbay_core::agent_commands::ActivityLog,
-    questions: patchbay_core::agent_questions::Questions,
+    questions: Arc<patchbay_core::agent_questions::Questions>,
     projects: RwLock<HashMap<String, Arc<ProjectAccess>>>,
     workspace: Mutex<Workspace>,
     workspace_ready: std::sync::atomic::AtomicBool,
@@ -2279,17 +2279,45 @@ async fn terminal_start(
     .await
 }
 
-/// Start a configured root session with implementation instructions only.
-#[allow(clippy::too_many_arguments)]
+/// Coordinators keep their authenticated provider-run launch. Retire only the
+/// generation that supplied this worktree plan, with the same checks as a direct Build.
 #[tauri::command]
-async fn task_root_start(
-    request_id: String,
+async fn finish_planning(
+    state: State<'_, AppState>,
+    project_id: String,
+    task: Option<String>,
+    build: patchbay_core::build::Approval,
+) -> CmdResult<()> {
+    let (root, _) = task_repo(&state, &project_id)?;
+    let questions = state.questions.clone();
+    let bridge = state.service.clone();
+    blocking(move || {
+        let root = match task.as_deref() {
+            Some(id) => task_worktree_root(&root, id)?,
+            None => root,
+        };
+        if questions
+            .list()
+            .iter()
+            .any(|q| q.session_id == build.planner)
+        {
+            return Err("Answer the planner’s pending question before building".into());
+        }
+        let transition = Box::new(build.prepare(&root, task.as_deref()).map_err(err)?);
+        bridge.call(Request::FinishPlanning {
+            project_id,
+            task,
+            root,
+            transition,
+        })
+    })
+    .await
+}
+
+struct RootLaunch {
     purpose: Option<patchbay_core::pty::LaunchPurpose>,
     auto: Option<context::AutoBrief>,
-    resume: Option<bool>,
-    fresh_conversation: Option<bool>,
     project_id: String,
-    state: State<'_, AppState>,
     project: Project,
     component_ids: Vec<String>,
     terminal: TerminalSpec,
@@ -2299,14 +2327,44 @@ async fn task_root_start(
     review_session: Option<String>,
     chat_team: Option<String>,
     manual: Option<bool>,
-) -> CmdResult<String> {
-    let scoped = state.project(&project_id)?;
-    let access = scoped.access.snapshot();
-    let roots = scoped.roots();
-    let extensions = state.extensions.clone();
-    let bridge = state.service.clone();
-    let agent_server = state.agent_commands.lock().unwrap().clone();
-    blocking(move || {
+    build: Option<patchbay_core::build::Approval>,
+}
+struct PreparedRoot {
+    spec: patchbay_core::pty::SessionSpec,
+    metadata: session::Metadata,
+    transition: Option<patchbay_core::build::Transition>,
+}
+
+impl RootLaunch {
+    fn prepare(
+        self,
+        scoped: &ProjectAccess,
+        extensions: &Extensions,
+        bridge: &service::Bridge,
+        agent_server: Option<Arc<patchbay_core::agent_bridge::Server>>,
+        fresh_conversation: bool,
+        questions: &patchbay_core::agent_questions::Questions,
+    ) -> CmdResult<PreparedRoot> {
+        let Self {
+            purpose,
+            auto,
+            project_id,
+            project,
+            component_ids,
+            terminal,
+            task,
+            extra_context,
+            kickoff,
+            review_session,
+            chat_team,
+            manual,
+            build,
+        } = self;
+        let planner = build.as_ref().map(|a| a.planner.clone());
+        let mut project = project;
+        let access = scoped.access.snapshot();
+        let roots = scoped.roots();
+        access.trust(&mut project).map_err(err)?;
         let mut setup = None;
         if terminal.kind == model::TerminalKind::Agent
             && let Some(id) = task.as_deref()
@@ -2322,10 +2380,10 @@ async fn task_root_start(
         let fix =
             match (kickoff, review_session) {
                 (Some(context::Kickoff::FixFindings), Some(session)) => Some(context::Fix::Review(
-                    recorded_review(&bridge, &project_id, &session)?,
+                    recorded_review(bridge, &project_id, &session)?,
                 )),
                 (Some(context::Kickoff::FixFindings), None) => Some(context::Fix::Again(
-                    recorded_fix(&bridge, &project_id, task.as_deref(), &terminal.id)?,
+                    recorded_fix(bridge, &project_id, task.as_deref(), &terminal.id)?,
                 )),
                 _ => None,
             };
@@ -2355,17 +2413,17 @@ async fn task_root_start(
             component_ids
         };
         let purpose = purpose.unwrap_or_default();
+        let transition = build
+            .map(|approval| approval.prepare(Path::new(&project.root), task.as_deref()))
+            .transpose()
+            .map_err(err)?;
         let (kickoff, handoff) = if purpose == patchbay_core::pty::LaunchPurpose::Chat {
             (None, Vec::new())
         } else {
             context::root_handoff(&project, task.as_deref(), &selected, kickoff, fix.as_ref())
                 .map_err(err)?
         };
-        let kickoff = if fresh_conversation.unwrap_or(false) {
-            None
-        } else {
-            kickoff
-        };
+        let kickoff = if fresh_conversation { None } else { kickoff };
         let auto_section = auto.as_ref().map(|a| a.root_section(kickoff));
         let own = auto_section
             .into_iter()
@@ -2414,7 +2472,110 @@ async fn task_root_start(
         if terminal.kind == model::TerminalKind::Agent {
             agent_commands::inject(agent_server, &project_id, task.as_deref(), &mut spec);
         }
-        if fresh_conversation.unwrap_or(false) {
+
+        if let Some(id) = planner {
+            let verify = || -> CmdResult<()> {
+                if access.revision() != scoped.access.snapshot().revision() {
+                    return Err("Project access changed. Review the Build scope again.".into());
+                }
+                if questions.list().iter().any(|q| q.session_id == id) {
+                    return Err("Answer the planner’s pending question before building".into());
+                }
+                let tree = patchbay_core::git::repo_root(Path::new(&project.root))
+                    .unwrap_or_else(|| PathBuf::from(&project.root));
+                patchbay_core::orchestration::chat::implementation_available(
+                    Path::new(&project.root),
+                    &project_id,
+                    &tree,
+                    auto.is_some(),
+                    chat_team.as_deref(),
+                )
+                .map_err(err)
+            };
+            if let Err(error) = verify() {
+                if let Some(file) = context::owned_briefing(&spec) {
+                    context::remove_owned_briefing_file(&file);
+                }
+                return Err(error);
+            }
+        }
+        Ok(PreparedRoot {
+            spec,
+            metadata,
+            transition,
+        })
+    }
+}
+
+/// Start a configured root session with implementation instructions only.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn task_root_start(
+    request_id: String,
+    purpose: Option<patchbay_core::pty::LaunchPurpose>,
+    auto: Option<context::AutoBrief>,
+    resume: Option<bool>,
+    fresh_conversation: Option<bool>,
+    project_id: String,
+    state: State<'_, AppState>,
+    project: Project,
+    component_ids: Vec<String>,
+    terminal: TerminalSpec,
+    task: Option<String>,
+    extra_context: Option<Vec<ContextSection>>,
+    kickoff: Option<context::Kickoff>,
+    review_session: Option<String>,
+    chat_team: Option<String>,
+    manual: Option<bool>,
+    build: Option<patchbay_core::build::Approval>,
+) -> CmdResult<String> {
+    if build.is_some() != matches!(kickoff, Some(context::Kickoff::ImplementPlan)) {
+        return Err("Review the plan before starting Build".into());
+    }
+    if build.is_some()
+        && (resume.unwrap_or(false)
+            || fresh_conversation.unwrap_or(false)
+            || purpose == Some(patchbay_core::pty::LaunchPurpose::Chat)
+            || terminal.kind != model::TerminalKind::Agent)
+    {
+        return Err("Build requires a dedicated Builder terminal".into());
+    }
+    let questions = state.questions.clone();
+    let scoped = state.project(&project_id)?;
+    let extensions = state.extensions.clone();
+    let bridge = state.service.clone();
+    let agent_server = state.agent_commands.lock().unwrap().clone();
+    blocking(move || {
+        let PreparedRoot {
+            spec,
+            metadata,
+            transition,
+        } = RootLaunch {
+            purpose,
+            auto,
+            project_id,
+            project,
+            component_ids,
+            terminal,
+            task,
+            extra_context,
+            kickoff,
+            review_session,
+            chat_team,
+            manual,
+            build,
+        }
+        .prepare(
+            &scoped,
+            &extensions,
+            &bridge,
+            agent_server,
+            fresh_conversation.unwrap_or(false),
+            &questions,
+        )?;
+        if let Some(transition) = transition {
+            bridge.build(spec, metadata, request_id, transition)
+        } else if fresh_conversation.unwrap_or(false) {
             bridge.new_conversation(spec, metadata, request_id)
         } else {
             bridge.launch(spec, metadata, request_id, resume.unwrap_or(false))
@@ -4222,6 +4383,7 @@ pub fn run() {
                 plan_transfer,
                 plan_transfer_pending,
                 task_root_start,
+                finish_planning,
                 merge_destination_resolve,
                 merge_source_changes,
                 merge_agent_start,

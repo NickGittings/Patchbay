@@ -72,6 +72,7 @@ import {
 import { graphActionIn } from './actions'
 import { agentDevices, planTerminals } from './plan'
 import { jobTerminal, namesRejection, rejectionText } from './agentModels'
+import { automaticBuild, BUILD_UNCERTAIN } from './buildTransition'
 import { implementPlannerPlan } from './planHandoff'
 import { refreshTasks } from './tasks'
 import { fixReviewFindings } from './reviewHandoff'
@@ -471,6 +472,8 @@ function patch(
   if (!run) return
   update = pauseDefaults(update)
   if (update.stage && update.stage !== run.stage) update.recovery = undefined
+  if ((update.stage && update.stage !== 'implement') || update.sessionId)
+    update.handoffPlanner = undefined
   if (update.status && update.status !== 'running') update.restartPending = false
   // A run in place has no merge to finish its task, so finishing the run does.
   if (update.status === 'done' && inPlace(run)) update.taskDoneAtMs = Date.now()
@@ -1037,6 +1040,7 @@ export async function startAuto(projectId: string, task: string | null, settings
     const { storyId, ...baseSettings } = settings
     const run: AutoRun = {
       ...baseSettings,
+      automaticBuild: automaticBuild(useStore.getState().workspaceSettings),
       ...(reviewChecks.length ? { reviewChecks } : {}),
       runId,
       ownershipId: runId,
@@ -1813,10 +1817,7 @@ async function stopLaunches(stopping: Tracked[]) {
 }
 /** Stop every session the run tracks while its process generation still belongs to the run. */
 const stopTracked = (run: AutoRun) =>
-  stopOwned(
-    run,
-    launches(run).map((l) => l.sessionId),
-  )
+  stopLaunches(run.handoffPlanner && !run.sessionId ? [run.handoffPlanner] : launches(run))
 export function stopAuto(projectId: string, task: string | null): void
 export function stopAuto(
   projectId: string,
@@ -3247,16 +3248,21 @@ async function drive(projectId: string, task: string | null) {
         // An agent whose stage didn't finish (a merge that stopped on conflicts or failing checks,
         // an unreadable verdict) stays for the user to answer; one that finished is done.
         const finished = decision.stage !== run.stage
-        // The planner Auto takes over is stopped too: it belongs to the project, not the run.
-        if (finished && run.stage === 'plan' && session?.running && !ownsSession(run))
-          await terminalStop(run.sessionId!)
-        if (finished) await stopTracked(run)
+        // The handoff checks the accepted revision and stops the exact planner generation.
+        if (finished && !(run.stage === 'plan' && decision.stage === 'implement')) {
+          if (run.stage === 'plan' && session?.running && !ownsSession(run))
+            await terminalStop(run.sessionId!)
+          await stopTracked(run)
+        }
         if (!current()) return
         patch(
           projectId,
           task,
           {
             ...decision,
+            ...(run.stage === 'plan' && decision.stage === 'implement'
+              ? { handoffPlanner: { ...launches(run)[0], generation: session?.generation } }
+              : {}),
             // A kept agent stays tracked, so Stop still ends it.
             ...(finished
               ? {
@@ -3658,6 +3664,8 @@ async function drive(projectId: string, task: string | null) {
             {
               projectId,
               task,
+              automaticBuild: run.automaticBuild ?? false,
+              autoRunId: runId,
               ...(providerRunId ? { providerRunId } : {}),
             },
             ...(run.workers ? [run.workers] : []),
@@ -3843,6 +3851,8 @@ async function drive(projectId: string, task: string | null) {
         )
           return
         pause('The source changed since review; Resume to review again')
+      } else if (latest.stage === 'implement' && String(e).includes(BUILD_UNCERTAIN)) {
+        pause(String(e), 'needsUser')
       } else if (launching)
         patch(projectId, task, { status: 'failed', reason: String(e) }, String(e))
       else pause(String(e), 'interrupted')

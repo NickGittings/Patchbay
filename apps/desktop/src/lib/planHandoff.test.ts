@@ -13,6 +13,7 @@ vi.mock('./ipc', () => ({
   proposalRead: vi.fn(),
   proposalApply: vi.fn(),
   terminalStop: vi.fn(),
+  finishPlanning: vi.fn(),
   storyList: vi.fn(),
   storyUpdate: vi.fn(),
 }))
@@ -74,7 +75,7 @@ test('one click hands off a whole-project plan using the planner provider', asyn
   const s = useStore.getState()
   expect(s.highlighted).toEqual([])
   expect(s.view).toBe('implementation')
-  expect(ipc.terminalStop).toHaveBeenCalledWith(sid)
+  expect(ipc.terminalStop).not.toHaveBeenCalled()
   expect(s.rootTerminals.at(-1)).toMatchObject({
     kind: 'agent',
     command: claude.command,
@@ -85,7 +86,11 @@ test('one click hands off a whole-project plan using the planner provider', asyn
     s.rootTerminals.at(-1)!.id,
     null,
     'p',
-    { kickoff: { kind: 'implementPlan' } },
+    {
+      build: expect.objectContaining({ automatic: false }),
+      beforeBuild: expect.any(Function),
+      kickoff: { kind: 'implementPlan' },
+    },
   )
 })
 
@@ -141,12 +146,12 @@ test('a missing plan leaves the planner open and starts no agent', async () => {
   expect(startTerminal).not.toHaveBeenCalled()
 })
 
-test('a launch failure after stopping the planner stays in Plan and reports the error', async () => {
+test('a Builder preflight failure leaves the planner alone and stays in Plan and reports the error', async () => {
   const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
   useStore.setState({ sessions: { [sid]: { running: true } } })
   vi.mocked(startTerminal).mockRejectedValue(new Error('Launch failed'))
   await expect(implementPlannerPlan('claude')).rejects.toThrow('Launch failed')
-  expect(ipc.terminalStop).toHaveBeenCalledWith(sid)
+  expect(ipc.terminalStop).not.toHaveBeenCalled()
   expect(useStore.getState().view).toBe('plan')
 })
 
@@ -212,13 +217,17 @@ test('Build uses the worktree plan without copying the project draft', async () 
   )
   await implementPlannerPlan('claude')
   expect(ipc.planWrite).not.toHaveBeenCalled()
-  expect(ipc.terminalStop).toHaveBeenCalledWith(sid)
+  expect(ipc.terminalStop).not.toHaveBeenCalled()
   expect(startTerminal).toHaveBeenCalledWith(
     TASK_ROOT_SCOPE,
     useStore.getState().rootTerminals.at(-1)!.id,
     'later',
     'p',
-    { kickoff: { kind: 'implementPlan' } },
+    {
+      build: expect.objectContaining({ automatic: false }),
+      beforeBuild: expect.any(Function),
+      kickoff: { kind: 'implementPlan' },
+    },
   )
 })
 
@@ -264,6 +273,8 @@ test('Auto implements the project plan and returns the launched session', async 
     requestId: 'request',
   })
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, terminalId, 'later', 'p', {
+    build: expect.objectContaining({ automatic: false }),
+    beforeBuild: expect.any(Function),
     kickoff: { kind: 'implementPlan' },
     auto,
   })
@@ -282,7 +293,7 @@ test('Auto does not use a project draft when its worktree has no plan', async ()
   expect(startTerminal).not.toHaveBeenCalled()
 })
 
-test('Auto handing off a manual planner stops it before implementation', async () => {
+test('Auto hands a manual planner to the service for a generation-checked stop', async () => {
   const planner = sessionId(PLAN_SCOPE, 'claude', null, 'p')
   useStore.setState({ sessions: { [planner]: { running: true } } })
   await implementPlannerPlan('claude', {
@@ -291,7 +302,7 @@ test('Auto handing off a manual planner stops it before implementation', async (
     effortNote: '',
     commit: true,
   })
-  expect(ipc.terminalStop).toHaveBeenCalledWith(planner)
+  expect(ipc.terminalStop).not.toHaveBeenCalled()
   expect(startTerminal).toHaveBeenCalledOnce()
 })
 
@@ -325,7 +336,12 @@ test('manual and Auto implementation send the same kickoff', async () => {
       useStore.getState().rootTerminals.at(-1)!.id,
       null,
       'p',
-      { kickoff: { kind: 'implementPlan' }, auto: brief },
+      {
+        build: expect.objectContaining({ automatic: false }),
+        beforeBuild: expect.any(Function),
+        kickoff: { kind: 'implementPlan' },
+        auto: brief,
+      },
     )
   }
 })
@@ -425,6 +441,8 @@ test('an explicit handoff copies the plan and creates a terminal in a background
   expect(s.dirty).toBe(false)
   expect(ipc.planWrite).not.toHaveBeenCalled()
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, terminal.id, 'background', 'p', {
+    build: expect.objectContaining({ automatic: false }),
+    beforeBuild: expect.any(Function),
     kickoff: { kind: 'implementPlan' },
   })
 })
@@ -447,6 +465,8 @@ test('an explicit handoff stays pinned across project and worktree changes durin
   expect(s.rootTerminals.some((t) => t.command === claude.command)).toBe(false)
   expect(s.projects.p.state!.taskWorkspaces.bg.rootTerminals).toHaveLength(2)
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, expect.any(String), 'bg', 'p', {
+    build: expect.objectContaining({ automatic: false }),
+    beforeBuild: expect.any(Function),
     kickoff: { kind: 'implementPlan' },
   })
 })
@@ -545,4 +565,75 @@ test('the Builder is added for the implement role, whose model each launch takes
   await implementPlannerPlan('claude')
   expect(useStore.getState().rootTerminals.at(-1)).toMatchObject({ role: 'implement' })
   expect(useStore.getState().rootTerminals.at(-1)).not.toHaveProperty('model')
+})
+
+test('Automatic sends the accepted editor revision and recorded generation to Build', async () => {
+  const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
+  useStore.setState({
+    workspaceSettings: { automaticBuild: true },
+    sessions: { [sid]: { generation: 12, running: false } },
+  })
+  const plan = { text: 'Edited plan', cut: false, savedMs: 34 }
+  vi.mocked(ipc.planRead).mockResolvedValue(plan)
+  await implementPlannerPlan('claude')
+  expect(vi.mocked(startTerminal).mock.lastCall?.[4]?.build).toMatchObject({
+    planner: sid,
+    generation: 12,
+    automatic: true,
+    plan,
+  })
+})
+
+test('Auto uses its captured preference and Stop cancels after extension preparation', async () => {
+  const auto = {
+    runId: 'run',
+    status: 'running',
+    stage: 'implement',
+    automaticBuild: true,
+  } as import('../types').AutoRun
+  useStore.setState({ auto, workspaceSettings: { automaticBuild: false } })
+  vi.mocked(startTerminal).mockImplementationOnce(
+    async (_component, _terminal, _task, _project, options) => {
+      expect(options?.build?.automatic).toBe(true)
+      useStore.setState({ auto: { ...auto, status: 'stopped' } })
+      options?.beforeBuild?.()
+      return 'unexpected'
+    },
+  )
+  await expect(
+    implementPlannerPlan(
+      'claude',
+      { goal: 'Goal', fixFloor: null, effortNote: '', commit: true },
+      undefined,
+      'stay',
+      { projectId: 'p', task: null, automaticBuild: true, autoRunId: 'run' },
+    ),
+  ).rejects.toThrow('no longer owns')
+  expect(ipc.storyUpdate).not.toHaveBeenCalled()
+})
+
+test('Auto reconciles an exact request across controller restart before accepting any newer edits', async () => {
+  const auto = {
+    runId: 'resumed',
+    ownershipId: 'lease',
+    stage: 'implement',
+    status: 'running',
+  } as import('../types').AutoRun
+  const record = {
+    id: 'original',
+    metadata: { componentId: TASK_ROOT_SCOPE, projectId: 'p', task: null },
+    snapshot: { generation: 3 },
+    requestIds: ['build-lease'],
+  } as import('../types').SessionRecord
+  useStore.setState({ auto, sessionRecords: [record] })
+  const result = await implementPlannerPlan(
+    'claude',
+    { goal: 'g', fixFloor: null, effortNote: '', commit: true },
+    undefined,
+    'stay',
+    { projectId: 'p', task: null, autoRunId: 'resumed' },
+  )
+  expect(result.sessionId).toBe('original')
+  expect(ipc.planRead).not.toHaveBeenCalled()
+  expect(startTerminal).not.toHaveBeenCalled()
 })

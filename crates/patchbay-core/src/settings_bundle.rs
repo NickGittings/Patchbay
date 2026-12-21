@@ -27,6 +27,7 @@ pub const PORTABLE_SETTINGS: &[&str] = &[
     "autoKeepAwake",
     "mergeCleanup",
     "autoWorktreeCleanup",
+    "automaticBuild",
     "reviewCouncil",
     "chatWorkflow",
 ];

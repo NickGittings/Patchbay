@@ -17,6 +17,7 @@ import { defaultChatPreset } from '../lib/chatAgent'
 import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
 import { DANGEROUSLY_APPROVE_PERMISSIONS } from '../lib/agentPermissions'
+import { AUTOMATIC_BUILD } from '../lib/buildTransition'
 import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
 import { agentDevices } from '../lib/plan'
 import { useStore } from '../store'
@@ -288,6 +289,23 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
                     ))}
                   </select>
                 </label>
+                {role === 'implement' && (
+                  <label className="settings-field">
+                    Build conversation
+                    <select
+                      value={settings[AUTOMATIC_BUILD] ? 'automatic' : 'fresh'}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          [AUTOMATIC_BUILD]: e.target.value === 'automatic',
+                        })
+                      }
+                    >
+                      <option value="fresh">Start fresh</option>
+                      <option value="automatic">Automatic</option>
+                    </select>
+                  </label>
+                )}
               </RoleModels>
             )
           })}

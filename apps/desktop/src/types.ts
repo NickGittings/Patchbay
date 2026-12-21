@@ -216,6 +216,8 @@ export interface AutoLaunch {
   observedWorking?: boolean
 }
 export interface AutoRun {
+  automaticBuild?: boolean
+  handoffPlanner?: AutoLaunch & { generation?: number; owned: boolean }
   /** Resolve routine decisions and recover while this project is open. */
   autonomous?: boolean
   /** Startup continuation, cleared before resuming; never overrides an explicit pause. */

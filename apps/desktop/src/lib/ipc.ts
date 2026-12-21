@@ -719,6 +719,11 @@ export const setExtensionHosts = (id: string, hosts: string[]) =>
 /** Refuses a clean review unless `cleanOk`: Auto fixing validation failures beside it. */
 export const reviewFixTask = (sessionId: string, projectId: string, cleanOk = false) =>
   invoke<string | null>('review_fix_task', { sessionId, projectId, cleanOk })
+export const finishPlanning = (
+  projectId: string,
+  task: string | null,
+  build: import('./buildTransition').BuildApproval,
+) => invoke<void>('finish_planning', { projectId, task, build })
 export const taskRootStart = async (
   project: Project,
   componentIds: string[],
@@ -733,8 +738,13 @@ export const taskRootStart = async (
   chatTeam?: string,
   /** Launched by the person: never refused because a merge agent holds the worktree. */
   manual = false,
-) =>
-  invoke<string>('task_root_start', {
+  handoff?: { approval: import('./buildTransition').BuildApproval; beforeBuild?: () => void },
+) => {
+  const context =
+    terminal.kind === 'agent' ? await extraContext(project, componentIds, undefined, task) : []
+  handoff?.beforeBuild?.()
+  return invoke<string>('task_root_start', {
+    ...(handoff ? { build: handoff.approval } : {}),
     projectId: project.projectId,
     project,
     componentIds,
@@ -749,9 +759,9 @@ export const taskRootStart = async (
     ...(manual ? { manual } : {}),
     kickoff: kickoff?.kind === 'fixFindings' ? { kind: kickoff.kind } : kickoff,
     reviewSession: kickoff?.kind === 'fixFindings' ? kickoff.reviewSession : undefined,
-    extraContext:
-      terminal.kind === 'agent' ? await extraContext(project, componentIds, undefined, task) : [],
+    extraContext: context,
   })
+}
 /** A planner submitted a proposal (`agent_commands.rs` emits it). */
 export const PROPOSAL_EVENT = 'patchbay://proposal'
 export const onProposal = (

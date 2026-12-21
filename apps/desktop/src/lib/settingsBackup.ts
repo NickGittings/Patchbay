@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { useStore } from '../store'
 import type { AgentRoles, DeviceManifest } from '../types'
 import { restoredAgentRoles } from './agentRoles'
+import { AUTOMATIC_BUILD } from './buildTransition'
 import { AGENT_MODELS } from './agentModels'
 import { restoredNotifications } from './notificationSettings'
 import { restoredUsage } from './usageSettings'
@@ -18,6 +19,7 @@ export const PORTABLE_SETTINGS = [
   'chatAgent',
   'autoKeepAwake',
   'autoWorktreeCleanup',
+  AUTOMATIC_BUILD,
   'mergeCleanup',
   'reviewCouncil',
   'chatWorkflow',

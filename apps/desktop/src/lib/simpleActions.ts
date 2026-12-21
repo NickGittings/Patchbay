@@ -12,7 +12,7 @@ type Entry = SimpleEntry extends infer E
     : never
   : never
 
-type Run = { generation?: number; startedMs?: number } | null | undefined
+type Run = { generation?: number; startedMs?: number; notice?: string | null } | null | undefined
 
 /**
  * The run launch `requestId` started in `sid`: the run of the record whose latest request it is,
@@ -43,7 +43,11 @@ export async function launchedRun(sid: string, requestId: string) {
       useStore.getState().setSession(sid, sessionFromSnapshot(known, record.snapshot, record))
   }
   return record?.snapshot
-    ? { generation: record.snapshot.generation, startedMs: record.snapshot.startedMs }
+    ? {
+        generation: record.snapshot.generation,
+        startedMs: record.snapshot.startedMs,
+        ...(record.snapshot.notice ? { notice: record.snapshot.notice } : {}),
+      }
     : undefined
 }
 
@@ -69,6 +73,7 @@ export async function logLaunch(
         : undefined
   logSimple(projectId, task, {
     ...entry,
+    ...(entry.action === 'implement' ? { text: run?.notice ?? entry.text ?? 'Started fresh' } : {}),
     generation: run?.generation,
     atMs: entry.atMs ?? (options?.atRunStart ? run?.startedMs : undefined),
   })
@@ -81,6 +86,19 @@ export function logSimple(projectId: string, task: string | null, entry: Entry) 
   const simple = (state.activeTask === task
     ? state.simple
     : state.taskWorkspaces[task ?? '']?.simple) ?? { startedMs: entry.atMs ?? Date.now(), log: [] }
+  if (
+    entry.kind === 'action' &&
+    entry.action === 'implement' &&
+    entry.generation !== undefined &&
+    simple.log.some(
+      (e) =>
+        e.kind === 'action' &&
+        e.action === 'implement' &&
+        e.sessionId === entry.sessionId &&
+        e.generation === entry.generation,
+    )
+  )
+    return
   if (
     entry.kind === 'reply' &&
     simple.log.some(

@@ -10,6 +10,7 @@ pub mod actions;
 pub mod agent_context;
 pub mod attachments;
 pub mod branches;
+pub mod build;
 pub mod chat_history;
 mod codex;
 mod codex_config;

@@ -1,3 +1,4 @@
+import { automaticBuild, BUILD_UNCERTAIN } from './buildTransition'
 import { agentGoal } from './untrusted'
 import { requireDeviceAuth } from './providerAuth'
 import { createProviderRun, providerRuns, startProviderJob } from './orchestration'
@@ -5,7 +6,7 @@ import { roleDevices } from './agentRoles'
 import { findStory, startedStatus, updateStory } from './stories'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import { TASK_ROOT_SCOPE, plannerSessionId, sessionId } from '../types'
-import { planRead, proposalApply, proposalRead, terminalStop } from './ipc'
+import { planRead, proposalApply, proposalRead, finishPlanning } from './ipc'
 import { roleDevice } from './agentRoles'
 import { agentDevices, plannerDevice } from './plan'
 import { savePlanDraft } from './planDrafts'
@@ -16,6 +17,8 @@ import { refreshTasks } from './tasks'
 export type HandoffTarget = {
   projectId: string
   task: string | null
+  automaticBuild?: boolean
+  autoRunId?: string
   providerRunId?: string
   /** The chat team that owns this worktree. Its lead coordinates workers, so one agent starts. */
   chatTeam?: string
@@ -33,6 +36,7 @@ async function handoffPlannerPlan(
   target?: HandoffTarget,
   workerIds?: string[],
 ) {
+  const approvedMs = Date.now()
   const initial = useStore.getState()
   const projectId = target?.projectId ?? initial.project?.id
   if (!projectId) throw new Error('Open a project first')
@@ -40,6 +44,19 @@ async function handoffPlannerPlan(
   if (!state) throw new Error('Open a project first')
   const task = target ? target.task : initial.activeTask
   const workspace = workspaceOf(state, task)
+  const reserved = target?.autoRunId ? workspace.auto?.handoffPlanner : undefined
+  const sid = reserved?.sessionId ?? plannerSessionId(plannerId, projectId, task)
+  const generation = reserved
+    ? reserved.generation
+    : (initial.sessions[sid]?.generation ??
+      initial.sessionRecords.find((r) => r.id === sid)?.snapshot?.generation)
+  const automatic = auto
+    ? target?.automaticBuild === true
+    : automaticBuild(initial.workspaceSettings)
+  // A resumed controller has a new runId, but the worktree lease stays with this run.
+  const buildRequest = target?.autoRunId
+    ? `build-${workspace.auto?.ownershipId ?? target.autoRunId}`
+    : undefined
   const story = workspace.planStoryTerminal === plannerId ? workspace.planStory : null
   const device =
     (deviceId && agentDevices(initial.devices).find((d) => d.id === deviceId)) ||
@@ -56,7 +73,57 @@ async function handoffPlannerPlan(
     if (!auto) refuseWhileAutoRuns(projectId, task)
     const state = projectStateOf(projectId, s)
     if (!state) throw new Error('Open the project first')
+    if (target?.autoRunId) {
+      const run = workspaceOf(state, task).auto
+      if (run?.runId !== target.autoRunId || run.status !== 'running' || run.stage !== 'implement')
+        throw new Error('Auto no longer owns this Build')
+    }
     return state
+  }
+  const markStoryBuilding = async () => {
+    if (story) {
+      try {
+        const item = await findStory(projectId, story)
+        const patch = startedStatus(item, 'building')
+        const link = task && item.task !== task
+        if (link || patch.status)
+          await updateStory(projectId, story, { ...patch, ...(link ? { task } : {}) })
+        const state = projectStateOf(projectId)
+        const planned = state && workspaceOf(state, task)
+        if (planned?.planStory === story && planned.planStoryTerminal === plannerId)
+          useStore
+            .getState()
+            .patchTask(projectId, task, { planStory: null, planStoryTerminal: null })
+      } catch (e) {
+        useStore
+          .getState()
+          .setMessage(
+            `Implementation started, but its story could not be updated: ${String(e)}`,
+            undefined,
+            undefined,
+            'error',
+          )
+      }
+    }
+  }
+  const previous =
+    buildRequest && !target?.providerRunId
+      ? useStore
+          .getState()
+          .sessionRecords.find(
+            (r) =>
+              r.metadata.projectId === projectId &&
+              (r.metadata.task ?? null) === task &&
+              r.metadata.componentId === TASK_ROOT_SCOPE &&
+              r.requestIds?.includes(buildRequest),
+          )
+      : undefined
+  if (previous) {
+    if (!previous.snapshot || previous.requestIds?.at(-1) !== buildRequest)
+      throw new Error(`${BUILD_UNCERTAIN}. Inspect the original Builder.`)
+    current()
+    await markStoryBuilding()
+    return { sessionId: previous.id, requestId: buildRequest, implementationRun: undefined }
   }
   const authWorkers = workerIds
     ? agentDevices(initial.devices).filter((d) => workerIds.includes(d.id))
@@ -85,10 +152,6 @@ async function handoffPlannerPlan(
     throw new Error(
       'No plan received yet. Ask the planner to finish its plan. Claude’s native plans require the Claude integration in Settings → Agent providers.',
     )
-  // Accepting a plan ends its planner, including one Auto took over manually.
-  const sid = plannerSessionId(plannerId, projectId, task)
-  current()
-  if (useStore.getState().sessions[sid]?.running) await terminalStop(sid)
   const s = current()
   // A running agent cannot receive a new startup briefing. Keep previous work
   // available and create a fresh session for this accepted plan.
@@ -101,6 +164,7 @@ async function handoffPlannerPlan(
     : auto || target?.chatTeam
       ? []
       : roleDevices(initial.devices, useStore.getState().agentRoles, 'worker')
+  const build = { planner: sid, generation, automatic, approvedMs, plan }
   let launched: { sessionId: string; requestId?: string; implementationRun?: string }
   if (workers.length) {
     const project = projectOf(projectId)
@@ -131,6 +195,10 @@ async function handoffPlannerPlan(
         ...(auto?.autonomous ? [auto] : []),
       ))
     current()
+    if (!run.coordinator?.sessionId) {
+      await finishPlanning(projectId, task, build)
+      current()
+    }
     const started = run.coordinator?.sessionId
       ? run
       : await startProviderJob(project, run.id, run.coordinator!.id)
@@ -147,10 +215,14 @@ async function handoffPlannerPlan(
     try {
       requestId = await startTerminal(TASK_ROOT_SCOPE, terminalId, task, projectId, {
         kickoff: { kind: 'implementPlan' },
+        build,
+        beforeBuild: current,
+        buildRequest,
         auto,
         chatTeam: target?.chatTeam,
       })
     } catch (e) {
+      if (String(e).includes(BUILD_UNCERTAIN)) throw e
       // Leave nothing behind for a build that didn't start.
       const failed = useStore.getState()
       if (target) failed.removeTaskTerminal(TASK_ROOT_SCOPE, terminalId, target)
@@ -160,28 +232,7 @@ async function handoffPlannerPlan(
     }
     launched = { sessionId: sessionId(TASK_ROOT_SCOPE, terminalId, task, projectId), requestId }
   }
-  if (story) {
-    try {
-      const item = await findStory(projectId, story)
-      const patch = startedStatus(item, 'building')
-      const link = task && item.task !== task
-      if (link || patch.status)
-        await updateStory(projectId, story, { ...patch, ...(link ? { task } : {}) })
-      const state = projectStateOf(projectId)
-      const planned = state && workspaceOf(state, task)
-      if (planned?.planStory === story && planned.planStoryTerminal === plannerId)
-        useStore.getState().patchTask(projectId, task, { planStory: null, planStoryTerminal: null })
-    } catch (e) {
-      useStore
-        .getState()
-        .setMessage(
-          `Implementation started, but its story could not be updated: ${String(e)}`,
-          undefined,
-          undefined,
-          'error',
-        )
-    }
-  }
+  await markStoryBuilding()
   // The agent is running now, so a later switch away only skips the view change; its caller
   // still learns the session it has to track, and the launch request that started its run.
   const after = useStore.getState()

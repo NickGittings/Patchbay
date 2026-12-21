@@ -884,7 +884,7 @@ test.each([false, true])(
         expect.objectContaining({ goal: 'Implement the description', commit: true }),
         'codex',
         chatMode ? 'stay' : 'follow',
-        { projectId: 'p', task: 't' },
+        { projectId: 'p', task: 't', automaticBuild: false, autoRunId: expect.any(String) },
       )
     })
   },
@@ -1846,7 +1846,7 @@ test.each(['running', 'paused', 'waitingOnYou'] as const)(
   },
 )
 
-test('Auto stops a planner it took over before handing off the completed plan', async () => {
+test('Auto keeps an adopted planner until the handoff checks its generation', async () => {
   vi.useFakeTimers()
   vi.setSystemTime(1000)
   load()
@@ -1867,11 +1867,8 @@ test('Auto stops a planner it took over before handing off the completed plan', 
   await withFollower(async () => {
     await flush()
     await vi.advanceTimersByTimeAsync(5000)
-    expect(ipc.terminalStop).toHaveBeenCalledWith('s')
+    expect(ipc.terminalStop).not.toHaveBeenCalledWith('s')
     expect(implementPlannerPlan).toHaveBeenCalledOnce()
-    expect(vi.mocked(ipc.terminalStop).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(implementPlannerPlan).mock.invocationCallOrder[0],
-    )
   })
 })
 
@@ -4389,7 +4386,10 @@ test('rebuilding controllers keeps a sibling handoff and planner independent', a
   await withFollower(async () => {
     await flush()
     expect(implementPlannerPlan).toHaveBeenCalledOnce()
-    expect(vi.mocked(implementPlannerPlan).mock.calls[0][4]).toEqual({ projectId: 'p', task: 't' })
+    expect(vi.mocked(implementPlannerPlan).mock.calls[0][4]).toMatchObject({
+      projectId: 'p',
+      task: 't',
+    })
     expect(awaitSessions.startTerminal).toHaveBeenCalledOnce()
     expect(autoRun('p', null)).toMatchObject({ status: 'running', plannerTurn: true })
   })
@@ -4573,7 +4573,7 @@ test.each([true, false])(
   },
 )
 
-test('disconnect after stopping a completed planner preserves its implementation handoff', async () => {
+test('disconnect before dispatch preserves the planner reservation and implementation handoff', async () => {
   load()
   agent('review', 1500)
   vi.mocked(ipc.planRead).mockResolvedValue({ text: '# Finished plan', cut: false })
@@ -4586,8 +4586,11 @@ test('disconnect after stopping a completed planner preserves its implementation
     planMark: 'old',
     plannerTurn: true,
   })
-  vi.mocked(ipc.terminalStop).mockImplementation(async () => {
-    useStore.setState({ serviceConnected: false, sessions: {} })
+  const unsubscribe = useStore.subscribe(() => {
+    if (autoRun('p', 't')?.stage === 'implement') {
+      unsubscribe()
+      useStore.setState({ serviceConnected: false, sessions: {} })
+    }
   })
   const { implementPlannerPlan } = await import('./planHandoff')
   await withFollower(async () => {

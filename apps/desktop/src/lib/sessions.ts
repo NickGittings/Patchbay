@@ -312,6 +312,9 @@ interface Launch {
   runtime?: RuntimeTerminal
   story?: string
   scanRound?: string
+  build?: import('./buildTransition').BuildApproval
+  beforeBuild?: () => void
+  buildRequest?: string
   kickoff?: Kickoff
   /** What a planner the chat lead started should plan. */
   planRequest?: string
@@ -396,6 +399,9 @@ export interface StartTerminalOptions {
   purpose?: 'ordinary' | 'chat'
   story?: string
   scanRound?: string
+  build?: import('./buildTransition').BuildApproval
+  beforeBuild?: () => void
+  buildRequest?: string
   kickoff?: Kickoff
   /** What a planner the chat lead started should plan. */
   planRequest?: string
@@ -424,6 +430,9 @@ export function startTerminal(
     launch = captureLaunch(componentId, terminalId, task, projectId, !!options.auto)
     launch.purpose = options.purpose
     launch.scanRound = options.scanRound
+    launch.build = options.build
+    launch.beforeBuild = options.beforeBuild
+    launch.buildRequest = options.buildRequest
     launch.kickoff = options.kickoff
     launch.planRequest = options.planRequest
     if (options.components) launch.highlighted = options.components
@@ -598,7 +607,9 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
   const intent = launch.freshConversation ? 'fresh' : 'start'
   const previous = launchRequests.get(sid)
   const requestId =
-    (!launch.restart && previous?.intent === intent && previous.id) || crypto.randomUUID()
+    launch.buildRequest ||
+    (!launch.restart && previous?.intent === intent && previous.id) ||
+    crypto.randomUUID()
   launchRequests.set(sid, { id: requestId, intent })
   const sharedChat = componentId === MAP_SCOPE || componentId === PLAN_SCOPE
   const chatLaunch = sharedChat
@@ -688,6 +699,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           purpose,
           launch.chatTeam,
           !reports(launch),
+          ...(launch.build ? [{ approval: launch.build, beforeBuild: launch.beforeBuild }] : []),
         )
         if (fix) fixSessions.add(sid)
       } else if (runtime?.commandId)
@@ -753,18 +765,19 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
     } catch (e) {
       // Nothing was requested, so there is nothing to check; the handoff reports it.
       if (e instanceof LaunchCancelled) throw e
-      // Another window may have auto-started the same shell in the meantime. A handoff's fresh
-      // root terminal never ran before, so any snapshot means the service started it and only the
-      // reply was lost, even if the agent has already exited. A planner may have run before.
-      const snapshot = launch.freshConversation
-        ? null
-        : await terminalSnapshot(sid, 0).catch(() => null)
+      // A Build or conversation replacement requires the exact request, even after exit.
+      // Ordinary shells may have been started by another window.
+      const snapshot =
+        launch.freshConversation || launch.build
+          ? null
+          : await terminalSnapshot(sid, 0).catch(() => null)
       const fresh = componentId === TASK_ROOT_SCOPE && !!launch.kickoff
-      const started = launch.freshConversation
-        ? !!(await launchedRun(sid, requestId))
-        : fresh
-          ? !!snapshot
-          : !!snapshot?.running
+      const started =
+        launch.freshConversation || launch.build
+          ? !!(await launchedRun(sid, requestId))
+          : fresh
+            ? !!snapshot
+            : !!snapshot?.running
       if (started) {
         launchRequests.delete(sid)
         launch.started = true

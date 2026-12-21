@@ -723,7 +723,7 @@ export function displayPromptText(text: string): string {
 const actionText = (entry: Extract<SimpleEntry, { kind: 'action' }>) =>
   ({
     plan: `Planning${entry.text ? ` ${entry.text}` : ''}…`,
-    implement: 'Building…',
+    implement: entry.text ? `Build · ${entry.text}` : 'Building…',
     review: 'Reviewing…',
     fix: 'Fixing findings…',
     merge: 'Checking and merging…',

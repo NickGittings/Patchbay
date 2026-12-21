@@ -155,7 +155,7 @@ fn load(root: &Path, task: Option<&str>) -> Result<Option<Saved>> {
 
 /// A saved plan for the editor: empty when there is none yet, and `cut` when
 /// the file is longer than [`PLAN_LIMIT`] (so saving `text` would lose the rest).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub text: String,

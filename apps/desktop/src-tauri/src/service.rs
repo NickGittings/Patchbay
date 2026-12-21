@@ -243,6 +243,35 @@ impl Bridge {
         self.routes.lock().unwrap().insert(id.clone(), label);
         Ok(id)
     }
+    pub(crate) fn build(
+        &self,
+        spec: SessionSpec,
+        metadata: Metadata,
+        request_id: String,
+        transition: patchbay_core::build::Transition,
+    ) -> Result<String, String> {
+        let label = crate::component_window_label(&metadata.project_id, &metadata.component_id);
+        let lookup = request_id.clone();
+        let request = Request::Build {
+            spec,
+            metadata: Box::new(metadata),
+            request_id,
+            transition: Box::new(transition),
+        };
+        let id = self
+            .recovering(&lookup, |bridge| bridge.call_reporting(request))
+            .map_err(|(error, unknown)| {
+                if unknown {
+                    format!(
+                        "Build delivery uncertain. Inspect the Builder before retrying. {error}"
+                    )
+                } else {
+                    error
+                }
+            })?;
+        self.routes.lock().unwrap().insert(id.clone(), label);
+        Ok(id)
+    }
     pub fn new_conversation(
         &self,
         spec: SessionSpec,
