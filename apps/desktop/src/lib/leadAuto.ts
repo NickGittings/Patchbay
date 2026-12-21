@@ -466,6 +466,7 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     })(),
     device: resolved.device,
     agents: resolved.agents,
+    ...(pickedAgents?.fix ? { fixChosen: true } : {}),
     reviewers: resolved.reviewers.length > 1 ? resolved.reviewers : undefined,
     scanners: resolved.scanners,
     workers: resolved.workers,

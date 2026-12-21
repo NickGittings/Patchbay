@@ -898,6 +898,7 @@ export type AutoSettings = Pick<
   | 'merge'
   | 'device'
   | 'agents'
+  | 'fixChosen'
   | 'reviewers'
   | 'scanners'
   | 'workers'
@@ -917,7 +918,8 @@ export const reviewAgents = (run: Pick<AutoRun, 'device' | 'agents' | 'reviewers
   run.reviewers && run.reviewers.length > 1 ? run.reviewers : [agentFor(run, 'review')]
 /**
  * The reviewer a run's fix continues and the preset it launches. A run fills every role, so a Fix
- * agent counts as chosen when Agent roles named one or it isn't the default, the first reviewer.
+ * agent counts as chosen when the run or Agent roles named one, or it isn't the default, the first
+ * reviewer.
  * A reviewer from outside the run's own agents, or one moved off for its usage limit, never
  * brings its agent into the run: the run's Fix agent then starts instead.
  */
@@ -1091,8 +1093,9 @@ export async function startAuto(projectId: string, task: string | null, settings
       ...baseSettings,
       automaticBuild: automaticBuild(useStore.getState().workspaceSettings),
       continueReview: continueReview(useStore.getState().workspaceSettings),
-      fixChosen: !!assigned(useStore.getState().devices, useStore.getState().agentRoles, 'fix')
-        .length,
+      fixChosen:
+        settings.fixChosen ||
+        !!assigned(useStore.getState().devices, useStore.getState().agentRoles, 'fix').length,
       buildRequest: crypto.randomUUID(),
       ...(reviewChecks.length ? { reviewChecks } : {}),
       runId,
@@ -3971,14 +3974,21 @@ async function drive(projectId: string, task: string | null) {
         pause('The source changed since review; Resume to review again')
       } else if (
         latest.stage === 'implement' &&
-        [BUILD_UNCERTAIN, BUILDER_ACCEPTED, BUILDER_WORKING, PLANNER_WAIT, PLANNER_QUESTION].some(
-          (message) => String(e).includes(message),
-        )
+        [
+          BUILD_UNCERTAIN,
+          BUILDER_ACCEPTED,
+          BUILDER_WORKING,
+          FIXER_WORKING,
+          PLANNER_WAIT,
+          PLANNER_QUESTION,
+        ].some((message) => String(e).includes(message))
       ) {
         pause(String(e), 'needsUser')
       } else if (
         latest.stage === 'fix' &&
-        [FIXER_WORKING, REVIEWER_WORKING].some((message) => String(e).includes(message))
+        [BUILDER_WORKING, FIXER_WORKING, REVIEWER_WORKING].some((message) =>
+          String(e).includes(message),
+        )
       ) {
         pause(String(e), 'needsUser')
       } else if (launching)

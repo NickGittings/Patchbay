@@ -2003,8 +2003,14 @@ impl Service {
             self.pty.stop_generation(&id, snapshot.generation)?;
         }
         if let StartMode::Fix { handoff, continues } = mode
-            && let Some(generation) =
-                crate::fix::claim(handoff, continues, &self.summaries(), &metadata, &spec)?
+            && let Some(generation) = crate::fix::claim(
+                &self.dir,
+                handoff,
+                continues,
+                &self.summaries(),
+                &metadata,
+                &spec,
+            )?
         {
             self.pty.stop_generation(&handoff.reviewer, generation)?;
         }
@@ -2750,6 +2756,9 @@ impl Service {
                 transition,
             } => {
                 let _operation = self.operation.lock().unwrap();
+                crate::build::check_idle(&self.dir, &self.summaries(), |r| {
+                    r.metadata.project_id == project_id && r.metadata.task == task
+                })?;
                 if let Some((id, generation)) = transition
                     .source(
                         &self.summaries(),

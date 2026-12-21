@@ -219,7 +219,7 @@ export interface AutoRun {
   automaticBuild?: boolean
   /** The Fix conversation setting when the run started; absent continues the reviewer. */
   continueReview?: boolean
-  /** Agent roles named a Fix agent when the run started, rather than defaulting to a reviewer. */
+  /** The run or Agent roles named a Fix agent when it started, rather than defaulting to a reviewer. */
   fixChosen?: boolean
   /** Stable through Resume until its Builder is tracked and given up, or it can't be delivered. */
   buildRequest?: string

@@ -2,7 +2,7 @@
 //! Only the session service decides, since it alone knows the reviewer's exact run.
 use crate::{
     adapters::{Adapter, HistoryUnavailable},
-    build::{open, settled, working},
+    build::{open, settled},
     pty::SessionSpec,
     session::{Metadata, Record},
     status::AgentState,
@@ -151,9 +151,6 @@ fn profile(command: &str) -> Result<Option<String>> {
     Ok(crate::profiles::from_command(command)?.map(|p| p.config_dir))
 }
 
-/// How long a fix that hasn't replied yet counts as working: it may not have reported its first turn.
-const STARTUP_GRACE_MS: u64 = 30_000;
-
 /// Whether a reviewer may still be reviewing. Silence proves nothing, so like `reviewerBusy` in
 /// lib/review.ts this needs a reported end of turn. What that turn left in the background doesn't
 /// count: Auto fixes a review as soon as its verdict is saved.
@@ -169,41 +166,22 @@ fn busy(record: &Record) -> bool {
         })
 }
 
-/// Whether `record` is a fix that may still edit the worktree at `cwd`.
-fn fixing(record: &Record, cwd: &Path, now: u64) -> bool {
-    record.metadata.component_id == crate::model::TASK_ROOT_SCOPE
-        // Only a fix records the reviewed branch.
-        && record.metadata.branch.is_some()
-        && record.spec.cwd == cwd
-        && open(record)
-        && (working(record)
-            || record.snapshot.as_ref().is_some_and(|s| {
-                s.last_reply.is_none() && now.saturating_sub(s.started_ms) < STARTUP_GRACE_MS
-            }))
-}
-
 /// Check that a fix may start, whether it `continues` the reviewer or starts fresh. Returns the
 /// reviewer's run to stop first, `None` for a fresh fix or an exited reviewer. Called under the
 /// operation lock, right before the fix spawns, so two windows can't both start one.
 ///
 /// # Errors
-/// Fails if the reviewer, its worktree or its branch changed, or a reviewer or another fix still
-/// works there.
+/// Fails if the reviewer, its worktree or its branch changed, or a reviewer, Builder or another
+/// fix still works there.
 pub(crate) fn claim(
+    dir: &Path,
     handoff: &Handoff,
     continues: bool,
     records: &[Record],
     fix: &Metadata,
     spec: &SessionSpec,
 ) -> Result<Option<u64>> {
-    let now = crate::status::unix_ms(std::time::SystemTime::now());
-    // Mirrored by FIXER_WORKING and REVIEWER_WORKING in lib/fixOwner.ts.
-    ensure!(
-        !records
-            .iter()
-            .any(|r| r.id != spec.id && fixing(r, &spec.cwd, now)),
-        "A Fix agent is still working in this worktree. Wait for it to finish or stop it."
-    );
+    crate::build::check_idle(dir, records, |r| r.id != spec.id && r.spec.cwd == spec.cwd)?;
     let reviewer = records
         .iter()
         .find(|r| {
@@ -230,6 +208,7 @@ pub(crate) fn claim(
                 && r.spec.cwd == reviewer.spec.cwd
                 && busy(r)
         }),
+        // Mirrored by REVIEWER_WORKING in lib/fixOwner.ts.
         "A reviewer is still working in this worktree. Wait for it to finish and answer any questions before fixing."
     );
     if !continues {
@@ -318,29 +297,18 @@ mod tests {
     #[test]
     fn a_fix_holds_its_worktree_while_it_starts_or_works() {
         let cwd = std::env::temp_dir();
-        let mut fix = session("claude", "claude", &cwd);
-        fix.metadata.component_id = crate::model::TASK_ROOT_SCOPE.into();
-        fix.metadata.branch = Some("feature".into());
-        let holds =
-            |fix: &Record, snapshot, now| fixing(&running(fix.clone(), snapshot), &cwd, now);
-        let quiet = || serde_json::json!({});
-        assert!(holds(&fix, quiet(), 1000));
-        assert!(!holds(&fix, quiet(), STARTUP_GRACE_MS + 1));
-        assert!(!holds(&fix, serde_json::json!({"lastReply": 1}), 1000));
+        let fix = session("claude", "claude", &cwd);
+        let holds = |snapshot, now| crate::build::engaged(&running(fix.clone(), snapshot), now);
+        assert!(holds(serde_json::json!({}), 1000));
+        assert!(!holds(serde_json::json!({}), 30_001));
+        assert!(!holds(serde_json::json!({"lastReply": 1}), 1000));
         let working = serde_json::json!({"lastReply": 1, "status": {"active": true}});
-        assert!(holds(&fix, working.clone(), STARTUP_GRACE_MS * 2));
-        assert!(!holds(&fix, serde_json::json!({"running": false}), 1000));
+        assert!(holds(working, 60_000));
+        assert!(!holds(serde_json::json!({"running": false}), 1000));
         assert!(!holds(
-            &fix,
             serde_json::json!({"status": {"stopped": true}}),
             1000
         ));
-        // Another worktree, or a root agent that isn't a fix.
-        fix.metadata.branch = None;
-        assert!(!holds(&fix, working, 1000));
-        fix.metadata.branch = Some("feature".into());
-        fix.spec.cwd = cwd.join("elsewhere");
-        assert!(!holds(&fix, quiet(), 1000));
     }
 
     #[test]

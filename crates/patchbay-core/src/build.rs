@@ -1,5 +1,6 @@
 //! Accepted Plan → Build transitions. Only the session service may commit a dispatch.
 use crate::{
+    model::{COORDINATOR_SCOPE, WORKER_SCOPE},
     planning, plans,
     pty::SessionSpec,
     session::{Metadata, Record},
@@ -249,21 +250,43 @@ fn read(path: &Path) -> Result<Option<Attempt>> {
 fn cancelled(path: &Path, request: &str) -> Result<PathBuf> {
     Ok(archive(path, request)?.with_extension("cancelled"))
 }
-/// Refuse beside any Builder still working here, including one from an archived request: it may
-/// have been left at its prompt and given more work since.
-fn check_idle(path: &Path, project: &str, task: Option<&str>, records: &[Record]) -> Result<()> {
-    for record in records.iter().filter(|r| {
-        r.metadata.project_id == project
-            && r.metadata.task.as_deref() == task
-            && r.metadata.component_id == crate::model::TASK_ROOT_SCOPE
-            && open(r)
-            && working(r)
-    }) {
-        for request in &record.request_ids {
-            ensure!(!archive(path, request)?.try_exists()?, BUILDER_WORKING);
-        }
+/// Refuse beside a Builder or fix still editing a worktree, whichever launch started it: one left
+/// at its prompt may have been given more work since. `here` picks the worktree's sessions.
+///
+/// # Errors
+/// Fails with [`BUILDER_WORKING`] or [`FIXER_WORKING`], or when receipts can't be read.
+pub(crate) fn check_idle(
+    dir: &Path,
+    records: &[Record],
+    here: impl Fn(&Record) -> bool,
+) -> Result<()> {
+    let now = crate::status::unix_ms(std::time::SystemTime::now());
+    for record in records.iter().filter(|r| here(r) && engaged(r, now)) {
+        let scope = record.metadata.component_id.as_str();
+        let root = scope == crate::model::TASK_ROOT_SCOPE;
+        // Only a fix records the reviewed branch.
+        ensure!(!root || record.metadata.branch.is_none(), FIXER_WORKING);
+        ensure!(
+            !matches!(scope, COORDINATOR_SCOPE | WORKER_SCOPE) && !(root && built(dir, record)?),
+            BUILDER_WORKING
+        );
     }
     Ok(())
+}
+/// Whether a direct Build started this root agent, rather than the user.
+fn built(dir: &Path, record: &Record) -> Result<bool> {
+    let path = receipt(
+        dir,
+        &record.metadata.project_id,
+        record.metadata.task.as_deref(),
+    )?;
+    let latest = read(&path)?.map(|a| a.request_id);
+    for request in &record.request_ids {
+        if latest.as_ref() == Some(request) || archive(&path, request)?.try_exists()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Control {
@@ -315,7 +338,9 @@ impl Control {
                 if let Some(old) = &latest {
                     old.check(&request_id, &transition, records)?;
                 }
-                check_idle(&path, project, task, records)?;
+                check_idle(dir, records, |r| {
+                    r.metadata.project_id == project && r.metadata.task.as_deref() == task
+                })?;
                 if let Some(old) = latest.filter(|old| old.request_id != request_id) {
                     crate::workspace::atomic_write(
                         &archive(&path, &old.request_id)?,
@@ -483,6 +508,9 @@ impl Status {
         self.running.then_some(&self.attempt.destination)
     }
 }
+/// Mirrored by `FIXER_WORKING` in lib/fixOwner.ts.
+const FIXER_WORKING: &str =
+    "A Fix agent is still working in this worktree. Wait for it to finish or stop it.";
 /// Mirrored by `BUILDER_WORKING` in lib/buildTransition.ts.
 const BUILDER_WORKING: &str =
     "A Builder is still working in this worktree. Wait for it to finish or stop it.";
@@ -566,6 +594,19 @@ pub(crate) fn working(record: &Record) -> bool {
             || a.background_work
             || (!a.authoritative && status.active)
     })
+}
+
+/// How long an agent that hasn't replied yet counts as working: it may not have reported its
+/// first turn.
+const STARTUP_GRACE_MS: u64 = 30_000;
+
+/// Whether an agent is working or still starting.
+pub(crate) fn engaged(record: &Record, now: u64) -> bool {
+    open(record)
+        && (working(record)
+            || record.snapshot.as_ref().is_some_and(|s| {
+                s.last_reply.is_none() && now.saturating_sub(s.started_ms) < STARTUP_GRACE_MS
+            }))
 }
 
 /// Whether accepting the plan may stop its running planner.
@@ -700,7 +741,9 @@ impl Transition {
             "Build reservation changed. Inspect the original Builder."
         );
         ensure!(!cancelled(&path, request)?.try_exists()?, "Build cancelled");
-        check_idle(&path, &builder.project_id, task, records)?;
+        check_idle(dir, records, |r| {
+            r.metadata.project_id == builder.project_id && r.metadata.task == builder.task
+        })?;
         let Source { planner, stop } =
             self.source(records, &builder.project_id, task, &spec.cwd, plan_dialog)?;
         let code = reason(
@@ -904,6 +947,49 @@ mod tests {
         reserve("new", &own).unwrap();
         release("new");
         reserve("newer", &old(false)).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn builds_and_fixes_hold_a_worktree_from_each_other_only_while_working() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        crate::workspace::private_dir(&dir).unwrap();
+        let agent = |scope: &str, branch: Option<&str>, active: bool| {
+            let mut record = builder(&["old"], true, &serde_json::json!({"active": active}));
+            record.metadata.component_id = scope.into();
+            record.metadata.branch = branch.map(Into::into);
+            record
+        };
+        let refusal = |record: &Record| {
+            check_idle(&dir, std::slice::from_ref(record), |_| true)
+                .err()
+                .map(|e| e.to_string())
+        };
+        let root = crate::model::TASK_ROOT_SCOPE;
+        // An agent the user opened there is theirs to manage.
+        assert_eq!(refusal(&agent(root, None, true)), None);
+        let fix = Some("feature");
+        assert_eq!(refusal(&agent(root, fix, true)).unwrap(), FIXER_WORKING);
+        assert_eq!(refusal(&agent(root, fix, false)), None);
+        for scope in [COORDINATOR_SCOPE, WORKER_SCOPE] {
+            assert_eq!(refusal(&agent(scope, None, true)).unwrap(), BUILDER_WORKING);
+            assert_eq!(refusal(&agent(scope, None, false)), None);
+        }
+        // The newest Build counts before anything archives its receipt.
+        let reserve = |records: &[Record]| {
+            Control::Reserve {
+                request_id: "old".into(),
+                destination: "builder".into(),
+                story: None,
+                transition: next("rev"),
+            }
+            .apply(&dir, "p", None, records)
+        };
+        let error = reserve(&[agent(root, fix, true)]).err().unwrap();
+        assert_eq!(error.to_string(), FIXER_WORKING);
+        reserve(&[]).unwrap();
+        assert_eq!(refusal(&agent(root, None, true)).unwrap(), BUILDER_WORKING);
+        assert_eq!(refusal(&agent(root, None, false)), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -569,6 +569,7 @@ export default function AutoDialog({
             merge,
             device,
             agents: runAgents,
+            fixChosen: !!picked.fix && picked.fix === runAgents.fix,
             reviewers: reviewers.length > 1 ? reviewers : undefined,
             scanners,
             workers,

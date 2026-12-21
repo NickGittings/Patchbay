@@ -317,7 +317,7 @@ function SessionList({
                                 {reopen.label}
                               </MenuItem>
                             )}
-                            {r.metadata.adapter && (
+                            {r.metadata.adapter && !r.handedTo && (
                               <MenuItem
                                 disabled={unavailable}
                                 onClick={() =>

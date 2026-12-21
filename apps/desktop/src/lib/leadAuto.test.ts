@@ -493,6 +493,15 @@ describe('prepare agent role resolution', () => {
     })
   })
 
+  test('records a Fix agent the lead names, even the one that would be the default', async () => {
+    useStore.setState({ devices: allDevices, agentRoles: {} })
+    project([], undefined, 'lead')
+    const chosen = async (agents: Record<string, string>) =>
+      (await prepare(leadTeam('claude'), request({ settings: { agents } }))).settings.fixChosen
+    expect(await chosen({ fix: 'claude' })).toBe(true)
+    expect(await chosen({ plan: 'claude' })).toBeUndefined()
+  })
+
   test('uses an explicit device pick for review when no review role is configured', async () => {
     useStore.setState({ devices: allDevices, agentRoles: {} })
     project([], undefined, 'lead')

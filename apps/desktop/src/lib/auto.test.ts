@@ -1966,6 +1966,15 @@ test.each([
   })
 })
 
+test.each([true, undefined])(
+  'a started run keeps whether its Fix agent was picked: %s',
+  async (fixChosen) => {
+    load()
+    await startAuto('p', 't', { ...run(), effort: 'light', fixChosen })
+    expect(autoRun('p', 't')?.fixChosen).toBe(!!fixChosen)
+  },
+)
+
 test.each(['plan', 'implement', 'fix', 'merge'] as const)(
   '%s tracks a confirmed launch without claiming ownership when its start time is unavailable',
   async (stage) => {
