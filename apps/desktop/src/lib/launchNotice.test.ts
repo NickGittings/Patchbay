@@ -3,6 +3,10 @@ import { beforeEach, expect, test, vi } from 'vitest'
 const state = {
   chatMode: false,
   view: 'navigation',
+  buildTab: 'all',
+  nodes: [{ id: 'web', data: { name: 'Web', terminals: [] } }],
+  rootTerminals: [],
+  runtimeTerminals: {} as Record<string, unknown>,
   project: { id: 'p' },
   activeTask: null as string | null,
   sessionRecords: [] as { id: string }[],
@@ -45,6 +49,27 @@ test('a launch while Build is showing is not announced', () => {
   Object.assign(state, { chatMode: false, view: 'implementation' })
   announceLaunch({ sid: 'web-dev', componentId: 'web' }, 'web · dev')
   expect(state.setMessage).not.toHaveBeenCalled()
+})
+
+test('a launch into a tab that is not open is announced', () => {
+  Object.assign(state, {
+    chatMode: false,
+    view: 'implementation',
+    buildTab: 'agents',
+    runtimeTerminals: {
+      'web-dev': { componentId: 'web', terminal: { id: 'dev', command: 'vite', kind: 'task' } },
+    },
+  })
+  const launch = () => announceLaunch({ sid: 'web-dev', componentId: 'web' }, 'web · dev')
+  launch()
+  expect(state.setMessage).toHaveBeenCalledOnce()
+  state.buildTab = 'stack'
+  launch()
+  // An agent's session may not be listed yet, but its tab is known.
+  state.buildTab = 'agents'
+  announceLaunch({ sid: 'new', componentId: '@map' }, 'Detect', { kind: 'agent' })
+  expect(state.setMessage).toHaveBeenCalledOnce()
+  Object.assign(state, { buildTab: 'all', runtimeTerminals: {} })
 })
 
 test('an agent Chat owns is offered as its terminal, not Build', () => {

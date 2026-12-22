@@ -28,6 +28,7 @@ const addTaskComponentTerminal = vi.fn((componentId: string, terminalId: string)
 })
 const setMaximizedTerminal = vi.fn()
 const setActiveSession = vi.fn()
+const showBuildTab = vi.fn()
 const startTerminal = vi.fn(() => Promise.resolve())
 vi.mock('../store', () => ({
   useStore: {
@@ -44,6 +45,7 @@ vi.mock('../store', () => ({
       activeTask: 't1',
       setMaximizedTerminal,
       setActiveSession,
+      showBuildTab,
     }),
   },
 }))
@@ -71,9 +73,10 @@ test('task implementation defaults to one root agent and reuses its configured p
   expect(startTerminal.mock.calls).toEqual([['@task', 'root-new', 't1']])
 })
 
-test('starting an existing root agent focuses it', async () => {
+test('starting an existing root agent focuses it and opens its tab', async () => {
   await startTaskAgent(claude)
   expect(setActiveSession.mock.lastCall?.[0]).toBeTruthy()
+  expect(showBuildTab.mock.lastCall).toEqual(setActiveSession.mock.lastCall)
   expect(setMaximizedTerminal).toHaveBeenLastCalledWith(null)
 })
 

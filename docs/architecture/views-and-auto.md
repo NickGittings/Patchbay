@@ -156,6 +156,10 @@ The map stays mounted with its viewport and selection and is inert while Agents 
 An agent card's Terminal button opens the exact recorded session in its role's view through
 `revealTerminal`: builders in Build, reviewers and merges in Review, planners in Plan.
 
+Build's top row (`components/BuildTabs.tsx`) holds the terminal tabs, + (Add terminal) and the open
+tab's actions: Start and Stop on Stack, Validate and Set up validation on Tests. Chat's drawer and
+component pop-outs have no tabs. See [frontend terminals](frontend-terminals.md).
+
 Navigation and Chat never show terminals. Starting one from there (Inspector Start, the map's
 component menu, a stack or validation run, run & test or dependency detection, an extension
 command) runs it in place: it tiles in Build and `lib/launchNotice.ts` `announceLaunch` posts a

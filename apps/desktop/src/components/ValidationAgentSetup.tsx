@@ -104,8 +104,8 @@ function LegacyReview({ pending, projectId }: { pending: PendingValidation; proj
 }
 
 /**
- * Run → Set up validation: run & test detection for chosen components, whose proposed checks are
- * reviewed with the rest of its proposal in the Stack panel.
+ * Set up validation (Build's Tests tab): run & test detection for chosen components, whose
+ * proposed checks are reviewed with the rest of its proposal in the Stack panel.
  */
 export default function ValidationAgentSetup({ projectId }: { projectId: string }) {
   const nodes = useStore((s) => s.nodes)

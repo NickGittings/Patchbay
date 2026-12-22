@@ -418,6 +418,7 @@ export function revealTerminal(
     s.setActiveSession(item.sid)
     s.setRevealed({ componentId: item.componentId, sid: item.sid })
     s.setMaximizedTerminal(null)
+    s.showBuildTab(item.sid)
     return
   }
   const runtime = s.runtimeTerminals[item.sid]
@@ -448,6 +449,7 @@ export function revealTerminal(
     s.setActiveSession(item.sid)
     s.setRevealed(item)
     s.setMaximizedTerminal(null)
+    s.showBuildTab(item.sid)
     return
   }
   s.setView('implementation')
@@ -456,4 +458,5 @@ export function revealTerminal(
   s.setActiveSession(item.sid)
   // Highlights are the planner's scope and agents' peers, so revealing never changes them.
   s.setRevealed({ componentId: item.componentId, sid: item.sid })
+  s.showBuildTab(item.sid)
 }

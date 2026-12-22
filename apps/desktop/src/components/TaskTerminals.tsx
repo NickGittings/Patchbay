@@ -1,12 +1,14 @@
-import { useState, type CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { chatIdentity, namedBuilder } from '../lib/chatIdentity'
 import { useChatTeams } from '../lib/chatTeams'
 import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
 import { openComponentWindow } from '../lib/windows'
 import { removeTaskTerminal } from '../lib/sessions'
 import { tileLabel, type TaskTerminal } from '../lib/taskTerminals'
+import { BUILD_TABS, type BuildTab } from '../lib/buildTabs'
 import { MAP_SCOPE, parseSessionId, TASK_ROOT_SCOPE } from '../types'
 import { useStore } from '../store'
+import EmptyState from './EmptyState'
 import StatusLabel from './status/StatusLabel'
 import TerminalPane from './TerminalPane'
 import TerminalControl from './TerminalControl'
@@ -15,16 +17,44 @@ import { editTerminal } from '../lib/presetLinks'
 import { TILES_TRANSITIONING, tileTransitionName, transitionPanels } from '../lib/panelTransition'
 import RailIcon from './RailIcon'
 
-export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) {
+export interface TabbedTerminal extends TaskTerminal {
+  tab: BuildTab
+}
+
+/**
+ * Build's tiles. Those outside `tab` stay mounted but hidden, like the ones behind a maximized
+ * tile, so switching tabs shows their output at once.
+ */
+export default function TaskTerminals({
+  entries,
+  tab,
+}: {
+  entries: TabbedTerminal[]
+  tab: BuildTab
+}) {
   const sessions = useStore((s) => s.sessions)
   const records = useStore((s) => s.sessionRecords)
   const maximized = useStore((s) => s.maximizedTerminal)
-  const hasMaximized = entries.some((e) => e.sid === maximized)
   const focused = useStore((s) => s.activeSession)
   const teams = useChatTeams((s) => s.teams)
   const runs = useChatTeams((s) => s.runs)
-  const [editing, setEditing] = useState<string | null>(null)
-  const tile = (entry: TaskTerminal) => {
+  const [editing, setEditing] = useState<string[]>([])
+  const pins = useStore((s) => s.buildPins)
+  const inTab = (e: TabbedTerminal) => tab === 'all' || e.tab === tab
+  const hasMaximized = entries.some((e) => e.sid === maximized && inTab(e))
+  const empty = !entries.some(inTab) && BUILD_TABS.find((t) => t.id === tab)
+  // A tile keeps its tab from the first edit of its command until Done, a start or a reveal.
+  const finishEditing = (sid: string) => {
+    useStore.getState().releaseBuildTile(sid)
+    setEditing((open) => open.filter((id) => id !== sid))
+  }
+  useEffect(() => {
+    for (const sid of Object.keys(pins))
+      if (sessions[sid]?.running) useStore.getState().releaseBuildTile(sid)
+  }, [pins, sessions])
+  // Leaving Build or the worktree closes its editors.
+  useEffect(() => () => useStore.setState({ buildPins: {} }), [])
+  const tile = (entry: TabbedTerminal) => {
     const { terminal, sid, componentId, label } = entry
     const { task, projectId } = parseSessionId(sid)
     const session = sessions[sid]
@@ -46,8 +76,7 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
         data-component={componentId}
         data-session={sid}
         key={sid}
-        // Behind a maximized tile the rest stay mounted, so restoring shows their output at once.
-        hidden={hasMaximized && maximized !== sid}
+        hidden={!inTab(entry) || (hasMaximized && maximized !== sid)}
         style={{ '--tile-name': tileTransitionName(sid) } as CSSProperties}
         onFocusCapture={() => useStore.getState().setActiveSession(sid)}
       >
@@ -95,10 +124,12 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
           {!entry.retained && (
             <button
               className="tile-icon"
-              aria-pressed={editing === sid}
+              aria-pressed={editing.includes(sid)}
               title="Configure terminal command"
               aria-label={`Configure ${terminal.name} command`}
-              onClick={() => setEditing(editing === sid ? null : sid)}
+              onClick={() =>
+                editing.includes(sid) ? finishEditing(sid) : setEditing([...editing, sid])
+              }
             >
               <RailIcon name="settings" size={14} />
             </button>
@@ -133,7 +164,7 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
             <RailIcon name="close" size={14} />
           </button>
         </div>
-        {editing === sid && (
+        {editing.includes(sid) && (
           <div className="row terminal-command-edit">
             <label className="grow">
               Command
@@ -142,6 +173,7 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
                 value={terminal.command}
                 onChange={(e) => {
                   const s = useStore.getState()
+                  if (!(sid in s.buildPins)) s.pinBuildTile(sid, entry.tab)
                   if (componentId === TASK_ROOT_SCOPE)
                     useStore.setState({
                       rootTerminals: s.rootTerminals.map((t) =>
@@ -152,7 +184,7 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
                 }}
               />
             </label>
-            <button onClick={() => setEditing(null)}>Done</button>
+            <button onClick={() => finishEditing(sid)}>Done</button>
           </div>
         )}
         <TerminalPane
@@ -166,8 +198,18 @@ export default function TaskTerminals({ entries }: { entries: TaskTerminal[] }) 
     )
   }
   return (
-    <div className={`terminal-grid task-terminal-grid ${hasMaximized ? 'has-maximized' : ''}`}>
-      {entries.map(tile)}
-    </div>
+    <>
+      {empty && (
+        <EmptyState icon="›_" title={empty.title}>
+          {empty.empty}
+        </EmptyState>
+      )}
+      <div
+        className={`terminal-grid task-terminal-grid ${hasMaximized ? 'has-maximized' : ''}`}
+        hidden={!!empty}
+      >
+        {entries.map(tile)}
+      </div>
+    </>
   )
 }

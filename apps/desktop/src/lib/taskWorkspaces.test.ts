@@ -66,6 +66,42 @@ test('switching restores scope, task terminals, focus and splits independently',
   expect(useStore.getState().panels.split).toEqual({ a: 70, b: 30 })
   expect(useStore.getState().highlighted).toEqual(['web'])
 })
+test('each worktree keeps its own Build tab', () => {
+  const s = useStore.getState()
+  s.setActiveTask('one')
+  s.setBuildTab('tests')
+  s.setActiveTask('two')
+  expect(useStore.getState().buildTab).toBe('agents')
+  s.setActiveTask('one')
+  expect(useStore.getState().buildTab).toBe('tests')
+})
+test('adding a terminal opens its tab, unless All is open', () => {
+  const s = useStore.getState()
+  s.setActiveTask('one')
+  s.addTaskComponentTerminal('web', 'dev')
+  expect(useStore.getState().buildTab).toBe('stack')
+  s.addRootTerminal(null)
+  expect(useStore.getState().buildTab).toBe('shell')
+  s.setBuildTab('all')
+  s.addTaskComponentTerminal('web', 'dev')
+  expect(useStore.getState().buildTab).toBe('all')
+})
+test('a tile being edited keeps its tab until it is released, and the open tab follows it', () => {
+  const s = useStore.getState()
+  const sid = sessionId('web', 'dev', null, 'p')
+  s.setBuildTab('shell')
+  s.pinBuildTile(sid, 'shell')
+  s.releaseBuildTile(sid)
+  expect(useStore.getState()).toMatchObject({ buildTab: 'stack', buildPins: {} })
+  // Released from another tab, it moves without taking the user along.
+  s.pinBuildTile(sid, 'shell')
+  s.setBuildTab('agents')
+  s.releaseBuildTile(sid)
+  expect(useStore.getState()).toMatchObject({ buildTab: 'agents', buildPins: {} })
+  s.pinBuildTile(sid, 'shell')
+  s.showBuildTab(sid)
+  expect(useStore.getState()).toMatchObject({ buildTab: 'stack', buildPins: {} })
+})
 test('legacy state migrates to its active task and task layouts survive reopening', () => {
   const legacy = restoredLayout({
     activeTask: 'one',

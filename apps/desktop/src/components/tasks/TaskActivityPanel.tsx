@@ -1,4 +1,4 @@
-import Menu, { MenuItem, MenuSeparator } from '../Menu'
+import Menu, { MenuItem } from '../Menu'
 import PanelSection, { PanelDetails } from '../PanelSection'
 import ValidationAgentSetup from '../ValidationAgentSetup'
 import { taskPassed } from '../../lib/autoSettings'
@@ -17,70 +17,74 @@ import { useStore } from '../../store'
 import { selectPanel } from '../../lib/rail'
 import { parseSessionId, TASK_ROOT_SCOPE, PLAN_SCOPE } from '../../types'
 
-/** Start or stop a stack, or validate what a component change may affect. */
-export function RunSelect() {
+/** Start or stop a stack, beside Build's Stack tab; with none yet, a way to set one up. */
+export function StackActions() {
   const groups = useStore((s) => s.groups)
-  const nodes = useStore((s) => s.nodes)
+  const hasComponents = useStore((s) => !!s.nodes.length)
   const busy = useStore((s) => s.graphActionBusy)
-  const declined = useStore((s) => s.validatorDeclined)
-  const validated = nodes.filter(hasValidator)
-  // Check terminals that could become validators, until the user marks or declines them.
-  // Always offered while components exist: with no terminal to suggest, setup still reaches the
-  // agent that detects run & test commands.
-  const setup = !!nodes.length
-  void declined
-  if (!nodes.length) return null
+  if (!hasComponents) return null
+  if (!groups.length)
+    return (
+      <button className="header-action" onClick={() => selectPanel('stack')}>
+        Set up stack…
+      </button>
+    )
   return (
-    <Menu
-      label="Run"
-      triggerLabel="Run"
-      title="Start or stop a stack, or validate a component"
-      triggerClassName="header-action run-menu-trigger"
-      listClassName="run-menu"
-      portal
-    >
-      {!!groups.length && (
-        <div className="menu-heading" role="presentation">
-          Start stack
-        </div>
-      )}
-      {groups.map((g) => (
-        <MenuItem
-          key={`start:${g.id}`}
-          disabled={busy}
-          onClick={() => void runGraphAction({ kind: 'startGroup', groupId: g.id })}
-        >
-          {g.name}
-        </MenuItem>
-      ))}
-      {!!groups.length && (
-        <div className="menu-heading" role="presentation">
-          Stop stack
-        </div>
-      )}
-      {groups.map((g) => (
-        <MenuItem key={`stop:${g.id}`} onClick={() => void stopGroup(g.id)}>
-          {g.name}
-        </MenuItem>
-      ))}
-      {!!validated.length && (
-        <div className="menu-heading" role="presentation">
-          Validate affected
-        </div>
-      )}
-      {!!validated.length &&
-        nodes.map((n) => (
+    <>
+      <Menu label="Start" triggerLabel="Start stack" triggerClassName="header-action" portal>
+        {groups.map((g) => (
           <MenuItem
-            key={`validate:${n.id}`}
+            key={g.id}
             disabled={busy}
-            onClick={() => void runGraphAction({ kind: 'validateAffected', componentId: n.id })}
+            onClick={() => void runGraphAction({ kind: 'startGroup', groupId: g.id })}
           >
-            {n.data.name}
+            {g.name}
           </MenuItem>
         ))}
-      {setup && (groups.length > 0 || validated.length > 0) && <MenuSeparator />}
-      {setup && <MenuItem onClick={() => selectPanel('activity')}>Set up validation…</MenuItem>}
-    </Menu>
+      </Menu>
+      <Menu label="Stop" triggerLabel="Stop stack" triggerClassName="header-action" portal>
+        {groups.map((g) => (
+          <MenuItem key={g.id} onClick={() => void stopGroup(g.id)}>
+            {g.name}
+          </MenuItem>
+        ))}
+      </Menu>
+    </>
+  )
+}
+
+/**
+ * Validate what a component change may affect, beside Build's Tests tab. Setup is always offered:
+ * with no check to suggest, it still reaches the agent that detects run & test commands.
+ */
+export function ValidateActions() {
+  const nodes = useStore((s) => s.nodes)
+  const busy = useStore((s) => s.graphActionBusy)
+  if (!nodes.length) return null
+  return (
+    <>
+      {nodes.some(hasValidator) && (
+        <Menu
+          label="Validate"
+          title="Validate what a component's changes may affect"
+          triggerClassName="header-action"
+          portal
+        >
+          {nodes.map((n) => (
+            <MenuItem
+              key={n.id}
+              disabled={busy}
+              onClick={() => void runGraphAction({ kind: 'validateAffected', componentId: n.id })}
+            >
+              {n.data.name}
+            </MenuItem>
+          ))}
+        </Menu>
+      )}
+      <button className="header-action" onClick={() => selectPanel('activity')}>
+        Set up validation…
+      </button>
+    </>
   )
 }
 
@@ -187,7 +191,7 @@ function ValidatorSetup() {
             >
               Mark as Validation
             </button>
-            {/* Declined suggestions stay hidden, here and in the Run menu, for this project. */}
+            {/* Declined suggestions stay hidden for this project. */}
             <button onClick={() => declineValidators(suggestions.map(key))}>Dismiss</button>
           </>
         )}

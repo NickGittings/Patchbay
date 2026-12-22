@@ -101,7 +101,9 @@
         state().activeTask === task &&
         state().activeSession === sid &&
         state().view === 'implementation' &&
-        document.querySelector(`.terminal-tile.focused[data-session="${sid}"] .xterm-host`),
+        document.querySelector(
+          `.terminal-tile.focused[data-session="${sid}"]:not([hidden]) .xterm-host`,
+        ),
     ).catch((error) => {
       throw new Error(
         `${error.message}: ${JSON.stringify({

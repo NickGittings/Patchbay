@@ -25,6 +25,13 @@ import {
   removeToastCards,
 } from './lib/notificationToast'
 import { liveDeclined } from './lib/validators'
+import {
+  DEFAULT_BUILD_TAB,
+  buildTabOf,
+  sessionBuildTab,
+  tabShowing,
+  type BuildTab,
+} from './lib/buildTabs'
 import { forgetAutoDrafts } from './lib/autoDrafts'
 import { unseenFinished } from './lib/taskActions'
 import { editTerminal } from './lib/presetLinks'
@@ -160,6 +167,8 @@ export interface TaskWorkspace {
   /** Saved component terminals the user added to this task, in order. */
   componentTerminals: TaskComponentTerminal[]
   maximizedTerminal: string | null
+  /** Build's open tab. */
+  buildTab: BuildTab
   graphActionBusy: boolean
   graphAction: ActionRequest | null
   auto: import('./types').AutoRun | null
@@ -178,6 +187,7 @@ export function emptyTaskWorkspace(components: string[] = []): TaskWorkspace {
     rootTerminals: [{ id: 'shell', name: 'Shell', command: '', kind: 'shell' }],
     componentTerminals: [],
     maximizedTerminal: null,
+    buildTab: DEFAULT_BUILD_TAB,
     graphActionBusy: false,
     graphAction: null,
     auto: null,
@@ -197,6 +207,7 @@ export function taskWorkspace(s: TaskWorkspace): TaskWorkspace {
     rootTerminals,
     componentTerminals,
     maximizedTerminal,
+    buildTab,
     graphActionBusy,
     graphAction,
     auto,
@@ -214,6 +225,7 @@ export function taskWorkspace(s: TaskWorkspace): TaskWorkspace {
     rootTerminals,
     componentTerminals,
     maximizedTerminal,
+    buildTab,
     graphActionBusy,
     graphAction,
     auto,
@@ -226,6 +238,8 @@ export interface ProjectState {
   rootTerminals: TerminalSpec[]
   componentTerminals: TaskComponentTerminal[]
   maximizedTerminal: string | null
+  /** Build's open tab. */
+  buildTab: BuildTab
 
   project: {
     id: string
@@ -313,6 +327,8 @@ interface State {
   rootTerminals: TerminalSpec[]
   componentTerminals: TaskComponentTerminal[]
   maximizedTerminal: string | null
+  /** Build's open tab. */
+  buildTab: BuildTab
 
   project: {
     id: string
@@ -381,6 +397,17 @@ interface State {
     target?: { projectId: string; task: string | null },
   ) => void
   setMaximizedTerminal: (id: string | null) => void
+  setBuildTab: (tab: BuildTab) => void
+  /**
+   * Tabs holding tiles whose command is being edited, by session, so typing one that reads as
+   * another tab's doesn't move the tile away (UI only). `showBuildTab` lets a tile go.
+   */
+  buildPins: Record<string, BuildTab>
+  pinBuildTile: (sid: string, tab: BuildTab) => void
+  /** Let go of a pinned tile; the open tab follows it if it was showing it. */
+  releaseBuildTile: (sid: string) => void
+  /** Open the tab holding session `sid` (`known` when the caller knows it), unless All is open. */
+  showBuildTab: (sid: string, known?: BuildTab) => void
   nodes: FlowNode[]
   edges: FlowEdge[]
   groups: ComponentGroup[]
@@ -629,12 +656,30 @@ const markLeftWorktree =
     return config(setState, get, api)
   }
 
+const without = <T>(record: Record<string, T>, key: string): Record<string, T> =>
+  key in record ? Object.fromEntries(Object.entries(record).filter(([k]) => k !== key)) : record
+
 const createState: StateCreator<State> = (set, get) => ({
   taskWorkspaces: {},
   rootTerminals: emptyTaskWorkspace().rootTerminals,
   componentTerminals: [],
   maximizedTerminal: null,
-  addTaskComponentTerminal: (componentId, terminalId) =>
+  buildTab: DEFAULT_BUILD_TAB,
+  setBuildTab: (buildTab) => set({ buildTab }),
+  showBuildTab: (sid, known) =>
+    set((s) => ({
+      buildTab: tabShowing(s.buildTab, known ?? sessionBuildTab(s, sid)),
+      buildPins: without(s.buildPins, sid),
+    })),
+  buildPins: {},
+  pinBuildTile: (sid, tab) => set((s) => ({ buildPins: { ...s.buildPins, [sid]: tab } })),
+  releaseBuildTile: (sid) => {
+    const { buildPins, buildTab, showBuildTab } = get()
+    if (!(sid in buildPins)) return
+    if (buildPins[sid] === buildTab) showBuildTab(sid)
+    else set({ buildPins: without(buildPins, sid) })
+  },
+  addTaskComponentTerminal: (componentId, terminalId) => {
     set((s) => ({
       componentTerminals: s.componentTerminals.some(
         (t) => t.componentId === componentId && t.terminalId === terminalId,
@@ -643,7 +688,9 @@ const createState: StateCreator<State> = (set, get) => ({
         : [...s.componentTerminals, { componentId, terminalId }],
       activeSession: sessionId(componentId, terminalId, s.activeTask),
       maximizedTerminal: null,
-    })),
+    }))
+    get().showBuildTab(sessionId(componentId, terminalId, get().activeTask))
+  },
   removeTaskTerminal: (componentId, terminalId, target) => {
     const s = get()
     const state = target ? projectStateOf(target.projectId, s) : s
@@ -690,6 +737,7 @@ const createState: StateCreator<State> = (set, get) => ({
       rootTerminals: [...s.rootTerminals, terminal],
       activeSession: sessionId(TASK_ROOT_SCOPE, terminal.id, s.activeTask),
       maximizedTerminal: null,
+      buildTab: tabShowing(s.buildTab, buildTabOf(terminal)),
     }))
     return terminal.id
   },
@@ -1134,6 +1182,7 @@ const createState: StateCreator<State> = (set, get) => ({
       })),
       activeSession: focus ? sessionId(componentId, terminal.id, s.activeTask) : s.activeSession,
       maximizedTerminal: focus ? null : s.maximizedTerminal,
+      buildTab: focus ? tabShowing(s.buildTab, buildTabOf(terminal)) : s.buildTab,
       dirty: true,
     }))
     return terminal.id
@@ -1425,6 +1474,7 @@ function emptyProjectState(): ProjectState {
     rootTerminals: emptyTaskWorkspace().rootTerminals,
     componentTerminals: [],
     maximizedTerminal: null,
+    buildTab: DEFAULT_BUILD_TAB,
     project: null,
     // Explicit, so loading a project without one doesn't keep the previous viewport.
     viewport: undefined,
@@ -1506,6 +1556,7 @@ function projectState(s: State): ProjectState {
     rootTerminals,
     componentTerminals,
     maximizedTerminal,
+    buildTab,
   } = s
   return {
     project,
@@ -1548,6 +1599,7 @@ function projectState(s: State): ProjectState {
     rootTerminals,
     componentTerminals,
     maximizedTerminal,
+    buildTab,
   }
 }
 

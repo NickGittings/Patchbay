@@ -78,6 +78,7 @@ function focus(componentId: string, terminalId: string, task: string | null) {
   if (task !== s.activeTask) return
   s.setMaximizedTerminal(null)
   s.setActiveSession(sessionId(componentId, terminalId, task))
+  s.showBuildTab(sessionId(componentId, terminalId, task))
 }
 
 /** One implementation agent coordinates the task's complete selected scope. */
