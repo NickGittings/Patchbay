@@ -5,7 +5,7 @@ import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
 import { openComponentWindow } from '../lib/windows'
 import { removeTaskTerminal } from '../lib/sessions'
 import { tileLabel, type TaskTerminal } from '../lib/taskTerminals'
-import { BUILD_TABS, type BuildTab } from '../lib/buildTabs'
+import { BUILD_TABS, type BuildTab, type BuildTileTab } from '../lib/buildTabs'
 import { MAP_SCOPE, parseSessionId, TASK_ROOT_SCOPE } from '../types'
 import { useStore } from '../store'
 import EmptyState from './EmptyState'
@@ -18,7 +18,7 @@ import { TILES_TRANSITIONING, tileTransitionName, transitionPanels } from '../li
 import RailIcon from './RailIcon'
 
 export interface TabbedTerminal extends TaskTerminal {
-  tab: BuildTab
+  tab: BuildTileTab
 }
 
 /**
@@ -158,6 +158,7 @@ export default function TaskTerminals({
                 ))
               )
                 return
+              setEditing((open) => open.filter((id) => id !== sid))
               void removeTaskTerminal(componentId, terminal.id, sid)
             }}
           >

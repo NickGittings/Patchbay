@@ -92,8 +92,9 @@ export async function runGraphAction(request: ActionRequest) {
     const shown =
       report.results.find((r) => r.outcome === 'failed') ??
       report.results.find((r) => r.outcome !== 'stopped' && r.outcome !== 'cancelled')
+    const tab = request.kind === 'startGroup' ? 'stack' : 'tests'
     const view: MessageAction | undefined =
-      shown && !shownInBuild(useStore.getState(), shown.sessionId)
+      shown && !shownInBuild(useStore.getState(), shown.sessionId, tab)
         ? {
             label: 'View in Build',
             projectId,
@@ -112,7 +113,7 @@ export async function runGraphAction(request: ActionRequest) {
               if (componentId) revealTerminal({ sid, componentId })
               else {
                 useStore.getState().setView('implementation')
-                useStore.getState().showBuildTab(sid)
+                useStore.getState().showBuildTab(sid, tab)
               }
             },
           }

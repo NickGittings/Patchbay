@@ -101,6 +101,22 @@ test('a tile being edited keeps its tab until it is released, and the open tab f
   s.pinBuildTile(sid, 'shell')
   s.showBuildTab(sid)
   expect(useStore.getState()).toMatchObject({ buildTab: 'stack', buildPins: {} })
+  // Starting a pinned tile releases its pin at once, even if it exits in the same turn.
+  s.setBuildTab('shell')
+  s.pinBuildTile(sid, 'shell')
+  s.setSession(sid, { running: true, generation: 1 })
+  s.setSession(sid, { running: false, generation: 1, exitCode: 0 })
+  expect(useStore.getState()).toMatchObject({ buildTab: 'stack', buildPins: {} })
+  // Removing, closing or switching worktrees clears stale pins.
+  s.pinBuildTile(sid, 'shell')
+  s.removeTaskTerminal('web', 'dev')
+  expect(useStore.getState().buildPins).toEqual({})
+  s.pinBuildTile(sid, 'shell')
+  s.closeTerminalTile(sid)
+  expect(useStore.getState().buildPins).toEqual({})
+  s.pinBuildTile(sid, 'shell')
+  s.setActiveTask('one')
+  expect(useStore.getState().buildPins).toEqual({})
 })
 test('legacy state migrates to its active task and task layouts survive reopening', () => {
   const legacy = restoredLayout({

@@ -1653,15 +1653,17 @@ button.tile-icon[aria-pressed='true'] {
   margin-bottom: 4px;
   white-space: nowrap;
 }
-.build-tabs .header-action.add-task-terminal-button:not(:hover) {
+.build-tabs .header-action.add-task-terminal-button:not(:hover):not([aria-expanded='true']) {
   color: var(--muted);
   background: transparent;
   border-color: transparent;
 }
 .build-tabs .header-action.add-task-terminal-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 28px;
   padding: 0;
-  justify-content: center;
 }
 .build-tab-actions {
   display: flex;

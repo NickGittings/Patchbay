@@ -23,6 +23,7 @@ export default function AddTaskTerminal() {
   return (
     <>
       <button
+        type="button"
         className="header-action add-task-terminal-button"
         aria-label="Add terminal"
         title="Add terminal"

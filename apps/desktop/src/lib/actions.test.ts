@@ -135,3 +135,33 @@ test('the project folder is one checkout as main or as the task open there', () 
   expect(sameCheckout(tasks, null, 'gone')).toBe(false)
   expect(sameCheckout([taskOf('other')], null, 'other')).toBe(false)
 })
+test('graph action notices suppress View in Build on the matching tab even before session metadata arrives', async () => {
+  useStore.getState().setView('implementation')
+  useStore.getState().setBuildTab('stack')
+  const start = { kind: 'startGroup' as const, groupId: 'dev' }
+  vi.mocked(graphActionRun).mockResolvedValueOnce({
+    plan: { task: 'one', request: start, stages: [['web']], sessions: ['unseen-dev'], skipped: [] },
+    results: [{ sessionId: 'unseen-dev', outcome: 'passed', exitCode: 0, message: '' }],
+  })
+  await runGraphAction(start)
+  expect(useStore.getState().messageAction).toBeNull()
+
+  // On another tab, View in Build is offered and opens the action's tab even without metadata.
+  useStore.getState().setBuildTab('agents')
+  const validate = { kind: 'validateAffected' as const, componentId: 'web' }
+  vi.mocked(graphActionRun).mockResolvedValueOnce({
+    plan: {
+      task: 'one',
+      request: validate,
+      stages: [['web']],
+      sessions: ['unseen-test'],
+      skipped: [],
+    },
+    results: [{ sessionId: 'unseen-test', outcome: 'failed', exitCode: 1, message: 'boom' }],
+  })
+  await runGraphAction(validate)
+  const action = useStore.getState().messageAction
+  expect(action?.label).toBe('View in Build')
+  action?.run()
+  expect(useStore.getState().buildTab).toBe('tests')
+})

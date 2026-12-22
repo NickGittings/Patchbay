@@ -31,6 +31,7 @@ import {
   sessionBuildTab,
   tabShowing,
   type BuildTab,
+  type BuildTileTab,
 } from './lib/buildTabs'
 import { forgetAutoDrafts } from './lib/autoDrafts'
 import { unseenFinished } from './lib/taskActions'
@@ -402,8 +403,8 @@ interface State {
    * Tabs holding tiles whose command is being edited, by session, so typing one that reads as
    * another tab's doesn't move the tile away (UI only). `showBuildTab` lets a tile go.
    */
-  buildPins: Record<string, BuildTab>
-  pinBuildTile: (sid: string, tab: BuildTab) => void
+  buildPins: Record<string, BuildTileTab>
+  pinBuildTile: (sid: string, tab: BuildTileTab) => void
   /** Let go of a pinned tile; the open tab follows it if it was showing it. */
   releaseBuildTile: (sid: string) => void
   /** Open the tab holding session `sid` (`known` when the caller knows it), unless All is open. */
@@ -585,7 +586,7 @@ export function switchTaskWorkspace(
   s: TaskState,
   requested: string | null,
   exact = false,
-): Partial<ProjectState> & { revealed?: null } {
+): Partial<ProjectState> & { revealed?: null; buildPins?: Record<string, BuildTileTab> } {
   const activeTask = exact
     ? requested
     : (requested ?? s.tasks.find((t) => t.current && !t.missing)?.id ?? null)
@@ -594,7 +595,7 @@ export function switchTaskWorkspace(
   if (s.activeTask === activeTask) return {}
   const taskWorkspaces = { ...s.taskWorkspaces, [s.activeTask ?? '']: taskWorkspace(s) }
   const restored = workspaceOf(s, activeTask)
-  return { activeTask, taskWorkspaces, ...restored, revealed: null }
+  return { activeTask, taskWorkspaces, ...restored, revealed: null, buildPins: {} }
 }
 
 /** Refresh task metadata, leaving a task that vanished for the open worktree. */
@@ -679,24 +680,28 @@ const createState: StateCreator<State> = (set, get) => ({
     if (buildPins[sid] === buildTab) showBuildTab(sid)
     else set({ buildPins: without(buildPins, sid) })
   },
-  addTaskComponentTerminal: (componentId, terminalId) => {
-    set((s) => ({
-      componentTerminals: s.componentTerminals.some(
-        (t) => t.componentId === componentId && t.terminalId === terminalId,
-      )
-        ? s.componentTerminals
-        : [...s.componentTerminals, { componentId, terminalId }],
-      activeSession: sessionId(componentId, terminalId, s.activeTask),
-      maximizedTerminal: null,
-    }))
-    get().showBuildTab(sessionId(componentId, terminalId, get().activeTask))
-  },
+  addTaskComponentTerminal: (componentId, terminalId) =>
+    set((s) => {
+      const sid = sessionId(componentId, terminalId, s.activeTask)
+      return {
+        componentTerminals: s.componentTerminals.some(
+          (t) => t.componentId === componentId && t.terminalId === terminalId,
+        )
+          ? s.componentTerminals
+          : [...s.componentTerminals, { componentId, terminalId }],
+        activeSession: sid,
+        maximizedTerminal: null,
+        buildTab: tabShowing(s.buildTab, sessionBuildTab(s, sid)),
+        buildPins: without(s.buildPins, sid),
+      }
+    }),
   removeTaskTerminal: (componentId, terminalId, target) => {
     const s = get()
     const state = target ? projectStateOf(target.projectId, s) : s
     if (!state) return
     const task = target ? target.task : s.activeTask
     const workspace = workspaceOf(state, task)
+    const sid = sessionId(componentId, terminalId, task, state.project?.id)
     const patch = {
       rootTerminals:
         componentId === TASK_ROOT_SCOPE
@@ -705,13 +710,10 @@ const createState: StateCreator<State> = (set, get) => ({
       componentTerminals: workspace.componentTerminals.filter(
         (t) => t.componentId !== componentId || t.terminalId !== terminalId,
       ),
-      maximizedTerminal:
-        workspace.maximizedTerminal === sessionId(componentId, terminalId, task, state.project?.id)
-          ? null
-          : workspace.maximizedTerminal,
+      maximizedTerminal: workspace.maximizedTerminal === sid ? null : workspace.maximizedTerminal,
     }
     if (target) s.patchTask(target.projectId, task, patch)
-    else set(patch)
+    else set((cur) => ({ ...patch, buildPins: without(cur.buildPins, sid) }))
   },
   setMaximizedTerminal: (maximizedTerminal) => set({ maximizedTerminal }),
   addRootTerminal: (device, target, role) => {
@@ -793,6 +795,7 @@ const createState: StateCreator<State> = (set, get) => ({
       revealed: s.revealed?.sid === id ? null : s.revealed,
       maximizedTerminal: s.maximizedTerminal === id ? null : s.maximizedTerminal,
       activeSession: s.activeSession === id ? null : s.activeSession,
+      buildPins: without(s.buildPins, id),
     })),
   restoring: true,
   panels: {},
@@ -826,6 +829,7 @@ const createState: StateCreator<State> = (set, get) => ({
       ...(entry.state ?? emptyProjectState()),
       project: entry.state?.project ?? null,
       activeProjectId: id,
+      buildPins: {},
     } as Partial<State>)
   },
   closeProject: (id) => {
@@ -839,6 +843,7 @@ const createState: StateCreator<State> = (set, get) => ({
       set({
         ...emptyProjectState(),
         activeProjectId: null,
+        buildPins: {},
         projects,
         projectOrder,
       })
@@ -1217,6 +1222,12 @@ const createState: StateCreator<State> = (set, get) => ({
       dirty: true,
     })
     if (s.project?.id === projectId && matches(s.revealed?.sid ?? null)) s.setRevealed(null)
+    if (Object.keys(s.buildPins).some(matches))
+      set((cur) => ({
+        buildPins: Object.fromEntries(
+          Object.entries(cur.buildPins).filter(([sid]) => !matches(sid)),
+        ),
+      }))
   },
 
   setEdgeLabel: (id, label) =>
@@ -1313,7 +1324,10 @@ const createState: StateCreator<State> = (set, get) => ({
           ? [...s.keptTerminals, activeSession]
           : s.keptTerminals,
     })),
-  setSession: (id, st) => set((s) => ({ sessions: { ...s.sessions, [id]: st } })),
+  setSession: (id, st) => {
+    set((s) => ({ sessions: { ...s.sessions, [id]: st } }))
+    if (st.running && id in get().buildPins) get().releaseBuildTile(id)
+  },
   setGitChanges: (gitChanges) => set({ gitChanges }),
   setGitStatus: ({ changes, repos }) => set({ gitChanges: changes, repos }),
   setDevices: (devices) => set({ devices }),

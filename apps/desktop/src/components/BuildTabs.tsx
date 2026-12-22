@@ -28,7 +28,7 @@ export default function BuildTabs({ entries }: { entries: TabbedTerminal[] }) {
       Home: 0,
       End: last,
     }[e.key]
-    if (next === undefined || e.metaKey || e.ctrlKey || e.altKey) return
+    if (next === undefined || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     e.preventDefault()
     useStore.getState().setBuildTab(BUILD_TABS[next].id)
     list.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
@@ -51,6 +51,7 @@ export default function BuildTabs({ entries }: { entries: TabbedTerminal[] }) {
               : foldedStatus(own.map((e) => terminalStatus(e.terminal.kind, sessions[e.sid])))
           return (
             <button
+              type="button"
               key={id}
               id={buildTabId(id)}
               className={`build-tab ${status ? `health-${status.health}` : ''}`}

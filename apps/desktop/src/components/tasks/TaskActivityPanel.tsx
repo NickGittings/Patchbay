@@ -25,7 +25,7 @@ export function StackActions() {
   if (!hasComponents) return null
   if (!groups.length)
     return (
-      <button className="header-action" onClick={() => selectPanel('stack')}>
+      <button type="button" className="header-action" onClick={() => selectPanel('stack')}>
         Set up stack…
       </button>
     )
@@ -81,7 +81,7 @@ export function ValidateActions() {
           ))}
         </Menu>
       )}
-      <button className="header-action" onClick={() => selectPanel('activity')}>
+      <button type="button" className="header-action" onClick={() => selectPanel('activity')}>
         Set up validation…
       </button>
     </>

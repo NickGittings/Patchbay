@@ -1,4 +1,11 @@
-import { TASK_ROOT_SCOPE, parseSessionId, type RuntimeTerminal, type TerminalSpec } from '../types'
+import {
+  MAP_SCOPE,
+  TASK_ROOT_SCOPE,
+  parseSessionId,
+  type RuntimeTerminal,
+  type SessionRecord,
+  type TerminalSpec,
+} from '../types'
 import { SERVE_IDS } from './stack'
 import {
   CHECK_IDS,
@@ -10,6 +17,8 @@ import {
 } from './validators'
 
 export type BuildTab = 'agents' | 'stack' | 'tests' | 'shell' | 'all'
+/** Tabs that own tiles (every tab except the combined All view). */
+export type BuildTileTab = Exclude<BuildTab, 'all'>
 
 /** Build's tabs in display order, and what an empty one says. */
 export const BUILD_TABS: { id: BuildTab; label: string; title: string; empty: string }[] = [
@@ -74,8 +83,11 @@ const SERVER_COMMANDS = new Map([
 /** Whether one simple command starts a server that `readPart` doesn't know. */
 function startsServer(part: string): boolean {
   let words = commandWords(part)
-  if (['bundle', 'python', 'python3'].includes(program(words[0] ?? '')))
-    words = words.slice(words[1] === 'exec' ? 2 : 1)
+  const wrapper = program(words[0] ?? '')
+  if (wrapper === 'bundle' || /^python[0-9.]*$/.test(wrapper)) {
+    words = words.slice(wrapper === 'bundle' && words[1] === 'exec' ? 2 : 1)
+    while (words[0]?.startsWith('-')) words = words.slice(1)
+  }
   if (program(words[0] ?? '') === 'docker' && words[1] === 'compose')
     words = ['docker-compose', ...words.slice(2)]
   const [first = '', ...rest] = words
@@ -88,7 +100,7 @@ function startsServer(part: string): boolean {
  * its readiness text or stop command, else its command, read approximately. In a compound command
  * a server wins over the checks before it (`tsc && vite`), and a test watcher is a check.
  */
-export function buildTabOf(terminal: TerminalSpec): Exclude<BuildTab, 'all'> {
+export function buildTabOf(terminal: TerminalSpec): BuildTileTab {
   if (terminal.kind === 'agent') return 'agents'
   if (terminal.action === 'validation') return 'tests'
   if (terminal.action === 'development') return 'stack'
@@ -128,13 +140,28 @@ export function sessionBuildTab(
     nodes: ComponentLike[]
     rootTerminals: TerminalSpec[]
     runtimeTerminals: Record<string, RuntimeTerminal>
+    sessionRecords?: SessionRecord[]
   },
   sid: string,
 ): BuildTab {
-  const { componentId, terminalId } = parseSessionId(sid)
+  const parsed = parseSessionId(sid)
+  const record = s.sessionRecords?.find((r) => r.id === sid)
+  const componentId = parsed.componentId || record?.metadata.componentId || ''
+  const terminalId = parsed.terminalId || record?.metadata.terminalId || ''
   const terminal =
     (componentId === TASK_ROOT_SCOPE
       ? s.rootTerminals.find((t) => t.id === terminalId)
-      : mapTerminal(s.nodes, componentId, terminalId)) ?? s.runtimeTerminals[sid]?.terminal
-  return terminal ? buildTabOf(terminal) : 'all'
+      : mapTerminal(s.nodes, componentId, terminalId)) ??
+    s.runtimeTerminals[sid]?.terminal ??
+    (record
+      ? {
+          id: record.metadata.terminalId,
+          name: record.metadata.name,
+          kind: record.metadata.kind,
+          command: record.metadata.command ?? record.spec.command,
+        }
+      : undefined)
+  if (terminal) return buildTabOf(terminal)
+  if (componentId === MAP_SCOPE) return 'agents'
+  return 'all'
 }

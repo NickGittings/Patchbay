@@ -404,6 +404,7 @@
             !panel() &&
             state().view === 'implementation' &&
             state().activeSession === runtimeSid &&
+            !tile()?.hidden &&
             tile()?.querySelector('.xterm-host'),
         ).catch((error) => {
           throw new Error(

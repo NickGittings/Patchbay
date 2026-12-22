@@ -1,9 +1,11 @@
 import { expect, test } from 'vitest'
 import {
+  MAP_SCOPE,
   TASK_ROOT_SCOPE,
   sessionId,
   sessionMetadata,
   setProjectIdentity,
+  type SessionRecord,
   type TerminalSpec,
 } from '../types'
 import { buildTabOf, entryTab, isBuildTab, sessionBuildTab, tabShowing } from './buildTabs'
@@ -33,6 +35,8 @@ test.each<[string, TerminalSpec]>([
   ['stack', terminal('uv run flask --app web run')],
   ['stack', terminal('bundle exec rails s')],
   ['stack', terminal('python manage.py runserver')],
+  ['stack', terminal('python3.11 manage.py runserver')],
+  ['stack', terminal('python3 -u manage.py runserver')],
   ['stack', terminal('docker compose -f dev.yml up')],
   ['stack', terminal('tsc && vite', { id: 'dev' })],
   ['stack', terminal('npm run typecheck && npm run dev')],
@@ -73,14 +77,48 @@ test('a session opens its own tab, All when nothing names it, and All stays open
     return id
   }
   const runtime = sid('gone', 'dev')
+  const mapAgent = sid(MAP_SCOPE, 'stack')
+  const record = (
+    id: string,
+    componentId: string,
+    terminalId: string,
+    kind: TerminalSpec['kind'],
+    command: string,
+  ): SessionRecord => ({
+    id,
+    metadata: {
+      projectId: 'p',
+      projectRoot: '/p',
+      projectName: 'P',
+      componentId,
+      terminalId,
+      name: terminalId,
+      kind,
+      adapter: null,
+      conversationId: null,
+    },
+    snapshot: null,
+    history: [],
+    interrupted: false,
+    spec: { cwd: '/p', command },
+  })
   const state = {
     nodes,
     rootTerminals: [terminal('claude', { id: 'claude', kind: 'agent' })],
     runtimeTerminals: { [runtime]: { componentId: 'gone', terminal: terminal('vite') } },
+    sessionRecords: [
+      // Unregistered in sessionMetadata, resolved via record metadata to the map terminal's role.
+      record('record-map-check', 'api', 't', 'task', './check.sh'),
+      // Retained session not on the map or in runtimeTerminals.
+      record('record-retained-agent', TASK_ROOT_SCOPE, 'builder', 'agent', 'claude'),
+    ],
   }
   expect(sessionBuildTab(state, sid('api', 't'))).toBe('tests')
   expect(sessionBuildTab(state, sid(TASK_ROOT_SCOPE, 'claude'))).toBe('agents')
   expect(sessionBuildTab(state, runtime)).toBe('stack')
+  expect(sessionBuildTab(state, mapAgent)).toBe('agents')
+  expect(sessionBuildTab(state, 'record-map-check')).toBe('tests')
+  expect(sessionBuildTab(state, 'record-retained-agent')).toBe('agents')
   expect(sessionBuildTab(state, 'unknown')).toBe('all')
   expect(tabShowing('agents', 'tests')).toBe('tests')
   expect(tabShowing('all', 'tests')).toBe('all')
