@@ -1125,7 +1125,8 @@ pub fn plan_context(
          don't edit project files unless asked. Implementation begins through Patchbay's \
          Implement action, not by switching this planner to auto mode. A new agent that \
          hasn't seen this conversation builds from the plan, so name the files to change or \
-         reuse and briefly record the findings, decisions and constraints it would \
+         reuse. Include file:line references where they help locate existing code. \
+         Briefly record the findings, decisions and constraints the Builder would \
          otherwise have to rediscover.",
     );
     // Only a repo has somewhere to keep the plan (`plan_session_spec_for` sets the variable).
@@ -3902,6 +3903,12 @@ mod tests {
         assert!(!text.contains("UNRELATED"));
         assert_eq!(nearby.matches("**DB**").count(), 1);
         assert!(text.contains("don't edit project files unless asked"));
+    }
+
+    #[test]
+    fn planner_requests_line_references_for_existing_code() {
+        let text = plan_context(&project(), &[], &[]);
+        assert!(text.contains("file:line references"));
     }
 
     #[test]
