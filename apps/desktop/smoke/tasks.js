@@ -441,7 +441,8 @@
       ),
     )
     click(save)
-    await until('plan saved', () => save.disabled)
+    // Save also disables while writing. Agents can't start until the draft is gone, as its badge is.
+    await until('plan saved', () => !document.querySelector('.plan-file .plan-doc-badge'))
     const briefTask = state().activeTask
     const briefSid = smoke.sessionId('web', 'brief', briefTask)
     await smoke.startTerminal('web', 'brief', briefTask)
