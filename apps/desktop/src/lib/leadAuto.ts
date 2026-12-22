@@ -596,6 +596,19 @@ async function storyWorktree(team: ChatTeam, request: Workflow, run: LeadAutoRun
   }
 }
 
+/**
+ * Where a standalone worktree starts unless asked: local main/master, never whatever branch the
+ * project folder has open, so unrelated work doesn't come along. Always explicit, so git creates
+ * the branch instead of checking out a remote one of the same name.
+ */
+async function standaloneBase(projectId: string) {
+  const [branches, { DEFAULT_BRANCHES }] = await Promise.all([
+    gitBranches(projectId),
+    import('./reviewGate'),
+  ])
+  return DEFAULT_BRANCHES.find((branch) => branches.includes(branch)) ?? 'HEAD'
+}
+
 export async function createLeadWorktree(team: ChatTeam, settings: Workflow['settings']) {
   const { title, branch, base, components = [] } = settings
   const branchName = branch == null ? undefined : nonEmptyPreset(branch) ? branch.trim() : null
@@ -610,15 +623,22 @@ export async function createLeadWorktree(team: ChatTeam, settings: Workflow['set
   )
     throw new Error('Unknown worktree components')
   const { branchFor, createBackgroundTask } = await import('./tasks')
+  // A branch the user named may be a remote one to check out, which an added base would prevent.
+  const start = baseName ?? (branchName ? undefined : await standaloneBase(team.projectId))
   const chosen = await reserveBranch(team.projectId, branchName ?? (branchFor(title) || 'work'))
   try {
     const task = await createBackgroundTask(team.projectId, {
       title: title.trim(),
       branch: chosen,
-      base: baseName,
+      base: start,
       components: [...new Set<string>(components)],
     })
-    return JSON.stringify({ id: task.id, branch: task.branch ?? chosen, path: task.worktree })
+    return JSON.stringify({
+      id: task.id,
+      branch: task.branch ?? chosen,
+      path: task.worktree,
+      ...(start ? { base: start } : {}),
+    })
   } finally {
     releaseBranch(team.projectId, chosen)
   }
