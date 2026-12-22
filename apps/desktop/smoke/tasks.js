@@ -140,7 +140,8 @@
     const taskSetup = await until('worktree setup in Stack', () =>
       document.querySelector('.component-groups [aria-label="Worktree setup"]'),
     )
-    assert(taskSetup.textContent.includes('Stopped'), 'stopped status missing in Stack')
+    // Stack reads the setup's status itself, so it can still show the earlier one at first.
+    await until('stopped status in Stack', () => taskSetup.textContent.includes('Stopped'))
     button(taskSetup, 'Skip').click()
     await until(
       'worktree setup notice cleared',
