@@ -4,7 +4,7 @@ import { taskPassed } from '../lib/autoSettings'
 import Menu, { MenuItem } from './Menu'
 import Dialog from './Dialog'
 import { createPortal } from 'react-dom'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   linkedWithin,
   proposedPatch,
@@ -25,7 +25,9 @@ import {
   useStackProposals,
   type AutoApplied,
 } from '../lib/stackAgent'
-import { CheckList } from './ValidationAgentSetup'
+import ValidationAgentSetup, { CheckList } from './ValidationAgentSetup'
+import { ActivityStatus, RecentRuns, ValidatorSetup } from './tasks/TaskActivityPanel'
+import { useRail } from '../lib/rail'
 import { useGraphActionRunning } from '../lib/graphActivity'
 import type { PendingStack, ProposedStackTerminal } from '../types'
 import { mapEditsBlocked } from '../lib/mapSave'
@@ -1058,6 +1060,22 @@ export default function StackPanel() {
     const status = s.tasks.find((t) => t.id === s.activeTask)?.setup?.status
     return !!status && status !== 'ready' && status !== 'skipped'
   })
+  // Asked for once per "Set up validation…", so it opens again after being collapsed.
+  const showValidation = useRail((s) => s.showValidationSetup)
+  const validation = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!showValidation) return
+    validation.current?.scrollIntoView({ block: 'start' })
+    useRail.setState({ showValidationSetup: false })
+  }, [showValidation])
+  // The Review message is skipped while this panel is open, so bring a new proposal into view.
+  const detection = useRef<HTMLDivElement>(null)
+  const shownProposal = useRef(pending?.id)
+  useEffect(() => {
+    if (pending && pending.id !== shownProposal.current && !pending.auto)
+      detection.current?.scrollIntoView({ block: 'start' })
+    shownProposal.current = pending?.id
+  }, [pending])
   return (
     <section className="component-groups" aria-label="Stacks">
       {!groups.length && (
@@ -1088,18 +1106,30 @@ export default function StackPanel() {
           />
         ))}
       </PanelSection>
-      <PanelDetails title="Run & test detection" reveal={!!pending || !!applied}>
-        {projectId && <StackAgent key={projectId} projectId={projectId} pending={pending} />}
-        {projectId && pending && (
-          <StackReview key={pending.id} pending={pending} projectId={projectId} />
-        )}
-        {applied && !pending && <AppliedReview applied={applied} />}
-        <StackSuggestions />
-      </PanelDetails>
+      <PanelSection title="Recent runs">
+        <ActivityStatus />
+        {report && <StackActionResult />}
+        <RecentRuns />
+      </PanelSection>
+      <div ref={detection}>
+        <PanelDetails title="Run & test detection" reveal={pending?.id ?? applied?.pending.id}>
+          {projectId && <StackAgent key={projectId} projectId={projectId} pending={pending} />}
+          {projectId && pending && (
+            <StackReview key={pending.id} pending={pending} projectId={projectId} />
+          )}
+          {applied && !pending && <AppliedReview applied={applied} />}
+          <StackSuggestions />
+        </PanelDetails>
+      </div>
+      <div ref={validation}>
+        <PanelDetails title="Validation setup" reveal={showValidation}>
+          {projectId && <ValidationAgentSetup key={`agent:${projectId}`} projectId={projectId} />}
+          <ValidatorSetup key={projectId} />
+        </PanelDetails>
+      </div>
       <PanelDetails title="Worktree setup" reveal={setupAttention}>
         <WorktreeSetupStatus key={task ?? 'main'} />
       </PanelDetails>
-      {report && <StackActionResult />}
       {newStackAnchor && (
         <NewStackDialog
           anchor={newStackAnchor}

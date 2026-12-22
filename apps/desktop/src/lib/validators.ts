@@ -179,7 +179,7 @@ export const hasValidator = (c: ComponentLike) =>
 export const validatorKey = (componentId: string, terminalId: string) =>
   JSON.stringify([componentId, terminalId])
 
-/** What the Activity panel offers for setting up validation. */
+/** What the Stack panel offers for setting up validation. */
 export interface ValidatorSetup {
   /** Suggestions not declined. */
   suggestions: ValidatorSuggestion[]

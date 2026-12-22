@@ -714,8 +714,13 @@
     await until('beta scope before attention reveal', () => tiles('beta').length)
     click(query('.implementation-view button[aria-label^="Maximize"]'))
     await until('maximized before attention reveal', () => query('.terminal-tile.maximized'))
-    smoke.selectPanel('activity')
-    click(await until('attention item', () => query('.attention-item')))
+    smoke.revealTerminal(
+      await until('attention item', () =>
+        smoke
+          .attentionItems(state())
+          .find((item) => item.sid === smoke.sessionId('unrelated', 'agent')),
+      ),
+    )
     await until(
       'attention item reveals the agent',
       () =>
@@ -736,7 +741,9 @@
     // Background sessions are tiled only while they run; one still shown must read Stopped.
     const serverTile = tiles('unrelated').find((tile) => tile.textContent.includes('Server'))
     assert(
-      !document.querySelector('.utility-panel .health-fail') &&
+      !smoke
+        .attentionItems(state())
+        .some((item) => item.sid === smoke.sessionId('unrelated', 'server')) &&
         (!serverTile ||
           (serverTile.classList.contains('health-idle') &&
             serverTile.querySelector('.status-dot')?.title.startsWith('Stopped'))),
@@ -796,12 +803,9 @@
       exitCode: 1,
       exitedMs: Date.now(),
     })
-    smoke.selectPanel('activity')
-    click(
+    smoke.revealTerminal(
       await until('second planner attention item', () =>
-        [...document.querySelectorAll('.attention-item')].find((b) =>
-          b.textContent.includes('Other planner'),
-        ),
+        smoke.attentionItems(state()).find((item) => item.terminal.name === 'Other planner'),
       ),
     )
     await until(

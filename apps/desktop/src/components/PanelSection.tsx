@@ -24,11 +24,12 @@ export default function PanelSection({
 export function PanelDetails({
   title,
   children,
-  reveal = false,
+  reveal,
 }: {
   title: string
   children: ReactNode
-  reveal?: boolean
+  /** Opens the section whenever it becomes set or changes, such as to a new proposal's id. */
+  reveal?: boolean | string
 }) {
   const details = useRef<HTMLDetailsElement>(null)
   useEffect(() => {

@@ -27,8 +27,14 @@ export function readRailExpanded() {
 export function railWidth(expanded: boolean, windowWidth: number) {
   return expanded && windowWidth >= 1100 ? 168 : 52
 }
-export const useRail = create<{ settings: string | null; expanded: boolean }>(() => ({
+export const useRail = create<{
+  settings: string | null
+  expanded: boolean
+  /** Asks the Stack panel to open its Validation setup; the panel clears it once shown. */
+  showValidationSetup: boolean
+}>(() => ({
   settings: null,
+  showValidationSetup: false,
   expanded: readRailExpanded(),
 }))
 export function setRailExpanded(expanded: boolean) {
@@ -42,6 +48,11 @@ export function setRailExpanded(expanded: boolean) {
 /** The open utility panel lives in the store alone (`utilityPanel`). */
 export function selectPanel(panel: UtilityPanel | null) {
   useStore.setState({ utilityPanel: panel })
+}
+/** Opens the Stack panel at Validation setup. */
+export function openValidationSetup() {
+  useRail.setState({ showValidationSetup: true })
+  selectPanel('stack')
 }
 export function togglePanel(panel: UtilityPanel) {
   selectPanel(useStore.getState().utilityPanel === panel ? null : panel)

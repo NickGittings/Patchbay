@@ -1,6 +1,5 @@
 import Menu, { MenuItem } from '../Menu'
-import PanelSection, { PanelDetails } from '../PanelSection'
-import ValidationAgentSetup from '../ValidationAgentSetup'
+import { PanelDetails } from '../PanelSection'
 import { taskPassed } from '../../lib/autoSettings'
 import { useMemo, useState } from 'react'
 import { openUrl } from '@tauri-apps/plugin-opener'
@@ -14,7 +13,7 @@ import {
   type ValidatorSuggestion,
 } from '../../lib/validators'
 import { useStore } from '../../store'
-import { selectPanel } from '../../lib/rail'
+import { openValidationSetup, selectPanel } from '../../lib/rail'
 import { parseSessionId, TASK_ROOT_SCOPE, PLAN_SCOPE } from '../../types'
 
 /** Start or stop a stack, beside Build's Stack tab; with none yet, a way to set one up. */
@@ -81,7 +80,7 @@ export function ValidateActions() {
           ))}
         </Menu>
       )}
-      <button type="button" className="header-action" onClick={() => selectPanel('activity')}>
+      <button type="button" className="header-action" onClick={openValidationSetup}>
         Set up validation…
       </button>
     </>
@@ -106,7 +105,7 @@ export function ActivityStatus() {
 }
 
 /** Offers to mark detected check terminals as validators; detectors never assign the role. */
-function ValidatorSetup() {
+export function ValidatorSetup() {
   const nodes = useStore((s) => s.nodes)
   const declined = useStore((s) => s.validatorDeclined)
   const absent = useStore(
@@ -201,15 +200,16 @@ function ValidatorSetup() {
   )
 }
 
-export default function TaskActivityPanel() {
-  const open = useStore((s) => s.utilityPanel === 'activity')
+/** The open worktree's stack starts and validations, newest first, whoever started them. */
+export function RecentRuns() {
   const projectId = useStore((s) => s.project?.id)
   const task = useStore((s) => s.activeTask)
   const nodes = useStore((s) => s.nodes)
   const busy = useStore((s) => s.graphActionBusy)
   const activities = useStore((s) => s.taskActivities)
   const records = useStore((s) => s.sessionRecords)
-  if (!open || !projectId) return null
+  const hasReport = useStore((s) => !!s.graphActionReport)
+  if (!projectId) return null
   const own = Object.values(activities).filter((a) => a.projectId === projectId && a.task === task)
   const initiatorLabel = (id: string) => {
     if (id === 'User') return id
@@ -316,29 +316,20 @@ export default function TaskActivityPanel() {
     </div>
   )
   return (
-    <section
-      className="task-activity-panel panel-section"
-      role="region"
-      aria-label="Worktree activity"
-    >
-      <ActivityStatus />
-      {!own.length && (
+    <>
+      {!own.length && !hasReport && !busy && (
         <p className="panel-empty">No stacks started or validations run in this worktree yet.</p>
       )}
-      <PanelSection title="Recent activity">
+      {!!own.length && (
         <div className="task-activity">
           {current.map(renderActivity)}
           {!!completed.length && (
-            <PanelDetails title={`Completed activity (${completed.length})`}>
+            <PanelDetails title={`Completed runs (${completed.length})`}>
               {completed.map(renderActivity)}
             </PanelDetails>
           )}
         </div>
-      </PanelSection>
-      <PanelDetails title="Validation setup">
-        <ValidationAgentSetup key={`agent:${projectId}`} projectId={projectId} />
-        <ValidatorSetup key={projectId} />
-      </PanelDetails>
-    </section>
+      )}
+    </>
   )
 }

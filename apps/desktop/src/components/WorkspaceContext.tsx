@@ -1,6 +1,9 @@
 import FooterBranchPicker from './tasks/FooterBranchPicker'
 import { useEffect, useRef } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
+import { worktreeAttention } from '../lib/attention'
+import { useClockTick } from '../lib/clock'
 import { ensureMainWorktree, useMainWorktree } from '../lib/mainWorktree'
 import { closePanel, togglePanel } from '../lib/rail'
 import WorkspacePopover from './WorkspacePopover'
@@ -8,6 +11,12 @@ import { runWorkspaceAction, type WorkspaceAction } from '../lib/workspaceAction
 
 /** Persistent context with project and worktree popovers above the footer. */
 export default function WorkspaceContext({ actions }: { actions: WorkspaceAction[] }) {
+  // Attention can depend on elapsed time, such as an agent that stops responding.
+  useClockTick()
+  const attention = Object.values(useStore(useShallow(worktreeAttention))).reduce(
+    (sum, n) => sum + n,
+    0,
+  )
   const project = useStore((s) => s.project)
   const hasProjects = useStore((s) => s.projectOrder.length > 0)
   const task = useStore((s) => s.tasks.find((t) => t.id === s.activeTask))
@@ -119,14 +128,15 @@ export default function WorkspaceContext({ actions }: { actions: WorkspaceAction
       <button
         className="workspace-context-worktree"
         aria-label="Worktree"
-        aria-description={`${name}${branch ? `, branch ${branch}` : ''}`}
+        aria-description={`${name}${branch ? `, branch ${branch}` : ''}${attention ? `, ${attention} need attention` : ''}`}
         aria-expanded={open === 'worktree'}
         aria-controls="workspace-worktree-popover"
         aria-haspopup="dialog"
-        title={`${project.name} / ${name}\n${task?.worktree ?? project.root}${branch ? `\nBranch: ${branch}` : ''}`}
+        title={`${project.name} / ${name}\n${task?.worktree ?? project.root}${branch ? `\nBranch: ${branch}` : ''}${attention ? `\n${attention} need attention` : ''}`}
         onClick={() => togglePanel('worktree')}
       >
         <span className="workspace-context-name">{name}</span>
+        {attention > 0 && <sup aria-label={`${attention} need attention`}>{attention}</sup>}
         <span className="workspace-context-caret" aria-hidden="true">
           ▾
         </span>

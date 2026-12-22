@@ -497,8 +497,7 @@ input[type='radio'] {
   right: 0;
   left: auto;
 }
-.menu-list .menu-item,
-.attention-item {
+.menu-list .menu-item {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -513,12 +512,10 @@ input[type='radio'] {
   width: 100%;
   white-space: nowrap;
 }
-.menu-list .menu-item,
-.attention-item {
+.menu-list .menu-item {
   border-radius: var(--radius-sm);
 }
-.menu-list .menu-item:hover,
-.attention-item:hover {
+.menu-list .menu-item:hover {
   background: var(--hover);
 }
 .menu-shortcut {
@@ -551,23 +548,6 @@ input[type='radio'] {
 }
 .menu-heading:not(:first-child) {
   margin-top: 4px;
-}
-.attention-what {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-.attention-what small {
-  overflow: hidden;
-  color: var(--muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.attention-label {
-  flex: none;
-  font-size: var(--text-sm);
-  color: var(--muted);
 }
 /* Gentle enough to sit in peripheral vision; reduced motion holds the dot steady. */
 @keyframes pulse {
@@ -2741,10 +2721,6 @@ button.stack-terminal:focus-visible {
   padding: 1px 5px;
 }
 
-.attention-task {
-  color: var(--muted);
-  font-style: normal;
-}
 .task-dialog label {
   display: flex;
   flex-direction: column;
@@ -4134,15 +4110,6 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: center;
-}
-.utility-panel .attention-item {
-  display: flex;
-  width: 100%;
-  gap: 8px;
-  text-align: left;
-}
-.utility-panel .attention-what {
-  min-width: 0;
 }
 .utility-panel .map-save-status > button {
   display: block;

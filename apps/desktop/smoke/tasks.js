@@ -693,7 +693,7 @@
         validationResults.some((result) => result.sessionId === state().activeSession),
     )
     state().setActiveTask(task.id)
-    smoke.selectPanel('activity')
+    smoke.selectPanel('stack')
     await until('initiating task activity visible', () =>
       document.querySelector('.task-activity')?.textContent.includes('Smoke worker'),
     )

@@ -114,15 +114,7 @@ function keepsBuildTile(
 
 /** The rail's utility panels, one open at a time. `ext:<viewId>` is an extension's rail view. */
 export type UtilityPanel =
-  | 'project'
-  | 'worktree'
-  | 'git'
-  | 'auto'
-  | 'activity'
-  | 'stack'
-  | 'sessions'
-  | 'usage'
-  | ExtensionPanel
+  'project' | 'worktree' | 'git' | 'auto' | 'stack' | 'sessions' | 'usage' | ExtensionPanel
 export type ExtensionPanel = `ext:${string}`
 export type FlowNode = Node<ComponentData, 'component'>
 export type FlowEdge = Edge<{ label?: string | null; detection?: DetectionProvenance }>
@@ -621,8 +613,8 @@ const dragOrigins = new Map<string, Component['position']>()
 
 /**
  * `patch` plus, when it takes the worktree on screen off screen (another task or project, or
- * none), that worktree's finished graph actions marked seen, so the worktree picker counts only
- * other worktrees' (`worktreeAttention`).
+ * none), that worktree's finished graph actions marked seen, so the worktree picker and
+ * footer count only other worktrees' (`worktreeAttention`).
  */
 function leaveWorktree(s: State, patch: Partial<State>): Partial<State> {
   const projectId = s.project?.id

@@ -8,7 +8,7 @@ import { applyChecks } from './stackAgent'
 
 /**
  * Checks the retired validation discovery agent proposed before run & test detection took over,
- * reviewed once more in the Activity panel. New checks come with run & test detection's proposal.
+ * reviewed once more in the Stack panel. New checks come with run & test detection's proposal.
  */
 export const useValidationProposals = create<{
   pending: Record<string, PendingValidation>

@@ -10,7 +10,7 @@ See your application one component at a time. Patchbay maps a repo's main parts 
 ## Workspace views
 
 The current desktop app, shown with the Northstar demo project. The icon rail on the left
-switches views and opens the Project, Worktree, Git, Auto mode, Activity, Stack, Sessions and
+switches views and opens the Project, Worktree, Git, Auto mode, Stack, Sessions and
 Usage panels.
 
 ### Chat
@@ -179,7 +179,7 @@ cargo test --workspace                 # or: cargo nextest run --workspace
 
 The top bar searches files and commands. The icon rail switches between Navigation, Plan,
 Build and Review, and opens one resizable utility panel at a time: Project, Worktree, Git, Auto
-mode, Activity, Stack, Sessions or Usage. The Git panel fetches, pulls and pushes, and lists recent
+mode, Stack, Sessions or Usage. The Git panel fetches, pulls and pushes, and lists recent
 commits. Click a selected utility icon again to close its panel. Panel width is
 remembered locally, and panels stay open while switching workspace views.
 
@@ -190,7 +190,8 @@ Toggling Chat off (the same button or Cmd/Ctrl+5) restores the last full workspa
 
 On macOS, Project and Settings commands are in the native menu bar. On Windows and Linux,
 Project commands are in its panel and Settings is at the rail's foot. Project contains map-save
-status and recovery actions; Activity contains agents needing attention. Project and Sessions
+status and recovery actions; Stack contains recent runs and
+validation setup. Project and Sessions
 remain available without an active project.
 
 ## Chat mode

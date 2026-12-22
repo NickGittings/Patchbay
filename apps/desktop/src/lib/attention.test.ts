@@ -30,6 +30,7 @@ const {
   attentionItems,
   componentTerminals,
   recordWorktree,
+  pickerWorktrees,
   worktreeAttention,
   revealTerminal,
 } = await import('./attention')
@@ -120,6 +121,12 @@ test("worktree attention adds the open project's finished actions not yet seen",
   expect(worktreeAttention(s)).toEqual({ abc: 2, '': 1 })
   // The worktree on screen counts its terminals but none of its actions.
   expect(worktreeAttention({ ...s, activeTask: 'abc' })).toEqual({ abc: 1, '': 1 })
+})
+
+test('the picker lists present worktrees, and the project folder unless a task is open in it', () => {
+  const task = (id: string, extra = {}) => ({ id, ...extra }) as Task
+  expect([...pickerWorktrees([task('a'), task('gone', { missing: true })])]).toEqual([null, 'a'])
+  expect([...pickerWorktrees([task('a', { current: true })])]).toEqual(['a'])
 })
 
 test("extension-started terminals count, but only the open project's", () => {
