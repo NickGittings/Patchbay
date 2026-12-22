@@ -340,6 +340,8 @@
     await until('native plan captured', async () =>
       (await smoke.planRead(project.projectId)).text.includes('# Smoke handoff'),
     )
+    // Without provider hooks, Build only retires a planner once its output goes quiet.
+    await until('planner quiet', () => state().sessions[sid]?.status?.active === false)
     // The main worktree builds its own plan directly.
     click(
       Array.from(document.querySelectorAll('.plan-implement button')).find((b) =>

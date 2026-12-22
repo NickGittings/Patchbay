@@ -435,7 +435,11 @@
     await storyRemove(projectId, filterEpic.id, true)
     await storyRemove(projectId, filterUnassigned.id, true)
     await refreshStories(projectId)
-    assert(!state().stories.some((s) => s.id === filterSibling.id), 'filter fixture cleanup failed')
+    // A newer refresh replaces this one's result, so the list can settle a moment later.
+    await until(
+      'filter fixture cleanup',
+      () => !state().stories.some((s) => s.id === filterSibling.id),
+    )
     assert(
       story.acceptance[0] === 'The board retains my story' &&
         story.components.join() === component.id,
