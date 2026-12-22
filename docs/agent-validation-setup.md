@@ -9,7 +9,7 @@ Start it from either place:
 
 - **Stack panel → Run & test detection → Detect run & test setup** (optionally targeting a stack
   to replace).
-- **Run → Set up validation → Configure checks with an agent…**, which picks components first. The
+- **Build → Tests tab → Set up validation → Configure checks with an agent…**, which picks components first. The
   selection narrows only the checks; the rest of the proposal covers the whole map.
 
 The review lists Development changes, checks with their execution folder and evidence, why
@@ -98,7 +98,7 @@ panel's **Let agents set up run & test automatically** (workspace layout, on by 
 this off; agents then get the old result with a hint.
 
 Pending submissions left by the retired standalone discovery (`propose-validation`) still get one
-last review under Run → Set up validation; the command itself now fails with a pointer to
+last review under Set up validation in Build's Tests tab; the command itself now fails with a pointer to
 `propose-stack`.
 
 Verification: `smoke:stack` and `node scripts/smoke-all.mjs validation` cover detection with checks

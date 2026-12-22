@@ -1,9 +1,21 @@
 import { useStore } from '../store'
+import { sessionBuildTab, type BuildTab } from './buildTabs'
 import { revealTerminal, terminalChatDestination } from './attention'
 
-/** Whether Build is on screen, where a launch shows up without being announced. */
-export const inBuild = (s: { chatMode: boolean; view: string }) =>
-  !s.chatMode && s.view === 'implementation'
+/**
+ * Whether Build is on screen with a tab open that shows session `sid`, so nothing has to point to
+ * it. A session not listed yet counts as hidden, unless the caller knows its `tab`.
+ */
+export const shownInBuild = (
+  s: { chatMode: boolean; view: string; buildTab: BuildTab } & Parameters<
+    typeof sessionBuildTab
+  >[0],
+  sid: string,
+  tab?: BuildTab,
+) =>
+  !s.chatMode &&
+  s.view === 'implementation' &&
+  (s.buildTab === 'all' || (tab ?? sessionBuildTab(s, sid)) === s.buildTab)
 
 /** A component terminal's toast name: `component · terminal`, or the terminal alone. */
 export function launchName(componentId: string, terminal: string) {
@@ -12,9 +24,9 @@ export function launchName(componentId: string, terminal: string) {
 }
 
 /**
- * Tell the user a terminal they started from Navigation or Chat is running in Build, which they
- * can open from the toast. Navigation and Chat show no terminals, and starting one never changes
- * the view. Silent while Build is already showing. `already` says it was running before this
+ * Tell the user a terminal they started out of sight is running in Build, which they can open
+ * from the toast. Navigation and Chat show no terminals, and starting one never changes
+ * the view. Silent while Build's open tab already shows it. `already` says it was running before this
  * request, which started nothing; `kind` is the terminal's kind.
  */
 export function announceLaunch(
@@ -23,7 +35,7 @@ export function announceLaunch(
   { already = false, kind }: { already?: boolean; kind?: string } = {},
 ) {
   const s = useStore.getState()
-  if (inBuild(s)) return
+  if (shownInBuild(s, item.sid, kind === 'agent' ? 'agents' : undefined)) return
   // An agent Chat owns opens in Chat's drawer instead. Before its record arrives, an agent started
   // in Chat may go either way, so the toast names no place; the click routes it once it is known.
   const record = s.sessionRecords.find((r) => r.id === item.sid)

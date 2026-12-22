@@ -61,6 +61,16 @@ test('workspace round-trip preserves hidden entries, removal, order and visibili
     [],
   )
 })
+test('the Build tab is saved, and an unknown one is ignored', () => {
+  useStore.getState().setBuildTab('tests')
+  const layout = workspaceDocument().projects[0].layout
+  expect(restoredLayout(layout)).toMatchObject({
+    buildTab: 'tests',
+    taskWorkspaces: { '': { buildTab: 'tests' } },
+  })
+  expect(restoredLayout({ buildTab: 'gone' }).buildTab).toBeUndefined()
+  expect(restoredLayout({}).taskWorkspaces?.[''].buildTab).toBe('agents')
+})
 test('legacy layouts retain fallback and malformed entries are ignored', () => {
   expect(restoredLayout({ highlighted: ['a'] }).implementationComponents).toBeUndefined()
   expect(

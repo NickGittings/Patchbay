@@ -347,6 +347,21 @@
       ),
     )
     await until('implementation grid', () => query('.implementation-view .terminal-tile'))
+    // A handoff opens the Builder's tab; the shell stays mounted behind it.
+    const tab = (id) => query(`.build-tab[data-tab="${id}"]`)
+    const shownTiles = () => [...document.querySelectorAll('.terminal-tile:not([hidden])')]
+    const shellTile = () => query('.terminal-tile[data-component="@task"]')
+    await until(
+      'handoff opens Agents',
+      () =>
+        tab('agents').ariaSelected === 'true' && shownTiles().length === 1 && shellTile().hidden,
+    )
+    click(tab('shell'))
+    await until('Shell tab', () => shownTiles().length === 1 && !shellTile().hidden)
+    click(tab('tests'))
+    await until('empty Tests tab', () => !shownTiles().length && query('.empty-state'))
+    click(tab('all'))
+    await until('All tab', () => shownTiles().length === 2)
     assert(
       query('.implementation-view .terminal-area').getBoundingClientRect().height > 100,
       'implementation terminal has no height',

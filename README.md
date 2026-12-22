@@ -61,8 +61,9 @@ save a shared implementation plan. The saved plan is shown as a formatted docume
 
 ### Build
 
-Keep each task's worktree and terminals together, with development servers and validation output
-in one view.
+Keep each task's worktree and terminals together. Tabs sort them into Agents, Stack, Tests and
+Shell, with a dot when one needs you, and All shows everything in one grid. Start and stop stacks
+from the Stack tab, and validate from Tests.
 
 ![Build view for the Add product search worktree, with a shell, live Web and API servers, and passing Catalog tests](docs/screenshots/build.png)
 

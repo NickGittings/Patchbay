@@ -209,7 +209,10 @@ async function handoffPlannerPlan(
     if (latest.current && (buildRequest ?? outstanding) === latest.requestId) {
       await markStoryBuilding(latest.story)
       clear(latest.requestId)
-      if (presentation === 'follow') useStore.getState().setView('implementation')
+      if (presentation === 'follow') {
+        useStore.getState().setView('implementation')
+        useStore.getState().showBuildTab(latest.destination, 'agents')
+      }
       return {
         sessionId: latest.destination,
         requestId: latest.requestId,
@@ -384,8 +387,11 @@ async function handoffPlannerPlan(
   // The agent is running now, so a later switch away only skips the view change; its caller
   // still learns the session it has to track, and the launch request that started its run.
   const after = useStore.getState()
-  if (after.project?.id === projectId && after.activeTask === task && presentation === 'follow')
+  if (after.project?.id === projectId && after.activeTask === task && presentation === 'follow') {
     after.setView('implementation')
+    // A coordinated Builder's session may not be listed yet, but it is an agent.
+    after.showBuildTab(launched.sessionId, 'agents')
+  }
   return launched
 }
 

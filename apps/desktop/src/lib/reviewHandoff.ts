@@ -102,8 +102,11 @@ export async function fixReviewFindings(
     throw e
   }
   // The agent runs either way; follow it only if the user stayed in its worktree.
+  const started = sessionId(TASK_ROOT_SCOPE, id, task, projectId)
   const after = useStore.getState()
-  if (after.project?.id === projectId && after.activeTask === task && presentation === 'follow')
+  if (after.project?.id === projectId && after.activeTask === task && presentation === 'follow') {
     after.setView('implementation')
-  return { sessionId: sessionId(TASK_ROOT_SCOPE, id, task, projectId), requestId, task }
+    after.showBuildTab(started, 'agents')
+  }
+  return { sessionId: started, requestId, task }
 }

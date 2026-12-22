@@ -370,6 +370,7 @@
 
     // Build tiles every one of them, with its controls and long service URL in view.
     state().setView('implementation')
+    state().setBuildTab('all')
     const tile = (sid) => document.querySelector(`.terminal-tile[data-session="${sid}"]`)
     await until('Build tiles started terminals', () =>
       crowdedIds.every((id) => tile(smoke.sessionId('navigation', id))),
@@ -498,6 +499,7 @@
 
     // Terminal links and keys run in the shell's Build tile, where Navigation's terminals show.
     state().setView('implementation')
+    state().setBuildTab('all')
     await until('shell tile in Build', () =>
       document.querySelector(`.terminal-tile[data-session="${sid}"] .xterm-screen`),
     )

@@ -1,11 +1,11 @@
 import ProviderRunsPanel from './ProviderRunsPanel'
 import { retainedTerminal, taskTerminals } from '../lib/taskTerminals'
+import { BUILD_PANEL_ID, buildTabId, entryTab } from '../lib/buildTabs'
 import { useStore } from '../store'
 import { parseSessionId } from '../types'
-import EmptyState from './EmptyState'
+import BuildTabs from './BuildTabs'
 import TaskTerminals from './TaskTerminals'
-import { ActivityStatus, RunSelect } from './tasks/TaskActivityPanel'
-import TaskActions from './tasks/TaskActions'
+import { ActivityStatus } from './tasks/TaskActivityPanel'
 
 export default function ImplementationView() {
   const sessions = useStore((s) => s.sessions)
@@ -17,6 +17,8 @@ export default function ImplementationView() {
   const task = useStore((s) => s.activeTask)
   const kept = useStore((s) => s.keptTerminals)
   const revealed = useStore((s) => s.revealed)
+  const tab = useStore((s) => s.buildTab)
+  const pins = useStore((s) => s.buildPins)
   const entries = taskTerminals(
     { rootTerminals, componentTerminals },
     nodes,
@@ -36,23 +38,19 @@ export default function ImplementationView() {
     else if (runtimes[revealed.sid])
       entries.push(retainedTerminal(revealed.sid, runtimes[revealed.sid], nodes))
   }
+  const tabbed = entries.map((e) => ({ ...e, tab: pins[e.sid] ?? entryTab(e, nodes) }))
   return (
     <div className="workspace implementation-view">
-      <div className="task-controls row">
-        <RunSelect />
-        <span className="spacer" />
-        <TaskActions />
-      </div>
+      <BuildTabs entries={tabbed} />
       <ActivityStatus />
       <ProviderRunsPanel kind="implementation" />
-      <div className="implementation-terminals">
-        {entries.length ? (
-          <TaskTerminals key={`${projectId}/${task}`} entries={entries} />
-        ) : (
-          <EmptyState icon="›_" title="No terminals in this task">
-            Start an agent or add a terminal above.
-          </EmptyState>
-        )}
+      <div
+        className="implementation-terminals"
+        id={BUILD_PANEL_ID}
+        role="tabpanel"
+        aria-labelledby={buildTabId(tab)}
+      >
+        <TaskTerminals key={`${projectId}/${task}`} entries={tabbed} tab={tab} />
       </div>
     </div>
   )

@@ -149,6 +149,7 @@
     })
     state().setImplementationScope(['web', 'api', 'catalog'].map((id) => ({ id, visible: true })))
     click(viewButton('Build'))
+    state().setBuildTab('all')
     const shell = await until('shell tile', () => query('.terminal-tile[data-component="@task"]'))
     click(Array.from(shell.querySelectorAll('button')).find((b) => b.textContent.includes('Start')))
     const shellSid = shell.dataset.session

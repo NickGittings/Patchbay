@@ -120,8 +120,10 @@ beforeEach(() => {
 test('reconnect reveals the exact component session without changing its run', async () => {
   const r = record()
   useStore.getState().setMaximizedTerminal('other')
+  useStore.getState().setBuildTab('tests')
   expect(await openSession(r)).toBe('revealed')
   const s = useStore.getState()
+  expect(s.buildTab).not.toBe('tests')
   expect(s).toMatchObject({
     activeTask: null,
     selectedId: 'web',

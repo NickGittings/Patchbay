@@ -26,6 +26,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { planTerminals } from '../../lib/plan'
 import { selectPanel } from '../../lib/rail'
 import { activityLabel, unseenFinished } from '../../lib/taskActions'
+import { shownInBuild } from '../../lib/launchNotice'
 import { useClockTick } from '../../lib/clock'
 import { refreshTasks, removeTask, seedNewTask } from '../../lib/tasks'
 import { useStore } from '../../store'
@@ -285,6 +286,24 @@ function WorktreeRow({
           s.setActiveTask(id)
           s.select(cid)
           s.setView('implementation')
+          const current = useStore.getState()
+          const sids = [
+            ...running.filter((r) => r.componentId === cid).map((r) => r.sid),
+            ...current.componentTerminals
+              .filter((t) => t.componentId === cid)
+              .map((t) => sessionId(t.componentId, t.terminalId, current.activeTask)),
+            ...current.keptTerminals.filter((sid) => {
+              const meta = parseSessionId(sid)
+              return (
+                meta.componentId === cid &&
+                meta.task === current.activeTask &&
+                !!current.sessions[sid]
+              )
+            }),
+          ]
+          // The open tab stays when it already shows one of the component's terminals.
+          if (sids.length && !sids.some((sid) => shownInBuild(current, sid)))
+            current.showBuildTab(sids[0])
         }}
       >
         <span className="kind-dot" style={{ background: KIND_COLOR[node.data.kind] }} />

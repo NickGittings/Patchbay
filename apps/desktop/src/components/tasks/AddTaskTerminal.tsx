@@ -23,12 +23,15 @@ export default function AddTaskTerminal() {
   return (
     <>
       <button
+        type="button"
         className="header-action add-task-terminal-button"
+        aria-label="Add terminal"
+        title="Add terminal"
         aria-haspopup="dialog"
         aria-expanded={!!anchor}
         onClick={(e) => setAnchor(e.currentTarget)}
       >
-        ＋ Add terminal
+        ＋
       </button>
       {anchor && <AddTaskTerminalDialog anchor={anchor} close={() => setAnchor(null)} />}
     </>
