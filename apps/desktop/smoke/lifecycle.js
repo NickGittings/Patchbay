@@ -160,26 +160,18 @@
       if (state().runtimeTerminals[sid])
         throw new Error('Mapped terminal remained in runtime registry')
       smoke.selectPanel('sessions')
-      const reconnect = await until('counter reconnect button', () => {
+      const open = await until('counter row button', () => {
         const row = [...document.querySelectorAll('.session-row')].find(
           (row) => row.title === state().project.root && row.textContent.includes('Counter'),
         )
-        return (
-          row &&
-          [...row.querySelectorAll('button')].find(
-            (button) => button.textContent.trim() === 'Reconnect',
-          )
-        )
+        return row?.querySelector('.session-open:not(:disabled)')
       })
-      reconnect.click()
+      open.click()
+      // Opening reveals a mapped component's terminal in Implementation, as revealTerminal does.
       await until(
-        'sessions closed after reconnect',
-        () => !document.querySelector('.sessions-content'),
-      )
-      // Reconnect reveals a mapped component's terminal in Implementation, as revealTerminal does.
-      await until(
-        'terminal revealed after reconnect',
+        'terminal revealed beside the open rail',
         () =>
+          document.querySelector('.sessions-content') &&
           state().view === 'implementation' &&
           state().activeSession === sid &&
           document.querySelector('.terminal-area .terminal-host .xterm-host'),

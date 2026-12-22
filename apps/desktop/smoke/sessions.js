@@ -78,6 +78,13 @@
     })
     button.click()
   }
+  /** A row is itself the button that opens its terminal, or an ended one's output. */
+  const openRow = async (scope) =>
+    (
+      await until('session row button', () =>
+        scope()?.querySelector('.session-open:not(:disabled)'),
+      )
+    ).click()
   // Callers wait for the rows they expect; the select's own value proves nothing rendered.
   const choose = async (name, index, value) => {
     const select = await until(`${name} select ${index}`, () => {
@@ -90,13 +97,14 @@
   const assert = (condition, message) => {
     if (!condition) throw new Error(message)
   }
-  const reconnectAt = async (scope, sid, projectId, task = null) => {
+  const openAt = async (scope, sid, projectId, task = null) => {
     const generation = (await smoke.terminalSnapshot(sid)).generation
-    await click(scope, 'Reconnect')
+    await openRow(scope)
     await until(
-      'reconnect reveals exact terminal and closes rail',
+      'row opens its exact terminal beside the open rail',
       () =>
-        !panel() &&
+        panel() &&
+        scope()?.querySelector('.session-open[aria-current]') &&
         state().project?.id === projectId &&
         state().activeTask === task &&
         state().activeSession === sid &&
@@ -126,10 +134,8 @@
     const snapshot = await smoke.terminalSnapshot(sid)
     assert(
       snapshot.running && snapshot.generation === generation,
-      'Reconnect changed the process run',
+      'Opening a row changed the process run',
     )
-    await click(() => document, 'Sessions')
-    await until('sessions reopened after reconnect', panel)
   }
   const addSessions = async (opened) => {
     smoke.acceptOpened(opened)
@@ -274,9 +280,9 @@
     }
     assert(
       [first, second].every((name) =>
-        rows(name).every((element) => element.querySelectorAll(':scope > button').length <= 2),
+        rows(name).every((element) => element.querySelectorAll(':scope > button').length === 2),
       ),
-      'Session rows have more than two inline actions',
+      'Running rows need exactly their open and close buttons',
     )
     assert(
       !!row(first, 'Live A').querySelector('.session-menu'),
@@ -325,9 +331,9 @@
     const unsubscribeAgentRows = smoke.store.subscribe(renderAgentRows)
     renderAgentRows()
     try {
-      await until('ended agent has only View output inline', () => {
+      await until('ended agent has no close button', () => {
         const buttons = row(first, 'Done A').querySelectorAll(':scope > button')
-        return [...buttons].map((button) => button.textContent).join('|') === 'View output'
+        return buttons.length === 1 && buttons[0].title.startsWith('View output')
       })
       await openMenu(() => row(first, 'Live A'))
       assert(
@@ -366,14 +372,14 @@
         names(first).join('|') === 'Live A|Live B' && names(second).join('|') === 'Live A|Live B',
     )
     assert(headingOrder() === initialOrder, 'Filtering reordered project groups')
-    // The first reconnect switches projects; the next stays in the active project.
-    await reconnectAt(() => row(first, 'Live A'), idsOne[0], one.id)
+    // The first jump switches projects; the next stays in the active project.
+    await openAt(() => row(first, 'Live A'), idsOne[0], one.id)
     await until('workspace terminal output', () =>
       smoke.terminalText(idsOne[0]).text.includes('live-output'),
     )
-    await reconnectAt(() => row(first, 'Live B'), idsOne[1], one.id)
+    await openAt(() => row(first, 'Live B'), idsOne[1], one.id)
     // Keep a real running process but give it the runtime destination used by extension commands,
-    // which tile in Build: reconnecting shows that tile without restarting the work, also when it
+    // which tile in Build: opening its row shows that tile without restarting the work, also when it
     // is already the active session.
     const runtimeSid = idsOne[1]
     const runtimes = state().runtimeTerminals
@@ -387,19 +393,19 @@
         projectId: one.id,
         componentId,
         terminal,
-        commandId: 'smoke.reconnect',
+        commandId: 'smoke.open',
       })
       state().setView('navigation')
       document.querySelector('[aria-label="Close Sessions panel"]').click()
       const tile = () => document.querySelector(`.terminal-tile[data-session="${runtimeSid}"]`)
-      const reconnectRuntime = async () => {
+      const openRuntime = async () => {
         const generation = (await smoke.terminalSnapshot(runtimeSid)).generation
-        await click(() => document, 'Sessions')
-        await click(() => row(first, 'Live B'), 'Reconnect')
+        if (!panel()) await click(() => document, 'Sessions')
+        await openRow(() => row(first, 'Live B'))
         await until(
-          'reconnect displays the runtime terminal in Build',
+          'row displays the runtime terminal in Build',
           () =>
-            !panel() &&
+            panel() &&
             state().view === 'implementation' &&
             state().activeSession === runtimeSid &&
             tile()?.querySelector('.xterm-host'),
@@ -420,19 +426,21 @@
         const snapshot = await smoke.terminalSnapshot(runtimeSid)
         assert(
           snapshot.running && snapshot.generation === generation,
-          'Runtime reconnect restarted work',
+          'Opening the runtime row restarted work',
         )
       }
-      await reconnectRuntime()
+      await openRuntime()
       state().setView('navigation')
       await smoke.reconcileSessions()
-      await reconnectRuntime()
+      await openRuntime()
     } finally {
       state().updateComponent(componentId, { terminals: presets })
       smoke.store.setState({ runtimeTerminals: runtimes })
     }
+    document.querySelector('[aria-label="Close Sessions panel"]').click()
+    await until('sessions closed before checking choices', () => !panel())
     await click(() => document, 'Sessions')
-    await until('sessions reopened after runtime reconnects', panel)
+    await until('sessions reopened after runtime rows', panel)
     await until(
       'reopened choices',
       () =>
@@ -453,7 +461,7 @@
       'Empty running group lost controls',
     )
     await choose(first, 0, 'closed')
-    await click(() => row(first, 'Done A'), 'View output')
+    await openRow(() => row(first, 'Done A'))
     await until(
       'closed output preview',
       () => document.querySelector('.session-preview .session-name')?.textContent === 'Done A',
@@ -602,7 +610,7 @@
     await click(() => panel().querySelector('[role="alertdialog"]'), 'Stop every project')
     await until('cleanup completed', () => !globalStop()?.disabled)
     await choose(first, 0, 'closed')
-    await click(() => row(first, 'Live A'), 'View output')
+    await openRow(() => row(first, 'Live A'))
     const runSelect = await until('run history selector', () =>
       document.querySelector('.session-preview select[aria-label="Run"]'),
     )
@@ -684,10 +692,10 @@
     const retainedRun = document.querySelector('.session-preview select[aria-label="Run"]')
     retainedRun.value = '0'
     retainedRun.dispatchEvent(new Event('change', { bubbles: true }))
-    await until('history selected before reconnect', () =>
+    await until('history selected before opening a row', () =>
       document.querySelector('.session-preview pre')?.textContent.includes('live-output'),
     )
-    await reconnectAt(
+    await openAt(
       () => worktree('Zebra work')?.querySelector('.session-row'),
       smoke.sessionId('@task', 'shell', zebra.id, one.id),
       one.id,
@@ -696,7 +704,7 @@
     assert(
       document.querySelector('.session-preview select[aria-label="Run"]')?.value === '0' &&
         document.querySelector('.session-preview pre')?.textContent.includes('live-output'),
-      'Reconnect reset the retained output history selection',
+      'Opening a row reset the retained output history selection',
     )
     state().activateProject(two.id)
     // A read-only panel must preserve inactive task layouts and Git badges, even disconnected.
@@ -758,7 +766,7 @@
     state().closeProject(one.id)
     await until('closed project labels', () => worktree('Alpha work') && worktree('Zebra work'))
     const endedNames = rows(first)
-      .filter((element) => element.querySelector('button')?.textContent === 'View output')
+      .filter((element) => element.querySelector('.session-open')?.title.startsWith('View output'))
       .map((element) => element.querySelector('.session-name').textContent)
     assert(endedNames.length, 'No ended sessions to check Start new')
     for (const name of endedNames) {
@@ -772,14 +780,14 @@
     )
     const alphaSid = smoke.sessionId('@task', 'shell', alpha.id, one.id)
     const fallbackGeneration = (await smoke.terminalSnapshot(alphaSid)).generation
-    await click(() => worktree('Alpha work')?.querySelector('.session-row'), 'Reconnect')
+    await openRow(() => worktree('Alpha work')?.querySelector('.session-row'))
     await until(
-      'closed project reconnect falls back to interactive preview',
+      'closed project row falls back to interactive preview',
       () =>
         panel() &&
         document
           .querySelector('.session-preview')
-          ?.textContent.includes('Original workspace location unavailable; connected here.') &&
+          ?.textContent.includes('Its project or worktree isn’t open, so it’s shown here.') &&
         document.querySelector('.session-preview .xterm-host'),
     )
     assert(!state().projects[one.id], 'Fallback reopened the closed project')
@@ -810,7 +818,7 @@
       'empty main worktree hidden',
       () => !worktree('Main worktree') && worktrees().length === 2,
     )
-    await reconnectAt(
+    await openAt(
       () => worktree('Alpha work')?.querySelector('.session-row'),
       alphaSid,
       one.id,
@@ -828,7 +836,7 @@
       )
     })
     await choose(first, 0, 'closed')
-    await click(() => worktree('Alpha work')?.querySelector('.session-row'), 'View output')
+    await openRow(() => worktree('Alpha work')?.querySelector('.session-row'))
     await until('ended worktree output preview', () =>
       document.querySelector('.session-preview .hint')?.textContent.includes(alpha.worktree),
     )
@@ -856,11 +864,30 @@
       !document.querySelector('.session-preview .terminal-overlay button'),
       'preview has a second Start action in its terminal pane',
     )
+    // × needs no confirmation, and a second row closes while the first is still stopping.
+    const closeButtons = [alpha, zebra].map((task) =>
+      worktree(task.title).querySelector('.session-close'),
+    )
+    assert(
+      closeButtons.every((button) => button?.getAttribute('aria-label').startsWith('Close ')),
+      'Running rows lack a labelled close button',
+    )
+    for (const button of closeButtons) button.click()
+    assert(!confirmAsk(), 'Closing a row asked for confirmation')
+    await until('closed sessions are stopped and forgotten', async () => {
+      const listed = (await smoke.sessionsList()).map((r) => r.id)
+      return (
+        ![alphaSid, zebraSid].some((id) => listed.includes(id)) &&
+        !worktree('Alpha work') &&
+        !worktree('Zebra work')
+      )
+    })
+    assert(!document.querySelector('.session-preview'), 'Closing a row left its preview open')
     await click(panel, 'Stop all work')
     await click(() => panel().querySelector('[role="alertdialog"]'), 'Stop every project')
     await until('worktree cleanup completed', () => !globalStop()?.disabled)
     result =
-      'PASS sessions: repo/worktree/terminal hierarchy, inactive project labels, worktree filtering and actions, shared filtering and sorting, activity tooltips, reopening, empty groups, output previews, workspace reconnect with unchanged generation, closed-project fallback, Reconnect/View/Stop/Start/Forget, compact agent menus, keyboard and pointer access, run history selection, detached running work, global stop across filters, stopping Starting rows, new work after global stop'
+      'PASS sessions: repo/worktree/terminal hierarchy, inactive project labels, worktree filtering and actions, shared filtering and sorting, activity tooltips, reopening, empty groups, output previews, row navigation with unchanged generation and the rail kept open, one-click close, closed-project fallback, Open/View/Close/Stop/Start/Forget, compact agent menus, keyboard and pointer access, run history selection, detached running work, global stop across filters, stopping Starting rows, new work after global stop'
   } catch (error) {
     failure = error.message ?? String(error)
   } finally {

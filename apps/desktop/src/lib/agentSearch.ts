@@ -11,7 +11,7 @@ import {
   sessionTimeMs,
   worktreeLabel,
 } from './sessionList'
-import { reconnectSession, sessionDestinationAvailable } from './sessionNavigation'
+import { openSession, sessionDestinationAvailable } from './sessionNavigation'
 import { shortTitle } from './shortTitle'
 
 type Snapshot = ReturnType<typeof useStore.getState>
@@ -145,7 +145,7 @@ export function agentSearchResults(
 
 /** Go to the agent's project, worktree and terminal; says why when it no longer can. */
 export async function openAgentResult(record: SessionRecord): Promise<boolean> {
-  const outcome = await reconnectSession(record)
+  const outcome = await openSession(record)
   if (outcome === 'revealed') return true
   useStore
     .getState()

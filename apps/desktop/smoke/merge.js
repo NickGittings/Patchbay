@@ -737,7 +737,7 @@
     const mergeRow = await until('finished destination session row', () =>
       [...document.querySelectorAll('.session-row')].find((r) => {
         const cwd = r.title
-        const state = r.querySelector(':scope > .status-dot')?.title
+        const state = r.querySelector('.status-dot')?.title
         return (
           !!r.querySelector('.session-role.merge') &&
           cwd === opened.project.root &&

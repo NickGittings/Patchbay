@@ -52,12 +52,12 @@ export function sessionDestinationAvailable(record: SessionRecord): boolean {
       )
 }
 
-export type SessionReconnectResult = 'revealed' | 'unavailable' | 'ended'
+export type SessionOpenResult = 'revealed' | 'unavailable' | 'ended'
 
 /** Attach to an existing run only; a live exit during hydration wins over its saved listing. */
-export async function reconnectSession(record: SessionRecord): Promise<SessionReconnectResult> {
+export async function openSession(record: SessionRecord): Promise<SessionOpenResult> {
   // Pane hydration is cached, including a null read made before a shell first started. An
-  // explicit reconnect needs a fresh snapshot of the current run and buffered live events.
+  // explicit open needs a fresh snapshot of the current run and buffered live events.
   const snapshot = await refreshSession(record.id)
   const s = useStore.getState()
   if (!snapshot || !(s.sessions[record.id] ?? snapshot).running) return 'ended'

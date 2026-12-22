@@ -499,8 +499,11 @@ leaves them running. Quitting Patchbay stops them and the helper, as does Patchb
 without quitting (killed, crashed, or an interrupted development build), which the helper
 notices within about a second. Turn off **Stop all sessions when Patchbay quits** in
 **Sessions** to keep them running after Patchbay quits and reconnect on the next launch.
-**Stop** terminates a session and cancels coordinated
-startup only when its plan includes that session; stopping one validator lets validation
+Click a row in **Sessions** to go to its terminal; the panel stays open. **×** stops a terminal
+and removes it with its saved output, without asking. The Chat lead, agents Patchbay runs
+for reviews, merges, builds, detection or Auto, and agents of closed projects keep their record
+under **Closed**. **Stop** in the row's **⋯** menu terminates a session, keeps its output
+and cancels coordinated startup only when its plan includes that session; stopping one validator lets validation
 continue. **Stop all work** asks for confirmation, then cancels coordinated actions and stops
 sessions across every project, including those hidden by filters, while keeping Patchbay
 open. From the CLI, `patchbay-cli sessions shutdown --stop-running` stops all work and shuts down
@@ -551,9 +554,8 @@ Some things aren't included:
 
 Agent terminals/devices accept `"adapter": "claude"`, `"adapter": "codex"`,
 `"adapter": "antigravity"` or `"adapter": "muse"`. Recognized direct
-provider commands get defaults; select an adapter for a custom command. **Reconnect**
-attaches to a live process. **Resume** explicitly resumes an ended conversation by its stored
-provider ID, separately from its PTY ID and process generation. Recognized resume instructions
+provider commands get defaults; select an adapter for a custom command. **Resume**
+explicitly resumes an ended conversation by its stored provider ID, separately from its PTY ID and process generation. Recognized resume instructions
 capture an exact ID; otherwise use **Set conversation ID…** in the row's **⋯** menu, which also
 holds **Start new** and **Forget** for ended sessions. Patchbay
 never selects the newest conversation in a directory. Resume preserves launch options and
