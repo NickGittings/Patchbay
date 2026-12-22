@@ -162,7 +162,9 @@
       click(button('.story-editor', 'Save'))
       await until(
         'story save complete',
-        () => state().stories !== before && !button('.story-editor', 'Save')?.disabled,
+        // The store updates before the editor clears its edits, and closing until then asks to
+        // discard them. A disabled fieldset leaves its buttons' own `disabled` false.
+        () => state().stories !== before && !button('.story-editor', 'Save')?.matches(':disabled'),
       )
     }
     const { storyCreate, storyRemove, storyCompleteAuto, storyList, planRead } =
@@ -201,7 +203,7 @@
     click(button('.story-editor', 'Save'))
     await until('planned saved', () => savedStory().status === 'planned')
     edit(field('Status'), 'done')
-    click(button('.story-editor', 'Save'))
+    await saveSelected()
     await until('manual completion saved', () => savedStory().status === 'done')
     await closeEditor()
     chooseCard(story.title)
@@ -781,25 +783,31 @@
     await smoke.reconcileSessions()
     const mergeRecord = state().sessionRecords.find((r) => r.id === mergeSid)
     assert(mergeRecord, 'missing merge fixture session')
-    smoke.store.setState({
-      sessionRecords: [
-        ...state().sessionRecords,
-        {
-          ...mergeRecord,
-          id: 'story-reopen-merge-record',
-          metadata: { ...mergeRecord.metadata, componentId: '@merge' },
-          spec: { ...mergeRecord.spec, cwd: destination.path, merge_source: mergeTask.worktree },
-        },
-      ],
-    })
+    const showMergeRecord = () => {
+      const others = state().sessionRecords.filter((r) => r.id !== 'story-reopen-merge-record')
+      smoke.store.setState({
+        sessionRecords: [
+          ...others,
+          {
+            ...mergeRecord,
+            id: 'story-reopen-merge-record',
+            metadata: { ...mergeRecord.metadata, componentId: '@merge' },
+            spec: { ...mergeRecord.spec, cwd: destination.path, merge_source: mergeTask.worktree },
+          },
+        ],
+      })
+    }
     const { storyProgressPoll } = await import('/src/lib/storyProgress.ts')
     const progressPoll = storyProgressPoll(projectId)
     try {
-      await progressPoll.poll()
-      await until(
-        'merged story saved Done',
-        () => state().stories.find((s) => s.id === mergeStory.id).status === 'done',
-      )
+      // The real two-second reconcile replaces the records, dropping the fixture's, so each poll
+      // shows it again.
+      await until('merged story saved Done', async () => {
+        if (state().stories.find((s) => s.id === mergeStory.id).status === 'done') return true
+        showMergeRecord()
+        await progressPoll.poll()
+        return state().stories.find((s) => s.id === mergeStory.id).status === 'done'
+      })
       // The merge has finished, so its session no longer supplies a live stage.
       smoke.store.setState({
         sessionRecords: state().sessionRecords.map((r) =>
