@@ -1,5 +1,4 @@
 import { approvePermissionsEnabled } from '../lib/agentPermissions'
-import { isWindows } from '../lib/platform'
 import { autoBlocker } from '../lib/workBlocker'
 import { useEffect, useState } from 'react'
 import { launchReview, taskOfWorktree } from '../lib/launchStage'
@@ -24,7 +23,7 @@ export default function ReviewAgentDialog({
 }) {
   // Capture this dialog's project so switching tabs cannot redirect a pending launch.
   const [project] = useState(() => useStore.getState().toProject())
-  const bypass = useStore((s) => isWindows && approvePermissionsEnabled(s.workspaceSettings))
+  const bypass = useStore((s) => approvePermissionsEnabled(s.workspaceSettings))
   const records = useStore((s) => s.sessionRecords)
   const sessions = useStore((s) => s.sessions)
   const tasks = useStore((s) => s.tasks)
@@ -80,7 +79,7 @@ export default function ReviewAgentDialog({
       blocker={blocker}
       onError={onError}
       offlineText="Reconnect before starting a review agent."
-      hint={`Reviews committed work since the merge base and uncommitted changes. Codex skips untracked files, so merging after its review asks you first. Reviewers are instructed to report findings only. ${bypass ? 'Automatic approval is on. Reviewers, including Codex, can run commands and change files outside your project with your Windows account’s access.' : 'Native Codex reviews run in a read-only sandbox. Other reviewers rely on the briefing to stay read-only.'}`}
+      hint={`Reviews committed work since the merge base and uncommitted changes. Codex skips untracked files, so merging after its review asks you first. Reviewers are instructed to report findings only. ${bypass ? 'Automatic approval is on. Reviewers, including Codex, can run commands and change files outside your project with your user account’s access.' : 'Native Codex reviews run in a read-only sandbox. Other reviewers rely on the briefing to stay read-only.'}`}
       launch={async (devices) => {
         const { started, errors } = await launchReview(
           'manual',

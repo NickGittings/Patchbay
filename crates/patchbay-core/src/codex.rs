@@ -21,7 +21,7 @@ pub(crate) const BYPASS: &str = "--dangerously-bypass-approvals-and-sandbox";
 pub(crate) const YOLO: &str = "--yolo";
 pub(crate) const NETWORK_PROXY: &str = "network_proxy";
 
-/// Native review and Windows auto-approval both replace preset permission flags.
+/// Native review and auto-approval both replace preset permission flags.
 pub(crate) fn permission_flag(arg: &str) -> bool {
     matches!(
         arg.split('=').next().unwrap_or(arg),

@@ -175,6 +175,7 @@ on these results.
   <reason>` to the model. With an API key, `auto` mode is unavailable and the CLI
   falls back to the default mode, which confirmed a write inside the workspace
   too, and its tools have no `BypassSandbox` argument.
+  With automatic approval enabled, Patchbay skips Antigravity confirmation predictions.
   Patchbay predicts no Antigravity confirmations on Windows — neither
   `BypassSandbox` commands nor writes outside the workspace — since the 1.5.22
   changelog says `auto` mode is available on Linux and macOS only. Off Windows,

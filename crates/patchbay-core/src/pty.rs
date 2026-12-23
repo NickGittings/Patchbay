@@ -606,6 +606,7 @@ fn run_stop_command(spec: &SessionSpec, grace: Duration) -> Vec<u8> {
     for key in crate::agent_bridge::BRIDGE_ENV {
         cmd.env_remove(key);
     }
+    cmd.env_remove(crate::agent_hooks::AUTO_APPROVED_ENV);
     cmd.env_remove(DEV_PORT_ENV);
     cmd.env_remove("PATCHBAY_PROFILE_TOKEN");
     for (k, v) in user_env(spec) {
@@ -1409,6 +1410,7 @@ impl PtyManager {
             cmd.env_remove(key);
         }
         // A nested `tauri dev` would otherwise reuse this app's (occupied) Vite port.
+        cmd.env_remove(crate::agent_hooks::AUTO_APPROVED_ENV);
         cmd.env_remove(DEV_PORT_ENV);
         for (k, v) in user_env(spec) {
             cmd.env(k, v);

@@ -275,6 +275,22 @@ pub fn marker(command: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+// Identify generated launches even when the executable has a custom name.
+pub(crate) fn launch_adapter(command: &str, words: &[String], program: usize) -> Option<Adapter> {
+    let id = marker(command)?;
+    if words[..program]
+        .iter()
+        .any(|word| word.starts_with("ANTHROPIC_BASE_URL="))
+    {
+        return Some(Adapter::Claude);
+    }
+    let provider = format!("model_provider=pb-{id}");
+    words[program + 1..]
+        .windows(2)
+        .any(|pair| pair[0] == "-c" && pair[1] == provider)
+        .then_some(Adapter::Codex)
+}
+
 /// `command` as its local model generates it now, or unchanged when it isn't one's. For checks
 /// made before a launch, which resolves its terminal the same way.
 #[must_use]

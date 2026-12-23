@@ -1,21 +1,27 @@
-//! Windows-only provider arguments. Only the process receives this command.
+//! Provider arguments. Only the process receives this command.
 use super::{
-    Agent, agent_named, codex_option_takes_value, muse_option_takes_value, program_index,
-    windows_tokens,
+    Agent, Shell, agent_named, codex_option_takes_value, muse_option_takes_value, program_index,
+    sh_tokens, windows_tokens,
 };
 
 const SKIP: &str = "--dangerously-skip-permissions";
 use crate::codex::{BYPASS, NETWORK_PROXY, YOLO};
 const AUTO: &str = "--auto";
 
-pub(crate) fn agent_command(command: &str) -> Option<String> {
-    // Check cmd.exe operators first, then interpret the provider's quoted arguments.
-    super::cmd_tokens(command, false)?;
-    let words = windows_tokens(command, false, true)?;
+pub(super) fn agent_command(shell: Shell, command: &str) -> Option<String> {
+    let (words, raw) = match shell {
+        Shell::Windows => {
+            super::cmd_tokens(command, false)?;
+            (
+                windows_tokens(command, false, true)?,
+                windows_tokens(command, true, true)?,
+            )
+        }
+        Shell::Unix => (sh_tokens(command, false)?, sh_tokens(command, true)?),
+    };
     if words.iter().any(|word| word == "--") {
         return None;
     }
-    let raw = windows_tokens(command, true, true)?;
     let program = program_index(&words)?;
     let agent = if crate::profiles::from_command(command)
         .ok()
@@ -26,7 +32,11 @@ pub(crate) fn agent_command(command: &str) -> Option<String> {
     } else if crate::opencode::is_launch(command) {
         Agent::OpenCode
     } else {
-        agent_named(&words[program])?
+        match crate::local_models::launch_adapter(command, &words, program) {
+            Some(crate::adapters::Adapter::Claude) => Agent::Claude,
+            Some(crate::adapters::Adapter::Codex) => Agent::Codex,
+            _ => agent_named(&words[program])?,
+        }
     };
     let flag = match agent {
         Agent::Claude | Agent::Antigravity => SKIP,
