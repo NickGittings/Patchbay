@@ -277,7 +277,7 @@ files anywhere your account can, without asking, and disables supported provider
 It defaults to on for Windows and off for macOS and Linux, and takes effect at start or resume.
 Before running Claude unattended, start it interactively with the switch on and review its
 one-time bypass warning. Claude waits for your choice. Patchbay omits the Claude bypass flag
-when running as root on macOS or Linux.
+for `--restricted` presets and when running as root on macOS or Linux.
 
 ## Task workspaces
 

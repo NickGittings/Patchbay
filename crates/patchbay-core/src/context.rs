@@ -2133,7 +2133,7 @@ fn configure_codex_network(
 
 fn network_notice(error: &anyhow::Error) -> String {
     format!(
-        "Patchbay could not configure scoped Codex networking: {error:#}. The existing sandbox and network settings were preserved. Restart the agent session after correcting its configuration."
+        "Patchbay could not configure scoped Codex networking: {error:#}. Restart the agent session after correcting its configuration."
     )
 }
 
@@ -4598,6 +4598,13 @@ mod tests {
     }
 
     #[test]
+    fn restricted_claude_presets_keep_their_permissions() {
+        for shell in [Shell::Unix, Shell::Windows] {
+            assert!(approved_command(shell, "claude --restricted --model opus").is_none());
+        }
+    }
+
+    #[test]
     fn root_skips_only_claude_bypass() {
         for command in [
             "claude --permission-mode plan",
@@ -5023,6 +5030,26 @@ mod tests {
             .is_none()
         );
         assert_eq!(claude, "claude -m other");
+    }
+
+    #[test]
+    fn codex_network_notice_does_not_promise_a_sandbox_before_bypass() {
+        let mut command = "codex --cd sub".to_owned();
+        let shell = Shell::current();
+        let notice = configure_codex_network(
+            &mut command,
+            Path::new("/repo"),
+            &[],
+            shell,
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(
+            approved_command(shell, &command)
+                .unwrap()
+                .contains(crate::codex::BYPASS)
+        );
+        assert!(!notice.contains("sandbox and network settings were preserved"));
     }
 
     #[test]

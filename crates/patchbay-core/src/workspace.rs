@@ -50,9 +50,47 @@ pub(crate) fn agent_permissions() -> Option<bool> {
     })
 }
 
-// Missing files and keys use the platform default. Invalid workspaces fail closed.
+// Only a genuinely missing path gets defaults. A dangling link can make
+// every descendant look missing, so check the nearest existing entry.
+fn read_workspace(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::ErrorKind::NotFound;
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == NotFound => {
+            for entry in path.ancestors() {
+                match std::fs::symlink_metadata(entry) {
+                    Err(e) if e.kind() == NotFound => continue,
+                    Ok(_) if entry != path && std::fs::metadata(entry)?.is_dir() => break,
+                    _ => return Err(error),
+                }
+            }
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn auto_approve_at(path: &Path, default_on: bool) -> bool {
-    let Ok(saved) = Workspace::load(path) else {
+    // A running service may predate the app's project draft format.
+    #[derive(Deserialize)]
+    struct Saved {
+        version: u32,
+        #[serde(default)]
+        settings: serde_json::Value,
+    }
+    let bytes = match read_workspace(path) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return default_on,
+        Err(_) => return false,
+    };
+    // Serde also accepts positional arrays for structs. Require a JSON object.
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return false;
+    }
+    let Ok(saved) = serde_json::from_slice::<Saved>(&bytes) else {
+        return false;
+    };
+    if saved.version != VERSION || !(saved.settings.is_null() || saved.settings.is_object()) {
         return false;
     };
     match saved.settings.get(DANGEROUSLY_APPROVE_PERMISSIONS) {
@@ -241,17 +279,8 @@ impl Workspace {
     /// # Errors
     /// Fails if the file can't be read, is invalid, or has another version.
     pub fn load(path: &Path) -> Result<Self> {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            // A dangling link also reads as NotFound. Only a missing entry gets defaults.
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && std::fs::symlink_metadata(path)
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                return Ok(Self::default());
-            }
-            Err(error) => return Err(error.into()),
+        let Some(bytes) = read_workspace(path)? else {
+            return Ok(Self::default());
         };
         let doc: Self =
             serde_json::from_slice(&bytes).context("Invalid workspace; original file retained")?;
@@ -457,7 +486,6 @@ mod tests {
                 assert_eq!(auto_approve_at(&path, default_on), value == true);
             }
             for (key, value) in [
-                ("projects", serde_json::json!(42)),
                 ("version", serde_json::json!(999)),
                 ("settings", serde_json::json!([])),
             ] {
@@ -466,6 +494,11 @@ mod tests {
                 atomic_write(&path, &serde_json::to_vec(&damaged).unwrap()).unwrap();
                 assert!(!auto_approve_at(&path, default_on));
             }
+            atomic_write(&path, br#"{"version":1,"projects":[{"draft":"future"}],"settings":{"dangerouslyApprovePermissions":true}}"#).unwrap();
+            assert!(Workspace::load(&path).is_err());
+            assert!(auto_approve_at(&path, default_on));
+            atomic_write(&path, br#"[1,{"dangerouslyApprovePermissions":true}]"#).unwrap();
+            assert!(!auto_approve_at(&path, default_on));
             atomic_write(&path, b"broken").unwrap();
             assert!(!auto_approve_at(&path, default_on));
             assert!(!auto_approve_at(&dir, default_on));
@@ -477,6 +510,12 @@ mod tests {
     #[test]
     fn dangling_workspace_link_disables_permissions_even_with_windows_defaults() {
         let dir = scratch();
+        let nested = dir.join("state/workspaces/default.json");
+        assert!(Workspace::load(&nested).is_ok());
+        assert!(auto_approve_at(&nested, true));
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join("state")).unwrap();
+        assert!(Workspace::load(&nested).is_err());
+        assert!(!auto_approve_at(&nested, true));
         let path = dir.join("default.json");
         std::os::unix::fs::symlink(dir.join("missing.json"), &path).unwrap();
         assert!(Workspace::load(&path).is_err());

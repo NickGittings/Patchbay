@@ -4,6 +4,7 @@ use super::{
     sh_tokens, windows_tokens,
 };
 
+const RESTRICTED: &str = "--restricted";
 const SKIP: &str = "--dangerously-skip-permissions";
 use crate::codex::{BYPASS, NETWORK_PROXY, YOLO};
 const AUTO: &str = "--auto";
@@ -47,8 +48,10 @@ pub(super) fn agent_command(shell: Shell, command: &str, root: bool) -> Option<S
         }
     };
     let flag = match agent {
-        // Claude refuses the bypass flag with root privileges.
-        Agent::Claude if root => return None,
+        // Claude refuses bypass in restricted mode and with root privileges.
+        Agent::Claude if root || words[program + 1..].iter().any(|arg| arg == RESTRICTED) => {
+            return None;
+        }
         Agent::Claude | Agent::Antigravity => SKIP,
         Agent::Codex => BYPASS,
         Agent::Muse => YOLO,

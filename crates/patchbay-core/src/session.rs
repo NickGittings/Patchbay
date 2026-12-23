@@ -8575,10 +8575,12 @@ mod tests {
             .start("first".into(), metadata.clone(), spec.clone())
             .unwrap();
         let first = wait_for_exit(&service, &id);
-        assert!(
-            String::from_utf8_lossy(&first.data)
-                .contains("approved:1 args:--dangerously-skip-permissions")
-        );
+        let expected = if rustix::process::geteuid().is_root() {
+            "approved: args: token:"
+        } else {
+            "approved:1 args:--dangerously-skip-permissions"
+        };
+        assert!(String::from_utf8_lossy(&first.data).contains(expected));
         let record = service.list().pop().unwrap();
         assert_eq!(record.spec.command, command);
         assert!(
@@ -8612,6 +8614,7 @@ mod tests {
             service.restart("restart".into(), metadata, spec).unwrap(),
             id
         );
+        crate::workspace::PERMISSIONS_WORKSPACE.set(None);
         let snapshot = wait_for_exit(&service, &id);
         let output = String::from_utf8_lossy(&snapshot.data);
         assert!(
