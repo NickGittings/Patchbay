@@ -420,9 +420,11 @@ append on the right until the canvas unmounts. Empty columns close up and return
 append again. Agents in each lane stack in workflow order (planner,
 builder, sub-builders, reviewer, merge, other agents, finished work last). An agent's lane comes from
 `attention.ts` `recordWorktree`: reviewers and merge agents are placed by the folder they run in, so a
-merge agent sits under its destination. `agentViewport` and **Fit View** anchor the graph at
+merge agent sits under its destination. `agentViewport` anchors the graph at
 full zoom below the measured tabs, toolbar and notices. Pan right or down to reach extra columns
-or tall stacks. Keyboard
+or tall stacks, or use **Fit View** (`agentFitToggle`): it zooms out as far as `AGENT_MIN_ZOOM` to
+show every card with the lead still at the top left, and a second click returns to the anchor.
+Keyboard
 focus on a card outside the canvas insets, or behind the open details, pans just far enough to show
 it (`agentReveal`) and, like a manual pan, stops automatic framing. The lead is joined to each agent whose work
 it started (`leadStageRun.ts` `leadLaunches`: its assignments, adopted sessions, stage and review
@@ -445,7 +447,8 @@ when membership or job state changes. After the initial framing, the view glides
 anchor when the header height changes or details close, unless motion is reduced (instant).
 Opening details suspends automatic framing so the chosen card can slide clear of the panel.
 A click alone leaves framing active.
-Panning or zooming via the canvas, zoom buttons or minimap suspends framing until **Fit View**.
+Panning or zooming via the canvas, zoom buttons or minimap suspends framing, as does Fit
+View while zoomed out, until **Fit View** returns to the anchor.
 Both canvases pan on two-finger scroll and zoom on pinch
 (`canvasGestures`). The minimap and
 its toggle are `CanvasMinimap`, sharing the Map's saved preference. In Agents the minimap moves

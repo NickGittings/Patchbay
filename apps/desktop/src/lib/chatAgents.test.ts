@@ -17,7 +17,9 @@ import {
   AGENT_DROP_X,
   AGENT_LANE_INDENT,
   AGENT_LANE_LABEL_HEIGHT,
+  AGENT_MIN_ZOOM,
   agentDismissible,
+  agentFitToggle,
   agentLayout,
   agentManualMove,
   agentMinimapOffset,
@@ -814,6 +816,30 @@ test('framing anchors the lead below the measured header at full zoom', () => {
   const { side, top } = AGENT_CANVAS_INSET
   expect(agentViewport()).toEqual({ x: side, y: top, zoom: 1 })
   expect(agentViewport(180)).toEqual({ x: side, y: 180, zoom: 1 })
+})
+
+test('Fit View shows every card from the top left, then returns to full size', () => {
+  const { top, side, bottom } = AGENT_CANVAS_INSET
+  const canvas = { width: 900, height: 824 }
+  const anchor = agentViewport()
+  const lanes = (count: number) => Array.from({ length: count }, (_, i) => ({ x: i * 396, y: 232 }))
+  const wide = [{ x: 0, y: 0 }, ...lanes(4)]
+  const fit = agentFitToggle(anchor, wide, canvas)
+  expect(fit).toMatchObject({ x: side, y: top })
+  expect(fit.zoom).toBeLessThan(1)
+  expect(fit.x + (3 * 396 + AGENT_CARD_WIDTH) * fit.zoom).toBeCloseTo(canvas.width - side)
+  expect(agentFitToggle(fit, wide, canvas)).toEqual(anchor)
+  // A pan, or a lane added since, fits again rather than returning.
+  expect(agentFitToggle({ ...fit, x: fit.x - 50 }, wide, canvas)).toEqual(fit)
+  expect(agentFitToggle(fit, lanes(5), canvas).zoom).toBeLessThan(fit.zoom)
+  // Tall stacks, open details and notices leave less room.
+  const tall = agentFitToggle(anchor, [{ x: 0, y: 1200 }], canvas, undefined, 180)
+  expect(tall.y + (1200 + AGENT_CARD_HEIGHT) * tall.zoom).toBeCloseTo(canvas.height - bottom)
+  expect(agentFitToggle(anchor, wide, canvas, 384).zoom).toBeLessThan(fit.zoom)
+  // It never enlarges a small graph, nor passes the canvas's own limit.
+  expect(agentFitToggle({ x: 5, y: 5, zoom: 0.5 }, lanes(1), canvas)).toEqual(anchor)
+  expect(agentFitToggle(anchor, [], canvas)).toEqual(anchor)
+  expect(agentFitToggle(anchor, lanes(20), canvas).zoom).toBe(AGENT_MIN_ZOOM)
 })
 
 test('revealing a focused card pans only as far as needed', () => {

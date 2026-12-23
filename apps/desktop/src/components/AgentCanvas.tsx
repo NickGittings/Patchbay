@@ -36,7 +36,9 @@ import {
   AGENT_CARD_HEIGHT,
   AGENT_CARD_WIDTH,
   AGENT_LANE_LABEL_HEIGHT,
+  AGENT_MIN_ZOOM,
   agentDismissible,
+  agentFitToggle,
   agentLayout,
   agentManualMove,
   agentMinimapOffset,
@@ -718,7 +720,8 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   const { getViewport, setViewport } = useReactFlow()
   const details = cards.find((card) => card.id === selected)
   const detailsOpen = !!details
-  // Fit View restores the top-left anchor after a manual pan or zoom.
+  // Set by a manual pan or zoom, or by Fit View zooming out; Fit View's return to the top-left
+  // anchor clears it.
   const userMoved = useRef(false)
   const previousView = useRef({ x: 0, y: 0, zoom: 1 })
   const trackMove = useCallback<OnMove>((event, view) => {
@@ -742,6 +745,25 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
     })
     return () => cancelAnimationFrame(frame)
   }, [frameGraph, reducedMotion, detailsOpen])
+  // What the open details cover of the canvas's right side; undefined while they are closed.
+  const detailsCover = (width: number) =>
+    selectedRef.current === undefined
+      ? undefined
+      : Math.min(DETAILS_WIDTH, width - 2 * DETAILS_INSET) + 2 * DETAILS_INSET
+  const toggleFit = () => {
+    if (!canvas.current) return
+    const { clientWidth: width, clientHeight: height } = canvas.current
+    const view = agentFitToggle(
+      getViewport(),
+      positions,
+      { width, height },
+      detailsCover(width),
+      top,
+    )
+    // Zoomed out, the view stays put as agents and notices come and go.
+    userMoved.current = view.zoom < 1
+    void setViewport(view, { duration: 0 })
+  }
   const { dismissAssignment } = work
   const dismiss = useCallback(
     (card: AgentCard) => {
@@ -860,11 +882,13 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           const position = positions.find(({ card }) => card.id === id)
           if (!position || !canvas.current || !e.target.matches(':focus-visible')) return
           const { clientWidth: width, clientHeight: height } = canvas.current
-          const panel =
-            selectedRef.current === undefined
-              ? undefined
-              : Math.min(DETAILS_WIDTH, width - 2 * DETAILS_INSET) + 2 * DETAILS_INSET
-          const view = agentReveal(getViewport(), position, { width, height }, panel, top)
+          const view = agentReveal(
+            getViewport(),
+            position,
+            { width, height },
+            detailsCover(width),
+            top,
+          )
           if (!view) return
           // Later arrivals leave the view on the focused card.
           userMoved.current = true
@@ -890,7 +914,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           {...CANVAS_GESTURES}
           onMoveStart={trackMove}
           onMove={trackMove}
-          minZoom={0.3}
+          minZoom={AGENT_MIN_ZOOM}
           nodesDraggable={false}
           nodesConnectable={false}
           elementsSelectable={false}
@@ -917,7 +941,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           <Controls
             showInteractive={false}
             className="canvas-controls"
-            // Restore the lead below the header at full zoom.
+            // Its own button: React Flow's fit centres the graph.
             showFitView={false}
             onZoomIn={() => {
               userMoved.current = true
@@ -928,12 +952,9 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           >
             <ControlButton
               className="react-flow__controls-fitview"
-              title="Fit View"
+              title="Fit View (again for full size)"
               aria-label="Fit View"
-              onClick={() => {
-                userMoved.current = false
-                frameGraph(0)
-              }}
+              onClick={toggleFit}
             >
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 30" aria-hidden="true">
                 <path d="M3.692 4.63c0-.53.4-.938.939-.938h5.215V0H4.708C2.13 0 0 2.054 0 4.63v5.216h3.692V4.631zM27.354 0h-5.2v3.692h5.17c.53 0 .984.4.984.939v5.215H32V4.631A4.624 4.624 0 0027.354 0zm.954 24.83c0 .532-.4.94-.939.94h-5.215v3.768h5.215c2.577 0 4.631-2.13 4.631-4.707v-5.139h-3.692v5.139zm-23.677.94c-.531 0-.939-.4-.939-.94v-5.138H0v5.139c0 2.577 2.13 4.707 4.708 4.707h5.138V25.77H4.631z" />

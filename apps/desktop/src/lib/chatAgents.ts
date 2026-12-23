@@ -286,6 +286,8 @@ export const AGENT_CARD_WIDTH = 340
 export const AGENT_CARD_HEIGHT = 140
 /** Canvas kept clear around the cards; the top holds the floating tabs and team status. */
 export const AGENT_CANVAS_INSET = { top: 108, side: 24, bottom: 32 }
+/** The furthest the canvas zooms out, by hand or to fit every card. */
+export const AGENT_MIN_ZOOM = 0.3
 /** Room left of a stacked lane's cards for the spine its lines run down. */
 export const AGENT_LANE_INDENT = 32
 /** A lane's worktree label, above its first card. */
@@ -580,6 +582,37 @@ export function agentLayout(cards: readonly AgentCard[], order = laneOrder(cards
 /** Anchor the origin below the header at full zoom regardless of lane count or height. */
 export function agentViewport(top = AGENT_CANVAS_INSET.top): Viewport {
   return { x: AGENT_CANVAS_INSET.side, y: top, zoom: 1 }
+}
+
+/**
+ * Where Fit View goes from `view`: zoomed out just far enough to show every card with the lead
+ * still at the top left, or back to the full-size anchor when `view` already does that. `right` is
+ * what covers the canvas's right side.
+ */
+export function agentFitToggle(
+  view: Viewport,
+  cards: readonly { x: number; y: number }[],
+  canvas: { width: number; height: number },
+  right = AGENT_CANVAS_INSET.side,
+  top = AGENT_CANVAS_INSET.top,
+): Viewport {
+  const anchor = agentViewport(top)
+  const width = Math.max(0, ...cards.map(({ x }) => x + AGENT_CARD_WIDTH))
+  const height = Math.max(0, ...cards.map(({ y }) => y + AGENT_CARD_HEIGHT))
+  if (!width || !height) return anchor
+  const zoom = Math.max(
+    AGENT_MIN_ZOOM,
+    Math.min(
+      1,
+      (canvas.width - anchor.x - right) / width,
+      (canvas.height - top - AGENT_CANVAS_INSET.bottom) / height,
+    ),
+  )
+  const fitted =
+    Math.abs(view.zoom - zoom) < 0.001 &&
+    Math.abs(view.x - anchor.x) < 1 &&
+    Math.abs(view.y - anchor.y) < 1
+  return fitted ? anchor : { ...anchor, zoom }
 }
 
 /**
