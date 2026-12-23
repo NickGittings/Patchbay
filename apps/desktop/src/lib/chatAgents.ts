@@ -284,8 +284,8 @@ export function agentSnippet(
 
 export const AGENT_CARD_WIDTH = 340
 export const AGENT_CARD_HEIGHT = 140
-/** Canvas kept clear around the cards; the top holds the floating tabs and team status. */
-export const AGENT_CANVAS_INSET = { top: 108, side: 24, bottom: 32 }
+/** Canvas kept clear around the cards; the left clears the 44px controls footprint and 16px spine offset. */
+export const AGENT_CANVAS_INSET = { top: 108, left: 64, right: 24, bottom: 32 }
 /** The furthest the canvas zooms out, by hand or to fit every card. */
 export const AGENT_MIN_ZOOM = 0.3
 /** Room left of a stacked lane's cards for the spine its lines run down. */
@@ -305,7 +305,10 @@ export function agentManualMove(
   view: Viewport,
   event: Event | null | undefined,
 ) {
-  return !!event && (previous.x !== view.x || previous.y !== view.y || previous.zoom !== view.zoom)
+  if (!event || event.type === 'mousedown') return false
+  // React Flow still delivers a click within one pixel of the press.
+  const distance = Math.hypot(view.x - previous.x, view.y - previous.y)
+  return previous.zoom !== view.zoom || distance > (event.type === 'mousemove' ? 1 : 0)
 }
 
 /** Offset the bottom-right minimap up to the lead row if needed. Hide it if neither spot fits. */
@@ -315,21 +318,27 @@ export function agentMinimapOffset(
   width: number,
   height: number,
   top: number,
+  lanes: readonly { x: number; y: number; width: number }[],
 ) {
   // CanvasMinimap is 140 × 90 with 12px right and 28px bottom margins.
   const right = width - 12
   const bottom = height - 28
-  const clear = (mapY: number) =>
-    !cards.some((card) => {
-      const left = x + card.x * zoom
-      const cardTop = y + card.y * zoom
+  const clear = (mapY: number) => {
+    const overlaps = (node: { x: number; y: number }, w: number, h: number) => {
+      const left = x + node.x * zoom
+      const nodeTop = y + node.y * zoom
       return (
         left < right &&
-        left + AGENT_CARD_WIDTH * zoom > right - 140 &&
-        cardTop < mapY + 90 &&
-        cardTop + AGENT_CARD_HEIGHT * zoom > mapY
+        left + w * zoom > right - 140 &&
+        nodeTop < mapY + 90 &&
+        nodeTop + h * zoom > mapY
       )
-    })
+    }
+    return (
+      !cards.some((card) => overlaps(card, AGENT_CARD_WIDTH, AGENT_CARD_HEIGHT)) &&
+      !lanes.some((lane) => overlaps(lane, lane.width, AGENT_LANE_LABEL_HEIGHT))
+    )
+  }
   if (right < 140 || bottom - 90 < top) return null
   if (clear(bottom - 90)) return 0
   return clear(top) ? bottom - 90 - top : null
@@ -581,7 +590,7 @@ export function agentLayout(cards: readonly AgentCard[], order = laneOrder(cards
 
 /** Anchor the origin below the header at full zoom regardless of lane count or height. */
 export function agentViewport(top = AGENT_CANVAS_INSET.top): Viewport {
-  return { x: AGENT_CANVAS_INSET.side, y: top, zoom: 1 }
+  return { x: AGENT_CANVAS_INSET.left, y: top, zoom: 1 }
 }
 
 /**
@@ -593,7 +602,7 @@ export function agentFitToggle(
   view: Viewport,
   cards: readonly { x: number; y: number }[],
   canvas: { width: number; height: number },
-  right = AGENT_CANVAS_INSET.side,
+  right = AGENT_CANVAS_INSET.right,
   top = AGENT_CANVAS_INSET.top,
 ): Viewport {
   const anchor = agentViewport(top)
@@ -624,16 +633,16 @@ export function agentReveal(
   view: Viewport,
   card: { x: number; y: number },
   canvas: { width: number; height: number },
-  right = AGENT_CANVAS_INSET.side,
+  right = AGENT_CANVAS_INSET.right,
   top = AGENT_CANVAS_INSET.top,
 ): Viewport | null {
   const shift = (start: number, size: number, min: number, max: number) =>
     Math.max(min - start, Math.min(0, max - (start + size)))
-  const { side, bottom } = AGENT_CANVAS_INSET
+  const { left, bottom } = AGENT_CANVAS_INSET
   const dx = shift(
     view.x + card.x * view.zoom,
     AGENT_CARD_WIDTH * view.zoom,
-    side,
+    left,
     canvas.width - right,
   )
   const dy = shift(

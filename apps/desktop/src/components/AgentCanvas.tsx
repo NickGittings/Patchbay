@@ -136,16 +136,49 @@ function minimapColor(node: Node) {
 
 function AgentMinimap({
   positions,
+  lanes,
   top,
+  onMove,
 }: {
+  onMove: () => void
+  lanes: ReturnType<typeof agentLayout>['lanes']
   positions: ReturnType<typeof agentLayout>['positions']
   top: number
 }) {
-  const offset = useFlowStore(({ transform, width, height }) =>
-    agentMinimapOffset(positions, transform, width, height, top),
+  // Keep the hit target still through hover, captured drags and trailing wheel events.
+  const press = useRef<{ x: number; y: number } | null>(null)
+  const [hover, setHover] = useState<number | null>(null)
+  const [wheel, setWheel] = useState<number | null>(null)
+  const wheelEnd = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(wheelEnd.current), [])
+  const offset = useFlowStore(
+    ({ transform, width, height }) =>
+      hover ?? wheel ?? agentMinimapOffset(positions, transform, width, height, top, lanes),
   )
   return (
     <div
+      onPointerEnter={() => setHover(offset)}
+      onPointerLeave={() => setHover(null)}
+      onPointerDownCapture={(e) => {
+        // Capture on the original target so d3 still receives the mouse press.
+        const target = e.target as Element
+        target.setPointerCapture(e.pointerId)
+        press.current = { x: e.clientX, y: e.clientY }
+        setHover(offset)
+      }}
+      onLostPointerCapture={() => {
+        press.current = null
+      }}
+      onPointerMoveCapture={(e) => {
+        const start = press.current
+        if (start && e.buttons && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 1) onMove()
+      }}
+      onWheelCapture={() => {
+        onMove()
+        setWheel(offset)
+        window.clearTimeout(wheelEnd.current)
+        wheelEnd.current = window.setTimeout(() => setWheel(null), 200)
+      }}
       style={{
         position: 'absolute',
         right: 0,
@@ -726,7 +759,8 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   const previousView = useRef({ x: 0, y: 0, zoom: 1 })
   const trackMove = useCallback<OnMove>((event, view) => {
     if (agentManualMove(previousView.current, view, event)) userMoved.current = true
-    previousView.current = view
+    // Compare the whole drag with the press, including a series of subpixel moves.
+    if (event?.type !== 'mousemove') previousView.current = view
   }, [])
   const fitted = useRef(false)
   const frameGraph = useCallback(
@@ -864,11 +898,14 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
       DETAILS_TRANSITIONING,
     )
   }
+  const restoringFocus = useRef(false)
   const closeDetails = () => {
+    restoringFocus.current = true
     if (details)
       canvas.current
         ?.querySelector<HTMLElement>(`[data-card="${CSS.escape(details.id)}"] .agent-card-name`)
         ?.focus({ preventScroll: true })
+    restoringFocus.current = false
     closeSelection()
   }
   return (
@@ -878,6 +915,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
         ref={canvas}
         // Keyboard focus on an off-screen card pans it into view; a click needs no pan.
         onFocus={(e) => {
+          if (restoringFocus.current) return
           const id = (e.target as Element).closest<HTMLElement>('[data-card]')?.dataset.card
           const position = positions.find(({ card }) => card.id === id)
           if (!position || !canvas.current || !e.target.matches(':focus-visible')) return
@@ -893,15 +931,6 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           // Later arrivals leave the view on the focused card.
           userMoved.current = true
           void setViewport(view, { duration: reducedMotion ? 0 : 200 })
-        }}
-        // Minimap pans and zooms reach d3 without a source event, so they are caught here.
-        // A drag on the minimap pans; a plain press there keeps automatic framing.
-        onPointerMoveCapture={(e) => {
-          if (e.buttons && (e.target as Element).closest('.react-flow__minimap'))
-            userMoved.current = true
-        }}
-        onWheelCapture={(e) => {
-          if ((e.target as Element).closest('.react-flow__minimap')) userMoved.current = true
         }}
       >
         <ReactFlow
@@ -962,7 +991,15 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
             </ControlButton>
             <MinimapToggle />
           </Controls>
-          <AgentMinimap positions={positions} top={top} />
+          <AgentMinimap
+            positions={positions}
+            lanes={lanes}
+            top={top}
+            onMove={() => {
+              // Minimap pans and zooms reach d3 without a source event.
+              userMoved.current = true
+            }}
+          />
           {cards.length === 0 && (
             <Panel position="top-center" className="canvas-empty">
               <EmptyState icon="◇" title="No active agents">

@@ -421,7 +421,8 @@ append again. Agents in each lane stack in workflow order (planner,
 builder, sub-builders, reviewer, merge, other agents, finished work last). An agent's lane comes from
 `attention.ts` `recordWorktree`: reviewers and merge agents are placed by the folder they run in, so a
 merge agent sits under its destination. `agentViewport` anchors the graph at
-full zoom below the measured tabs, toolbar and notices. Pan right or down to reach extra columns
+full zoom below the measured tabs, toolbar and notices. A fixed left inset keeps the first
+column and its spine clear of the zoom controls at full size and when fitted. Pan right or down to reach extra columns
 or tall stacks, or use **Fit View** (`agentFitToggle`): it zooms out as far as `AGENT_MIN_ZOOM` to
 show every card with the lead still at the top left, and a second click returns to the anchor.
 Keyboard
@@ -446,14 +447,15 @@ ends while the team is running or paused, so the team keeps its shape; the tab's
 when membership or job state changes. After the initial framing, the view glides back to the
 anchor when the header height changes or details close, unless motion is reduced (instant).
 Opening details suspends automatic framing so the chosen card can slide clear of the panel.
-A click alone leaves framing active.
+Restoring focus when details close skips the keyboard pan. Clicks within one pixel of the
+press leave framing active.
 Panning or zooming via the canvas, zoom buttons or minimap suspends framing, as does Fit
 View while zoomed out, until **Fit View** returns to the anchor.
 Both canvases pan on two-finger scroll and zoom on pinch
 (`canvasGestures`). The minimap and
 its toggle are `CanvasMinimap`, sharing the Map's saved preference. In Agents the minimap moves
-from the bottom right to below the header if it would cover a card. It hides temporarily if neither
-position is clear. Cards and minimap nodes use the
+from the bottom right to below the header if it would cover a card or lane label. It hides temporarily if
+neither position is clear. It stays in place while hovered, dragged or scrolled. Cards and minimap nodes use the
 role colors of Chat's agent headers. The tab's label
 counts unfinished agents and flagged items, with the breakdown in its accessible name. Terminal
 opens the session in Chat's drawer. Outside Chat, it opens in its role's

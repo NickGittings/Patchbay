@@ -555,7 +555,7 @@ test('single-row per-worktree lanes keep lines straight, non-overlapping, and cl
       const segs = parseSegments(edge.data.path)
       expect(segs.length).toBeGreaterThan(0)
       for (const seg of segs) {
-        expect(Math.min(seg.x1, seg.x2)).toBeGreaterThanOrEqual(-AGENT_CANVAS_INSET.side)
+        expect(Math.min(seg.x1, seg.x2)).toBeGreaterThanOrEqual(-AGENT_CANVAS_INSET.left)
         expect(seg.x1 !== seg.x2 || seg.y1 !== seg.y2).toBe(true)
         for (const rect of [...cardRects, ...labelRects]) {
           expect(segmentPassesThroughRect(seg, rect)).toBe(false)
@@ -794,6 +794,10 @@ test('clicks and programmatic reveals keep framing active until an actual pan or
   expect(agentManualMove(anchor, revealed, undefined)).toBe(false)
   expect(agentManualMove(revealed, { ...revealed }, new Event('mousedown'))).toBe(false)
   expect(agentManualMove(revealed, anchor, null)).toBe(false)
+  const move = new Event('mousemove')
+  expect(agentManualMove(anchor, { ...anchor, x: anchor.x + 1 }, move)).toBe(false)
+  expect(agentManualMove(anchor, { ...anchor, x: anchor.x + 2 }, move)).toBe(true)
+  expect(agentManualMove(anchor, { ...anchor, y: anchor.y + 1 }, new Event('wheel'))).toBe(true)
   expect(agentManualMove(anchor, revealed, new Event('mousemove'))).toBe(true)
   expect(agentManualMove(anchor, { ...anchor, y: 90 }, new Event('wheel'))).toBe(true)
   expect(agentManualMove(anchor, { ...anchor, zoom: 0.9 }, new Event('wheel'))).toBe(true)
@@ -805,35 +809,47 @@ test('the minimap clears stacked cards with and without a notice and yields when
     { x: 396, y: 560 },
   ]
   for (const top of [108, 150]) {
-    const offset = agentMinimapOffset(cards, [24, top, 1], 902, 824, top)
+    const offset = agentMinimapOffset(cards, [24, top, 1], 902, 824, top, [])
     expect(offset).toBe(824 - 28 - 90 - top)
-    expect(agentMinimapOffset(cards, [24, top, 0.7], 902, 824, top)).toBe(0)
-    expect(agentMinimapOffset([...cards, { x: 396, y: 0 }], [24, top, 1], 902, 824, top)).toBeNull()
+    expect(agentMinimapOffset(cards, [24, top, 0.7], 902, 824, top, [])).toBe(0)
+    expect(
+      agentMinimapOffset([...cards, { x: 396, y: 0 }], [24, top, 1], 902, 824, top, []),
+    ).toBeNull()
   }
 })
 
+test('the minimap clears lane labels even when their cards are below it', () => {
+  const cards = [{ x: 396, y: 700 }]
+  const lanes = [{ x: 396, y: 700 - AGENT_LANE_LABEL_HEIGHT, width: 304 }]
+  expect(agentMinimapOffset(cards, [64, 108, 1], 902, 824, 108, [])).toBe(0)
+  expect(agentMinimapOffset(cards, [64, 108, 1], 902, 824, 108, lanes)).toBe(598)
+})
+
 test('framing anchors the lead below the measured header at full zoom', () => {
-  const { side, top } = AGENT_CANVAS_INSET
-  expect(agentViewport()).toEqual({ x: side, y: top, zoom: 1 })
-  expect(agentViewport(180)).toEqual({ x: side, y: 180, zoom: 1 })
+  const { left, top } = AGENT_CANVAS_INSET
+  expect(agentViewport()).toEqual({ x: left, y: top, zoom: 1 })
+  expect(agentViewport(180)).toEqual({ x: left, y: 180, zoom: 1 })
 })
 
 test('Fit View shows every card from the top left, then returns to full size', () => {
-  const { top, side, bottom } = AGENT_CANVAS_INSET
+  const { top, left, right, bottom } = AGENT_CANVAS_INSET
   const canvas = { width: 900, height: 824 }
   const anchor = agentViewport()
   const lanes = (count: number) => Array.from({ length: count }, (_, i) => ({ x: i * 396, y: 232 }))
   const wide = [{ x: 0, y: 0 }, ...lanes(4)]
   const fit = agentFitToggle(anchor, wide, canvas)
-  expect(fit).toMatchObject({ x: side, y: top })
+  expect(fit).toMatchObject({ x: left, y: top })
   expect(fit.zoom).toBeLessThan(1)
-  expect(fit.x + (3 * 396 + AGENT_CARD_WIDTH) * fit.zoom).toBeCloseTo(canvas.width - side)
+  expect(fit.x + (3 * 396 + AGENT_CARD_WIDTH) * fit.zoom).toBeCloseTo(canvas.width - right)
   expect(agentFitToggle(fit, wide, canvas)).toEqual(anchor)
   // A pan, or a lane added since, fits again rather than returning.
   expect(agentFitToggle({ ...fit, x: fit.x - 50 }, wide, canvas)).toEqual(fit)
   expect(agentFitToggle(fit, lanes(5), canvas).zoom).toBeLessThan(fit.zoom)
   // Tall stacks, open details and notices leave less room.
   const tall = agentFitToggle(anchor, [{ x: 0, y: 1200 }], canvas, undefined, 180)
+  // The controls end at x = 44, including their margin and border.
+  for (const view of [anchor, tall])
+    expect(view.x - (AGENT_LANE_INDENT / 2) * view.zoom).toBeGreaterThan(44)
   expect(tall.y + (1200 + AGENT_CARD_HEIGHT) * tall.zoom).toBeCloseTo(canvas.height - bottom)
   expect(agentFitToggle(anchor, wide, canvas, 384).zoom).toBeLessThan(fit.zoom)
   // It never enlarges a small graph, nor passes the canvas's own limit.
@@ -848,12 +864,12 @@ test('revealing a focused card pans only as far as needed', () => {
   expect(agentReveal(view, { x: 0, y: 0 }, canvas, undefined, 180)).toEqual({ ...view, y: 180 })
   expect(agentReveal(view, { x: 0, y: 0 }, canvas)).toBeNull()
   expect(agentReveal(view, { x: 1000, y: 700 }, canvas)).toEqual({
-    x: 800 - AGENT_CANVAS_INSET.side - AGENT_CARD_WIDTH - 1000,
+    x: 800 - AGENT_CANVAS_INSET.right - AGENT_CARD_WIDTH - 1000,
     y: 600 - AGENT_CANVAS_INSET.bottom - AGENT_CARD_HEIGHT - 700,
     zoom: 1,
   })
   expect(agentReveal(view, { x: -600, y: -300 }, canvas)).toEqual({
-    x: AGENT_CANVAS_INSET.side + 600,
+    x: AGENT_CANVAS_INSET.left + 600,
     y: AGENT_CANVAS_INSET.top + 300,
     zoom: 1,
   })
