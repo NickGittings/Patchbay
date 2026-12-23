@@ -430,8 +430,8 @@ agents, and the workflow agents of worktrees its Auto runs work in) by computed 
 paths that end exactly on card edges without crossing cards, crossing labels, or overlapping: one
 shared stem/bus wiring edge drawn once (taking a role color only when every linked agent shares that
 role, otherwise neutral), plus for a single-agent lane a
-straight vertical branch from the bus into the card's top (with that lane's label truncated before
-the drop line), and for a stacked lane one straight spine edge on its left side (in the lane's
+straight vertical branch from the bus into the card's top near its right corner (leaving most of the
+card width for the label), and for a stacked lane one straight spine edge on its left side (in the lane's
 shared role color or neutral) with per-agent horizontal
 stubs into each card's left edge in its role color. Every line renders a solid base with square caps
 and layers flowing dashes on top only along the segments that lead to working agents (the bus as far
@@ -444,10 +444,13 @@ ends while the team is running or paused, so the team keeps its shape; the tab's
 when membership or job state changes. After the initial framing, the view glides back to the
 anchor when the header height changes or details close, unless motion is reduced (instant).
 Opening details suspends automatic framing so the chosen card can slide clear of the panel.
+A click alone leaves framing active.
 Panning or zooming via the canvas, zoom buttons or minimap suspends framing until **Fit View**.
 Both canvases pan on two-finger scroll and zoom on pinch
 (`canvasGestures`). The minimap and
-its toggle are `CanvasMinimap`, sharing the Map's saved preference. Cards and minimap nodes use the
+its toggle are `CanvasMinimap`, sharing the Map's saved preference. In Agents the minimap moves
+from the bottom right to below the header if it would cover a card. It hides temporarily if neither
+position is clear. Cards and minimap nodes use the
 role colors of Chat's agent headers. The tab's label
 counts unfinished agents and flagged items, with the breakdown in its accessible name. Terminal
 opens the session in Chat's drawer. Outside Chat, it opens in its role's

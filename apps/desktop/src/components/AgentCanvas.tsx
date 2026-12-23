@@ -10,10 +10,12 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStore as useFlowStore,
   type Edge,
   type EdgeProps,
   type Node,
   type NodeProps,
+  type OnMove,
 } from '@xyflow/react'
 import {
   createContext,
@@ -36,6 +38,8 @@ import {
   AGENT_LANE_LABEL_HEIGHT,
   agentDismissible,
   agentLayout,
+  agentManualMove,
+  agentMinimapOffset,
   agentReveal,
   agentSnippet,
   agentViewport,
@@ -126,6 +130,30 @@ function minimapColor(node: Node) {
   const { roleKey, row, ended } = (node as AgentFlowNode).data.card
   const color = `var(--role-${roleKey})`
   return row === 'finished' || ended ? `color-mix(in srgb, ${color} 45%, transparent)` : color
+}
+
+function AgentMinimap({
+  positions,
+  top,
+}: {
+  positions: ReturnType<typeof agentLayout>['positions']
+  top: number
+}) {
+  const offset = useFlowStore(({ transform, width, height }) =>
+    agentMinimapOffset(positions, transform, width, height, top),
+  )
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        right: 0,
+        bottom: offset ?? 0,
+        visibility: offset === null ? 'hidden' : 'visible',
+      }}
+    >
+      <CanvasMinimap nodeColor={minimapColor} />
+    </div>
+  )
 }
 
 function AgentStatus({ card, session }: { card: AgentCard; session: SessionState | undefined }) {
@@ -692,6 +720,11 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   const detailsOpen = !!details
   // Fit View restores the top-left anchor after a manual pan or zoom.
   const userMoved = useRef(false)
+  const previousView = useRef({ x: 0, y: 0, zoom: 1 })
+  const trackMove = useCallback<OnMove>((event, view) => {
+    if (agentManualMove(previousView.current, view, event)) userMoved.current = true
+    previousView.current = view
+  }, [])
   const fitted = useRef(false)
   const frameGraph = useCallback(
     (duration: number) => {
@@ -855,10 +888,8 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           edgeTypes={edgeTypes}
           colorMode="dark"
           {...CANVAS_GESTURES}
-          onMoveStart={(event) => {
-            // Programmatic moves (fits, sliding a card clear of the details) come without an event.
-            if (event) userMoved.current = true
-          }}
+          onMoveStart={trackMove}
+          onMove={trackMove}
           minZoom={0.3}
           nodesDraggable={false}
           nodesConnectable={false}
@@ -910,7 +941,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
             </ControlButton>
             <MinimapToggle />
           </Controls>
-          <CanvasMinimap nodeColor={minimapColor} />
+          <AgentMinimap positions={positions} top={top} />
           {cards.length === 0 && (
             <Panel position="top-center" className="canvas-empty">
               <EmptyState icon="◇" title="No active agents">

@@ -14,10 +14,13 @@ import {
   AGENT_CANVAS_INSET,
   AGENT_CARD_HEIGHT,
   AGENT_CARD_WIDTH,
+  AGENT_DROP_X,
   AGENT_LANE_INDENT,
   AGENT_LANE_LABEL_HEIGHT,
   agentDismissible,
   agentLayout,
+  agentManualMove,
+  agentMinimapOffset,
   agentReveal,
   agentSnippet,
   agentViewport,
@@ -576,7 +579,7 @@ test('single-row per-worktree lanes keep lines straight, non-overlapping, and cl
       if (laneCounts[laneIndex] === 1) {
         expect(segs).toHaveLength(1)
         expect(last.x1).toBe(last.x2)
-        expect(last.x2).toBe(pos.x + AGENT_CARD_WIDTH / 2)
+        expect(last.x2).toBe(pos.x + AGENT_DROP_X)
         expect(last.y2).toBe(pos.y)
         expect(last.y1).toBeLessThan(last.y2)
         expect(lane.x + lane.width).toBeLessThan(last.x2)
@@ -651,7 +654,7 @@ test('layout puts each worktree in its own lane in workflow order and omits bran
   // Unlinked single-agent lane keeps its full label width because no line drops into it.
   expect(lanes.find((l) => l.worktree === 'notes')!.width).toBe(AGENT_CARD_WIDTH)
   // Linked single-agent lane truncates its label before the top-entry line.
-  expect(lanes.find((l) => l.worktree === null)!.width).toBeLessThan(AGENT_CARD_WIDTH / 2)
+  expect(lanes.find((l) => l.worktree === null)!.width).toBeGreaterThan(AGENT_CARD_WIDTH * 0.85)
   // Only linked agents get branches; search has 2 cards (1 linked) so it uses a single unshared side branch.
   expect(edges.filter((e) => e.id.startsWith('lead>')).map((e) => e.target)).toEqual([
     'root-build',
@@ -776,10 +779,35 @@ test('dashes flow only along the segments that lead to working agents', () => {
   const flow = parseSegments(near.edges.find((e) => e.id === 'lead:wiring')!.data.flow)
   const target = near.positions.find((p) => p.card.id === 'b')!
   expect(Math.min(...flow.flatMap((s) => [s.x1, s.x2]))).toBe(stemX)
-  expect(Math.max(...flow.flatMap((s) => [s.x1, s.x2]))).toBe(target.x + AGENT_CARD_WIDTH / 2)
+  expect(Math.max(...flow.flatMap((s) => [s.x1, s.x2]))).toBe(target.x + AGENT_DROP_X)
 
   // Nothing flows while nobody works.
   expect(layout(at('a', 'x'), at('b', 'y')).edges.every((e) => e.data.flow === '')).toBe(true)
+})
+
+test('clicks and programmatic reveals keep framing active until an actual pan or zoom', () => {
+  const anchor = agentViewport()
+  const revealed = { ...anchor, x: -218 }
+  expect(agentManualMove(anchor, { ...anchor }, new Event('mousedown'))).toBe(false)
+  expect(agentManualMove(anchor, revealed, undefined)).toBe(false)
+  expect(agentManualMove(revealed, { ...revealed }, new Event('mousedown'))).toBe(false)
+  expect(agentManualMove(revealed, anchor, null)).toBe(false)
+  expect(agentManualMove(anchor, revealed, new Event('mousemove'))).toBe(true)
+  expect(agentManualMove(anchor, { ...anchor, y: 90 }, new Event('wheel'))).toBe(true)
+  expect(agentManualMove(anchor, { ...anchor, zoom: 0.9 }, new Event('wheel'))).toBe(true)
+})
+
+test('the minimap clears stacked cards with and without a notice and yields when panned', () => {
+  const cards = [
+    { x: 0, y: 0 },
+    { x: 396, y: 560 },
+  ]
+  for (const top of [108, 150]) {
+    const offset = agentMinimapOffset(cards, [24, top, 1], 902, 824, top)
+    expect(offset).toBe(824 - 28 - 90 - top)
+    expect(agentMinimapOffset(cards, [24, top, 0.7], 902, 824, top)).toBe(0)
+    expect(agentMinimapOffset([...cards, { x: 396, y: 0 }], [24, top, 1], 902, 824, top)).toBeNull()
+  }
 })
 
 test('framing anchors the lead below the measured header at full zoom', () => {

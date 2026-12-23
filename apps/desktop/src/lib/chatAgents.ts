@@ -292,9 +292,47 @@ export const AGENT_LANE_INDENT = 32
 export const AGENT_LANE_LABEL_HEIGHT = 28
 /** Clearance left between a truncated single-agent lane label and its top-entry drop line. */
 const LABEL_LINE_GAP = 12
+export const AGENT_DROP_X = AGENT_CARD_WIDTH - 24
 const GAP_X = 24
 const GAP_Y = 64
 const STACK_GAP = 24
+
+/** Drag starts report the unchanged viewport, but a single scroll can already pan at start. */
+export function agentManualMove(
+  previous: Viewport,
+  view: Viewport,
+  event: Event | null | undefined,
+) {
+  return !!event && (previous.x !== view.x || previous.y !== view.y || previous.zoom !== view.zoom)
+}
+
+/** Offset the bottom-right minimap up to the lead row if needed. Hide it if neither spot fits. */
+export function agentMinimapOffset(
+  cards: readonly { x: number; y: number }[],
+  [x, y, zoom]: [number, number, number],
+  width: number,
+  height: number,
+  top: number,
+) {
+  // CanvasMinimap is 140 × 90 with 12px right and 28px bottom margins.
+  const right = width - 12
+  const bottom = height - 28
+  const clear = (mapY: number) =>
+    !cards.some((card) => {
+      const left = x + card.x * zoom
+      const cardTop = y + card.y * zoom
+      return (
+        left < right &&
+        left + AGENT_CARD_WIDTH * zoom > right - 140 &&
+        cardTop < mapY + 90 &&
+        cardTop + AGENT_CARD_HEIGHT * zoom > mapY
+      )
+    })
+  if (right < 140 || bottom - 90 < top) return null
+  if (clear(bottom - 90)) return 0
+  return clear(top) ? bottom - 90 - top : null
+}
+
 const STAGES: ChatRoleKey[] = ['planner', 'builder', 'subBuilder', 'reviewer', 'merge', 'agent']
 
 const stageOf = (card: AgentCard) => {
@@ -364,7 +402,7 @@ const sharedRoleClass = (cards: readonly { card: AgentCard }[]) =>
  * Each lane reserves space for a spine so stacking cards leaves later lanes in place.
  *
  * - A lane with a single linked agent has no side spine: its line drops straight from the shared
- *   bus into the top centre of its card, and its lane label truncates before the drop line.
+ *   bus into the top of its card near the right corner, and its lane label truncates before the drop line.
  * - A lane with stacked agents keeps one straight spine on its left side, drawn once, with
  *   horizontal stubs into each linked card's left edge.
  * - Shared stem/bus wiring and stacked-lane spines are each drawn once (taking a role colour only
@@ -388,7 +426,7 @@ export function agentLayout(cards: readonly AgentCard[], order = laneOrder(cards
     worktree: string | null
     hasSpine: boolean
     spineX: number
-    cardCenterX: number
+    dropX: number
     cards: PlacedCard[]
   }
   const lanes: AgentLane[] = []
@@ -411,14 +449,14 @@ export function agentLayout(cards: readonly AgentCard[], order = laneOrder(cards
       place: lane[0].place,
       x: cardX,
       y: rowTop,
-      width: hasTopDrop ? AGENT_CARD_WIDTH / 2 - LABEL_LINE_GAP : AGENT_CARD_WIDTH,
+      width: hasTopDrop ? AGENT_DROP_X - LABEL_LINE_GAP : AGENT_CARD_WIDTH,
       cardIds: lane.map((card) => card.id),
     })
     placedLanes.push({
       worktree: lane[0].worktree,
       hasSpine,
       spineX: cardX - AGENT_LANE_INDENT / 2,
-      cardCenterX: cardX + AGENT_CARD_WIDTH / 2,
+      dropX: cardX + AGENT_DROP_X,
       cards: placed,
     })
   }
@@ -442,7 +480,7 @@ export function agentLayout(cards: readonly AgentCard[], order = laneOrder(cards
 
     if (allLinked.length > 0) {
       const entryX = (lane: (typeof linkedLanes)[number]) =>
-        lane.hasSpine ? lane.spineX : lane.cardCenterX
+        lane.hasSpine ? lane.spineX : lane.dropX
       const entryXs = linkedLanes.map(entryX)
 
       const workingXs = linkedLanes
@@ -477,7 +515,7 @@ export function agentLayout(cards: readonly AgentCard[], order = laneOrder(cards
             target: card.id,
             type: 'agentTree',
             zIndex: card.working ? 2 : finished ? 0 : 1,
-            data: branchData(`M ${lane.cardCenterX},${busY} V ${y}`, card),
+            data: branchData(`M ${lane.dropX},${busY} V ${y}`, card),
             className: `agent-edge agent-edge-${card.roleKey}${finished ? ' agent-edge-finished' : ''}`,
           })
         } else if (lane.linked.length === 1) {
