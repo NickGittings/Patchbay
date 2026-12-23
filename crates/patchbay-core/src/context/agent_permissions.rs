@@ -8,7 +8,15 @@ const SKIP: &str = "--dangerously-skip-permissions";
 use crate::codex::{BYPASS, NETWORK_PROXY, YOLO};
 const AUTO: &str = "--auto";
 
-pub(super) fn agent_command(shell: Shell, command: &str) -> Option<String> {
+pub(super) fn current_command(command: &str) -> Option<String> {
+    #[cfg(unix)]
+    let root = rustix::process::geteuid().is_root();
+    #[cfg(not(unix))]
+    let root = false;
+    agent_command(Shell::current(), command, root)
+}
+
+pub(super) fn agent_command(shell: Shell, command: &str, root: bool) -> Option<String> {
     let (words, raw) = match shell {
         Shell::Windows => {
             super::cmd_tokens(command, false)?;
@@ -23,22 +31,24 @@ pub(super) fn agent_command(shell: Shell, command: &str) -> Option<String> {
         return None;
     }
     let program = program_index(&words)?;
-    let agent = if crate::profiles::from_command(command)
+    let agent = if crate::profiles::from_prefix(&words[..program])
         .ok()
         .flatten()
         .is_some()
     {
         Agent::Claude
-    } else if crate::opencode::is_launch(command) {
+    } else if crate::opencode::is_launch_words(&words, program) {
         Agent::OpenCode
     } else {
-        match crate::local_models::launch_adapter(command, &words, program) {
+        match crate::local_models::launch_adapter(&words, program) {
             Some(crate::adapters::Adapter::Claude) => Agent::Claude,
             Some(crate::adapters::Adapter::Codex) => Agent::Codex,
             _ => agent_named(&words[program])?,
         }
     };
     let flag = match agent {
+        // Claude refuses the bypass flag with root privileges.
+        Agent::Claude if root => return None,
         Agent::Claude | Agent::Antigravity => SKIP,
         Agent::Codex => BYPASS,
         Agent::Muse => YOLO,

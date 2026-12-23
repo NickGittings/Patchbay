@@ -52,15 +52,11 @@ pub(crate) fn agent_permissions() -> Option<bool> {
 
 // Missing files and keys use the platform default. Invalid workspaces fail closed.
 fn auto_approve_at(path: &Path, default_on: bool) -> bool {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) => return default_on && error.kind() == std::io::ErrorKind::NotFound,
-    };
-    let Ok(saved) = Workspace::parse(&bytes) else {
+    let Ok(saved) = Workspace::load(path) else {
         return false;
     };
     match saved.settings.get(DANGEROUSLY_APPROVE_PERMISSIONS) {
-        None => default_on && (saved.settings.is_null() || saved.settings.is_object()),
+        None => default_on,
         Some(value) => value.as_bool() == Some(true),
     }
 }
@@ -245,15 +241,24 @@ impl Workspace {
     /// # Errors
     /// Fails if the file can't be read, is invalid, or has another version.
     pub fn load(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        Self::parse(&std::fs::read(path)?)
-    }
-
-    fn parse(bytes: &[u8]) -> Result<Self> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            // A dangling link also reads as NotFound. Only a missing entry gets defaults.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let doc: Self =
-            serde_json::from_slice(bytes).context("Invalid workspace; original file retained")?;
+            serde_json::from_slice(&bytes).context("Invalid workspace; original file retained")?;
+        anyhow::ensure!(
+            doc.settings.is_null() || doc.settings.is_object(),
+            "Invalid workspace settings"
+        );
         doc.validate()?;
         Ok(doc)
     }
@@ -465,6 +470,17 @@ mod tests {
             assert!(!auto_approve_at(&path, default_on));
             assert!(!auto_approve_at(&dir, default_on));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_workspace_link_disables_permissions_even_with_windows_defaults() {
+        let dir = scratch();
+        let path = dir.join("default.json");
+        std::os::unix::fs::symlink(dir.join("missing.json"), &path).unwrap();
+        assert!(Workspace::load(&path).is_err());
+        assert!(!auto_approve_at(&path, true));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

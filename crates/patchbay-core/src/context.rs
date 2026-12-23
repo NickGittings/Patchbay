@@ -2266,7 +2266,7 @@ pub(crate) fn runtime_command(
         );
     }
     Ok(if enabled {
-        agent_permissions::agent_command(Shell::current(), command)
+        agent_permissions::current_command(command)
     } else {
         None
     })
@@ -2283,9 +2283,7 @@ fn check_command(
         && let Some(enabled) = crate::workspace::agent_permissions()
     {
         env.insert(CHECKED_PERMISSIONS_ENV.into(), enabled.to_string());
-        if enabled
-            && let Some(effective) = agent_permissions::agent_command(Shell::current(), command)
-        {
+        if enabled && let Some(effective) = agent_permissions::current_command(command) {
             return policy.check(scope, &effective);
         }
     }
@@ -4581,7 +4579,7 @@ mod tests {
         ] {
             for input in [command, expected] {
                 assert_eq!(
-                    agent_permissions::agent_command(Shell::Unix, input).as_deref(),
+                    approved_command(Shell::Unix, input).as_deref(),
                     Some(expected)
                 );
             }
@@ -4591,8 +4589,64 @@ mod tests {
             "codex && echo done",
             "agy $(echo prompt)",
         ] {
-            assert!(agent_permissions::agent_command(Shell::Unix, command).is_none());
+            assert!(approved_command(Shell::Unix, command).is_none());
         }
+    }
+
+    fn approved_command(shell: Shell, command: &str) -> Option<String> {
+        agent_permissions::agent_command(shell, command, false)
+    }
+
+    #[test]
+    fn root_skips_only_claude_bypass() {
+        for command in [
+            "claude --permission-mode plan",
+            "PATCHBAY_LOCAL_MODEL=lan ANTHROPIC_BASE_URL=http://localhost custom",
+        ] {
+            assert!(agent_permissions::agent_command(Shell::Unix, command, true).is_none());
+        }
+        assert_eq!(
+            agent_permissions::agent_command(Shell::Unix, "agy", true).as_deref(),
+            Some("agy --dangerously-skip-permissions")
+        );
+    }
+
+    #[test]
+    fn permissions_recognize_codex_config_spellings_in_the_requested_shell() {
+        for (shell, prefix) in [
+            (Shell::Unix, "PATCHBAY_LOCAL_MODEL='lan'"),
+            (Shell::Windows, "PATCHBAY_LOCAL_MODEL=lan"),
+        ] {
+            for option in [
+                "--config model_provider=pb-lan",
+                "--config=model_provider=pb-lan",
+                "-cmodel_provider=pb-lan",
+                "-c=model_provider=pb-lan",
+                "-c model_provider=pb-lan",
+            ] {
+                let command = format!("{prefix} custom {option}");
+                assert_eq!(
+                    approved_command(shell, &command),
+                    Some(format!(
+                        "{prefix} custom --dangerously-bypass-approvals-and-sandbox {option}"
+                    ))
+                );
+            }
+        }
+        for value in [
+            r#"'model_provider="pb-lan"'"#,
+            r#""model_provider='pb-lan'""#,
+        ] {
+            let command = format!("PATCHBAY_LOCAL_MODEL=lan custom -c {value}");
+            assert!(approved_command(Shell::Unix, &command).is_some());
+        }
+        assert!(
+            approved_command(
+                Shell::Unix,
+                "PATCHBAY_LOCAL_MODEL=lan custom -cmodel_provider=pb-other"
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -4613,8 +4667,7 @@ mod tests {
                     "executable": "custom"
                 }))
                 .unwrap();
-            let launch =
-                agent_permissions::agent_command(Shell::current(), &model.command()).unwrap();
+            let launch = approved_command(Shell::current(), &model.command()).unwrap();
             assert!(launch.contains(&format!("custom {flag}")), "{launch}");
             if adapter == Adapter::OpenCode {
                 assert!(crate::opencode::is_launch(&launch));
@@ -4623,7 +4676,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_permissions_cover_providers_and_preserve_launch_arguments() {
+    fn permissions_cover_providers_and_preserve_launch_arguments() {
         for (command, expected) in [
             (
                 r#""C:\Program Files\claude.exe" --permission-mode plan --resume session"#,
@@ -4655,12 +4708,12 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                agent_permissions::agent_command(Shell::Windows, command).as_deref(),
+                approved_command(Shell::Windows, command).as_deref(),
                 Some(expected),
                 "{command}"
             );
             assert_eq!(
-                agent_permissions::agent_command(Shell::Windows, expected).as_deref(),
+                approved_command(Shell::Windows, expected).as_deref(),
                 Some(expected)
             );
         }
@@ -4672,14 +4725,14 @@ mod tests {
             "codex -a",
         ] {
             assert!(
-                agent_permissions::agent_command(Shell::Windows, command).is_none(),
+                approved_command(Shell::Windows, command).is_none(),
                 "{command}"
             );
         }
     }
 
     #[test]
-    fn windows_permissions_remove_proxy_toggles_without_changing_other_features() {
+    fn permissions_remove_proxy_toggles_without_changing_other_features() {
         for options in [
             "--enable network_proxy --enable=foo",
             "--enable=foo,network_proxy",
@@ -4688,11 +4741,8 @@ mod tests {
             "--enable=foo --config=features.network_proxy.domains.a=allow",
         ] {
             assert_eq!(
-                agent_permissions::agent_command(
-                    Shell::Windows,
-                    &format!("codex {options} --model mini")
-                )
-                .as_deref(),
+                approved_command(Shell::Windows, &format!("codex {options} --model mini"))
+                    .as_deref(),
                 Some("codex --dangerously-bypass-approvals-and-sandbox --enable=foo --model mini")
             );
         }
@@ -4740,14 +4790,14 @@ mod tests {
     }
 
     #[test]
-    fn windows_permissions_recognize_claude_profiles_with_custom_executables() {
+    fn permissions_recognize_claude_profiles_with_custom_executables() {
         let profile = serde_json::from_value(serde_json::json!({
             "id":"fixture", "name":"Router", "executable":"my-router.exe",
             "configDir":"config", "model":"example", "openRouter":false
         }))
         .unwrap();
         let command = crate::profiles::command(&profile).unwrap();
-        let applied = agent_permissions::agent_command(Shell::Windows, &command).unwrap();
+        let applied = approved_command(Shell::Windows, &command).unwrap();
         assert_eq!(
             applied,
             command.replace(" --model", " --dangerously-skip-permissions --model")
@@ -4755,7 +4805,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_permissions_replace_native_review_and_recovered_network_settings() {
+    fn permissions_replace_native_review_and_recovered_network_settings() {
         let command = codex_review_command(
             "codex -m reviewer",
             "main",
@@ -4776,7 +4826,7 @@ mod tests {
                 "codex resume --dangerously-bypass-approvals-and-sandbox -m reviewer",
             ),
         ] {
-            let applied = agent_permissions::agent_command(Shell::Windows, source).unwrap();
+            let applied = approved_command(Shell::Windows, source).unwrap();
             assert!(applied.starts_with(prefix), "{applied}");
             assert!(!applied.contains("read-only"));
             assert!(!applied.contains("approval_policy"));
@@ -4785,7 +4835,7 @@ mod tests {
         }
         let saved = r#"codex resume --strict-config -c "features.network_proxy={enabled=true}" -c "sandbox_workspace_write.network_access=true" -c "developer_instructions=\"keep --sandbox read-only\"" abc"#;
         assert_eq!(
-            agent_permissions::agent_command(Shell::Windows, saved).unwrap(),
+            approved_command(Shell::Windows, saved).unwrap(),
             r#"codex resume --dangerously-bypass-approvals-and-sandbox --strict-config -c "developer_instructions=\"keep --sandbox read-only\"" abc"#
         );
     }

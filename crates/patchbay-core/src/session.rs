@@ -1877,7 +1877,7 @@ impl Service {
         if !retried && (mode.new_conversation() || !self.pty.is_running(&id)) {
             crate::opencode::check_launch(&spec.command, &spec.cwd, &spec.env)?;
         }
-        // Keep the original command in history so changing the Windows switch
+        // Keep the original command in history so changing the auto-approval switch
         // works for resumed conversations, including native review follow-ups.
         let runtime_command =
             crate::context::runtime_command(metadata.kind, &spec.command, &spec.env)?;

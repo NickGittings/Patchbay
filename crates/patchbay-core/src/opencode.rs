@@ -59,6 +59,10 @@ impl Launch {
     fn parse(command: &str) -> Option<Self> {
         let words = crate::context::launch_words(command)?;
         let (program, _) = crate::context::launch_program(command)?;
+        Self::from_words(&words, program)
+    }
+
+    fn from_words(words: &[String], program: usize) -> Option<Self> {
         let variable = |name: &str| {
             words[..program]
                 .iter()
@@ -70,7 +74,7 @@ impl Launch {
         };
         Some(Self {
             url: variable(URL_ENV)?.to_owned(),
-            id: crate::local_models::marker(command)?,
+            id: crate::local_models::marker_in(&words[..program])?,
             context: variable(CONTEXT_ENV).and_then(|n| n.parse().ok()),
             model: model_name(&option("--model")?).to_owned(),
             session: option("--session"),
@@ -83,6 +87,10 @@ impl Launch {
 #[must_use]
 pub fn is_launch(command: &str) -> bool {
     Launch::parse(command).is_some()
+}
+
+pub(crate) fn is_launch_words(words: &[String], program: usize) -> bool {
+    Launch::from_words(words, program).is_some()
 }
 
 /// Whether `command` resumes a conversation, where `OpenCode` ignores `--prompt`.

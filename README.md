@@ -275,6 +275,9 @@ overrides and commands for POSIX shells and Windows, see
 **Dangerously auto-approve permissions** in Agent roles lets all agents run commands and change
 files anywhere your account can, without asking, and disables supported provider sandboxes.
 It defaults to on for Windows and off for macOS and Linux, and takes effect at start or resume.
+Before running Claude unattended, start it interactively with the switch on and review its
+one-time bypass warning. Claude waits for your choice. Patchbay omits the Claude bypass flag
+when running as root on macOS or Linux.
 
 ## Task workspaces
 

@@ -557,7 +557,7 @@ fn profile_home(snapshot: &serde_json::Value) -> Result<PathBuf> {
         .context("Invalid Codex user configuration path")
 }
 
-fn overrides(args: &[String]) -> Vec<String> {
+pub(crate) fn overrides(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {

@@ -8,6 +8,7 @@ import {
   sameNotifications,
 } from './notificationSettings'
 import { restoredAgentDefaults } from './agentRoles'
+import { DANGEROUSLY_APPROVE_PERMISSIONS } from './agentPermissions'
 import { AGENT_MODELS } from './agentModels'
 import { mergeRestoredHookSources } from './agentHooks'
 import { isBuildTab } from './buildTabs'
@@ -330,6 +331,9 @@ export function initializeWorkspace() {
     } catch (e) {
       // Keep an invalid document on disk for explicit recovery instead of autosaving over it.
       recoveryBlocked = true
+      useStore.setState((s) => ({
+        workspaceSettings: { ...s.workspaceSettings, [DANGEROUSLY_APPROVE_PERMISSIONS]: false },
+      }))
       useStore.getState().setMessage(String(e), undefined, undefined, 'error')
     }
     try {

@@ -205,6 +205,9 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
             All agents, including planners, reviewers, scanners and Chat agents, can run any command
             and change any file your user account can, inside or outside your project, without
             asking. Turns off supported provider sandboxes. Applies when agents start or resume.
+            Before leaving Claude unattended, start it interactively and review its one-time bypass
+            warning. Claude waits for your choice. On macOS and Linux, Patchbay skips the Claude
+            bypass flag when running as root.
           </p>
         </SettingsSection>
         <SettingsSection title="Role defaults">
