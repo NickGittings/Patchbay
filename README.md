@@ -272,6 +272,13 @@ merge across all projects. Individual runs can override these defaults. For opti
 overrides and commands for POSIX shells and Windows, see
 [agent preset compaction](docs/architecture/views-and-auto.md#agent-preset-compaction).
 
+**Dangerously auto-approve permissions** in Agent roles lets all agents run commands and change
+files anywhere your account can, without asking, and disables supported provider sandboxes.
+It defaults to on for Windows and off for macOS and Linux, and takes effect at start or resume.
+Before running Claude unattended, start it interactively with the switch on and review its
+one-time bypass warning. Claude waits for your choice. Patchbay omits the Claude bypass flag
+for `--restricted` presets and when running as root on macOS or Linux.
+
 ## Task workspaces
 
 The **Worktree** panel switches between goals such as **Main worktree**, **Add button** or

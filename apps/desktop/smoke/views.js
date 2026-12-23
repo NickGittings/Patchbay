@@ -87,6 +87,14 @@
     state().setPaletteOpen(true)
     click(await until('Agent roles command', () => query('[data-command-id="roles"]')))
     const rolesPanel = await until('Agent roles panel', () => query('[aria-label="Agent roles"]'))
+    const permissions = [...rolesPanel.querySelectorAll('label')]
+      .find((label) => label.textContent.includes('Dangerously auto-approve permissions'))
+      ?.querySelector('input[role="switch"]')
+    assert(permissions, 'missing automatic permission approval switch')
+    assert(
+      permissions.checked === /Windows NT/i.test(navigator.userAgent),
+      'unexpected automatic permission approval default',
+    )
     // Check label association rather than focus: WebKit on macOS doesn't focus a select
     // through its label, and smoke windows never have focus anyway.
     for (const role of ['Plan', 'Builder', 'Fix', 'Merge']) {

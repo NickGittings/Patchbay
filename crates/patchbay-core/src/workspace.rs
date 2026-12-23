@@ -35,39 +35,68 @@ const DANGEROUSLY_APPROVE_PERMISSIONS: &str = "dangerouslyApprovePermissions";
 // Unit tests must never inherit permissions from the developer's workspace.
 #[cfg(test)]
 thread_local! {
-    pub(crate) static WINDOWS_WORKSPACE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static PERMISSIONS_WORKSPACE: std::cell::RefCell<Option<(PathBuf, bool)>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) fn windows_agent_permissions() -> Option<bool> {
+pub(crate) fn agent_permissions() -> Option<bool> {
     #[cfg(not(test))]
     {
-        cfg!(windows).then(|| default_path().is_ok_and(|path| auto_approve_at(&path)))
+        Some(default_path().is_ok_and(|path| auto_approve_at(&path, cfg!(windows))))
     }
     #[cfg(test)]
-    WINDOWS_WORKSPACE.with_borrow(|path| path.as_deref().map(auto_approve_at))
+    PERMISSIONS_WORKSPACE.with_borrow(|path| {
+        path.as_ref()
+            .map(|(path, default)| auto_approve_at(path, *default))
+    })
 }
 
-// Ignore potentially large project drafts. A missing file or key includes upgrades,
-// whereas damaged or unreadable settings must not grant additional access.
-fn auto_approve_at(path: &Path) -> bool {
+// Only a genuinely missing path gets defaults. A dangling link can make
+// every descendant look missing, so check the nearest existing entry.
+fn read_workspace(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::ErrorKind::NotFound;
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == NotFound => {
+            for entry in path.ancestors() {
+                match std::fs::symlink_metadata(entry) {
+                    Err(e) if e.kind() == NotFound => continue,
+                    Ok(_) if entry != path && std::fs::metadata(entry)?.is_dir() => break,
+                    _ => return Err(error),
+                }
+            }
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn auto_approve_at(path: &Path, default_on: bool) -> bool {
+    // A running service may predate the app's project draft format.
     #[derive(Deserialize)]
     struct Saved {
         version: u32,
         #[serde(default)]
         settings: serde_json::Value,
     }
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    let bytes = match read_workspace(path) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return default_on,
+        Err(_) => return false,
     };
+    // Serde also accepts positional arrays for structs. Require a JSON object.
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return false;
+    }
     let Ok(saved) = serde_json::from_slice::<Saved>(&bytes) else {
         return false;
     };
-    saved.version == VERSION
-        && match saved.settings.get(DANGEROUSLY_APPROVE_PERMISSIONS) {
-            None => saved.settings.is_null() || saved.settings.is_object(),
-            Some(value) => value.as_bool() == Some(true),
-        }
+    if saved.version != VERSION || !(saved.settings.is_null() || saved.settings.is_object()) {
+        return false;
+    };
+    match saved.settings.get(DANGEROUSLY_APPROVE_PERMISSIONS) {
+        None => default_on,
+        Some(value) => value.as_bool() == Some(true),
+    }
 }
 
 /// Private directories also protect endpoint credentials and captured terminal output.
@@ -250,11 +279,15 @@ impl Workspace {
     /// # Errors
     /// Fails if the file can't be read, is invalid, or has another version.
     pub fn load(path: &Path) -> Result<Self> {
-        if !path.exists() {
+        let Some(bytes) = read_workspace(path)? else {
             return Ok(Self::default());
-        }
-        let doc: Self = serde_json::from_slice(&std::fs::read(path)?)
-            .context("Invalid workspace; original file retained")?;
+        };
+        let doc: Self =
+            serde_json::from_slice(&bytes).context("Invalid workspace; original file retained")?;
+        anyhow::ensure!(
+            doc.settings.is_null() || doc.settings.is_object(),
+            "Invalid workspace settings"
+        );
         doc.validate()?;
         Ok(doc)
     }
@@ -435,18 +468,67 @@ mod tests {
     }
 
     #[test]
-    fn windows_permissions_default_on_and_follow_saved_changes() {
+    fn permissions_follow_platform_defaults_and_fail_closed() {
         let dir = scratch();
-        let path = dir.join("workspace.json");
+        for default_on in [false, true] {
+            let path = dir.join(format!("{default_on}.json"));
+            assert_eq!(auto_approve_at(&path, default_on), default_on);
+            let mut doc = Workspace::default();
+            doc.save(&path).unwrap();
+            assert_eq!(auto_approve_at(&path, default_on), default_on);
+            for value in [
+                serde_json::json!(false),
+                serde_json::json!("true"),
+                serde_json::json!(true),
+            ] {
+                doc.settings = serde_json::json!({"dangerouslyApprovePermissions":value});
+                doc.save(&path).unwrap();
+                assert_eq!(auto_approve_at(&path, default_on), value == true);
+            }
+            for (key, value) in [
+                ("version", serde_json::json!(999)),
+                ("settings", serde_json::json!([])),
+            ] {
+                let mut damaged = serde_json::to_value(&doc).unwrap();
+                damaged[key] = value;
+                atomic_write(&path, &serde_json::to_vec(&damaged).unwrap()).unwrap();
+                assert!(!auto_approve_at(&path, default_on));
+            }
+            atomic_write(&path, br#"{"version":1,"projects":[{"draft":"future"}],"settings":{"dangerouslyApprovePermissions":true}}"#).unwrap();
+            assert!(Workspace::load(&path).is_err());
+            assert!(auto_approve_at(&path, default_on));
+            atomic_write(&path, br#"[1,{"dangerouslyApprovePermissions":true}]"#).unwrap();
+            assert!(!auto_approve_at(&path, default_on));
+            atomic_write(&path, b"broken").unwrap();
+            assert!(!auto_approve_at(&path, default_on));
+            assert!(!auto_approve_at(&dir, default_on));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_workspace_link_disables_permissions_even_with_windows_defaults() {
+        let dir = scratch();
+        let nested = dir.join("state/workspaces/default.json");
+        assert!(Workspace::load(&nested).is_ok());
+        assert!(auto_approve_at(&nested, true));
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join("state")).unwrap();
+        assert!(Workspace::load(&nested).is_err());
+        assert!(!auto_approve_at(&nested, true));
+        let path = dir.join("default.json");
+        std::os::unix::fs::symlink(dir.join("missing.json"), &path).unwrap();
+        assert!(Workspace::load(&path).is_err());
+        assert!(!auto_approve_at(&path, true));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn permissions_only_apply_to_agents() {
         use crate::context::runtime_command;
         use crate::model::TerminalKind;
-        WINDOWS_WORKSPACE.set(Some(path.clone()));
-        let launch =
-            || runtime_command(TerminalKind::Agent, "codex resume abc", &BTreeMap::new()).unwrap();
-        assert_eq!(
-            launch().as_deref(),
-            Some("codex resume --dangerously-bypass-approvals-and-sandbox abc")
-        );
+        let dir = scratch();
+        PERMISSIONS_WORKSPACE.set(Some((dir.join("workspace.json"), true)));
         for kind in [TerminalKind::Shell, TerminalKind::Task] {
             assert!(
                 runtime_command(kind, "codex", &BTreeMap::new())
@@ -454,21 +536,7 @@ mod tests {
                     .is_none()
             );
         }
-        let mut doc = Workspace::default();
-        doc.save(&path).unwrap();
-        assert!(auto_approve_at(&path));
-        for value in [
-            serde_json::json!(false),
-            serde_json::json!("true"),
-            serde_json::json!(true),
-        ] {
-            doc.settings = serde_json::json!({"dangerouslyApprovePermissions":value});
-            doc.save(&path).unwrap();
-            assert_eq!(launch().is_some(), value == true);
-        }
-        atomic_write(&path, b"broken").unwrap();
-        assert!(launch().is_none());
-        WINDOWS_WORKSPACE.set(None);
+        PERMISSIONS_WORKSPACE.set(None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

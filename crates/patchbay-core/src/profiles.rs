@@ -395,11 +395,11 @@ pub fn from_command(command: &str) -> Result<Option<Profile>> {
         return Ok(None);
     };
     let prefix_length = crate::context::launch_program(command).map_or(0, |(index, _)| index);
-    let Some(encoded) = words
-        .iter()
-        .take(prefix_length)
-        .find_map(|word| word.strip_prefix(MARKER))
-    else {
+    from_prefix(&words[..prefix_length])
+}
+
+pub(crate) fn from_prefix(prefix: &[String]) -> Result<Option<Profile>> {
+    let Some(encoded) = prefix.iter().find_map(|word| word.strip_prefix(MARKER)) else {
         return Ok(None);
     };
     Ok(Some(serde_json::from_slice(

@@ -1,8 +1,7 @@
 //! Turns a component's terminal into a launchable session, giving agent
 //! terminals the component's neighbours as context.
 
-mod windows_permissions;
-use windows_permissions::agent_command as windows_agent_command;
+mod agent_permissions;
 
 use crate::model::{
     Component, PLAN_SCOPE, Project, Relation, TASK_ROOT_SCOPE, TerminalKind, TerminalSpec,
@@ -2134,7 +2133,7 @@ fn configure_codex_network(
 
 fn network_notice(error: &anyhow::Error) -> String {
     format!(
-        "Patchbay could not configure scoped Codex networking: {error:#}. The existing sandbox and network settings were preserved. Restart the agent session after correcting its configuration."
+        "Patchbay could not configure scoped Codex networking: {error:#}. Restart the agent session after correcting its configuration."
     )
 }
 
@@ -2188,7 +2187,7 @@ fn brief_network_agent(
     env: &mut BTreeMap<String, String>,
 ) -> (Option<String>, bool) {
     let configured = interactive_codex(command, shell);
-    // Save scoped settings even on Windows. Only the process with automatic
+    // Always save scoped settings. Only the process with automatic
     // approval drops them, so Resume can restore networking without a fresh probe.
     let original_command = command.clone();
     let original_env = env.clone();
@@ -2247,7 +2246,7 @@ fn interactive_codex(command: &str, shell: Shell) -> bool {
 
 // Private transport metadata. Consumed before recording or spawning, so a
 // subsequent Resume resolves the preference again.
-pub(crate) const CHECKED_PERMISSIONS_ENV: &str = "PATCHBAY_CHECKED_WINDOWS_PERMISSIONS";
+pub(crate) const CHECKED_PERMISSIONS_ENV: &str = "PATCHBAY_CHECKED_PERMISSIONS";
 
 pub(crate) fn runtime_command(
     kind: TerminalKind,
@@ -2257,17 +2256,17 @@ pub(crate) fn runtime_command(
     if kind != TerminalKind::Agent {
         return Ok(None);
     }
-    let Some(enabled) = crate::workspace::windows_agent_permissions() else {
+    let Some(enabled) = crate::workspace::agent_permissions() else {
         return Ok(None);
     };
     if let Some(checked) = env.get(CHECKED_PERMISSIONS_ENV) {
         anyhow::ensure!(
             checked.parse::<bool>() == Ok(enabled),
-            "Windows agent permissions changed after launch authorization. Retry the launch."
+            "Agent permissions changed after launch authorization. Retry the launch."
         );
     }
     Ok(if enabled {
-        windows_agent_command(command)
+        agent_permissions::current_command(command)
     } else {
         None
     })
@@ -2281,10 +2280,10 @@ fn check_command(
     env: &mut BTreeMap<String, String>,
 ) -> std::result::Result<(), String> {
     if kind == TerminalKind::Agent
-        && let Some(enabled) = crate::workspace::windows_agent_permissions()
+        && let Some(enabled) = crate::workspace::agent_permissions()
     {
         env.insert(CHECKED_PERMISSIONS_ENV.into(), enabled.to_string());
-        if enabled && let Some(effective) = windows_agent_command(command) {
+        if enabled && let Some(effective) = agent_permissions::current_command(command) {
             return policy.check(scope, &effective);
         }
     }
@@ -4551,7 +4550,140 @@ mod tests {
     }
 
     #[test]
-    fn windows_permissions_cover_providers_and_preserve_launch_arguments() {
+    fn unix_permissions_preserve_shell_arguments_and_replace_conflicting_options() {
+        for (command, expected) in [
+            (
+                r"env A='a b' claude --permission-mode plan --model 'it'\''s here'",
+                r"env A='a b' claude --dangerously-skip-permissions --model 'it'\''s here'",
+            ),
+            (
+                "agy --mode auto -i '$VAR here'",
+                "agy --dangerously-skip-permissions -i '$VAR here'",
+            ),
+            (
+                "muse --sandbox restricted --model $VAR",
+                "muse --yolo --model $VAR",
+            ),
+            (
+                "PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://h opencode --model 'pb-lan/m'",
+                "PATCHBAY_LOCAL_MODEL=lan PATCHBAY_OPENCODE_URL=http://h opencode --auto --model 'pb-lan/m'",
+            ),
+            (
+                "codex exec --sandbox read-only review --base main",
+                "codex exec --dangerously-bypass-approvals-and-sandbox review --base main",
+            ),
+            (
+                "codex resume abc -c 'features.network_proxy=true'",
+                "codex resume --dangerously-bypass-approvals-and-sandbox abc",
+            ),
+        ] {
+            for input in [command, expected] {
+                assert_eq!(
+                    approved_command(Shell::Unix, input).as_deref(),
+                    Some(expected)
+                );
+            }
+        }
+        for command in [
+            "claude -- prompt",
+            "codex && echo done",
+            "agy $(echo prompt)",
+        ] {
+            assert!(approved_command(Shell::Unix, command).is_none());
+        }
+    }
+
+    fn approved_command(shell: Shell, command: &str) -> Option<String> {
+        agent_permissions::agent_command(shell, command, false)
+    }
+
+    #[test]
+    fn restricted_claude_presets_keep_their_permissions() {
+        for shell in [Shell::Unix, Shell::Windows] {
+            assert!(approved_command(shell, "claude --restricted --model opus").is_none());
+        }
+    }
+
+    #[test]
+    fn root_skips_only_claude_bypass() {
+        for command in [
+            "claude --permission-mode plan",
+            "PATCHBAY_LOCAL_MODEL=lan ANTHROPIC_BASE_URL=http://localhost custom",
+        ] {
+            assert!(agent_permissions::agent_command(Shell::Unix, command, true).is_none());
+        }
+        assert_eq!(
+            agent_permissions::agent_command(Shell::Unix, "agy", true).as_deref(),
+            Some("agy --dangerously-skip-permissions")
+        );
+    }
+
+    #[test]
+    fn permissions_recognize_codex_config_spellings_in_the_requested_shell() {
+        for (shell, prefix) in [
+            (Shell::Unix, "PATCHBAY_LOCAL_MODEL='lan'"),
+            (Shell::Windows, "PATCHBAY_LOCAL_MODEL=lan"),
+        ] {
+            for option in [
+                "--config model_provider=pb-lan",
+                "--config=model_provider=pb-lan",
+                "-cmodel_provider=pb-lan",
+                "-c=model_provider=pb-lan",
+                "-c model_provider=pb-lan",
+            ] {
+                let command = format!("{prefix} custom {option}");
+                assert_eq!(
+                    approved_command(shell, &command),
+                    Some(format!(
+                        "{prefix} custom --dangerously-bypass-approvals-and-sandbox {option}"
+                    ))
+                );
+            }
+        }
+        for value in [
+            r#"'model_provider="pb-lan"'"#,
+            r#""model_provider='pb-lan'""#,
+        ] {
+            let command = format!("PATCHBAY_LOCAL_MODEL=lan custom -c {value}");
+            assert!(approved_command(Shell::Unix, &command).is_some());
+        }
+        assert!(
+            approved_command(
+                Shell::Unix,
+                "PATCHBAY_LOCAL_MODEL=lan custom -cmodel_provider=pb-other"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn permissions_recognize_generated_models_with_custom_programs() {
+        use crate::adapters::Adapter;
+        for (adapter, flag) in [
+            (Adapter::Claude, "--dangerously-skip-permissions"),
+            (Adapter::Codex, "--dangerously-bypass-approvals-and-sandbox"),
+            (Adapter::OpenCode, "--auto"),
+        ] {
+            let model: crate::local_models::LocalModel =
+                serde_json::from_value(serde_json::json!({
+                    "adapter": adapter,
+                    "id": "lan",
+                    "name": "LAN",
+                    "model": "small",
+                    "baseUrl": "http://localhost/v1",
+                    "executable": "custom"
+                }))
+                .unwrap();
+            let launch = approved_command(Shell::current(), &model.command()).unwrap();
+            assert!(launch.contains(&format!("custom {flag}")), "{launch}");
+            if adapter == Adapter::OpenCode {
+                assert!(crate::opencode::is_launch(&launch));
+            }
+        }
+    }
+
+    #[test]
+    fn permissions_cover_providers_and_preserve_launch_arguments() {
         for (command, expected) in [
             (
                 r#""C:\Program Files\claude.exe" --permission-mode plan --resume session"#,
@@ -4583,11 +4715,14 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                windows_agent_command(command).as_deref(),
+                approved_command(Shell::Windows, command).as_deref(),
                 Some(expected),
                 "{command}"
             );
-            assert_eq!(windows_agent_command(expected).as_deref(), Some(expected));
+            assert_eq!(
+                approved_command(Shell::Windows, expected).as_deref(),
+                Some(expected)
+            );
         }
         for command in [
             "echo claude",
@@ -4596,12 +4731,15 @@ mod tests {
             "claude -- hello",
             "codex -a",
         ] {
-            assert!(windows_agent_command(command).is_none(), "{command}");
+            assert!(
+                approved_command(Shell::Windows, command).is_none(),
+                "{command}"
+            );
         }
     }
 
     #[test]
-    fn windows_permissions_remove_proxy_toggles_without_changing_other_features() {
+    fn permissions_remove_proxy_toggles_without_changing_other_features() {
         for options in [
             "--enable network_proxy --enable=foo",
             "--enable=foo,network_proxy",
@@ -4610,18 +4748,19 @@ mod tests {
             "--enable=foo --config=features.network_proxy.domains.a=allow",
         ] {
             assert_eq!(
-                windows_agent_command(&format!("codex {options} --model mini")).as_deref(),
+                approved_command(Shell::Windows, &format!("codex {options} --model mini"))
+                    .as_deref(),
                 Some("codex --dangerously-bypass-approvals-and-sandbox --enable=foo --model mini")
             );
         }
     }
 
     #[test]
-    fn windows_permissions_reject_stale_policy_and_restore_scoped_networking_on_resume() {
-        use crate::workspace::{WINDOWS_WORKSPACE, Workspace};
+    fn permissions_reject_stale_policy_and_restore_scoped_networking_on_resume() {
+        use crate::workspace::{PERMISSIONS_WORKSPACE, Workspace};
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let path = dir.join("workspace.json");
-        WINDOWS_WORKSPACE.set(Some(path.clone()));
+        PERMISSIONS_WORKSPACE.set(Some((path.clone(), true)));
         let mut env = BTreeMap::new();
         let mut command = String::from("codex --model mini");
         let dirs = [dir.clone()];
@@ -4630,7 +4769,7 @@ mod tests {
             ..review_briefing()
         };
         let (notice, _) =
-            brief_network_agent(&mut command, &briefing, &dir, Shell::Windows, &mut env);
+            brief_network_agent(&mut command, &briefing, &dir, Shell::current(), &mut env);
         assert!(notice.is_none(), "{notice:?}");
         let kind = TerminalKind::Agent;
         check_command(&AllowAll, Scope::Plan(&[]), kind, &command, &mut env).unwrap();
@@ -4653,19 +4792,19 @@ mod tests {
         check_command(&AllowAll, Scope::Plan(&[]), kind, &resume, &mut env).unwrap();
         Workspace::default().save(&path).unwrap();
         assert!(runtime_command(kind, &resume, &env).is_err());
-        WINDOWS_WORKSPACE.set(None);
+        PERMISSIONS_WORKSPACE.set(None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn windows_permissions_recognize_claude_profiles_with_custom_executables() {
+    fn permissions_recognize_claude_profiles_with_custom_executables() {
         let profile = serde_json::from_value(serde_json::json!({
             "id":"fixture", "name":"Router", "executable":"my-router.exe",
             "configDir":"config", "model":"example", "openRouter":false
         }))
         .unwrap();
         let command = crate::profiles::command(&profile).unwrap();
-        let applied = windows_agent_command(&command).unwrap();
+        let applied = approved_command(Shell::Windows, &command).unwrap();
         assert_eq!(
             applied,
             command.replace(" --model", " --dangerously-skip-permissions --model")
@@ -4673,7 +4812,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_permissions_replace_native_review_and_recovered_network_settings() {
+    fn permissions_replace_native_review_and_recovered_network_settings() {
         let command = codex_review_command(
             "codex -m reviewer",
             "main",
@@ -4694,7 +4833,7 @@ mod tests {
                 "codex resume --dangerously-bypass-approvals-and-sandbox -m reviewer",
             ),
         ] {
-            let applied = windows_agent_command(source).unwrap();
+            let applied = approved_command(Shell::Windows, source).unwrap();
             assert!(applied.starts_with(prefix), "{applied}");
             assert!(!applied.contains("read-only"));
             assert!(!applied.contains("approval_policy"));
@@ -4703,7 +4842,7 @@ mod tests {
         }
         let saved = r#"codex resume --strict-config -c "features.network_proxy={enabled=true}" -c "sandbox_workspace_write.network_access=true" -c "developer_instructions=\"keep --sandbox read-only\"" abc"#;
         assert_eq!(
-            windows_agent_command(saved).unwrap(),
+            approved_command(Shell::Windows, saved).unwrap(),
             r#"codex resume --dangerously-bypass-approvals-and-sandbox --strict-config -c "developer_instructions=\"keep --sandbox read-only\"" abc"#
         );
     }
@@ -4891,6 +5030,26 @@ mod tests {
             .is_none()
         );
         assert_eq!(claude, "claude -m other");
+    }
+
+    #[test]
+    fn codex_network_notice_does_not_promise_a_sandbox_before_bypass() {
+        let mut command = "codex --cd sub".to_owned();
+        let shell = Shell::current();
+        let notice = configure_codex_network(
+            &mut command,
+            Path::new("/repo"),
+            &[],
+            shell,
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(
+            approved_command(shell, &command)
+                .unwrap()
+                .contains(crate::codex::BYPASS)
+        );
+        assert!(!notice.contains("sandbox and network settings were preserved"));
     }
 
     #[test]

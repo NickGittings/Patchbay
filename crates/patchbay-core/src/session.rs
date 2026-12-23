@@ -52,11 +52,11 @@ pub use briefing::with_pending_briefing;
 // never report a refused model and would drop the launched one.
 // Protocol 37 adds the `opencode` adapter, which an older service can't read.
 // Protocol 38 retains failed turns and tracks parallel Antigravity confirmations by tool call.
-// Windows needs a helper that applies the saved permission switch on every spawn.
 // 42/43 adds generation-checked Build dispatch and BuildControl. Retirement is unchanged.
 // 44/45 adds `Fix`, which continues a reviewer's conversation.
 // 46/47 drops the unused Build conversation preference from `Transition`.
-pub const PROTOCOL: u32 = if cfg!(windows) { 47 } else { 46 };
+// 48 applies the permission switch at spawn on every platform.
+pub const PROTOCOL: u32 = 48;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -1877,7 +1877,7 @@ impl Service {
         if !retried && (mode.new_conversation() || !self.pty.is_running(&id)) {
             crate::opencode::check_launch(&spec.command, &spec.cwd, &spec.env)?;
         }
-        // Keep the original command in history so changing the Windows switch
+        // Keep the original command in history so changing the auto-approval switch
         // works for resumed conversations, including native review follow-ups.
         let runtime_command =
             crate::context::runtime_command(metadata.kind, &spec.command, &spec.env)?;
@@ -2035,6 +2035,8 @@ impl Service {
             None
         };
         spec.env.remove(crate::context::CHECKED_PERMISSIONS_ENV);
+        spec.env
+            .retain(|key, _| !key.eq_ignore_ascii_case(crate::agent_hooks::AUTO_APPROVED_ENV));
         // Every launch path (desktop, CLI, extensions and graph actions) records the task name.
         // A resumed or older request can keep its retained title if the task is no longer stored.
         if let Some(task) = metadata.task.as_deref()
@@ -2098,6 +2100,8 @@ impl Service {
         );
         drop(records);
         if let Some(command) = runtime_command {
+            spec.env
+                .insert(crate::agent_hooks::AUTO_APPROVED_ENV.into(), "1".into());
             spec.command = command;
         }
         let mut delivering = false;
@@ -8550,7 +8554,7 @@ mod tests {
         let conversation = "12345678-aaaa-1234-bbbb-123456789abc";
         std::fs::write(history.join(format!("{conversation}.jsonl")), "{}\n").unwrap();
         let executable = dir.join("claude");
-        std::fs::write(&executable, "#!/bin/sh\nprintf 'args:%s token:%s cli:%s\\n' \"$*\" \"$PATCHBAY_AGENT_TOKEN\" \"$PATCHBAY_CLI\"\n").unwrap();
+        std::fs::write(&executable, "#!/bin/sh\nprintf 'approved:%s args:%s token:%s cli:%s\\n' \"$PATCHBAY_AUTO_APPROVED\" \"$*\" \"$PATCHBAY_AGENT_TOKEN\" \"$PATCHBAY_CLI\"\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let command = crate::context::quote_argument(&executable.display().to_string());
         let (mut metadata, mut spec) = restart_fixture(&dir, &command);
@@ -8565,11 +8569,33 @@ mod tests {
         spec.env
             .insert(crate::agent_bridge::TOKEN_ENV.into(), "old-token".into());
         let service = Service::load(&dir).unwrap();
+        let workspace = dir.join("workspace.json");
+        crate::workspace::PERMISSIONS_WORKSPACE.set(Some((workspace.clone(), true)));
         let id = service
             .start("first".into(), metadata.clone(), spec.clone())
             .unwrap();
-        wait_for_exit(&service, &id);
-        let context = service.list()[0].restart_context.clone();
+        let first = wait_for_exit(&service, &id);
+        let expected = if rustix::process::geteuid().is_root() {
+            "approved: args: token:"
+        } else {
+            "approved:1 args:--dangerously-skip-permissions"
+        };
+        assert!(String::from_utf8_lossy(&first.data).contains(expected));
+        let record = service.list().pop().unwrap();
+        assert_eq!(record.spec.command, command);
+        assert!(
+            !record
+                .spec
+                .env
+                .contains_key(crate::agent_hooks::AUTO_APPROVED_ENV)
+        );
+        crate::workspace::Workspace {
+            settings: serde_json::json!({"dangerouslyApprovePermissions":false}),
+            ..Default::default()
+        }
+        .save(&workspace)
+        .unwrap();
+        let context = record.restart_context;
         let next_file = dir.join("new-briefing.md");
         std::fs::write(&next_file, "Same briefing").unwrap();
         spec.env.insert(
@@ -8588,10 +8614,11 @@ mod tests {
             service.restart("restart".into(), metadata, spec).unwrap(),
             id
         );
+        crate::workspace::PERMISSIONS_WORKSPACE.set(None);
         let snapshot = wait_for_exit(&service, &id);
         let output = String::from_utf8_lossy(&snapshot.data);
         assert!(
-            output.contains(&format!("args:--resume {conversation}")),
+            output.contains(&format!("approved: args:--resume {conversation}")),
             "{output}"
         );
         assert!(output.contains("token:new-token cli:new-cli"), "{output}");

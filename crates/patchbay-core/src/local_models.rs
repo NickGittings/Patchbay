@@ -267,12 +267,41 @@ fn word(value: &str) -> String {
 pub fn marker(command: &str) -> Option<String> {
     let words = crate::context::launch_words(command)?;
     let (index, _) = crate::context::launch_program(command)?;
-    words
+    marker_in(&words[..index])
+}
+
+pub(crate) fn marker_in(prefix: &[String]) -> Option<String> {
+    prefix
         .iter()
-        .take(index)
         .find_map(|w| w.strip_prefix(MARKER))
         .filter(|id| valid_id(id))
         .map(str::to_owned)
+}
+
+// Identify generated launches even when the executable has a custom name.
+pub(crate) fn launch_adapter(words: &[String], program: usize) -> Option<Adapter> {
+    let id = marker_in(&words[..program])?;
+    if words[..program]
+        .iter()
+        .any(|word| word.starts_with("ANTHROPIC_BASE_URL="))
+    {
+        return Some(Adapter::Claude);
+    }
+    let provider = format!("pb-{id}");
+    let overrides = crate::codex::overrides(&words[program + 1..]);
+    overrides
+        .iter()
+        .rev()
+        .find_map(|raw| {
+            let (key, value) = raw.strip_prefix('=').unwrap_or(raw).split_once('=')?;
+            (key.trim() == "model_provider").then(|| value.trim())
+        })
+        .is_some_and(|value| {
+            value == provider
+                || value == format!(r#""{provider}""#)
+                || value == format!("'{provider}'")
+        })
+        .then_some(Adapter::Codex)
 }
 
 /// `command` as its local model generates it now, or unchanged when it isn't one's. For checks
