@@ -412,19 +412,19 @@ assignment still reads as pending, `matchesWorker` links it by the project's `@w
 which core sets to the launch request ID. The assignment keeps its card and role and shows Starting
 once the session runs. The recorded session ID takes precedence as soon as the run refreshes.
 `agentSnippet` picks each card's line (input
-wait, failure, recent steps, summary, instructions, last reply) and `agentLayout` places the lead on
-top and each worktree's agents in a lane of their own beneath it, all lanes side by side in one row
-under their worktree's label (project folder first, then in order of appearance; no wrapping into
-more rows and no collapsing into a single outline), each lane stacked in workflow order (planner,
+wait, failure, recent steps, summary, instructions, last reply) and `agentLayout` places the lead at
+the top left. Worktree columns start directly below it and extend right in one row. Each column
+reserves room for a spine so stacking agents leaves the other columns in place. On mount,
+`laneOrder` puts the project folder first, then other worktrees in order of appearance. New columns
+append on the right until the canvas unmounts. Empty columns close up and returning worktrees
+append again. Agents in each lane stack in workflow order (planner,
 builder, sub-builders, reviewer, merge, other agents, finished work last). An agent's lane comes from
 `attention.ts` `recordWorktree`: reviewers and merge agents are placed by the folder they run in, so a
-merge agent sits under its destination. `fitView` clamps at a
-readable minimum zoom (`AGENT_FIT_MIN_ZOOM`) so extra worktree columns extend off-screen to pan to
-rather than shrinking cards unreadable. `agentViewport` frames the layout (`agentLayout`'s `bounds`
-include a leftmost spine) for auto-fit and the Fit view button, which replaces React Flow's own: a
-graph too tall for the canvas keeps its top at the header inset, so the lead stays in view. Keyboard
+merge agent sits under its destination. `agentViewport` and **Fit View** anchor the graph at
+full zoom below the measured tabs, toolbar and notices. Pan right or down to reach extra columns
+or tall stacks. Keyboard
 focus on a card outside the canvas insets, or behind the open details, pans just far enough to show
-it (`agentReveal`) and, like a manual pan, stops later refits. The lead is joined to each agent whose work
+it (`agentReveal`) and, like a manual pan, stops automatic framing. The lead is joined to each agent whose work
 it started (`leadStageRun.ts` `leadLaunches`: its assignments, adopted sessions, stage and review
 agents, and the workflow agents of worktrees its Auto runs work in) by computed layout-coordinate
 paths that end exactly on card edges without crossing cards, crossing labels, or overlapping: one
@@ -441,9 +441,11 @@ branch (and its spine or wiring once all linked work they serve is finished, or 
 lead has ended) as a solid faded line without dashes. Agents started outside the team
 have no line. Only the team's own lead takes the lead row. Its card stays, receded, after its session
 ends while the team is running or paused, so the team keeps its shape; the tab's count leaves it out. Cards subscribe to their own sessions; the graph rebuilds only
-when membership or job state changes and refits, gliding after the first fit, when the layout or
-canvas size does, until the person pans or zooms (canvas, zoom buttons or minimap); the fit
-control resumes refitting. Both canvases pan on two-finger scroll and zoom on pinch
+when membership or job state changes. After the initial framing, the view glides back to the
+anchor when the header height changes or details close, unless motion is reduced (instant).
+Opening details suspends automatic framing so the chosen card can slide clear of the panel.
+Panning or zooming via the canvas, zoom buttons or minimap suspends framing until **Fit View**.
+Both canvases pan on two-finger scroll and zoom on pinch
 (`canvasGestures`). The minimap and
 its toggle are `CanvasMinimap`, sharing the Map's saved preference. Cards and minimap nodes use the
 role colors of Chat's agent headers. The tab's label

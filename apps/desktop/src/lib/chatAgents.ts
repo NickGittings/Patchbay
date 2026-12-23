@@ -1,4 +1,4 @@
-import { getViewportForBounds, type Viewport } from '@xyflow/react'
+import type { Viewport } from '@xyflow/react'
 import type { SessionRecord, SessionState } from '../types'
 import { bootstrapFailureText } from './chat'
 import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
@@ -285,9 +285,7 @@ export function agentSnippet(
 export const AGENT_CARD_WIDTH = 340
 export const AGENT_CARD_HEIGHT = 140
 /** Canvas kept clear around the cards; the top holds the floating tabs and team status. */
-export const AGENT_CANVAS_INSET = { top: 96, side: 24, bottom: 32 }
-/** Minimum zoom used by auto-fit so cards stay readable and extra columns pan horizontally. */
-export const AGENT_FIT_MIN_ZOOM = 0.75
+export const AGENT_CANVAS_INSET = { top: 108, side: 24, bottom: 32 }
 /** Room left of a stacked lane's cards for the spine its lines run down. */
 export const AGENT_LANE_INDENT = 32
 /** A lane's worktree label, above its first card. */
@@ -305,21 +303,20 @@ const stageOf = (card: AgentCard) => {
   return index === -1 ? STAGES.indexOf('agent') : index
 }
 
-/**
- * Each worktree's agents, in a lane of their own: the project folder's first, then the others in
- * the order they appear. A lane runs in workflow order, finished work last.
- */
-function agentLanes(cards: readonly AgentCard[]) {
-  const nonLead = cards.filter((card) => card.row !== 'lead')
-  const places = [
-    ...new Set(
-      nonLead
-        .toSorted((a, b) => Number(a.worktree !== null) - Number(b.worktree !== null))
-        .map((card) => card.worktree),
-    ),
-  ]
-  return places.map((place) =>
-    nonLead.filter((card) => card.worktree === place).toSorted((a, b) => stageOf(a) - stageOf(b)),
+/** Retain occupied lanes and append new ones in appearance order, project folder first. */
+export function laneOrder(cards: readonly AgentCard[], previous: readonly (string | null)[] = []) {
+  const places = new Set(cards.filter((card) => card.row !== 'lead').map((card) => card.worktree))
+  const order = previous.filter((place) => places.delete(place))
+  if (places.delete(null)) order.push(null)
+  return [...order, ...places]
+}
+
+/** Each lane runs in workflow order, finished work last. */
+function agentLanes(cards: readonly AgentCard[], order: readonly (string | null)[]) {
+  return order.map((place) =>
+    cards
+      .filter((card) => card.row !== 'lead' && card.worktree === place)
+      .toSorted((a, b) => stageOf(a) - stageOf(b)),
   )
 }
 
@@ -343,11 +340,12 @@ export interface AgentEdgeData extends Record<string, unknown> {
 
 /** The lead's stem and the bus arms reaching the given entry points. */
 function wiringPath(entryXs: readonly number[], busY: number) {
-  const left = Math.min(0, ...entryXs)
-  const right = Math.max(0, ...entryXs)
-  const segments = [`M 0,${AGENT_CARD_HEIGHT} V ${busY}`]
-  if (left < 0) segments.push(`M 0,${busY} H ${left}`)
-  if (right > 0) segments.push(`M 0,${busY} H ${right}`)
+  const stemX = AGENT_CARD_WIDTH / 2
+  const left = Math.min(stemX, ...entryXs)
+  const right = Math.max(stemX, ...entryXs)
+  const segments = [`M ${stemX},${AGENT_CARD_HEIGHT} V ${busY}`]
+  if (left < stemX) segments.push(`M ${stemX},${busY} H ${left}`)
+  if (right > stemX) segments.push(`M ${stemX},${busY} H ${right}`)
   return segments.join(' ')
 }
 
@@ -362,8 +360,8 @@ const sharedRoleClass = (cards: readonly { card: AgentCard }[]) =>
     : 'agent-edge-neutral'
 
 /**
- * The lead on top and each worktree's agents in a lane of their own beneath it, all lanes side by
- * side in one row (no wrapping, no outline collapse).
+ * The lead at the top left, with fixed-width lanes extending right beneath it.
+ * Each lane reserves space for a spine so stacking cards leaves later lanes in place.
  *
  * - A lane with a single linked agent has no side spine: its line drops straight from the shared
  *   bus into the top centre of its card, and its lane label truncates before the drop line.
@@ -374,28 +372,16 @@ const sharedRoleClass = (cards: readonly { card: AgentCard }[]) =>
  *   branches in each agent's role colour. Dashes flow only along the parts of each line that lead
  *   to a working agent.
  */
-export function agentLayout(cards: readonly AgentCard[]) {
+export function agentLayout(cards: readonly AgentCard[], order = laneOrder(cards)) {
   const positions: { card: AgentCard; x: number; y: number }[] = []
   const lead = cards.find((card) => card.row === 'lead')
-  const memberLanes = agentLanes(cards)
+  const memberLanes = agentLanes(cards, order)
   if (lead) {
-    positions.push({ card: lead, x: -AGENT_CARD_WIDTH / 2, y: 0 })
+    positions.push({ card: lead, x: 0, y: 0 })
   }
-
-  const laneSpecs = memberLanes.map((lane) => {
-    const hasLinked = !!lead && lane.some((card) => card.led)
-    const stacked = lane.length > 1
-    const hasSpine = hasLinked && stacked
-    const hasTopDrop = hasLinked && !stacked
-    const width = (hasSpine ? AGENT_LANE_INDENT : 0) + AGENT_CARD_WIDTH
-    return { lane, hasSpine, hasTopDrop, width }
-  })
-  const rowWidth =
-    laneSpecs.reduce((sum, spec) => sum + spec.width, 0) + Math.max(0, laneSpecs.length - 1) * GAP_X
 
   const rowTop = lead ? AGENT_CARD_HEIGHT + GAP_Y : 0
   const busY = rowTop - GAP_Y / 2
-  let height = lead ? AGENT_CARD_HEIGHT : 0
 
   type PlacedCard = { card: AgentCard; x: number; y: number }
   type PlacedLane = {
@@ -408,15 +394,16 @@ export function agentLayout(cards: readonly AgentCard[]) {
   const lanes: AgentLane[] = []
   const placedLanes: PlacedLane[] = []
 
-  let laneX = -rowWidth / 2
-  for (const { lane, hasSpine, hasTopDrop, width } of laneSpecs) {
-    const cardX = laneX + (hasSpine ? AGENT_LANE_INDENT : 0)
+  for (const [index, lane] of memberLanes.entries()) {
+    const hasLinked = !!lead && lane.some((card) => card.led)
+    const hasSpine = hasLinked && lane.length > 1
+    const hasTopDrop = hasLinked && lane.length === 1
+    const cardX = index * (AGENT_CARD_WIDTH + GAP_X + AGENT_LANE_INDENT)
     const placed: PlacedCard[] = []
     let y = rowTop + AGENT_LANE_LABEL_HEIGHT
     for (const card of lane) {
       positions.push({ card, x: cardX, y })
       placed.push({ card, x: cardX, y })
-      height = Math.max(height, y + AGENT_CARD_HEIGHT)
       y += AGENT_CARD_HEIGHT + STACK_GAP
     }
     lanes.push({
@@ -434,7 +421,6 @@ export function agentLayout(cards: readonly AgentCard[]) {
       cardCenterX: cardX + AGENT_CARD_WIDTH / 2,
       cards: placed,
     })
-    laneX += width + GAP_X
   }
 
   type AgentEdge = {
@@ -447,7 +433,6 @@ export function agentLayout(cards: readonly AgentCard[]) {
     className: string
   }
   const edges: AgentEdge[] = []
-  let minEdgeX = Infinity
 
   if (lead) {
     const linkedLanes = placedLanes
@@ -459,7 +444,6 @@ export function agentLayout(cards: readonly AgentCard[]) {
       const entryX = (lane: (typeof linkedLanes)[number]) =>
         lane.hasSpine ? lane.spineX : lane.cardCenterX
       const entryXs = linkedLanes.map(entryX)
-      minEdgeX = Math.min(0, ...entryXs)
 
       const workingXs = linkedLanes
         .filter((lane) => lane.linked.some(({ card }) => card.working))
@@ -552,33 +536,12 @@ export function agentLayout(cards: readonly AgentCard[]) {
     }
   }
 
-  const minNodeX = positions.reduce((min, p) => Math.min(min, p.x), Infinity)
-  const maxNodeX = positions.reduce((max, p) => Math.max(max, p.x + AGENT_CARD_WIDTH), -Infinity)
-  // The cards and lines together, so a leftmost stacked lane's spine stays in view.
-  const x = positions.length ? Math.min(minNodeX, minEdgeX) : 0
-  const width = positions.length ? maxNodeX - x : 0
-  return { positions, lanes, edges, bounds: { x, y: 0, width, height } }
+  return { positions, lanes, edges }
 }
 
-/**
- * The view that frames the whole layout inside the canvas insets, without zooming in past 1 or out
- * past the readable minimum. Extra width runs off both sides; a graph too tall for the canvas keeps
- * its top, where the lead is, below the header.
- */
-export function agentViewport(
-  bounds: { x: number; y: number; width: number; height: number },
-  canvas: { width: number; height: number },
-): Viewport {
-  const { top, side, bottom } = AGENT_CANVAS_INSET
-  const view = getViewportForBounds(bounds, canvas.width, canvas.height, AGENT_FIT_MIN_ZOOM, 1, {
-    top: `${top}px`,
-    right: `${side}px`,
-    bottom: `${bottom}px`,
-    left: `${side}px`,
-  })
-  return bounds.height * view.zoom > canvas.height - top - bottom
-    ? { ...view, y: top - bounds.y * view.zoom }
-    : view
+/** Anchor the origin below the header at full zoom regardless of lane count or height. */
+export function agentViewport(top = AGENT_CANVAS_INSET.top): Viewport {
+  return { x: AGENT_CANVAS_INSET.side, y: top, zoom: 1 }
 }
 
 /**
@@ -591,10 +554,11 @@ export function agentReveal(
   card: { x: number; y: number },
   canvas: { width: number; height: number },
   right = AGENT_CANVAS_INSET.side,
+  top = AGENT_CANVAS_INSET.top,
 ): Viewport | null {
   const shift = (start: number, size: number, min: number, max: number) =>
     Math.max(min - start, Math.min(0, max - (start + size)))
-  const { top, side, bottom } = AGENT_CANVAS_INSET
+  const { side, bottom } = AGENT_CANVAS_INSET
   const dx = shift(
     view.x + card.x * view.zoom,
     AGENT_CARD_WIDTH * view.zoom,
