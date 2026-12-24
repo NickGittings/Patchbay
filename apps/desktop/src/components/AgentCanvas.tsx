@@ -10,10 +10,12 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStore as useFlowStore,
   type Edge,
   type EdgeProps,
   type Node,
   type NodeProps,
+  type OnMove,
 } from '@xyflow/react'
 import {
   createContext,
@@ -30,15 +32,21 @@ import type { SessionRecord, SessionState } from '../types'
 import { turnProgress, turnSteps } from '../lib/activity'
 import ChatActions from './ChatActions'
 import {
+  AGENT_CANVAS_INSET,
   AGENT_CARD_HEIGHT,
   AGENT_CARD_WIDTH,
   AGENT_LANE_LABEL_HEIGHT,
+  AGENT_MIN_ZOOM,
   agentDismissible,
+  agentFitToggle,
   agentLayout,
+  agentManualMove,
+  agentMinimapOffset,
   agentReveal,
   agentSnippet,
   agentViewport,
   assignmentStatus,
+  laneOrder,
   teamStatusIndicator,
   type AgentCard,
   type AgentEdgeData,
@@ -124,6 +132,63 @@ function minimapColor(node: Node) {
   const { roleKey, row, ended } = (node as AgentFlowNode).data.card
   const color = `var(--role-${roleKey})`
   return row === 'finished' || ended ? `color-mix(in srgb, ${color} 45%, transparent)` : color
+}
+
+function AgentMinimap({
+  positions,
+  lanes,
+  top,
+  onMove,
+}: {
+  onMove: () => void
+  lanes: ReturnType<typeof agentLayout>['lanes']
+  positions: ReturnType<typeof agentLayout>['positions']
+  top: number
+}) {
+  // Keep the hit target still through hover, captured drags and trailing wheel events.
+  const press = useRef<{ x: number; y: number } | null>(null)
+  const [hover, setHover] = useState<number | null>(null)
+  const [wheel, setWheel] = useState<number | null>(null)
+  const wheelEnd = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(wheelEnd.current), [])
+  const offset = useFlowStore(
+    ({ transform, width, height }) =>
+      hover ?? wheel ?? agentMinimapOffset(positions, transform, width, height, top, lanes),
+  )
+  return (
+    <div
+      onPointerEnter={() => setHover(offset)}
+      onPointerLeave={() => setHover(null)}
+      onPointerDownCapture={(e) => {
+        // Capture on the original target so d3 still receives the mouse press.
+        const target = e.target as Element
+        target.setPointerCapture(e.pointerId)
+        press.current = { x: e.clientX, y: e.clientY }
+        setHover(offset)
+      }}
+      onLostPointerCapture={() => {
+        press.current = null
+      }}
+      onPointerMoveCapture={(e) => {
+        const start = press.current
+        if (start && e.buttons && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 1) onMove()
+      }}
+      onWheelCapture={() => {
+        onMove()
+        setWheel(offset)
+        window.clearTimeout(wheelEnd.current)
+        wheelEnd.current = window.setTimeout(() => setWheel(null), 200)
+      }}
+      style={{
+        position: 'absolute',
+        right: 0,
+        bottom: offset ?? 0,
+        visibility: offset === null ? 'hidden' : 'visible',
+      }}
+    >
+      <CanvasMinimap nodeColor={minimapColor} />
+    </div>
+  )
 }
 
 function AgentStatus({ card, session }: { card: AgentCard; session: SessionState | undefined }) {
@@ -626,25 +691,24 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   // The open details' card, read by the stable actions to tell an open from a switch.
   const selectedRef = useRef<string>(undefined)
   const key = graphKey(cards)
-  const [shown, setShown] = useState({ key, cards })
-  if (shown.key !== key) setShown({ key, cards })
+  const [shown, setShown] = useState(() => ({ key, cards, order: laneOrder(cards) }))
+  if (shown.key !== key) setShown({ key, cards, order: laneOrder(cards, shown.order) })
   const canvas = useRef<HTMLDivElement>(null)
-  const [size, setSize] = useState({ width: 0, height: 0 })
+  const header = useRef<HTMLDivElement>(null)
+  const [top, setTop] = useState(AGENT_CANVAS_INSET.top)
   useEffect(() => {
-    const element = canvas.current
+    const element = header.current
     if (!element) return
-    const measure = () => {
-      const { clientWidth: width, clientHeight: height } = element
-      setSize((old) => (old.width === width && old.height === height ? old : { width, height }))
-    }
+    const measure = () =>
+      setTop(Math.max(AGENT_CANVAS_INSET.top, element.offsetTop + element.offsetHeight + 12))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
   const reducedMotion = useReducedMotion()
-  const { positions, lanes, edges, bounds } = useMemo(() => {
-    const layout = agentLayout(shown.cards)
+  const { positions, lanes, edges } = useMemo(() => {
+    const layout = agentLayout(shown.cards, shown.order)
     // Working agents' lines flow, unless motion is reduced.
     return reducedMotion
       ? {
@@ -652,7 +716,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           edges: layout.edges.map((edge) => ({ ...edge, data: { ...edge.data, flow: '' } })),
         }
       : layout
-  }, [shown.cards, reducedMotion])
+  }, [shown, reducedMotion])
   const nodes = useMemo(() => {
     const byId = new Map<string, AgentCard>(shown.cards.map((card) => [card.id, card]))
     return [
@@ -687,33 +751,53 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
     ]
   }, [lanes, positions, selected, shown.cards, work.sessions])
   const { getViewport, setViewport } = useReactFlow()
-  const topology = positions.map(({ card, x, y }) => `${card.id}:${x}:${y}`).join('|')
-  // Once the person pans or zooms, agents starting and finishing no longer move their view; the
-  // fit control hands framing back to the canvas.
+  const details = cards.find((card) => card.id === selected)
+  const detailsOpen = !!details
+  // Set by a manual pan or zoom, or by Fit View zooming out; Fit View's return to the top-left
+  // anchor clears it.
   const userMoved = useRef(false)
+  const previousView = useRef({ x: 0, y: 0, zoom: 1 })
+  const trackMove = useCallback<OnMove>((event, view) => {
+    if (agentManualMove(previousView.current, view, event)) userMoved.current = true
+    // Compare the whole drag with the press, including a series of subpixel moves.
+    if (event?.type !== 'mousemove') previousView.current = view
+  }, [])
   const fitted = useRef(false)
   const frameGraph = useCallback(
     (duration: number) => {
-      if (size.width && bounds.width) void setViewport(agentViewport(bounds, size), { duration })
+      void setViewport(agentViewport(top), { duration })
     },
-    [bounds, size, setViewport],
+    [top, setViewport],
   )
-  // Read through a ref, so only a new arrangement or canvas size refits.
-  const frameRef = useRef(frameGraph)
   useEffect(() => {
-    frameRef.current = frameGraph
-  }, [frameGraph])
-  useEffect(() => {
-    if (userMoved.current) return
+    if (userMoved.current || detailsOpen) return
     const frame = requestAnimationFrame(() => {
-      if (!size.width || !topology) return
-      // The first fit lands in place; later ones glide to the new arrangement.
+      if (userMoved.current) return
       const duration = fitted.current && !reducedMotion ? 300 : 0
       fitted.current = true
-      frameRef.current(duration)
+      frameGraph(duration)
     })
     return () => cancelAnimationFrame(frame)
-  }, [topology, size, reducedMotion])
+  }, [frameGraph, reducedMotion, detailsOpen])
+  // What the open details cover of the canvas's right side; undefined while they are closed.
+  const detailsCover = (width: number) =>
+    selectedRef.current === undefined
+      ? undefined
+      : Math.min(DETAILS_WIDTH, width - 2 * DETAILS_INSET) + 2 * DETAILS_INSET
+  const toggleFit = () => {
+    if (!canvas.current) return
+    const { clientWidth: width, clientHeight: height } = canvas.current
+    const view = agentFitToggle(
+      getViewport(),
+      positions,
+      { width, height },
+      detailsCover(width),
+      top,
+    )
+    // Zoomed out, the view stays put as agents and notices come and go.
+    userMoved.current = view.zoom < 1
+    void setViewport(view, { duration: 0 })
+  }
   const { dismissAssignment } = work
   const dismiss = useCallback(
     (card: AgentCard) => {
@@ -802,7 +886,6 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   const confirmBranch = confirmStop ? teamBranch(confirmStop.team) : undefined
   const confirmBranchChanged =
     !!confirmStop && confirmStop.branch !== undefined && confirmBranch !== confirmStop.branch
-  const details = cards.find((card) => card.id === selected)
   useEffect(() => {
     selectedRef.current = details?.id
   })
@@ -815,11 +898,14 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
       DETAILS_TRANSITIONING,
     )
   }
+  const restoringFocus = useRef(false)
   const closeDetails = () => {
+    restoringFocus.current = true
     if (details)
       canvas.current
         ?.querySelector<HTMLElement>(`[data-card="${CSS.escape(details.id)}"] .agent-card-name`)
         ?.focus({ preventScroll: true })
+    restoringFocus.current = false
     closeSelection()
   }
   return (
@@ -829,28 +915,22 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
         ref={canvas}
         // Keyboard focus on an off-screen card pans it into view; a click needs no pan.
         onFocus={(e) => {
+          if (restoringFocus.current) return
           const id = (e.target as Element).closest<HTMLElement>('[data-card]')?.dataset.card
           const position = positions.find(({ card }) => card.id === id)
           if (!position || !canvas.current || !e.target.matches(':focus-visible')) return
           const { clientWidth: width, clientHeight: height } = canvas.current
-          const panel =
-            selectedRef.current === undefined
-              ? undefined
-              : Math.min(DETAILS_WIDTH, width - 2 * DETAILS_INSET) + 2 * DETAILS_INSET
-          const view = agentReveal(getViewport(), position, { width, height }, panel)
+          const view = agentReveal(
+            getViewport(),
+            position,
+            { width, height },
+            detailsCover(width),
+            top,
+          )
           if (!view) return
           // Later arrivals leave the view on the focused card.
           userMoved.current = true
           void setViewport(view, { duration: reducedMotion ? 0 : 200 })
-        }}
-        // Minimap pans and zooms reach d3 without a source event, so they are caught here.
-        // A drag on the minimap pans; a plain press there leaves auto-fit alone.
-        onPointerMoveCapture={(e) => {
-          if (e.buttons && (e.target as Element).closest('.react-flow__minimap'))
-            userMoved.current = true
-        }}
-        onWheelCapture={(e) => {
-          if ((e.target as Element).closest('.react-flow__minimap')) userMoved.current = true
         }}
       >
         <ReactFlow
@@ -861,11 +941,9 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           edgeTypes={edgeTypes}
           colorMode="dark"
           {...CANVAS_GESTURES}
-          onMoveStart={(event) => {
-            // Programmatic moves (fits, sliding a card clear of the details) come without an event.
-            if (event) userMoved.current = true
-          }}
-          minZoom={0.3}
+          onMoveStart={trackMove}
+          onMove={trackMove}
+          minZoom={AGENT_MIN_ZOOM}
           nodesDraggable={false}
           nodesConnectable={false}
           elementsSelectable={false}
@@ -892,7 +970,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           <Controls
             showInteractive={false}
             className="canvas-controls"
-            // React Flow's fit centres a tall graph, hiding the lead; ours replaces it.
+            // Its own button: React Flow's fit centres the graph.
             showFitView={false}
             onZoomIn={() => {
               userMoved.current = true
@@ -903,12 +981,9 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
           >
             <ControlButton
               className="react-flow__controls-fitview"
-              title="Fit View"
+              title="Fit View (again for full size)"
               aria-label="Fit View"
-              onClick={() => {
-                userMoved.current = false
-                frameGraph(0)
-              }}
+              onClick={toggleFit}
             >
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 30" aria-hidden="true">
                 <path d="M3.692 4.63c0-.53.4-.938.939-.938h5.215V0H4.708C2.13 0 0 2.054 0 4.63v5.216h3.692V4.631zM27.354 0h-5.2v3.692h5.17c.53 0 .984.4.984.939v5.215H32V4.631A4.624 4.624 0 0027.354 0zm.954 24.83c0 .532-.4.94-.939.94h-5.215v3.768h5.215c2.577 0 4.631-2.13 4.631-4.707v-5.139h-3.692v5.139zm-23.677.94c-.531 0-.939-.4-.939-.94v-5.138H0v5.139c0 2.577 2.13 4.707 4.708 4.707h5.138V25.77H4.631z" />
@@ -916,7 +991,15 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
             </ControlButton>
             <MinimapToggle />
           </Controls>
-          <CanvasMinimap nodeColor={minimapColor} />
+          <AgentMinimap
+            positions={positions}
+            lanes={lanes}
+            top={top}
+            onMove={() => {
+              // Minimap pans and zooms reach d3 without a source event.
+              userMoved.current = true
+            }}
+          />
           {cards.length === 0 && (
             <Panel position="top-center" className="canvas-empty">
               <EmptyState icon="◇" title="No active agents">
@@ -925,7 +1008,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
             </Panel>
           )}
         </ReactFlow>
-        <div className="agent-canvas-top">
+        <div ref={header} className="agent-canvas-top">
           <StoryViewTabs />
           <TeamStatus
             team={team}

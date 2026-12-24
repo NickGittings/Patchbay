@@ -14,16 +14,21 @@ import {
   AGENT_CANVAS_INSET,
   AGENT_CARD_HEIGHT,
   AGENT_CARD_WIDTH,
-  AGENT_FIT_MIN_ZOOM,
+  AGENT_DROP_X,
   AGENT_LANE_INDENT,
   AGENT_LANE_LABEL_HEIGHT,
+  AGENT_MIN_ZOOM,
   agentDismissible,
+  agentFitToggle,
   agentLayout,
+  agentManualMove,
+  agentMinimapOffset,
   agentReveal,
   agentSnippet,
   agentViewport,
   assignmentStatus,
   chatAgentCards,
+  laneOrder,
   type AgentCard,
 } from './chatAgents'
 import type { ChatTeam } from './chatTeams'
@@ -512,15 +517,16 @@ test('single-row per-worktree lanes keep lines straight, non-overlapping, and cl
         }),
       ),
     )
-    const { positions, lanes, edges, bounds } = agentLayout([lead, ...agents])
+    const { positions, lanes, edges } = agentLayout([lead, ...agents])
     const posById = new Map(positions.map((p) => [p.card.id, p]))
     const laneByWorktree = new Map(lanes.map((l) => [l.worktree, l]))
 
     // All worktree lanes sit side by side in ONE row, never wrapping or collapsing into an outline.
     expect(lanes).toHaveLength(laneCounts.length)
     expect(new Set(lanes.map((l) => l.y)).size).toBe(1)
-    for (let i = 1; i < lanes.length; i++) {
-      expect(lanes[i].x).toBeGreaterThan(lanes[i - 1].x + AGENT_CARD_WIDTH)
+    expect(posById.get('lead')).toMatchObject({ x: 0, y: 0 })
+    for (const [i, lane] of lanes.entries()) {
+      expect(lane.x).toBe(i * (AGENT_CARD_WIDTH + 24 + AGENT_LANE_INDENT))
     }
 
     // One shared wiring edge, one spine edge per stacked lane with 2+ linked agents, one branch per agent.
@@ -549,6 +555,7 @@ test('single-row per-worktree lanes keep lines straight, non-overlapping, and cl
       const segs = parseSegments(edge.data.path)
       expect(segs.length).toBeGreaterThan(0)
       for (const seg of segs) {
+        expect(Math.min(seg.x1, seg.x2)).toBeGreaterThanOrEqual(-AGENT_CANVAS_INSET.left)
         expect(seg.x1 !== seg.x2 || seg.y1 !== seg.y2).toBe(true)
         for (const rect of [...cardRects, ...labelRects]) {
           expect(segmentPassesThroughRect(seg, rect)).toBe(false)
@@ -574,7 +581,7 @@ test('single-row per-worktree lanes keep lines straight, non-overlapping, and cl
       if (laneCounts[laneIndex] === 1) {
         expect(segs).toHaveLength(1)
         expect(last.x1).toBe(last.x2)
-        expect(last.x2).toBe(pos.x + AGENT_CARD_WIDTH / 2)
+        expect(last.x2).toBe(pos.x + AGENT_DROP_X)
         expect(last.y2).toBe(pos.y)
         expect(last.y1).toBeLessThan(last.y2)
         expect(lane.x + lane.width).toBeLessThan(last.x2)
@@ -586,15 +593,29 @@ test('single-row per-worktree lanes keep lines straight, non-overlapping, and cl
         expect(lane.width).toBe(AGENT_CARD_WIDTH)
       }
     }
-
-    // The bounds take in every card and line, including a leftmost stacked lane's spine.
-    const xs = [
-      ...positions.flatMap((p) => [p.x, p.x + AGENT_CARD_WIDTH]),
-      ...allSegments.flatMap((s) => [s.x1, s.x2]),
-    ]
-    expect(bounds.x).toBe(Math.min(...xs))
-    expect(bounds.x + bounds.width).toBe(Math.max(...xs))
   }
+})
+
+test('new lanes append, stacking preserves positions and empty lanes release their space', () => {
+  const lead = card({ id: 'lead', row: 'lead', worktree: null })
+  const at = (id: string, worktree: string | null, row: AgentCard['row'] = 'other') =>
+    card({ id, worktree, row, roleKey: 'agent', led: true })
+  const initial = [lead, at('a', 'x'), at('b', 'y')]
+  const before = agentLayout(initial)
+  const added = [lead, at('assignment', 'z', 'worker'), ...initial.slice(1), at('root', null)]
+  const order = laneOrder(added, laneOrder(initial))
+  expect(order).toEqual(['x', 'y', null, 'z'])
+  const after = agentLayout(added, order)
+  expect(after.positions.slice(0, 3)).toEqual(before.positions)
+
+  const stacked = agentLayout([...added, at('second', 'x')], order)
+  expect(stacked.positions).toEqual(expect.arrayContaining(after.positions))
+
+  const remaining = added.filter((c) => c.worktree !== 'x')
+  const shrunk = laneOrder(remaining, order)
+  expect(shrunk).toEqual(['y', null, 'z'])
+  expect(agentLayout(remaining, shrunk).lanes[0].x).toBe(0)
+  expect(laneOrder(added, shrunk)).toEqual(['y', null, 'z', 'x'])
 })
 
 test('layout puts each worktree in its own lane in workflow order and omits branches for unlinked agents', () => {
@@ -635,7 +656,7 @@ test('layout puts each worktree in its own lane in workflow order and omits bran
   // Unlinked single-agent lane keeps its full label width because no line drops into it.
   expect(lanes.find((l) => l.worktree === 'notes')!.width).toBe(AGENT_CARD_WIDTH)
   // Linked single-agent lane truncates its label before the top-entry line.
-  expect(lanes.find((l) => l.worktree === null)!.width).toBeLessThan(AGENT_CARD_WIDTH / 2)
+  expect(lanes.find((l) => l.worktree === null)!.width).toBeGreaterThan(AGENT_CARD_WIDTH * 0.85)
   // Only linked agents get branches; search has 2 cards (1 linked) so it uses a single unshared side branch.
   expect(edges.filter((e) => e.id.startsWith('lead>')).map((e) => e.target)).toEqual([
     'root-build',
@@ -746,7 +767,8 @@ test('dashes flow only along the segments that lead to working agents', () => {
   const pos = (id: string) => left.positions.find((p) => p.card.id === id)!
   const wiring = parseSegments(edge('lead:wiring').data.flow)
   expect(wiring).toHaveLength(2)
-  expect(wiring.every((s) => s.x1 <= 0 && s.x2 <= 0)).toBe(true)
+  const stemX = AGENT_CARD_WIDTH / 2
+  expect(wiring.every((s) => s.x1 <= stemX && s.x2 <= stemX)).toBe(true)
   expect(parseSegments(edge('lead:wiring').data.path)).toHaveLength(3)
   const spine = edge('lead:spine:x')
   expect(parseSegments(spine.data.flow)[0].y2).toBe(pos('a').y + AGENT_CARD_HEIGHT / 2)
@@ -758,50 +780,96 @@ test('dashes flow only along the segments that lead to working agents', () => {
   const near = layout(at('a', 'x'), at('b', 'y', true), at('c', 'z'), at('d', 'w'))
   const flow = parseSegments(near.edges.find((e) => e.id === 'lead:wiring')!.data.flow)
   const target = near.positions.find((p) => p.card.id === 'b')!
-  expect(Math.min(...flow.flatMap((s) => [s.x1, s.x2]))).toBe(target.x + AGENT_CARD_WIDTH / 2)
-  expect(Math.max(...flow.flatMap((s) => [s.x1, s.x2]))).toBe(0)
+  expect(Math.min(...flow.flatMap((s) => [s.x1, s.x2]))).toBe(stemX)
+  expect(Math.max(...flow.flatMap((s) => [s.x1, s.x2]))).toBe(target.x + AGENT_DROP_X)
 
   // Nothing flows while nobody works.
   expect(layout(at('a', 'x'), at('b', 'y')).edges.every((e) => e.data.flow === '')).toBe(true)
 })
 
-test('framing keeps the lead below the header however tall a lane grows', () => {
-  const lead = card({ id: 'lead', row: 'lead', roleKey: 'lead', worktree: null })
-  const lane = (count: number) =>
-    agentLayout([
-      lead,
-      ...Array.from({ length: count }, (_, i) =>
-        card({ id: `${i}`, row: 'worker', roleKey: 'builder', worktree: 'x', led: true }),
-      ),
-    ]).bounds
-  for (const [count, height] of [
-    [4, 600],
-    [5, 600],
-    [6, 750],
-  ]) {
-    const view = agentViewport(lane(count), { width: 1200, height })
-    expect(view.zoom).toBe(AGENT_FIT_MIN_ZOOM)
-    expect(view.y).toBe(AGENT_CANVAS_INSET.top)
+test('clicks and programmatic reveals keep framing active until an actual pan or zoom', () => {
+  const anchor = agentViewport()
+  const revealed = { ...anchor, x: -218 }
+  expect(agentManualMove(anchor, { ...anchor }, new Event('mousedown'))).toBe(false)
+  expect(agentManualMove(anchor, revealed, undefined)).toBe(false)
+  expect(agentManualMove(revealed, { ...revealed }, new Event('mousedown'))).toBe(false)
+  expect(agentManualMove(revealed, anchor, null)).toBe(false)
+  const move = new Event('mousemove')
+  expect(agentManualMove(anchor, { ...anchor, x: anchor.x + 1 }, move)).toBe(false)
+  expect(agentManualMove(anchor, { ...anchor, x: anchor.x + 2 }, move)).toBe(true)
+  expect(agentManualMove(anchor, { ...anchor, y: anchor.y + 1 }, new Event('wheel'))).toBe(true)
+  expect(agentManualMove(anchor, revealed, new Event('mousemove'))).toBe(true)
+  expect(agentManualMove(anchor, { ...anchor, y: 90 }, new Event('wheel'))).toBe(true)
+  expect(agentManualMove(anchor, { ...anchor, zoom: 0.9 }, new Event('wheel'))).toBe(true)
+})
+
+test('the minimap clears stacked cards with and without a notice and yields when panned', () => {
+  const cards = [
+    { x: 0, y: 0 },
+    { x: 396, y: 560 },
+  ]
+  for (const top of [108, 150]) {
+    const offset = agentMinimapOffset(cards, [24, top, 1], 902, 824, top, [])
+    expect(offset).toBe(824 - 28 - 90 - top)
+    expect(agentMinimapOffset(cards, [24, top, 0.7], 902, 824, top, [])).toBe(0)
+    expect(
+      agentMinimapOffset([...cards, { x: 396, y: 0 }], [24, top, 1], 902, 824, top, []),
+    ).toBeNull()
   }
-  // A graph that fits is centred between the insets, at no more than full size.
-  const bounds = lane(1)
-  const view = agentViewport(bounds, { width: 1200, height: 1000 })
-  expect(view.zoom).toBe(1)
-  expect(view.y).toBeGreaterThan(AGENT_CANVAS_INSET.top)
-  expect(view.y + bounds.height).toBeLessThan(1000 - AGENT_CANVAS_INSET.bottom)
+})
+
+test('the minimap clears lane labels even when their cards are below it', () => {
+  const cards = [{ x: 396, y: 700 }]
+  const lanes = [{ x: 396, y: 700 - AGENT_LANE_LABEL_HEIGHT, width: 304 }]
+  expect(agentMinimapOffset(cards, [64, 108, 1], 902, 824, 108, [])).toBe(0)
+  expect(agentMinimapOffset(cards, [64, 108, 1], 902, 824, 108, lanes)).toBe(598)
+})
+
+test('framing anchors the lead below the measured header at full zoom', () => {
+  const { left, top } = AGENT_CANVAS_INSET
+  expect(agentViewport()).toEqual({ x: left, y: top, zoom: 1 })
+  expect(agentViewport(180)).toEqual({ x: left, y: 180, zoom: 1 })
+})
+
+test('Fit View shows every card from the top left, then returns to full size', () => {
+  const { top, left, right, bottom } = AGENT_CANVAS_INSET
+  const canvas = { width: 900, height: 824 }
+  const anchor = agentViewport()
+  const lanes = (count: number) => Array.from({ length: count }, (_, i) => ({ x: i * 396, y: 232 }))
+  const wide = [{ x: 0, y: 0 }, ...lanes(4)]
+  const fit = agentFitToggle(anchor, wide, canvas)
+  expect(fit).toMatchObject({ x: left, y: top })
+  expect(fit.zoom).toBeLessThan(1)
+  expect(fit.x + (3 * 396 + AGENT_CARD_WIDTH) * fit.zoom).toBeCloseTo(canvas.width - right)
+  expect(agentFitToggle(fit, wide, canvas)).toEqual(anchor)
+  // A pan, or a lane added since, fits again rather than returning.
+  expect(agentFitToggle({ ...fit, x: fit.x - 50 }, wide, canvas)).toEqual(fit)
+  expect(agentFitToggle(fit, lanes(5), canvas).zoom).toBeLessThan(fit.zoom)
+  // Tall stacks, open details and notices leave less room.
+  const tall = agentFitToggle(anchor, [{ x: 0, y: 1200 }], canvas, undefined, 180)
+  // The controls end at x = 44, including their margin and border.
+  for (const view of [anchor, tall])
+    expect(view.x - (AGENT_LANE_INDENT / 2) * view.zoom).toBeGreaterThan(44)
+  expect(tall.y + (1200 + AGENT_CARD_HEIGHT) * tall.zoom).toBeCloseTo(canvas.height - bottom)
+  expect(agentFitToggle(anchor, wide, canvas, 384).zoom).toBeLessThan(fit.zoom)
+  // It never enlarges a small graph, nor passes the canvas's own limit.
+  expect(agentFitToggle({ x: 5, y: 5, zoom: 0.5 }, lanes(1), canvas)).toEqual(anchor)
+  expect(agentFitToggle(anchor, [], canvas)).toEqual(anchor)
+  expect(agentFitToggle(anchor, lanes(20), canvas).zoom).toBe(AGENT_MIN_ZOOM)
 })
 
 test('revealing a focused card pans only as far as needed', () => {
   const canvas = { width: 800, height: 600 }
-  const view = { x: 100, y: 96, zoom: 1 }
+  const view = { x: 100, y: AGENT_CANVAS_INSET.top, zoom: 1 }
+  expect(agentReveal(view, { x: 0, y: 0 }, canvas, undefined, 180)).toEqual({ ...view, y: 180 })
   expect(agentReveal(view, { x: 0, y: 0 }, canvas)).toBeNull()
   expect(agentReveal(view, { x: 1000, y: 700 }, canvas)).toEqual({
-    x: 800 - AGENT_CANVAS_INSET.side - AGENT_CARD_WIDTH - 1000,
+    x: 800 - AGENT_CANVAS_INSET.right - AGENT_CARD_WIDTH - 1000,
     y: 600 - AGENT_CANVAS_INSET.bottom - AGENT_CARD_HEIGHT - 700,
     zoom: 1,
   })
   expect(agentReveal(view, { x: -600, y: -300 }, canvas)).toEqual({
-    x: AGENT_CANVAS_INSET.side + 600,
+    x: AGENT_CANVAS_INSET.left + 600,
     y: AGENT_CANVAS_INSET.top + 300,
     zoom: 1,
   })
