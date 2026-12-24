@@ -120,7 +120,11 @@ try {
   // The service writes output progress every 30s (SAVE_DEFERRED), so give it one interval.
   const counter = () => Object.values(sessions()).find((r) => r.metadata.terminalId === 'counter')
   let after = counter()
-  for (let waited = 0; after?.snapshot.end <= before.snapshot.end && waited < 35000; waited += 250) {
+  for (
+    let waited = 0;
+    after?.snapshot.end <= before.snapshot.end && waited < 35000;
+    waited += 250
+  ) {
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 250))
     after = counter()
   }

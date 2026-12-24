@@ -1195,6 +1195,8 @@ fn spawn_helper(dir: &Path, helper: &Path) -> Result<()> {
 }
 #[derive(Default)]
 struct Events {
+    // PTY generations are unique across sessions, even after a restart.
+    recovery: HashMap<u64, RecoveryStatus>,
     end: u64,
     bytes: usize,
     ring: VecDeque<(usize, Envelope)>,
@@ -3729,16 +3731,46 @@ fn event_size(event: &TerminalEvent) -> usize {
         _ => 1024,
     }
 }
-// A changed conversation ID in a status report is promoted by capture_conversations.
-fn saves_promptly(event: &TerminalEvent) -> bool {
-    match event {
-        TerminalEvent::Started { .. }
-        | TerminalEvent::Exited { .. }
-        | TerminalEvent::Reply { .. } => true,
-        TerminalEvent::Status { .. }
-        | TerminalEvent::Activity { .. }
-        | TerminalEvent::Progress { .. }
-        | TerminalEvent::Output { .. } => false,
+#[derive(Default, PartialEq, Eq)]
+struct RecoveryStatus {
+    turn_end: Option<crate::status::AgentState>,
+    limit_stopped_ms: Option<u64>,
+    model_rejected: Option<String>,
+}
+
+impl Events {
+    // A changed conversation ID is promoted separately by capture_conversations.
+    fn saves_promptly(&mut self, event: &TerminalEvent) -> bool {
+        use crate::status::AgentState;
+        match event {
+            TerminalEvent::Started { .. } | TerminalEvent::Reply { .. } => true,
+            TerminalEvent::Exited { generation, .. } => {
+                self.recovery.remove(generation);
+                true
+            }
+            TerminalEvent::Status {
+                generation, status, ..
+            } => {
+                // A turn can finish without a Reply. Ignore work/approval churn.
+                let agent = status.agent.as_ref();
+                let next = RecoveryStatus {
+                    turn_end: agent.map(|a| a.state).filter(|state| {
+                        !matches!(state, AgentState::Working | AgentState::NeedsInput)
+                    }),
+                    limit_stopped_ms: agent.and_then(|a| a.limit_stopped_ms),
+                    model_rejected: status.model_rejected.clone(),
+                };
+                let previous = self.recovery.entry(*generation).or_default();
+                if *previous == next {
+                    return false;
+                }
+                *previous = next;
+                true
+            }
+            TerminalEvent::Activity { .. }
+            | TerminalEvent::Progress { .. }
+            | TerminalEvent::Output { .. } => false,
+        }
     }
 }
 
@@ -3763,12 +3795,12 @@ impl EventSink for Service {
                 conversation.clone(),
             ));
         }
-        let prompt = saves_promptly(&event);
         if let TerminalEvent::Exited { session_id, .. } = &event {
             self.exited.lock().unwrap().push(session_id.clone());
         }
         let size = event_size(&event);
         let mut events = self.events.lock().unwrap();
+        let prompt = events.saves_promptly(&event);
         events.end += 1;
         let envelope = Envelope {
             instance_id: self.instance.clone(),
@@ -3796,6 +3828,26 @@ impl EventSink for Service {
 /// # Errors
 /// Fails if the runtime directory, lock, listener or records can't be set up.
 pub fn serve(dir: &Path) -> Result<()> {
+    serve_with(
+        dir,
+        |listener| listener.accept().map(|(stream, _)| stream),
+        accept_retry_delay,
+    )
+}
+
+/// How long to wait after `failures` accept errors in a row: from 100 ms up to 2 s, well
+/// within the time a connecting client waits.
+fn accept_retry_delay(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(5);
+    Duration::from_millis(100 << doublings).min(Duration::from_secs(2))
+}
+
+/// [`serve`] with its accept call and retry delay injected.
+fn serve_with(
+    dir: &Path,
+    mut accept: impl FnMut(&TcpListener) -> std::io::Result<TcpStream>,
+    mut retry_delay: impl FnMut(u32) -> Duration,
+) -> Result<()> {
     private_dir(dir)?;
     let lifetime = lock(&dir.join("service.lock"))?;
     if lifetime.try_lock().is_err() {
@@ -3821,9 +3873,21 @@ pub fn serve(dir: &Path) -> Result<()> {
     let mut saved_deferred = Instant::now();
     let mut owner_checked = Instant::now();
     let next = AtomicUsize::new(1);
+    let mut accept_failures = 0_u32;
+    let mut accept_retry: Option<Instant> = None;
     while !service.shutdown.load(Ordering::Acquire) {
-        match listener.accept() {
-            Ok((mut stream, _)) => {
+        let mut interrupted = false;
+        // Only accepting backs off: saves, the owner check and shutdown stay on schedule.
+        let accepted = if accept_retry.is_some_and(|at| Instant::now() < at) {
+            None
+        } else {
+            accept_retry = None;
+            Some(accept(&listener))
+        };
+        match accepted {
+            None => {}
+            Some(Ok(mut stream)) => {
+                accept_failures = 0;
                 let service = service.clone();
                 let token = token.clone();
                 let connection = next.fetch_add(1, Ordering::Relaxed);
@@ -3835,8 +3899,15 @@ pub fn serve(dir: &Path) -> Result<()> {
                     service.clients.fetch_sub(1, Ordering::AcqRel);
                 });
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(e) => return Err(e.into()),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::WouldBlock => accept_failures = 0,
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => interrupted = true,
+            // Such as running out of file descriptors. Running terminals must outlive it.
+            Some(Err(e)) => {
+                accept_failures = accept_failures.saturating_add(1);
+                let delay = retry_delay(accept_failures);
+                eprintln!("Accepting a session client failed, retrying in {delay:?}: {e}");
+                accept_retry = Some(Instant::now() + delay);
+            }
         }
         service.capture_conversations();
         match service.save_if_due(
@@ -3868,9 +3939,7 @@ pub fn serve(dir: &Path) -> Result<()> {
             // a new service once this one releases its lock.
             let _ = std::fs::remove_file(dir.join("endpoint.json"));
             std::thread::sleep(Duration::from_millis(50));
-            if let Ok((stream, _)) = listener.accept() {
-                drop(stream);
-            }
+            drop(accept(&listener));
             if service.clients.load(Ordering::Acquire) == 0 && !service.pty.has_running() {
                 break;
             }
@@ -3887,7 +3956,9 @@ pub fn serve(dir: &Path) -> Result<()> {
             )?;
             idle = Instant::now();
         }
-        std::thread::sleep(Duration::from_millis(25));
+        if !interrupted {
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
     service.capture_conversations();
     service.persist()?;
@@ -4014,16 +4085,29 @@ mod tests {
         }
         let mut client = Client::connect(&dir).unwrap();
         for i in 0..4 {
-            let (mut metadata, spec) = restart_fixture(
-                &dir,
+            // Two native hook journals and two legacy status files.
+            let command = if i < 2 {
+                r#"n=0
+                hook() {
+                    n=$((n+1))
+                    file=$(printf "%020d.json" "$n")
+                    printf '{"session":"%s","generation":%s,"provider":"claude","sequence":%s,"atMs":%s,"event":"%s","conversation":"12345678-aaaa-1234-bbbb-123456789abc","turn":"bench","tool":"Read"}' \
+                        "$PATCHBAY_REPORT_SESSION" "$PATCHBAY_REPORT_GENERATION" "$n" "$n" "$1" > "$PATCHBAY_REPORT_DIR/pending.tmp"
+                    mv "$PATCHBAY_REPORT_DIR/pending.tmp" "$PATCHBAY_REPORT_DIR/$file"
+                }
+                hook SessionStart
+                hook UserPromptSubmit
+                while :; do echo working; hook PreToolUse; sleep 0.5; done"#
+            } else {
                 r#"while :; do
-                for state in working needs-input; do
-                    echo "$state"
-                    echo "$state" > "$PATCHBAY_STATUS_FILE"
-                    sleep 0.5
-                done
-            done"#,
-            );
+                    for state in working needs-input; do
+                        echo "$state"
+                        echo "$state" > "$PATCHBAY_STATUS_FILE"
+                        sleep 0.5
+                    done
+                done"#
+            };
+            let (mut metadata, spec) = restart_fixture(&dir, command);
             metadata.conversation_id = None;
             metadata.terminal_id = format!("agent-{i}");
             client
@@ -4060,6 +4144,21 @@ mod tests {
             .unwrap();
         server.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            sessions
+                .iter()
+                .filter_map(|r| r.snapshot.as_ref())
+                .filter(|s| {
+                    s.activity.len() > 1
+                        && !s.progress.is_empty()
+                        && s.status
+                            .agent
+                            .as_ref()
+                            .is_some_and(|a| a.authoritative && a.conversation_id.is_some())
+                })
+                .count(),
+            2
+        );
         assert_eq!(
             sessions
                 .iter()
@@ -4329,6 +4428,46 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn status_only_turn_ends_and_failures_save_promptly_once_per_change() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        service.dirty.store(false, Ordering::Release);
+        let report = |generation, state: &str, limit: Option<u64>, rejection: Option<&str>| {
+            service.emit(TerminalEvent::Status {
+                session_id: "s".into(),
+                generation,
+                chat_startup: None,
+                status: crate::status::SessionStatus {
+                    agent: Some(
+                        serde_json::from_value(serde_json::json!({
+                            "state":state, "sinceMs":1, "limitStoppedMs":limit
+                        }))
+                        .unwrap(),
+                    ),
+                    model_rejected: rejection.map(str::to_owned),
+                    ..Default::default()
+                },
+            });
+            service
+                .save_if_due(true, false, || service.persist())
+                .unwrap()
+        };
+        assert!(!report(1, "working", None, None));
+        assert!(!report(1, "needsInput", None, None));
+        assert!(report(1, "review", None, None));
+        assert!(!report(1, "review", None, None));
+        assert!(report(1, "review", Some(5), None));
+        assert!(!report(1, "review", Some(5), None));
+        assert!(report(1, "review", Some(6), None));
+        assert!(report(1, "review", Some(6), Some("unknown model")));
+        assert!(!report(1, "review", Some(6), Some("unknown model")));
+        assert!(report(2, "review", Some(6), Some("unknown model")));
+        assert!(report(2, "working", None, None));
+        assert!(report(2, "review", None, None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn only_a_changed_confirmed_conversation_triggers_a_prompt_save() {
@@ -4379,6 +4518,104 @@ mod tests {
                 .as_deref(),
             Some(conversation)
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn accept_retry_delay_grows_to_a_limit() {
+        let delays = [1, 2, 3, 4, 5, 6, u32::MAX].map(|n| accept_retry_delay(n).as_millis());
+        assert_eq!(delays, [100, 200, 400, 800, 1600, 2000, 2000]);
+    }
+
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn service_accepts_clients_after_interrupted_and_temporary_errors() {
+        use std::io::ErrorKind::{ConnectionAborted, Interrupted, Other};
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let backoffs = Arc::new(Mutex::new(Vec::new()));
+        let (root, recorded) = (dir.clone(), backoffs.clone());
+        let server = std::thread::spawn(move || {
+            let mut errors = [Interrupted, Other, Interrupted, ConnectionAborted].into_iter();
+            serve_with(
+                &root,
+                |listener| match errors.next() {
+                    Some(kind) => Err(kind.into()),
+                    None => listener.accept().map(|(stream, _)| stream),
+                },
+                |failures| {
+                    recorded.lock().unwrap().push(failures);
+                    accept_retry_delay(failures)
+                },
+            )
+        });
+        wait_for("the endpoint", || dir.join("endpoint.json").exists());
+        let mut client = Client::connect(&dir).unwrap();
+        // Interrupted accepts neither back off nor count as failures.
+        assert_eq!(*backoffs.lock().unwrap(), [1, 2]);
+        client
+            .call::<()>(Request::Shutdown { stop_running: true })
+            .unwrap();
+        server.join().unwrap().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_and_shutdown_continue_while_accept_backs_off() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let failing = Arc::new(AtomicBool::new(false));
+        let failures = Arc::new(AtomicUsize::new(0));
+        let (root, fail, failed) = (dir.clone(), failing.clone(), failures.clone());
+        let server = std::thread::spawn(move || {
+            serve_with(
+                &root,
+                |listener| {
+                    if fail.load(Ordering::Acquire) {
+                        failed.fetch_add(1, Ordering::AcqRel);
+                        return Err(std::io::ErrorKind::Other.into());
+                    }
+                    listener.accept().map(|(stream, _)| stream)
+                },
+                // Everything below happens within a single backoff.
+                |_| Duration::from_secs(3600),
+            )
+        });
+        wait_for("the endpoint", || dir.join("endpoint.json").exists());
+        let mut client = Client::connect(&dir).unwrap();
+        failing.store(true, Ordering::Release);
+        wait_for("the accept error", || failures.load(Ordering::Acquire) == 1);
+
+        let (metadata, spec) = restart_fixture(&dir, "cat");
+        let id: String = client
+            .call(Request::Start {
+                request_id: "start".into(),
+                metadata: Box::new(metadata),
+                spec,
+            })
+            .unwrap();
+        wait_for("the session to be saved", || {
+            std::fs::read(dir.join("sessions.json"))
+                .ok()
+                .and_then(|data| serde_json::from_slice::<BTreeMap<String, Record>>(&data).ok())
+                .is_some_and(|records| records.contains_key(&id))
+        });
+        let sessions: Vec<Record> = client.call(Request::List).unwrap();
+        assert!(sessions[0].snapshot.as_ref().unwrap().running);
+
+        client
+            .call::<()>(Request::Shutdown { stop_running: true })
+            .unwrap();
+        wait_for("shutdown", || server.is_finished());
+        server.join().unwrap().unwrap();
+        assert_eq!(failures.load(Ordering::Acquire), 1);
+        assert!(!dir.join("endpoint.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
