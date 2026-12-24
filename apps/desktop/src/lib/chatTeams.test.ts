@@ -1439,12 +1439,14 @@ test('the lead preset is found by its link, even after the preset changed', () =
 
 /** Answer chat history commands from `saved`, and team commands with `answer`. */
 function historyBackend(saved: { document: unknown }, answer: unknown, fail = false) {
+  let revision = ''
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
-    if (cmd === 'chat_history_read') return saved.document
+    if (cmd === 'chat_history_read') return { document: saved.document, revision }
     if (cmd === 'chat_history_write') {
       if (fail) throw new Error('disk full')
       saved.document = (args as { document: unknown }).document
-      return undefined
+      revision = `${revision}x`
+      return true
     }
     return answer
   })
@@ -1516,11 +1518,11 @@ test('overlapping handoff calls preserve entries arriving during save and apply 
   })
   const saved: { document: unknown } = { document: null }
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
-    if (cmd === 'chat_history_read') return saved.document
+    if (cmd === 'chat_history_read') return { document: saved.document, revision: '' }
     if (cmd === 'chat_history_write') {
       await writeGate
       saved.document = (args as { document: unknown }).document
-      return undefined
+      return true
     }
     return { ...confirmed, handoff: null }
   })
@@ -1575,26 +1577,29 @@ test('continueChat loads saved history before building continuationContext when 
   vi.mocked(invoke).mockImplementation(async (cmd: string) => {
     if (cmd === 'chat_history_read')
       return {
-        version: 1,
-        chats: [
-          {
-            id: 'stories',
-            createdMs: 1,
-            updatedMs: 2,
-            entries: [
-              {
-                id: 'old-prompt',
-                atMs: 1,
-                stage: 'plan',
-                kind: 'prompt',
-                sessionId: 'lead',
-                text: 'Earlier saved turn',
-                mentions: [],
-              },
-            ],
-            archivedFor: [],
-          },
-        ],
+        revision: 'rev-1',
+        document: {
+          version: 1,
+          chats: [
+            {
+              id: 'stories',
+              createdMs: 1,
+              updatedMs: 2,
+              entries: [
+                {
+                  id: 'old-prompt',
+                  atMs: 1,
+                  stage: 'plan',
+                  kind: 'prompt',
+                  sessionId: 'lead',
+                  text: 'Earlier saved turn',
+                  mentions: [],
+                },
+              ],
+              archivedFor: [],
+            },
+          ],
+        },
       }
     return {
       session: record,

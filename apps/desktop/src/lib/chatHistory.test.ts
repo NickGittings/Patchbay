@@ -39,13 +39,21 @@ const reply = (sessionId: string, sequence: number, atMs: number, text: string):
   text,
 })
 let saved: unknown
+let revision = ''
 beforeEach(() => {
   vi.resetAllMocks()
   saved = null
+  revision = ''
   useChatHistory.setState({ chats: {}, errors: {} })
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
-    if (cmd === 'chat_history_read') return saved
-    if (cmd === 'chat_history_write') saved = (args as { document: unknown }).document
+    if (cmd === 'chat_history_read') return { document: saved, revision }
+    if (cmd === 'chat_history_write') {
+      const { document, revision: expected } = args as { document: unknown; revision: string }
+      if (expected !== revision) return false
+      saved = document
+      revision = `rev-${Number(revision.replace('rev-', '') || 0) + 1}`
+      return true
+    }
   })
 })
 const chats = () => (saved as { chats: SavedChat[] }).chats
@@ -122,7 +130,7 @@ test('the oldest chats go past the limit, but never the open one', async () => {
 test('a failed write rejects and keeps the cache', async () => {
   vi.mocked(invoke).mockImplementation(async (cmd: string) => {
     if (cmd === 'chat_history_write') throw new Error('disk full')
-    return null
+    return { document: null, revision: '' }
   })
   await expect(
     archiveChat('p', { chatId: 'a', entries: [prompt('p1', 1, 'one')], mark: 'm' }),
@@ -309,4 +317,62 @@ test('History puts a task report before a simultaneous prompt even inside a lead
     ],
   })
   expect(items.map((item) => item.id)).toEqual(['saved:c:first', 'saved:c:f', 'saved:c:next'])
+})
+
+test('a stale revision re-reads and preserves both another process’s chat and this one', async () => {
+  let conflicted = false
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd === 'chat_history_read') return { document: saved, revision }
+    if (cmd === 'chat_history_write') {
+      const { document, revision: expected } = args as { document: unknown; revision: string }
+      if (!conflicted) {
+        conflicted = true
+        // Another Patchbay saved its own chat between our read and write.
+        saved = {
+          version: 1,
+          chats: [
+            {
+              id: 'other',
+              createdMs: 1,
+              updatedMs: 2,
+              entries: [prompt('o1', 1, 'from other process')],
+              archivedFor: ['m-other'],
+            },
+          ],
+        }
+        revision = 'rev-other'
+        return false
+      }
+      if (expected !== revision) return false
+      saved = document
+      revision = 'rev-merged'
+      return true
+    }
+  })
+  await archiveChat('p', {
+    chatId: 'mine',
+    entries: [prompt('m1', 5, 'from this process')],
+    mark: 'm-mine',
+    nowMs: 10,
+  })
+  expect(chats().map((c) => c.id)).toEqual(['mine', 'other'])
+  expect(useChatHistory.getState().chats.p.map((c) => c.id)).toEqual(['mine', 'other'])
+})
+
+test('repeated write conflicts reject after five attempts', async () => {
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    if (cmd === 'chat_history_read') return { document: saved, revision }
+    if (cmd === 'chat_history_write') return false
+  })
+  await expect(
+    archiveChat('p', {
+      chatId: 'mine',
+      entries: [prompt('m1', 5, 'from this process')],
+      mark: 'm-mine',
+    }),
+  ).rejects.toThrow('Chat history is being changed by another Patchbay; try again.')
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'chat_history_write')).toHaveLength(
+    5,
+  )
+  expect(useChatHistory.getState().chats.p).toBeUndefined()
 })

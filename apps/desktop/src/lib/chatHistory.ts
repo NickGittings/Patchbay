@@ -62,10 +62,18 @@ interface ChatHistoryDocument {
   chats: SavedChat[]
 }
 
+export interface SavedChatHistory {
+  document: unknown
+  revision: string
+}
+
+const WRITE_ATTEMPTS = 5
+const CONFLICT_ERROR = 'Chat history is being changed by another Patchbay; try again.'
+
 export const readChatHistory = (projectId: string) =>
-  invoke<unknown>('chat_history_read', { projectId })
-const writeChatHistory = (projectId: string, document: ChatHistoryDocument) =>
-  invoke<void>('chat_history_write', { projectId, document })
+  invoke<SavedChatHistory>('chat_history_read', { projectId })
+const writeChatHistory = (projectId: string, document: ChatHistoryDocument, revision: string) =>
+  invoke<boolean>('chat_history_write', { projectId, document, revision })
 
 interface ChatHistoryStore {
   chats: Record<string, SavedChat[]>
@@ -214,7 +222,8 @@ function serialized<T>(projectId: string, work: () => Promise<T>): Promise<T> {
 /** Read the project's saved chats into the cache. */
 export async function loadChats(projectId: string) {
   try {
-    const chats = parseStoredChats(await readChatHistory(projectId))
+    const { document } = await readChatHistory(projectId)
+    const chats = parseStoredChats(document)
     useChatHistory.setState((s) => ({
       chats: { ...s.chats, [projectId]: chats },
       errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
@@ -233,22 +242,32 @@ function updateChats(
   active?: string,
 ) {
   return serialized(projectId, async () => {
-    const current = parseStoredChats(await readChatHistory(projectId))
-    const next = change(current)
-    if (next === null) {
-      useChatHistory.setState((s) => ({
-        chats: { ...s.chats, [projectId]: current },
-        errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
-      }))
-      return current
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
+      const { document, revision } = await readChatHistory(projectId)
+      const current = parseStoredChats(document)
+      const next = change(current)
+      if (next === null) {
+        useChatHistory.setState((s) => ({
+          chats: { ...s.chats, [projectId]: current },
+          errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
+        }))
+        return current
+      }
+      const chats = withinDocumentLimit(evicted(next, active), active)
+      const wrote = await writeChatHistory(
+        projectId,
+        { version: CHAT_HISTORY_VERSION, chats },
+        revision,
+      )
+      if (wrote) {
+        useChatHistory.setState((s) => ({
+          chats: { ...s.chats, [projectId]: chats },
+          errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
+        }))
+        return chats
+      }
     }
-    const chats = withinDocumentLimit(evicted(next, active), active)
-    await writeChatHistory(projectId, { version: CHAT_HISTORY_VERSION, chats })
-    useChatHistory.setState((s) => ({
-      chats: { ...s.chats, [projectId]: chats },
-      errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
-    }))
-    return chats
+    throw new Error(CONFLICT_ERROR)
   })
 }
 
@@ -454,6 +473,7 @@ export async function appendTaskResultToChat(
   await updateChats(
     projectId,
     (chats) => {
+      appended = false
       const existing = chats.find((c) => c.id === chatId)
       if (!existing || existing.archivedFor.includes(mark)) return null
       appended = true
