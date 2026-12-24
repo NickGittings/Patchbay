@@ -42,6 +42,7 @@ import {
   type AutoLaunch,
   type AutoRun,
   type AutoStage,
+  type Continuation,
   type MergeRequest,
   type Project,
   type Severity,
@@ -77,7 +78,7 @@ import {
   decideBackup,
   firstUsable,
   loadBackupModels,
-  matchedModel,
+  matchedPreset,
   presetSpent,
   recordPreset,
   savedBackups,
@@ -86,12 +87,13 @@ import {
 } from './agentBackups'
 import { agentDevices, agentTerminal, planTerminals } from './plan'
 import {
+  jobRole,
   jobTerminal,
   namesRejection,
   recordedModel,
   rejectionText,
   withModel,
-  modelProvider,
+  type ModelRole,
 } from './agentModels'
 import { simpleStageOf } from './simple'
 import { recordSwitch } from './backupNotice'
@@ -393,7 +395,17 @@ function interruptedStage(decision: Decision, snapshot: AutoSnapshot, run: AutoR
     decision.stage === 'mergeGate' &&
     !!run.reviewedHead &&
     mergeableHead(snapshot, run) === run.reviewedHead
-  return run.limitedProviders?.length && !decision.sessionId && (unfinishedWork || approvedMerge)
+  // Reviewers change nothing, so the validation before them still stands for the same work.
+  const validatedReview =
+    run.stage === 'review' &&
+    decision.stage === 'validate' &&
+    !!run.validation &&
+    !hasValidationFailures(run) &&
+    run.validationHead === snapshot.source.head &&
+    run.validationMark === snapshot.workMark
+  return run.limitedProviders?.length &&
+    !decision.sessionId &&
+    (unfinishedWork || approvedMerge || validatedReview)
     ? { stage: run.stage, status: 'running', reason: INTERRUPTED }
     : decision
 }
@@ -1341,6 +1353,12 @@ interface LimitedAgent {
   /** The provider job it ran, whose retry replaces it. */
   job?: { run: ProviderRun; job: NonNullable<ProviderRun['coordinator']> }
 }
+/** What the next agent is told of the one a limit cut short in `stage`. */
+const unfinishedWork = (agent: string, stage: AutoStage, sinceMs?: number): Continuation => ({
+  agent,
+  stage: STAGE_LABELS[stage],
+  ...(sinceMs !== undefined ? { sinceMs } : {}),
+})
 /** The preset `id` launches in this stage: its backup while one stands in for it. */
 function standIn(run: AutoRun, presets: DeviceManifest[], id: string) {
   const { device, ...takeover } = run.backup?.agents[id] ?? { device: id }
@@ -1398,13 +1416,7 @@ async function applyBackups(
     const record = records.find((r) => r.id === sid)
     if (!record) return false
     const from = recordPreset(record)
-    const role = !agent.job
-      ? backupRole(run.stage)
-      : agent.job.run.kind === 'scan'
-        ? 'scan'
-        : agent.job.run.coordinator?.id === agent.job.job.id
-          ? 'implement'
-          : 'worker'
+    const role = agent.job ? jobRole(agent.job.run, agent.job.job) : backupRole(run.stage)
     const decision = decideBackup(
       {
         role,
@@ -1427,11 +1439,7 @@ async function applyBackups(
     moves.push({
       agent,
       from,
-      to: takingOver(to, {
-        agent: from.name,
-        stage: STAGE_LABELS[run.stage],
-        ...(startedMs !== undefined ? { sinceMs: startedMs } : {}),
-      }),
+      to: takingOver(to, unfinishedWork(from.name, run.stage, startedMs)),
     })
   }
   const text = moves
@@ -1508,35 +1516,43 @@ async function replaceReviewers(
   if (!live()) return true
   const since = Date.now()
   const started = new Map<string, AutoLaunch>()
+  // Nothing tracks the new reviewers until all of them started.
+  const abandon = () =>
+    Promise.allSettled([...started.values()].map((l) => terminalStop(l.sessionId)))
   for (const { agent, to } of moves) {
     const lane = agent.launch!.lane
     const requestId = crypto.randomUUID()
-    const sessionId = await startReviewAgent(
-      project,
-      {
-        worktree: snapshot.source.path,
-        branch: snapshot.source.branch,
-        base: snapshot.base,
-        ...(lane ? { lane } : {}),
-        round: run.reviewRound,
-      },
-      to,
-      requestId,
-      briefing(run),
-    )
-    started.set(agent.sessionId!, {
-      sessionId,
-      requestId,
-      lane: lane ?? null,
-      startedMs: startedOf(sessionId),
-      turnSince: since,
-      observedWorking: false,
-    })
+    try {
+      const sessionId = await startReviewAgent(
+        project,
+        {
+          worktree: snapshot.source.path,
+          branch: snapshot.source.branch,
+          base: snapshot.base,
+          ...(lane ? { lane } : {}),
+          round: run.reviewRound,
+        },
+        to,
+        requestId,
+        briefing(run),
+      )
+      started.set(agent.sessionId!, {
+        sessionId,
+        requestId,
+        lane: lane ?? null,
+        startedMs: startedOf(sessionId),
+        turnSince: since,
+        observedWorking: false,
+      })
+    } catch (e) {
+      await abandon()
+      throw e
+    }
   }
   const latest = autoRun(projectId, task)
   if (latest?.runId !== run.runId || latest.status !== 'running') {
-    // Paused or stopped meanwhile: nothing tracks the new reviewers.
-    await Promise.all([...started.values()].map((l) => terminalStop(l.sessionId)))
+    // Paused or stopped meanwhile.
+    await abandon()
     return true
   }
   patch(
@@ -1760,20 +1776,60 @@ function updateUsageDeadline(
     resumeTrigger: schedule ? { kind: 'usage', atMs } : undefined,
   })
 }
-/** The record of the agent a usage pause stopped, when the run still tracks one. */
-async function stoppedAgent(projectId: string, run: AutoRun) {
-  const { sessionRecords } = useStore.getState()
-  const jobs = run.implementationRun || run.scanRound ? await providerRuns(projectId) : []
-  const ids = [
-    ...launches(run).map((l) => l.sessionId),
-    ...jobs
+/** The agent a usage pause stopped, when the run still tracks one, and the role it ran as. */
+function stoppedAgent(run: AutoRun, runs: readonly ProviderRun[]) {
+  const agents: { sid: string; role: ModelRole }[] = [
+    ...launches(run).map((l) => ({ sid: l.sessionId, role: backupRole(run.stage) })),
+    ...runs
       .filter((r) => r.id === run.implementationRun || r.id === run.scanRound)
-      .flatMap(limitedJobs)
-      .flatMap((job) => job.sessionId ?? []),
+      .flatMap((r) =>
+        limitedJobs(r).flatMap((job) =>
+          job.sessionId ? [{ sid: job.sessionId, role: jobRole(r, job) }] : [],
+        ),
+      ),
   ]
-  return sessionRecords.find(
-    (r) => ids.includes(r.id) && sessionAgent(r.id)?.limitStoppedMs != null,
-  )
+  const { sessionRecords } = useStore.getState()
+  for (const { sid, role } of agents) {
+    const record = sessionRecords.find((r) => r.id === sid)
+    if (record && sessionAgent(sid)?.limitStoppedMs != null) return { record, role }
+  }
+  return undefined
+}
+/**
+ * The preset at its limit in a usage pause, which may be a backup standing in for the run's own:
+ * the agent that stopped, else the preset the launch gate held. `beside` are the presets of the
+ * reviewers still in the round, which can't also replace it.
+ */
+export function stoppedPreset(run: AutoRun, runs: readonly ProviderRun[]) {
+  const devices = agentDevices(useStore.getState().devices)
+  const standing = (id: string) => run.backup?.agents[id]?.device ?? id
+  const stopped = stoppedAgent(run, runs)
+  const preset = stopped && recordPreset(stopped.record)
+  const stage = run.stage
+  const own =
+    stage === 'review'
+      ? reviewAgents(run)
+      : stage === 'scan'
+        ? (run.scanners ?? [])
+        : [agentFor(run, backupRole(stage)), ...(stage === 'implement' ? (run.workers ?? []) : [])]
+  const spent = run.limitedProviders ?? run.usageWait?.providers
+  const onLimited = (id: string) => {
+    const device = devices.find((d) => d.id === standing(id))
+    const provider = device && presetProvider(device)
+    return !!provider && !!spent?.includes(provider)
+  }
+  const id = (preset && own.find((o) => standing(o) === preset.id)) ?? own.find(onLimited) ?? own[0]
+  return {
+    /** The run's own preset, whether or not another stood in for it. */
+    own: id,
+    preset: preset ?? devices.find((d) => d.id === (id && standing(id))),
+    role: stopped?.role ?? backupRole(stage),
+    record: stopped?.record,
+    model: stopped && recordedModel(stopped.record.metadata),
+    /** Whether `id`, or its stand-in, is at a limit the pause is for. */
+    onLimited,
+    beside: stage === 'review' ? own.filter((o) => o !== id && !onLimited(o)).map(standing) : [],
+  }
 }
 /** Move the limited work of a usage pause onto `deviceId`, then resume. */
 export async function resumeAutoWithAgent(
@@ -1784,54 +1840,38 @@ export async function resumeAutoWithAgent(
   checkAutoStop(projectId, task)
   const run = autoRun(projectId, task)
   if (!run) return
-  const devices = agentDevices(useStore.getState().devices)
-  const device = devices.find((d) => d.id === deviceId)
+  const device = agentDevices(useStore.getState().devices).find((d) => d.id === deviceId)
   const terminal = planTerminals(useStore.getState().devices).find((t) => t.id === deviceId)
   if (!device || !terminal) throw new Error('This agent preset is no longer available.')
   // Moved jobs relaunch without passing the launch checks, and a refused agent changes nothing.
   await requireDeviceAuth(device, projectId, task)
   await checkAutoHooks(deviceId)
   if (autoRun(projectId, task) !== run) return
-  const stuck = run.limitedProviders ?? run.usageWait?.providers
-  const current = agentStage(run.stage) ? agentFor(run, run.stage) : undefined
-  const onLimited = (id: string) => {
-    const preset = devices.find((d) => d.id === id)
-    const provider = preset && presetProvider(preset)
-    return !!provider && !!stuck?.includes(provider)
-  }
-  // An agent outside any known subscription, such as OpenRouter, is replaced where it stopped.
-  const limited = runAgents(run).some(onLimited) ? onLimited : (id: string) => id === current
-  const swap = (ids?: string[]) =>
-    ids && [...new Set(ids.map((id) => (limited(id) ? deviceId : id)))]
-  const stopped = await stoppedAgent(projectId, run)
-  const model =
-    stopped &&
-    (await loadBackupModels([device]).then(() => {
-      const { backups, lists } = backupContext()
-      const provider = modelProvider(device)
-      return matchedModel(
-        recordPreset(stopped),
-        recordedModel(stopped.metadata),
-        device,
-        backups.models,
-        provider ? lists?.[provider]?.models : undefined,
-      )
-    }))
+  const jobs = run.implementationRun || run.scanRound ? await providerRuns(projectId) : []
+  await loadBackupModels([device])
   if (autoRun(projectId, task) !== run) return
+  const { own, preset, role, record, model, onLimited } = stoppedPreset(run, jobs)
+  // An agent outside any known subscription, such as OpenRouter, is replaced where it stopped.
+  const limited = runAgents(run).some(onLimited) ? onLimited : (id: string) => id === own
+  const standing = (id: string) => (limited(id) ? deviceId : (run.backup?.agents[id]?.device ?? id))
+  // Two of the run's own presets can come to run the same agent, which is needed once.
+  const swap = (ids?: string[]) =>
+    ids
+      ?.filter((id, i) => ids.findIndex((other) => standing(other) === standing(id)) === i)
+      .map((id) => (limited(id) ? deviceId : id))
+  const backupModel =
+    preset && matchedPreset({ stopped: preset, model, role }, device, backupContext()).backupModel
   const takeover = {
     device: deviceId,
-    ...(model ? { backupModel: model } : {}),
+    ...(backupModel ? { backupModel } : {}),
     // Only a turn cut short leaves work to continue, not a launch the gate held.
-    ...(stopped && run.limitedProviders
+    ...(record && run.limitedProviders
       ? {
-          continuation: {
-            agent: stopped.metadata.name,
-            stage: STAGE_LABELS[run.stage],
-            ...(stopped.snapshot ? { sinceMs: stopped.snapshot.startedMs } : {}),
-          },
+          continuation: unfinishedWork(record.metadata.name, run.stage, record.snapshot?.startedMs),
         }
       : {}),
   }
+  const others = Object.entries(run.backup?.agents ?? {}).filter(([id]) => !limited(id))
   patch(
     projectId,
     task,
@@ -1848,7 +1888,10 @@ export async function resumeAutoWithAgent(
       reviewers: swap(run.reviewers),
       scanners: swap(run.scanners),
       workers: swap(run.workers),
-      backup: { agents: { [deviceId]: takeover }, tried: run.backup?.tried ?? [] },
+      backup: {
+        agents: { ...Object.fromEntries(others), [deviceId]: takeover },
+        tried: run.backup?.tried ?? [],
+      },
     },
     `Continuing with ${terminal.name}`,
   )
@@ -1925,11 +1968,20 @@ async function resume(
       // A retry replaces each limited or refused job's stopped turn; Resume refuses failed jobs.
       // Each launches with the model its role has now.
       if (existing) {
-        for (const job of limitedJobs(existing))
+        const limited = limitedJobs(existing)
+        await stopJobs(limited)
+        for (const job of limited)
           await controlProviderRun(projectId, id, {
             kind: 'retry',
             job: job.id,
-            terminal: jobTerminal(existing, job, terminal),
+            terminal: jobTerminal(existing, job, {
+              ...(terminal ?? job.terminal),
+              continuation: unfinishedWork(
+                job.terminal.name,
+                run.stage,
+                job.sessionId ? startedOf(job.sessionId) : undefined,
+              ),
+            }),
           })
         const refused = rejectedJobs(existing)
         await stopJobs(refused)
@@ -1947,6 +1999,8 @@ async function resume(
       patch(projectId, task, { status: 'running', reason: 'Checking provider results' })
     return
   }
+  // Read before it stops: its replacement continues its work, even on the same preset.
+  const stopped = run.limitedProviders?.length ? stoppedAgent(run, [])?.record : undefined
   // An agent kept open for its reset would hold the slot its replacement needs.
   if (run.stage !== 'review' && run.limitedProviders?.length)
     await stopOwned(
@@ -1987,12 +2041,35 @@ async function resume(
         snapshot,
         run,
       )
+  let own: string | undefined
   if (decision.stage === 'review') await Promise.all(reviewAgents(run).map(checkAutoHooks))
-  else if (decision.stage === 'fix' && snapshot.reviewRecord) {
-    const presets = agentDevices(useStore.getState().devices)
-    const { deviceId } = autoFix(run, snapshot.reviewRecord, snapshot.findings, presets)
-    await checkAutoHooks(deviceId)
-  } else if (agentStage(decision.stage)) await checkAutoHooks(agentFor(run, decision.stage))
+  else if (agentStage(decision.stage)) {
+    own = agentFor(run, decision.stage)
+    if (decision.stage === 'fix' && snapshot.reviewRecord) {
+      const presets = agentDevices(useStore.getState().devices)
+      own = autoFix(run, snapshot.reviewRecord, snapshot.findings, presets).deviceId
+    }
+    await checkAutoHooks(own)
+  }
+  const standing = own ? run.backup?.agents[own] : undefined
+  const continued =
+    own && stopped && decision.stage === run.stage && !decision.sessionId && !standing?.continuation
+      ? {
+          agents: {
+            ...run.backup?.agents,
+            [own]: {
+              device: own,
+              ...standing,
+              continuation: unfinishedWork(
+                stopped.metadata.name,
+                run.stage,
+                stopped.snapshot?.startedMs,
+              ),
+            },
+          },
+          tried: run.backup?.tried ?? [],
+        }
+      : undefined
   if (peekController(projectId, task)?.phase === 'launching')
     throw new Error('Auto is still starting an agent; Resume once it has started')
   if (autoRun(projectId, task) !== run) return
@@ -2016,6 +2093,7 @@ async function resume(
       ...(decision.stage === 'fix' && decision.reason === INTERRUPTED
         ? { round: Math.max(0, run.round - 1) }
         : {}),
+      ...(continued ? { backup: continued } : {}),
       handoffPlanner: currentPlanner(run.handoffPlanner),
       reviewRound: kept.length ? run.reviewRound : undefined,
       // A run restored from before branches were recorded adopts its worktree's.

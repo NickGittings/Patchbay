@@ -4,7 +4,7 @@ import type { DeviceManifest, SessionRecord } from '../types'
 import { backupContext, backupPresets, recordPreset, savedBackups } from '../lib/agentBackups'
 import { recordedModel } from '../lib/agentModels'
 import { limitKey, useLimits } from '../lib/limitState'
-import { backupLabel, useLimitedWork } from '../lib/useLimitedWork'
+import { backupLabel, useLimitedWork, type LimitNoticeState } from '../lib/useLimitedWork'
 import { LimitMenuItems, LimitPrimary } from './LimitNotice'
 import { agentDevices } from '../lib/plan'
 import { chatAutoActive, chatRecipient, limitStopped, recipientProvider } from '../lib/chat'
@@ -17,6 +17,9 @@ import { exhaustedWindows, presetExhausted, resetLabel, resetsIn, useUsage } fro
 import { baseProvider, providerLabel } from '../lib/providers'
 import type { CoordinationTrayRow } from './ChatCoordination'
 import { MenuItem } from './Menu'
+
+/** A team's failed job has its own row, with Retry with…. Other provider jobs have only this one. */
+const hasTeamRow = ({ work }: LimitNoticeState) => !!work.job?.run.chatTeam
 
 /** A recipient stopped by its usage limit, formatted as a status-tray row. */
 export function useLimitTrayRows(
@@ -38,7 +41,7 @@ export function useLimitTrayRows(
   const error = errorState.scope === errorScope ? errorState.text : ''
   const session = recipient && s.sessions[recipient.id]
   const stages = useLimitedWork()
-  const { waits, busy } = useLimits()
+  const { waits, busy, failed } = useLimits()
   const { mode } = savedBackups()
   const provider = recipient ? recipientProvider(recipient) : null
   const presets = agentDevices(s.devices)
@@ -49,8 +52,7 @@ export function useLimitTrayRows(
     ].map((w) => w.window.resetsAtMs),
   )
   const stageRows = stages
-    // A failed sub-builder has its own row, with Retry with….
-    .filter((state) => !state.work.job && state.work.sid !== recipient?.id)
+    .filter((state) => !hasTeamRow(state) && state.work.sid !== recipient?.id)
     .map((state): CoordinationTrayRow => ({
       id: `limit:${state.work.key}`,
       priority: 47,
@@ -73,7 +75,9 @@ export function useLimitTrayRows(
         : {}),
     }))
   // A stage agent picked as the recipient is stopped work like any other.
-  const recipientStage = stages.find((state) => state.work.sid === recipient?.id && !state.work.job)
+  const recipientStage = stages.find(
+    (state) => state.work.sid === recipient?.id && !hasTeamRow(state),
+  )
   if (!recipient || !session || !limitStopped(session)) return stageRows
   const key = limitKey(recipient.id, session)
   const base = baseProvider(provider)
@@ -128,6 +132,7 @@ export function useLimitTrayRows(
             ? `Resets ${resetLabel(resetsAt, now)} · in ${resetsIn(resetsAt, now)}.`
             : 'Send again once it resets.'}
           {waits[key] ? ' Patchbay continues it after the reset.' : ''}
+          {failed[key] && <> {failed[key]}</>}
         </>
       ),
       actions: recipientStage?.backups.length ? (

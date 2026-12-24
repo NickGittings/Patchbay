@@ -58,10 +58,10 @@ vi.mock('./stageRecord', () => ({
 vi.mock('./stopAndWait', () => ({ stopAndWait: vi.fn(async () => true) }))
 import { useStore } from '../store'
 import { PLAN_SCOPE, type DeviceManifest, type SessionRecord, type SessionState } from '../types'
-import { controlTeam, projectTeam } from './chatTeams'
+import { controlTeam, projectTeam, retryOnAgent, useChatTeams, type ChatTeam } from './chatTeams'
 import { mergeOutcome, reviewRead, terminalPrompt } from './ipc'
 import { useLimits } from './limitState'
-import { continueStage, followLimits, limitedWork } from './limitSwitch'
+import { continueStage, followLimits, limitedWork, retryJobOnAgent } from './limitSwitch'
 import { implementPlannerPlan } from './planHandoff'
 import { startMerge, startReviewAgents } from './reviewAgents'
 import { fixReviewFindings } from './reviewHandoff'
@@ -151,6 +151,7 @@ beforeEach(() => {
   useStore.setState(useStore.getInitialState())
   useLimits.setState({ busy: {}, waits: {}, failed: {}, done: {} })
   useUsage.setState({ usage: null, error: null })
+  useChatTeams.setState({ teams: {}, runs: {} })
   useStore.setState({
     project: { projectId: 'p', id: 'p', name: 'P', root: '/p', components: [], links: [] } as never,
     projectOrder: ['p'],
@@ -259,6 +260,40 @@ test('a merge that already finished is not started again', async () => {
   await continueStage(work, codex)
   expect(startMerge).toHaveBeenCalledWith(expect.objectContaining({ request }))
 })
+
+test.each([true, false])(
+  'a team’s failed job retried on another agent is handed over only after a limit (%s)',
+  async (limited) => {
+    const team = { id: 'team', projectId: 'p' } as ChatTeam
+    vi.mocked(projectTeam).mockReturnValue(team)
+    stopped(null, {}, { model: 'opus' })
+    if (!limited) useStore.setState({ sessions: { s: { running: true } as SessionState } })
+    useStore.setState({
+      workspaceSettings: { agentBackups: { mode: 'ask', models: { codex: { strong: 'gpt-9' } } } },
+    })
+    const job = { id: 'job', sessionId: 's', state: 'failed', terminal: { id: 'claude' } }
+    useChatTeams.setState({
+      runs: {
+        p: [{ id: 'run', kind: 'implementation', state: 'paused', chatTeam: 'team', jobs: [job] }],
+      } as never,
+    })
+    await retryJobOnAgent(team, 'job', codex)
+    expect(retryOnAgent).toHaveBeenCalledTimes(1)
+    const [, id, terminal] = vi.mocked(retryOnAgent).mock.calls[0]
+    expect([id, terminal.id]).toEqual(['job', 'codex'])
+    if (limited) {
+      expect(stopAndWait).toHaveBeenCalledWith('s', expect.any(String))
+      expect(terminal).toMatchObject({
+        backupModel: 'gpt-9',
+        continuation: { agent: 'claude', stage: 'Sub-builder', sinceMs: 9000 },
+      })
+    } else {
+      expect(stopAndWait).not.toHaveBeenCalled()
+      expect(terminal.continuation).toBeUndefined()
+    }
+    vi.mocked(projectTeam).mockReturnValue(undefined)
+  },
+)
 
 test('a failed launch keeps the notice, with the reason', async () => {
   stopped('implement')

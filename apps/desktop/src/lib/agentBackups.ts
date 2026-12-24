@@ -138,14 +138,31 @@ export function presetResetMs(
   return spent.length ? Math.max(...spent.map((w) => w.window.resetsAtMs)) : undefined
 }
 
+/** `backup` carrying the model matched to what `stopped` ran, whether or not it is on offer. */
+export function matchedPreset(
+  { stopped, model, role }: Pick<BackupRequest, 'stopped' | 'model' | 'role'>,
+  backup: DeviceManifest,
+  { backups, lists, models }: Pick<BackupContext, 'backups' | 'lists' | 'models'>,
+): DeviceManifest {
+  const provider = modelProvider(backup)
+  const backupModel = matchedModel(
+    stopped,
+    model ?? modelFor(role, stopped, models),
+    backup,
+    backups.models,
+    provider ? lists?.[provider]?.models : undefined,
+  )
+  return backupModel ? { ...backup, backupModel } : backup
+}
+
 /**
  * The presets that can take over, best first, each carrying the model matched to it. Without a
  * chosen order only other subscriptions count: pay-per-use profiles and local models cost or
  * behave too differently to start unasked.
  */
 export function backupPresets(request: BackupRequest, context: BackupContext): DeviceManifest[] {
-  const { stopped, exclude = [], role } = request
-  const { backups, lists } = context
+  const { stopped, exclude = [] } = request
+  const { backups } = context
   const agents = agentDevices(context.devices)
   const spentProvider = presetProvider(stopped)
   const ordered = backups.order
@@ -161,17 +178,7 @@ export function backupPresets(request: BackupRequest, context: BackupContext): D
         !presetSpent(d, context)
       )
     })
-    .map((d) => {
-      const provider = modelProvider(d)
-      const backupModel = matchedModel(
-        stopped,
-        request.model ?? modelFor(role, stopped, context.models),
-        d,
-        backups.models,
-        provider ? lists?.[provider]?.models : undefined,
-      )
-      return backupModel ? { ...d, backupModel } : d
-    })
+    .map((d) => matchedPreset(request, d, context))
 }
 
 export type BackupDecision =

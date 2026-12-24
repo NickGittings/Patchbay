@@ -1267,8 +1267,15 @@ impl Tracker {
         {
             self.reject_model(error, event.model_not_found);
         }
-        let limit_stopped_ms =
-            (event.event == hook_event::STOP_FAILURE && event.usage_limit).then_some(event.at_ms);
+        let limit_stopped_ms = if event.event == hook_event::SESSION_END {
+            // Stopping the agent must not hide that its turn ended at a limit.
+            previous
+                .as_ref()
+                .filter(|r| r.conversation_id.as_ref() == Some(&event.conversation))
+                .and_then(|r| r.limit_stopped_ms)
+        } else {
+            (event.event == hook_event::STOP_FAILURE && event.usage_limit).then_some(event.at_ms)
+        };
         self.report = Some(AgentReport {
             state,
             since_ms,
@@ -2347,6 +2354,11 @@ mod tests {
             tracker.on_hook(failure, 300);
             let agent = tracker.report.clone().unwrap();
             assert_eq!(agent.state, AgentState::Idle);
+            assert_eq!(agent.limit_stopped_ms, expected);
+            // Closing the agent for a replacement still says why it stopped.
+            tracker.on_hook(hook("SessionEnd", None, 4), 400);
+            let agent = tracker.report.clone().unwrap();
+            assert_eq!(agent.state, AgentState::Ended);
             assert_eq!(agent.limit_stopped_ms, expected);
         }
     }

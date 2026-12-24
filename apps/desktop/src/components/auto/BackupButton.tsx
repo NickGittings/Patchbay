@@ -1,18 +1,19 @@
 import { useEffect } from 'react'
-import { agentFor } from '../../lib/auto'
+import { stoppedPreset } from '../../lib/auto'
 import {
   backupContext,
   backupPresets,
   loadBackupModels,
   savedBackups,
 } from '../../lib/agentBackups'
-import { useModelLists, type ModelRole } from '../../lib/agentModels'
+import { useModelLists } from '../../lib/agentModels'
+import { useChatTeams } from '../../lib/chatTeams'
 import { useClockNow } from '../../lib/clock'
 import { agentDevices } from '../../lib/plan'
 import { useUsage } from '../../lib/usage'
 import { backupLabel } from '../../lib/useLimitedWork'
 import { useStore } from '../../store'
-import { AUTO_AGENT_ROLES, type AutoRun } from '../../types'
+import type { AutoRun } from '../../types'
 
 /** The best backup for a paused run's stage, one click away. */
 export default function BackupButton({
@@ -25,6 +26,11 @@ export default function BackupButton({
   onChoose: (device: string) => void
 }) {
   const devices = useStore((s) => s.devices)
+  const projectId = useStore((s) => s.project?.id)
+  const runs = useChatTeams((s) => s.runs[projectId ?? '']) ?? []
+  // `stoppedPreset` finds the agent that stopped through these.
+  useStore((s) => s.sessions)
+  useStore((s) => s.sessionRecords)
   // Both decide which backup is offered; `backupContext` reads them from their stores.
   useUsage((s) => s.usage)
   useModelLists()
@@ -32,13 +38,12 @@ export default function BackupButton({
   useEffect(() => {
     void loadBackupModels(agentDevices(devices))
   }, [devices])
-  const role: ModelRole = (AUTO_AGENT_ROLES as string[]).includes(run.stage)
-    ? (run.stage as ModelRole)
-    : 'implement'
-  const own = agentFor(run, role as Parameters<typeof agentFor>[1])
-  const stopped = devices.find((d) => d.id === (run.backup?.agents[own]?.device ?? own))
-  if (!stopped || savedBackups().mode === 'off') return null
-  const [backup] = backupPresets({ role, stopped, exclude: run.backup?.tried }, backupContext(now))
+  const { preset, role, model, beside } = stoppedPreset(run, runs)
+  if (!preset || savedBackups().mode === 'off') return null
+  const [backup] = backupPresets(
+    { role, stopped: preset, model, exclude: [...(run.backup?.tried ?? []), ...beside] },
+    backupContext(now),
+  )
   if (!backup) return null
   return (
     <button

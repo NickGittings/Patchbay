@@ -14,20 +14,21 @@ import {
   decideBackup,
   firstUsable,
   loadBackupModels,
+  matchedPreset,
   recordPreset,
   savedBackups,
   switchText,
   takingOver,
 } from './agentBackups'
 import { checkHooks, hooksUsable } from './agentHooks'
-import { jobTerminal, recordedModel, type ModelRole } from './agentModels'
+import { jobRole, jobTerminal, recordedModel, type ModelRole } from './agentModels'
 import { profileHookProvider } from './agentProfiles'
 import { autoJobSessions, autoSessions, LEAD_STAGE_ACTIONS, savedStage } from './leadStageRun'
 import { autoRuns } from './autoState'
 import { notifyUsage, recordSwitch } from './backupNotice'
 import { limitStopped } from './chat'
 import { changeChatAgent } from './chatAgent'
-import { controlTeam, projectTeam, retryOnAgent, useChatTeams } from './chatTeams'
+import { controlTeam, projectTeam, retryOnAgent, useChatTeams, type ChatTeam } from './chatTeams'
 import { agentProvider, gitWorktrees, mergeOutcome, reviewRead, terminalPrompt } from './ipc'
 import { planningAgent } from './launchStage'
 import { CONTINUE_PROMPT, limitKey, limitPending, setLimitsFollowed, useLimits } from './limitState'
@@ -59,6 +60,13 @@ const STAGE_ROLES: Record<StageAction, { role: ModelRole; label: string; stage: 
   fix: { role: 'fix', label: 'Fix', stage: 'build' },
   review: { role: 'review', label: 'Review', stage: 'review' },
   merge: { role: 'merge', label: 'Merge', stage: 'merge' },
+}
+
+const JOB_LABELS: Record<ReturnType<typeof jobRole>, string> = {
+  scan: 'Scan',
+  implement: 'Build',
+  task: 'Task',
+  worker: 'Sub-builder',
 }
 
 /** Work an agent left unfinished at its usage limit, which a backup can take over. */
@@ -168,20 +176,12 @@ export function limitedWork(projectId: string): LimitedWork[] {
     const used = tried.get(work?.job.id ?? launchOf(record)) ?? []
     if (work) {
       const { run, job } = work
-      const builder = run.coordinator?.id === job.id
-      const role: ModelRole =
-        run.kind === 'scan'
-          ? 'scan'
-          : builder
-            ? 'implement'
-            : job.resultKind === 'task'
-              ? 'task'
-              : 'worker'
+      const role = jobRole(run, job)
       return [
         {
           ...base,
           task: run.task ?? null,
-          label: { scan: 'Scan', implement: 'Build', task: 'Task', worker: 'Sub-builder' }[role],
+          label: JOB_LABELS[role],
           role,
           stage: run.kind === 'scan' ? 'plan' : 'build',
           exclude: used,
@@ -257,6 +257,21 @@ export async function continueStage(
   } finally {
     setBusy(work.key, false)
   }
+}
+
+/**
+ * Retry a team's failed job on `device`. One stopped at its usage limit is handed over like any
+ * limited work, so its replacement knows whose changes it continues; another starts afresh.
+ */
+export async function retryJobOnAgent(team: ChatTeam, job: string, device: DeviceManifest) {
+  const limited = () => limitedWork(team.projectId).find((w) => w.job?.job.id === job)
+  if (limited()) await loadBackupModels([device])
+  const work = limited()
+  if (!work) return retryOnAgent(team, job, agentTerminal(device))
+  await continueStage(
+    work,
+    matchedPreset({ ...work, stopped: work.preset }, device, backupContext()),
+  )
 }
 
 async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: boolean) {

@@ -197,6 +197,8 @@ reason, and **Retry with…** reruns its assignment on another agent while keepi
 
 `lib/limitSwitch.ts` covers the lead and every stage agent Auto doesn't own, whether started from Chat, the regular views or the lead. `limitedWork` finds them through the worktree's stage log and provider jobs; an agent added by hand has no recorded task, so it is never offered a backup, and neither is a stage another has followed. `useLimitedWork` feeds the same notice to Chat's tray (all worktrees) and Plan, Implementation and Review (the active one). `continueStage` stops the old agent, then starts the stage through its usual launch function with `takeover` (matched model and `Continuation`). A review replacement keeps its lane and round.
 
+A team's failed job has its own tray row; other limited provider jobs (scans, coordinated builds without a team) use the limit notice. **Retry with…** in Chat and on the Agents canvas goes through `retryJobOnAgent`: a job stopped at its limit is handed over by `continueStage`, with the policy's backups listed first, and any other failure uses `retryOnAgent`. Both rows, and the recipient's, show why a switch failed.
+
 In `auto` mode `followLimits`, in the main window, answers each stop once (`limitKey`: session, generation, stop time). Stops from before the app started only ask. `limitPending` tells `settleLeadStage` to wait while a switch is possible; afterwards the lead's request points at the new session. Otherwise the request fails, naming the limit, and tells the lead not to start its own replacement. The lead's reviews replace their own members (`council.ts`, `reviewerBackup`). A replaced lead takes the coordination handoff, and the user sends their last message again.
 
 ### Persistent lead and coordinated sub-builders

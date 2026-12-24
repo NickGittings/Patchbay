@@ -21,7 +21,7 @@ Claude’s opt-in status integration also captures native plans from `ExitPlanMo
 
 #### Continuing a stopped agent's work
 
-A launch that takes over from an agent stopped at its limit carries `TerminalSpec.continuation` (agent, stage, start time). `context::continuation_section` adds **Continuing earlier work** to its briefing: the uncommitted changes, the commits since that agent started, and an instruction to check and complete them rather than redo or revert them. Plan, root, merge and provider-job launches include it; reviewers start afresh. The other conversation is never copied.
+A launch that takes over from an agent stopped at its limit carries `TerminalSpec.continuation` (agent, stage, start time). `context::continuation_section` adds **Continuing earlier work** to its briefing: the uncommitted changes, the commits since that agent started, and an instruction to check and complete them rather than redo or revert them. Plan, root, merge and provider-job launches include it, also when Auto resumes the interrupted stage on the same preset; reviewers start afresh. The limit mark (`limitStoppedMs`) survives the agent's `SessionEnd`, so stopping it for a replacement doesn't lose what it was doing. The other conversation is never copied.
 
 #### Restarting a planner
 

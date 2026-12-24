@@ -175,22 +175,25 @@ export function presetLabel(preset: ModelPreset & { name: string }, role: ModelR
 export const recordedModel = (metadata: { model?: string | null; command?: string | null }) =>
   metadata.model ?? ownModel({ command: metadata.command ?? '' })
 
+/** The role whose model `job` launches with. */
+export const jobRole = (
+  run: Pick<ProviderRun, 'kind' | 'coordinator'>,
+  job: Pick<ProviderJob, 'id' | 'resultKind'>,
+): Extract<ModelRole, 'scan' | 'implement' | 'task' | 'worker'> =>
+  run.kind === 'scan'
+    ? 'scan'
+    : run.coordinator?.id === job.id
+      ? 'implement'
+      : job.resultKind === 'task'
+        ? 'task'
+        : 'worker'
+
 /** `job`'s terminal (or `terminal`, its new agent) on the model its role has now, for a retry. */
 export const jobTerminal = (
   run: Pick<ProviderRun, 'kind' | 'coordinator'>,
   job: ProviderJob,
   terminal: TerminalSpec = job.terminal,
-) =>
-  withModel(
-    terminal,
-    run.kind === 'scan'
-      ? 'scan'
-      : run.coordinator?.id === job.id
-        ? 'implement'
-        : job.resultKind === 'task'
-          ? 'task'
-          : 'worker',
-  )
+) => withModel(terminal, jobRole(run, job))
 
 /** The terminal a manual retry of `job` sends, if any: a failed job's, on its role's model now. An
  * unconfirmed launch keeps its own agent, and one with no known provider has no model to change
