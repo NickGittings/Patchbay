@@ -7,3 +7,7 @@ The service outlives the app, so an upgraded build may find one of another `sess
 ### Discarding a change
 
 Review and Chat Changes share `DiscardChange`. The UI matches rows by component and path against `Review.uncommitted`, captured before branch comparison. It first requests a fingerprint, then confirms the file, worktree and effect with the user, including a warning for running agents. Only confirmation sends the fingerprint back. The main window command trusts the backend project root, restricts component folders, resolves the selected worktree and re-reads Git status. Core checks the current index, HEAD and file against the fingerprint, rejects unsafe paths and rename collisions, restores tracked paths in both index and worktree, and removes only a single untracked file. Callers refresh the review and selected diff on success or failure.
+
+### Interface error log
+
+Main and component windows send caught render errors, uncaught errors and unhandled rejections to `interface_error_log`. The desktop adapter writes locally to `interface-errors.log` under `PATCHBAY_STATE_DIR` (default `~/.patchbay`). Each entry is capped at 16 KiB. At 256 KiB the log rolls over to a single `.1` file, keeping at most 512 KiB in total.

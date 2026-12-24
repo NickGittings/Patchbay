@@ -222,3 +222,9 @@ Preflight checks the checkout, running agents, provider integration, goal, plan,
 Auto also captures the Fix conversation choice on start; older runs default to Continue reviewer. Each review round is a new conversation, whose reviewer may own the next fix (see [Plan handoff](plan-handoff.md#continuing-a-reviewer-into-fix)).
 
 On the transition to implementation, `handoffPlanner` retains the source generation and ownership for Stop while the shared [handoff](plan-handoff.md) prepares Build. A controller resume retains the direct Build request. Stop, Skip and a deliberate stage redirect cancel an unclaimed direct Build by request ID (stopping an owned `handoffPlanner` too), and all but the immediate Stop wait for a cancelled running Builder to exit. A redirect issues a new request only after this check. Unknown delivery pauses the change for inspection. Background runs use their own project and task. Provider-run IDs continue to identify coordinated work. An unresolved dispatch or planner interaction pauses Auto for inspection.
+
+### Interface errors
+
+Keep main-window drivers in `AppDrivers`, a sibling of the visual root boundary. Auto, provider runs and queued prompts must stay mounted across view failures and retries. A failure during driver startup requires Reload because a partially started effect may lack cleanup.
+
+Place view boundaries inside `FileEditor` to preserve unsaved tabs and inside resizable panels to preserve layout. Reset failed views on project or worktree changes. Dialog bodies have their own boundary so the shell stays usable. Prompt hosts also catch failures in the dialog itself and cancel the request, deferring cancellation during an extension write.

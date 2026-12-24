@@ -5877,3 +5877,48 @@ kbd {
   font-size: var(--text-xs);
   color: var(--muted);
 }
+
+.interface-error {
+  overflow: auto;
+  max-height: 100%;
+  min-width: 0;
+  color: var(--text);
+  background: var(--panel);
+}
+.interface-error-content {
+  padding: 16px;
+  max-width: 520px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.interface-error-content > button {
+  margin-right: 8px;
+}
+.interface-error.floating {
+  position: fixed;
+  z-index: var(--z-system);
+  top: var(--top-bar-height);
+  right: 12px;
+  max-width: min(380px, 90vw);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+.interface-error.root {
+  height: 100vh;
+}
+.interface-error.root .interface-error-content {
+  margin: 12vh auto;
+}
+
+.workspace-footer .interface-error-content {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+}
+.workspace-footer .interface-error-content p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

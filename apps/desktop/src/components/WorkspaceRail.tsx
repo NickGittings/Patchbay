@@ -1,3 +1,4 @@
+import ErrorBoundary from './ErrorBoundary'
 import AutoSettings from './auto/AutoSettings'
 import RailIcon from './RailIcon'
 import RailTooltip, { focusQuietly } from './RailTooltip'
@@ -346,24 +347,29 @@ export default function WorkspaceRail() {
               ref={panel === 'sessions' ? setSessionsHost : undefined}
             >
               <PanelContent>
-                {panel === 'auto' && project && (
-                  <AutoPanel
-                    key={JSON.stringify([project.id, activeTask])}
-                    simple={simple}
-                    onIntegrations={(provider) =>
-                      useRail.setState({ settings: integrationsSetting(provider) })
-                    }
-                  />
-                )}
-                {panel === 'git' && project && <GitPanel />}
-                {panel === 'stack' && project && <StackPanel key={project.id} />}
-                {panel === 'usage' && <UsagePanel />}
-                {openView !== null && project && (
-                  <ExtensionView key={`${project.id}/${activeTask}/${openView}`} id={openView} />
-                )}
-                {!project && !['project', 'sessions', 'usage'].includes(panel) && (
-                  <p>Open a project to use {panelLabel(panel, extensionViews)}.</p>
-                )}
+                <ErrorBoundary
+                  name="Panel"
+                  resetKey={JSON.stringify([panel, project?.id, activeTask])}
+                >
+                  {panel === 'auto' && project && (
+                    <AutoPanel
+                      key={JSON.stringify([project.id, activeTask])}
+                      simple={simple}
+                      onIntegrations={(provider) =>
+                        useRail.setState({ settings: integrationsSetting(provider) })
+                      }
+                    />
+                  )}
+                  {panel === 'git' && project && <GitPanel />}
+                  {panel === 'stack' && project && <StackPanel key={project.id} />}
+                  {panel === 'usage' && <UsagePanel />}
+                  {openView !== null && project && (
+                    <ExtensionView key={`${project.id}/${activeTask}/${openView}`} id={openView} />
+                  )}
+                  {!project && !['project', 'sessions', 'usage'].includes(panel) && (
+                    <p>Open a project to use {panelLabel(panel, extensionViews)}.</p>
+                  )}
+                </ErrorBoundary>
               </PanelContent>
             </div>
           </aside>
@@ -405,30 +411,41 @@ export default function WorkspaceRail() {
           />
         </>
       )}
-      <SessionsPanel headerHost={sessionsActions} host={sessionsHost} onKeyDown={closeOnEscape} />
-      {integrationsProvider(settings) !== undefined && (
-        <AgentIntegrationsPanel
-          key={settings}
-          initialProvider={integrationsProvider(settings) ?? undefined}
-          onClose={() => useRail.setState({ settings: null })}
-        />
-      )}
-      {settings === 'profiles' && (
-        <AgentProfilesPanel onClose={() => useRail.setState({ settings: null })} />
-      )}
-      {settings === 'local-models' && (
-        <LocalModelsPanel onClose={() => useRail.setState({ settings: null })} />
-      )}
-      {settings === 'roles' && (
-        <AgentRolesPanel onClose={() => useRail.setState({ settings: null })} />
-      )}
-      {settings === 'auto' && <AutoSettings onClose={() => useRail.setState({ settings: null })} />}
-      {settings === 'notifications' && (
-        <NotificationsPanel onClose={() => useRail.setState({ settings: null })} />
-      )}
-      {settings === 'appearance' && (
-        <AppearancePanel onClose={() => useRail.setState({ settings: null })} />
-      )}
+      <ErrorBoundary name="Sessions" variant="floating" resetKey={project?.id}>
+        <SessionsPanel headerHost={sessionsActions} host={sessionsHost} onKeyDown={closeOnEscape} />
+      </ErrorBoundary>
+      <ErrorBoundary
+        name="Settings"
+        variant="floating"
+        resetKey={settings}
+        onClose={() => useRail.setState({ settings: null })}
+      >
+        {integrationsProvider(settings) !== undefined && (
+          <AgentIntegrationsPanel
+            key={settings}
+            initialProvider={integrationsProvider(settings) ?? undefined}
+            onClose={() => useRail.setState({ settings: null })}
+          />
+        )}
+        {settings === 'profiles' && (
+          <AgentProfilesPanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'local-models' && (
+          <LocalModelsPanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'roles' && (
+          <AgentRolesPanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'auto' && (
+          <AutoSettings onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'notifications' && (
+          <NotificationsPanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'appearance' && (
+          <AppearancePanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+      </ErrorBoundary>
     </>
   )
 }

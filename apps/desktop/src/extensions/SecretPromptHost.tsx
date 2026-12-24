@@ -1,3 +1,5 @@
+import { useStore } from '../store'
+import ErrorBoundary from '../components/ErrorBoundary'
 import { useState, useSyncExternalStore } from 'react'
 import Dialog from '../components/Dialog'
 import { extensionSecretSet } from '../lib/ipc'
@@ -21,6 +23,7 @@ function SecretForm({ request }: { request: PendingSecret }) {
   }
   return (
     <Dialog
+      onBodyError={() => failPrompt(request.id)}
       title={`${request.extensionName}: ${request.label}`}
       subtitle="Saved in your system keychain"
       className="secret-dialog"
@@ -69,5 +72,20 @@ function SecretForm({ request }: { request: PendingSecret }) {
 /** Renders the pending extension credential prompt in the main window. */
 export default function SecretPromptHost() {
   const request = useSyncExternalStore(subscribeSecret, pendingSecret)
-  return request ? <SecretForm key={request.id} request={request} /> : null
+  if (!request) return null
+  return (
+    <ErrorBoundary
+      key={request.id}
+      name="Credential prompt"
+      variant="floating"
+      onError={() => failPrompt(request.id)}
+    >
+      <SecretForm request={request} />
+    </ErrorBoundary>
+  )
+}
+
+function failPrompt(id: number) {
+  settleSecret(id, false)
+  useStore.getState().setMessage('Could not display the prompt', undefined, undefined, 'error')
 }

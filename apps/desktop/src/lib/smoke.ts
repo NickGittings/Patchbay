@@ -1,3 +1,4 @@
+import { crash, activeDriverSets } from './crashProbe'
 import { openInEditor } from './navigation'
 import { readTextFile, guardEditorClose } from './fileEditor'
 import { useChatTeams, refreshChatTeams, leadDeliveryPending, controlTeam } from './chatTeams'
@@ -194,6 +195,8 @@ function smokeTerminalText(sid: string) {
 }
 
 const hooks = {
+  crash,
+  activeDriverSets,
   simpleUi: useSimpleUi,
   fillComposer(draft: string) {
     useSimpleUi

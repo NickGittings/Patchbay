@@ -1,3 +1,5 @@
+import { useStore } from '../store'
+import ErrorBoundary from '../components/ErrorBoundary'
 import { useState, useSyncExternalStore } from 'react'
 import Dialog from '../components/Dialog'
 import { extensionFileWrite, extensionMapApply } from '../lib/ipc'
@@ -5,6 +7,7 @@ import { acceptExtensionMap } from '../lib/maintenance'
 import { projectOf } from '../store'
 import { collapseDiff, lineDiff } from '../lib/textDiff'
 import {
+  cancelReview,
   pendingReview,
   setReviewAccepting,
   settleReview,
@@ -98,6 +101,7 @@ function Review({ request }: { request: PendingReview }) {
       : `${request.extensionName} wants to change the map`
   return (
     <Dialog
+      onBodyError={() => failPrompt(request.id)}
       title={title}
       subtitle="Nothing changes until you accept"
       className="extension-review"
@@ -131,5 +135,20 @@ function Review({ request }: { request: PendingReview }) {
 /** Renders the pending extension write review in the main window. */
 export default function ExtensionReviewHost() {
   const request = useSyncExternalStore(subscribeReview, pendingReview)
-  return request ? <Review key={request.id} request={request} /> : null
+  if (!request) return null
+  return (
+    <ErrorBoundary
+      key={request.id}
+      name="Extension review"
+      variant="floating"
+      onError={() => failPrompt(request.id)}
+    >
+      <Review request={request} />
+    </ErrorBoundary>
+  )
+}
+
+function failPrompt(id: number) {
+  cancelReview(id)
+  useStore.getState().setMessage('Could not display the prompt', undefined, undefined, 'error')
 }

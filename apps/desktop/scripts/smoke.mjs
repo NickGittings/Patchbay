@@ -2,7 +2,7 @@
 // behind workspaces and sessions (the user's or another run's), then stops that run's session
 // service, leaving its state in the temp folder for inspection. Under `smoke-all.mjs` it launches
 // the binary that runner built; run on its own, it uses `tauri dev`.
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { readFileSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deferSignals, launchApp, stopService } from './smoke-lib.mjs'
@@ -17,4 +17,8 @@ const code = await new Promise((done) => {
   child.on('exit', (exit) => done(exit ?? 1))
 })
 stopService(env)
+if (!code && env.PATCHBAY_SMOKE_SCRIPT?.endsWith('/crash.js')) {
+  const log = readFileSync(join(state, 'interface-errors.log'), 'utf8')
+  if (!log.includes('Smoke crash in Canvas')) throw new Error('Missing canvas crash in log')
+}
 process.exit(interrupted() ? 130 : code)

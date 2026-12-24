@@ -1,3 +1,4 @@
+import ErrorBoundary from './ErrorBoundary'
 import NavigationDialogs from './NavigationDialogs'
 import { openInEditor, revealLabel } from '../lib/navigation'
 import PersistedGroup from './PersistedGroup'
@@ -131,7 +132,9 @@ export default function ComponentWindow({ id }: { id: string }) {
   const path = absolutePath(project.root, data.path)
   return (
     <div className="component-window" style={{ '--kind': KIND_COLOR[data.kind] } as CSSProperties}>
-      <NavigationDialogs />
+      <ErrorBoundary name="Navigation dialogs" variant="floating">
+        <NavigationDialogs />
+      </ErrorBoundary>
       <header className="window-header">
         <span className="kind-badge">{data.kind}</span>
         <strong>{data.name}</strong>
@@ -183,26 +186,30 @@ export default function ComponentWindow({ id }: { id: string }) {
                 </button>
               </div>
               <div className="side-tab-content">
-                {tab === 'files' ? (
-                  <FileTree
-                    key={`${project.root}/${data.path}`}
-                    path={data.path}
-                    componentId={id}
-                    agentMarks={false}
-                  />
-                ) : (
-                  <ChangesPanel componentId={id} />
-                )}
+                <ErrorBoundary name="Files and changes" resetKey={tab}>
+                  {tab === 'files' ? (
+                    <FileTree
+                      key={`${project.root}/${data.path}`}
+                      path={data.path}
+                      componentId={id}
+                      agentMarks={false}
+                    />
+                  ) : (
+                    <ChangesPanel componentId={id} />
+                  )}
+                </ErrorBoundary>
               </div>
             </div>
           </Panel>
           <Separator className="separator" />
           <Panel id="ComponentWindow-pane-2" defaultSize="72" minSize="30">
-            <TerminalGrid
-              componentId={id}
-              terminals={data.terminals}
-              emptyMessage="Add a dev server, test runner or agent in the main window’s Inspector for this component."
-            />
+            <ErrorBoundary name="Terminals">
+              <TerminalGrid
+                componentId={id}
+                terminals={data.terminals}
+                emptyMessage="Add a dev server, test runner or agent in the main window’s Inspector for this component."
+              />
+            </ErrorBoundary>
           </Panel>
         </PersistedGroup>
       </FileEditor>

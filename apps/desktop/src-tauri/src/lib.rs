@@ -24,6 +24,7 @@ use patchbay_core::{config, local_models::LocalModel};
 use std::collections::{HashMap, HashSet};
 mod agent_commands;
 mod chat_teams;
+mod error_log;
 mod layout;
 mod native_menu;
 mod orchestration;
@@ -4547,6 +4548,7 @@ pub fn run() {
                 window_tab,
                 window_panels,
                 workspace_load,
+                error_log::interface_error_log,
                 workspace_save,
                 project_relink,
                 graph_action_plan,
