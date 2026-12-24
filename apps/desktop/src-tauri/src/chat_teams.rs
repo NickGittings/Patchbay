@@ -3,7 +3,7 @@ use crate::orchestration::RESTORED;
 use crate::{AppState, CmdResult, blocking, err, task_repo};
 use patchbay_core::{
     orchestration::{
-        self, Restoring,
+        self,
         chat::{self, Control, Team},
     },
     session::{Record, Request},
@@ -37,14 +37,12 @@ pub async fn chat_teams(
     blocking(move || {
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
-        let mut restored = RESTORED.lock().unwrap();
-        let restoring = !restored.contains(&project_id);
-        let mode = Restoring::from(restoring);
-        orchestration::reconcile_at(&root, &project_id, &records, mode, sampled_ms).map_err(err)?;
-        let teams = chat::reconcile(&root, &project_id, &records, mode).map_err(err)?;
-        restored.insert(project_id.clone());
-        drop(restored);
-        if !restoring {
+        let (teams, first) =
+            RESTORED
+                .lock()
+                .unwrap()
+                .reconcile_chat(&root, &project_id, &records, sampled_ms)?;
+        if !first {
             for team in &teams {
                 let mut call = |mut request: Request| {
                     if let Request::NewConversation { spec, metadata, .. } = &mut request {
@@ -112,16 +110,8 @@ pub async fn chat_team_initialize(
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let mut restored = RESTORED.lock().unwrap();
-        if !restored.contains(&project_id) {
-            orchestration::reconcile_at(
-                &root,
-                &project_id,
-                &records,
-                Restoring::Interrupted,
-                sampled_ms,
-            )
-            .map_err(err)?;
-            restored.insert(project_id.clone());
+        if !restored.is_paused(&project_id) {
+            restored.reconcile(&root, &project_id, &records, sampled_ms)?;
         }
         drop(restored);
         let target = target(&root, seed.task.as_deref())?;
@@ -582,9 +572,11 @@ mod tests {
 
     /// A team with one round, whose failed assignment `a` still has a live agent.
     fn team_with_failed_job(sibling: JobState) -> (Repo, String, Vec<Record>) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "patchbay-control-{}-{sibling:?}",
-            std::process::id()
+            "patchbay-control-{}-{}-{sibling:?}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -724,5 +716,106 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*stopped.borrow(), ["worker"]);
+    }
+
+    #[test]
+    fn provider_runs_restoring_first_still_defers_the_first_chat_pass() {
+        let (repo, _, records) = team_with_failed_job(JobState::Failed);
+        let file = patchbay_core::tasks::store_dir(&repo.0)
+            .unwrap()
+            .join("orchestration.json");
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        store["teams"][0]["requests"] = serde_json::json!([{
+            "id": "req-1", "action": "startPlan", "settings": {"goal": "Plan"},
+            "state": "starting", "result": null, "council": null, "councilRun": null
+        }]);
+        std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+
+        let mut restored = crate::orchestration::Restored::default();
+        restored
+            .reconcile(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(restored.is_paused("p"));
+        let teams = chat::list(&repo.0, "p").unwrap();
+        assert_eq!(teams[0].requests[0].state, chat::WorkflowState::Uncertain);
+
+        let (teams, first) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(first);
+        assert_eq!(teams[0].requests[0].state, chat::WorkflowState::Uncertain);
+
+        let (_, second) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(!second);
+    }
+
+    #[test]
+    fn a_failed_chat_pass_does_not_pause_again() {
+        let (repo, _, records) = team_with_failed_job(JobState::Failed);
+        let file = patchbay_core::tasks::store_dir(&repo.0)
+            .unwrap()
+            .join("orchestration.json");
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        store["runs"] = serde_json::json!([]);
+        store["teams"][0]["informationRequests"] = serde_json::json!([{
+            "id": "q", "recipient": "missing-session", "generation": 1,
+            "question": "Status?", "response": null, "error": null
+        }]);
+        store["teams"][0]["messages"] = serde_json::json!([{
+            "id": "ask-failed-q", "sequence": 1, "sender": "patchbay",
+            "recipient": "lead", "assignment": null, "text": "conflicting text",
+            "state": "delivered", "generation": null, "passive": false
+        }]);
+        std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+
+        let mut restored = crate::orchestration::Restored::default();
+        assert!(
+            restored
+                .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+                .is_err()
+        );
+        assert!(restored.is_paused("p"));
+        let paused = chat::list(&repo.0, "p").unwrap();
+        assert_eq!(paused[0].state, orchestration::State::Paused);
+        assert_eq!(
+            paused[0].error.as_deref(),
+            Some(orchestration::RESTART_NOTICE)
+        );
+
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        store["teams"][0]["messages"] = serde_json::json!([]);
+        store["teams"][0]["state"] = serde_json::json!("running");
+        store["teams"][0]["error"] = serde_json::Value::Null;
+        std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+
+        let (teams, first) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(first);
+        assert_eq!(teams[0].state, orchestration::State::Running);
+        assert!(teams[0].information_requests[0].error.is_some());
+    }
+
+    #[test]
+    fn recovering_state_restores_the_project_again() {
+        let (repo, _, records) = team_with_failed_job(JobState::Failed);
+        let mut restored = crate::orchestration::Restored::default();
+        let (_, first) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(first);
+        assert!(restored.is_paused("p"));
+
+        restored.forget("p");
+        assert!(!restored.is_paused("p"));
+        let (_, again) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(again);
     }
 }
