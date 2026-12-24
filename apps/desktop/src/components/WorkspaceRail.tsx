@@ -411,7 +411,11 @@ export default function WorkspaceRail() {
           />
         </>
       )}
-      <ErrorBoundary name="Sessions" variant="floating" resetKey={project?.id}>
+      <ErrorBoundary
+        name="Sessions"
+        fallbackHost={panel === 'sessions' ? sessionsHost : null}
+        resetKey={JSON.stringify([panel, project?.id, activeTask])}
+      >
         <SessionsPanel headerHost={sessionsActions} host={sessionsHost} onKeyDown={closeOnEscape} />
       </ErrorBoundary>
       <ErrorBoundary

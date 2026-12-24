@@ -1,5 +1,5 @@
-import { flushMapSaves } from './lib/mapSave'
-import { flushWorkspace } from './lib/workspace'
+import { listenForEditorClose } from './lib/fileEditor'
+import { prepareCrashReload } from './lib/crashReload'
 import ErrorBoundary from './components/ErrorBoundary'
 import AppDrivers from './components/AppDrivers'
 import { useProviderSetup } from './lib/providerAuth'
@@ -28,25 +28,20 @@ for (const type of ['dragover', 'drop'])
 const component = new URLSearchParams(window.location.search).get('component')
 
 async function reload() {
-  if (component === null) {
-    await Promise.race([
-      Promise.allSettled([flushMapSaves(), flushWorkspace()]),
-      new Promise((resolve) => setTimeout(resolve, 3000)),
-    ]).catch(() => {})
-  }
-  window.location.reload()
+  if (await prepareCrashReload(component === null)) window.location.reload()
 }
 
 installErrorLog()
 installTheme()
 trackActiveWindow()
+if (component !== null) void listenForEditorClose()
 
 // Hooks for `npm run smoke`; the dead branch keeps them out of production bundles.
 if (import.meta.env.DEV) void import('./lib/smoke').then((m) => m.installSmokeHooks())
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary name="Patchbay" variant="root" onReload={reload}>
+    <ErrorBoundary name="Patchbay" variant="root" popout={component !== null} onReload={reload}>
       {component !== null ? <ComponentWindow id={component} /> : <App />}
     </ErrorBoundary>
     <ErrorBoundary

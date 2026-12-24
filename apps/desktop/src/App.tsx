@@ -1,5 +1,7 @@
 import ErrorBoundary from './components/ErrorBoundary'
-import MergeCleanupDialog from './components/MergeCleanupDialog'
+import { closeDependencies } from './lib/dependencies'
+import { closeMapReview } from './lib/maintenance'
+import { cancelNewTask } from './lib/tasks'
 import WorktreeSetupStatus from './components/tasks/WorktreeSetupStatus'
 import StoryBoard from './components/stories/StoryBoard'
 import {
@@ -309,18 +311,40 @@ function AppWorkspace() {
     <div className="app">
       <Toolbar actions={actions} />
       <ErrorBoundary name="Navigation dialogs" variant="floating" resetKey={setupScope}>
-        <NavigationDialogs settingsOnly />
+        <NavigationDialogs />
       </ErrorBoundary>
-      <ErrorBoundary name="Map maintenance" variant="floating" resetKey={setupScope}>
+      <ErrorBoundary
+        name="Map maintenance"
+        variant="floating"
+        onClose={closeMapReview}
+        resetKey={setupScope}
+      >
         <MapMaintenanceReview />
       </ErrorBoundary>
-      <ErrorBoundary name="Dependencies" variant="floating" resetKey={setupScope}>
+      <ErrorBoundary
+        name="Dependencies"
+        variant="floating"
+        onClose={() => {
+          if (projectId) closeDependencies(projectId)
+        }}
+        resetKey={setupScope}
+      >
         <DependencyDialog />
       </ErrorBoundary>
-      <ErrorBoundary name="Extensions" variant="floating" resetKey={setupScope}>
+      <ErrorBoundary
+        name="Extensions"
+        variant="floating"
+        onClose={() => useStore.getState().setExtensionsPanelOpen(false)}
+        resetKey={setupScope}
+      >
         <ExtensionsPanel />
       </ErrorBoundary>
-      <ErrorBoundary name="New task" variant="floating" resetKey={setupScope}>
+      <ErrorBoundary
+        name="New task"
+        variant="floating"
+        onClose={cancelNewTask}
+        resetKey={setupScope}
+      >
         <NewTaskDialog />
       </ErrorBoundary>
       <div className="workspace-body">
@@ -393,15 +417,11 @@ function AppWorkspace() {
 }
 
 export default function App() {
-  const scope = useStore((s) => simpleKey(s.project?.id, s.activeTask))
   return (
     <ReactFlowProvider>
       <WorktreeReader>
         <AppWorkspace />
       </WorktreeReader>
-      <ErrorBoundary name="Merge cleanup" variant="floating" resetKey={scope}>
-        <MergeCleanupDialog />
-      </ErrorBoundary>
     </ReactFlowProvider>
   )
 }

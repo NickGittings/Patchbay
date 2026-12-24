@@ -3,22 +3,36 @@ import ErrorBoundary from '../components/ErrorBoundary'
 import { useState, useSyncExternalStore } from 'react'
 import Dialog from '../components/Dialog'
 import { extensionSecretSet } from '../lib/ipc'
-import { pendingSecret, settleSecret, subscribeSecret, type PendingSecret } from './secretPrompt'
+import {
+  cancelSecret,
+  pendingSecret,
+  saveSecret,
+  subscribeSecret,
+  type PendingSecret,
+} from './secretPrompt'
 
 function SecretForm({ request }: { request: PendingSecret }) {
   const [value, setValue] = useState('')
-  const [busy, setBusy] = useState(false)
+  const busy = request.saving
   const [error, setError] = useState<string | null>(null)
-  const cancel = () => settleSecret(request.id, false)
+  const cancel = () => cancelSecret(request.id)
   const save = async () => {
-    setBusy(true)
     setError(null)
     try {
-      await extensionSecretSet(request.extensionId, request.name, value, request.hosts)
-      settleSecret(request.id, true)
+      await saveSecret(request.id, () =>
+        extensionSecretSet(request.extensionId, request.name, value, request.hosts),
+      )
     } catch (e) {
-      setError(String(e))
-      setBusy(false)
+      if (pendingSecret()?.id === request.id) setError(String(e))
+      else
+        useStore
+          .getState()
+          .setMessage(
+            `Could not save the credential for ${request.extensionName}`,
+            undefined,
+            undefined,
+            'error',
+          )
     }
   }
   return (
@@ -86,6 +100,6 @@ export default function SecretPromptHost() {
 }
 
 function failPrompt(id: number) {
-  settleSecret(id, false)
+  cancelSecret(id)
   useStore.getState().setMessage('Could not display the prompt', undefined, undefined, 'error')
 }

@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { errorMessage, errorDetails, logError } from '../lib/errorLog'
 import { CrashProbe } from '../lib/crashProbe'
@@ -10,19 +11,22 @@ type Props = {
   name: string
   variant?: 'inline' | 'floating' | 'root'
   resetKey?: string | null
+  popout?: boolean
+  fallbackHost?: HTMLElement | null
   onClose?: () => void
   onError?: () => void
   onReload?: () => void
 }
 type State = {
   resetKey?: string | null
+  dismissed?: boolean
   failure?: { error: unknown; componentStack?: string | null }
 }
 
 export default class ErrorBoundary extends Component<Props, State> {
   state: State = { resetKey: this.props.resetKey }
   static getDerivedStateFromProps({ resetKey }: Props, state: State) {
-    return resetKey === state.resetKey ? null : { resetKey, failure: undefined }
+    return resetKey === state.resetKey ? null : { resetKey, failure: undefined, dismissed: false }
   }
   static getDerivedStateFromError(error: unknown) {
     return { failure: { error } }
@@ -33,8 +37,17 @@ export default class ErrorBoundary extends Component<Props, State> {
     this.props.onError?.()
   }
   render() {
-    const { name, variant = 'inline', children, onClose, onReload } = this.props
+    const {
+      name,
+      variant = 'inline',
+      children,
+      onClose,
+      onReload,
+      popout,
+      fallbackHost,
+    } = this.props
     const { failure } = this.state
+    if (this.state.dismissed) return null
     if (!failure)
       return (
         <>
@@ -43,9 +56,10 @@ export default class ErrorBoundary extends Component<Props, State> {
         </>
       )
     const root = variant === 'root'
-    return (
+    const floating = variant === 'floating'
+    const card = (
       <div role="alert" className={'interface-error ' + variant}>
-        {root && (
+        {root && (isMac || !popout) && (
           <div
             className={'top-bar ' + (isMac ? 'mac-titlebar' : 'custom-titlebar')}
             data-tauri-drag-region
@@ -57,7 +71,7 @@ export default class ErrorBoundary extends Component<Props, State> {
         <div className="interface-error-content">
           <strong>{name} stopped working</strong>
           <p>{errorMessage(failure.error)}</p>
-          {root && (
+          {root && !popout && (
             <p>
               Terminals keep running. After a reload, Auto may need to be resumed and queued prompts
               return as drafts.
@@ -73,6 +87,9 @@ export default class ErrorBoundary extends Component<Props, State> {
             revealOnError
             text={errorDetails({ source: name, ...failure })}
           />
+          {floating && !onClose && !onReload && (
+            <button onClick={() => this.setState({ dismissed: true })}>Dismiss</button>
+          )}
           {onClose && (
             <button
               onClick={() => {
@@ -86,5 +103,8 @@ export default class ErrorBoundary extends Component<Props, State> {
         </div>
       </div>
     )
+    if (floating) return createPortal(card, document.getElementById('interface-errors')!)
+    if (fallbackHost === undefined) return card
+    return fallbackHost && createPortal(card, fallbackHost)
   }
 }

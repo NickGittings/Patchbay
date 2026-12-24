@@ -225,6 +225,10 @@ On the transition to implementation, `handoffPlanner` retains the source generat
 
 ### Interface errors
 
-Keep main-window drivers in `AppDrivers`, a sibling of the visual root boundary. Auto, provider runs and queued prompts must stay mounted across view failures and retries. A failure during driver startup requires Reload because a partially started effect may lack cleanup.
+Keep main-window drivers in `AppDrivers`, a sibling of the visual root boundary. Auto, provider runs and queued prompts must stay mounted across view failures and retries. A failure during driver startup keeps Reload visible because a partially started effect may lack cleanup.
 
-Place view boundaries inside `FileEditor` to preserve unsaved tabs and inside resizable panels to preserve layout. Reset failed views on project or worktree changes. Dialog bodies have their own boundary so the shell stays usable. Prompt hosts also catch failures in the dialog itself and cancel the request, deferring cancellation during an extension write.
+Place view boundaries inside `FileEditor` to preserve unsaved tabs and inside resizable panels to preserve layout. Reset failed views on project or worktree changes. Dialog bodies have their own boundary so the shell stays usable. Prompt hosts also catch failures in the dialog itself and close the failed prompt. An in-flight extension review or credential save still reports its write result, and the failed form cannot retry the write. When a prompt closes or is replaced before a write fails, the main window reports the failure without including credential values.
+
+A dialog failure removes the footer actions with the body. Sessions failures appear inside the open Sessions panel. Floating errors share a scrollable stack. Close clears the associated dialog state, while Dismiss leaves a failed feature unmounted until its scope changes or the window reloads.
+
+Crash recovery waits for the window's editor guard. After approval the main window gives map saves and then the workspace snapshot a shared three seconds, so the snapshot sees updated map fingerprints. If either save fails or the deadline expires, the user must confirm before reloading. Long recovery details scroll independently of the title bar.

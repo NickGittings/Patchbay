@@ -1,3 +1,4 @@
+import { MergeCleanupDriver } from './MergeCleanupDialog'
 import { trackDriverSet } from '../lib/crashProbe'
 import { useEffect } from 'react'
 import { simpleKey, useSimpleUi } from '../lib/simpleUi'
@@ -204,5 +205,5 @@ export default function AppDrivers() {
   }, [projectId])
   useGitRefresh()
   useRootSync()
-  return null
+  return <MergeCleanupDriver />
 }

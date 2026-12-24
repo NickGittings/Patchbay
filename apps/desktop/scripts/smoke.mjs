@@ -4,7 +4,7 @@
 // the binary that runner built; run on its own, it uses `tauri dev`.
 import { readFileSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { deferSignals, launchApp, stopService } from './smoke-lib.mjs'
 const state = mkdtempSync(join(tmpdir(), 'patchbay-smoke-state-'))
 // A directory where the endpoint file belongs forces a real bridge startup I/O failure.
@@ -17,7 +17,7 @@ const code = await new Promise((done) => {
   child.on('exit', (exit) => done(exit ?? 1))
 })
 stopService(env)
-if (!code && env.PATCHBAY_SMOKE_SCRIPT?.endsWith('/crash.js')) {
+if (!code && basename(env.PATCHBAY_SMOKE_SCRIPT ?? '') === 'crash.js') {
   const log = readFileSync(join(state, 'interface-errors.log'), 'utf8')
   if (!log.includes('Smoke crash in Canvas')) throw new Error('Missing canvas crash in log')
 }

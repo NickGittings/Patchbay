@@ -27,6 +27,10 @@
         el.textContent.includes(name + ' stopped working'),
       ),
     )
+    if (name === 'Dialog' && card.parentElement.querySelector('.settings-footer'))
+      throw new Error('Dialog actions survived a body failure')
+    if (name === 'Sessions' && !card.closest('.utility-scroll'))
+      throw new Error('Sessions error outside its panel')
     single()
     const teams = smoke.chatTeams.getState().teams
     await until('provider tick during ' + name, () => smoke.chatTeams.getState().teams !== teams)
@@ -66,12 +70,26 @@
     await exercise('Chat')
     smoke.selectRailView('plan')
     await exercise('Plan')
+    smoke.selectPanel('sessions')
+    await exercise('Sessions')
     smoke.selectPanel('git')
     await exercise('Panel')
     smoke.selectPanel(null)
     smoke.rail.setState({ settings: 'appearance' })
     await exercise('Dialog')
     smoke.rail.setState({ settings: null })
+    smoke.crash('Hints')
+    const hints = await until('hint failure', () => query('#interface-errors .floating'))
+    smoke.crash('Search')
+    const search = await until('search failure', () =>
+      query('#interface-errors .floating + .floating'),
+    )
+    if (search.getBoundingClientRect().top < hints.getBoundingClientRect().bottom)
+      throw new Error('Overlapping error cards')
+    smoke.crash(null)
+    for (const card of [hints, search])
+      [...card.querySelectorAll('button')].find((b) => b.textContent === 'Dismiss').click()
+    await until('dismissal', () => !query('.interface-error'))
     await exercise('Patchbay')
     await smoke.report('PASS crash recovery, drafts and drivers')
   } catch (error) {

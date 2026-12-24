@@ -184,12 +184,10 @@ export default function Dialog({
             ×
           </button>
         </header>
-        <div className="dialog-body">
-          <ErrorBoundary name="Dialog" resetKey={title} onError={onBodyError}>
-            {children}
-          </ErrorBoundary>
-        </div>
-        {footer && <footer className="settings-footer">{footer}</footer>}
+        <ErrorBoundary name="Dialog" resetKey={title} onError={onBodyError}>
+          <div className="dialog-body">{children}</div>
+          {footer && <footer className="settings-footer">{footer}</footer>}
+        </ErrorBoundary>
       </div>
     </div>
   )

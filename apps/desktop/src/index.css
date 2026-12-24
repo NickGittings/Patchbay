@@ -3772,6 +3772,7 @@ kbd {
   padding-inline: 8px;
 }
 .custom-titlebar .unified-search {
+  grid-column: 2;
   justify-self: center;
   min-width: 0;
 }
@@ -3830,6 +3831,7 @@ kbd {
   align-items: center;
 }
 .window-controls {
+  grid-column: 3;
   justify-self: end;
   align-self: stretch;
   align-items: stretch;
@@ -5891,30 +5893,67 @@ kbd {
   overflow-wrap: anywhere;
   user-select: text;
 }
-.interface-error-content > button {
+.interface-error-content > button,
+.interface-error-content > .copy-control {
   margin-right: 8px;
 }
-.interface-error.floating {
+#interface-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+  max-height: calc(100vh - var(--top-bar-height) - 12px);
   position: fixed;
   z-index: var(--z-system);
   top: var(--top-bar-height);
   right: 12px;
   max-width: min(380px, 90vw);
+}
+.interface-error.floating {
+  flex: none;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
 }
 .interface-error.root {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   height: 100vh;
 }
+.interface-error.root > .top-bar {
+  flex: none;
+}
 .interface-error.root .interface-error-content {
+  overflow: auto;
   margin: 12vh auto;
 }
 
+.workspace-footer .interface-error {
+  flex: 1;
+}
 .workspace-footer .interface-error-content {
+  max-width: none;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 0;
+}
+.workspace-footer .interface-error-content > :not(p) {
+  flex: none;
+}
+.workspace-footer .interface-error-content .copy-error {
+  position: fixed;
+  right: 12px;
+  bottom: var(--footer-height);
+  z-index: var(--z-system);
+  width: min(520px, 90vw);
+  max-height: 60vh;
+  overflow: auto;
+  padding: 12px;
+  white-space: pre-wrap;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
 }
 .workspace-footer .interface-error-content p {
   margin: 0;

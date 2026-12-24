@@ -58,13 +58,12 @@ function FileDiff({ before, after }: { before: string; after: string }) {
 }
 
 function Review({ request }: { request: PendingReview }) {
-  const [busy, setBusy] = useState(false)
+  const busy = request.accepting
   const [error, setError] = useState<string | null>(null)
   const reject = () => settleReview(request.id, false)
   const accept = async () => {
-    setBusy(true)
+    if (!setReviewAccepting(request.id, true)) return
     setError(null)
-    setReviewAccepting(request.id, true)
     try {
       if (request.kind === 'file')
         await extensionFileWrite(
@@ -91,8 +90,16 @@ function Review({ request }: { request: PendingReview }) {
       settleReview(request.id, true)
     } catch (e) {
       setReviewAccepting(request.id, false)
-      setError(String(e))
-      setBusy(false)
+      if (pendingReview()?.id === request.id) setError(String(e))
+      else
+        useStore
+          .getState()
+          .setMessage(
+            `Could not apply the ${request.kind} changes from ${request.extensionName}`,
+            undefined,
+            undefined,
+            'error',
+          )
     }
   }
   const title =
@@ -135,7 +142,7 @@ function Review({ request }: { request: PendingReview }) {
 /** Renders the pending extension write review in the main window. */
 export default function ExtensionReviewHost() {
   const request = useSyncExternalStore(subscribeReview, pendingReview)
-  if (!request) return null
+  if (!request || request.cancelled) return null
   return (
     <ErrorBoundary
       key={request.id}

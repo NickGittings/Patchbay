@@ -42,9 +42,10 @@ mod tests {
 
     #[test]
     fn appends_and_replaces_the_previous_rotation() {
-        let dir = std::env::temp_dir().join(format!("patchbay-errors-{}", std::process::id()));
-        append(&dir, "one").unwrap();
-        append(&dir, "two").unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        append(dir, "one").unwrap();
+        append(dir, "two").unwrap();
         let path = dir.join(LOG);
         assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\n");
         for marker in ["first", "second"] {
@@ -55,9 +56,9 @@ mod tests {
                 .unwrap()
                 .set_len(FILE_LIMIT - 2)
                 .unwrap();
-            append(&dir, "x").unwrap();
+            append(dir, "x").unwrap();
             assert_eq!(path.metadata().unwrap().len(), FILE_LIMIT);
-            append(&dir, "next").unwrap();
+            append(dir, "next").unwrap();
             assert!(
                 fs::read_to_string(dir.join(OLD))
                     .unwrap()
@@ -65,18 +66,17 @@ mod tests {
             );
             assert_eq!(fs::read_to_string(&path).unwrap(), "next\n");
         }
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
-        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
     }
 
     #[test]
     fn truncates_at_a_utf8_boundary() {
-        let dir = std::env::temp_dir().join(format!("patchbay-utf8-{}", std::process::id()));
-        append(&dir, &"é".repeat(ENTRY_LIMIT)).unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        append(dir, &"é".repeat(ENTRY_LIMIT)).unwrap();
         assert_eq!(
             fs::read_to_string(dir.join(LOG)).unwrap().len(),
             ENTRY_LIMIT - 1
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }
