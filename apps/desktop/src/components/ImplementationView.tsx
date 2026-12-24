@@ -1,3 +1,4 @@
+import LimitNotice from './LimitNotice'
 import ProviderRunsPanel from './ProviderRunsPanel'
 import { retainedTerminal, taskTerminals } from '../lib/taskTerminals'
 import { useStore } from '../store'
@@ -43,6 +44,7 @@ export default function ImplementationView() {
         <span className="spacer" />
         <TaskActions />
       </div>
+      <LimitNotice stages={['build']} />
       <ActivityStatus />
       <ProviderRunsPanel kind="implementation" />
       <div className="implementation-terminals">

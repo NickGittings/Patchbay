@@ -4494,6 +4494,38 @@ kbd {
   line-height: 1.5;
 }
 .role-models,
+.limit-notice {
+  margin: 8px;
+}
+.backup-order ol {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.backup-order li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.backup-order li > span {
+  flex: 1;
+  min-width: 0;
+}
+.backup-strengths {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+}
+.backup-strengths label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
 .role-pair,
 .role-stack {
   display: grid;

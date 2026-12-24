@@ -162,17 +162,28 @@ async function launchChatAgent(projectId: string, task: string | null) {
 }
 
 /** A user's choice of agent: holds the worktree's composer until the change is queued. */
-export async function changeChatAgent(projectId: string, task: string | null, presetId: string) {
+export async function changeChatAgent(
+  projectId: string,
+  task: string | null,
+  presetId: string,
+  /** The model matched to a backup, used while Chat has none chosen for the preset. */
+  backupModel?: string,
+) {
   const key = simpleKey(projectId, task)
   useSimpleUi.getState().patch(key, { pendingAction: true })
   try {
-    await switchChatAgent(projectId, task, presetId)
+    await switchChatAgent(projectId, task, presetId, backupModel)
   } finally {
     useSimpleUi.getState().patch(key, { pendingAction: false })
   }
 }
 
-export async function switchChatAgent(projectId: string, task: string | null, presetId: string) {
+export async function switchChatAgent(
+  projectId: string,
+  task: string | null,
+  presetId: string,
+  backupModel?: string,
+) {
   const preset = planTerminals(useStore.getState().devices).find((p) => p.id === presetId)
   if (!preset) throw new Error('This agent preset is no longer available.')
   const team = teamFor(projectId, task)
@@ -184,7 +195,10 @@ export async function switchChatAgent(projectId: string, task: string | null, pr
     await startChatAgent(projectId, task)
     return
   }
-  const terminal = { ...withModel(preset, 'chat'), id: `chat-${crypto.randomUUID()}` }
+  const terminal = {
+    ...withModel({ ...preset, ...(backupModel ? { backupModel } : {}) }, 'chat'),
+    id: `chat-${crypto.randomUUID()}`,
+  }
   const project = projectStateOf(projectId)
   if (!project) throw new Error('The project is no longer available. Your draft was kept.')
   const workspace = workspaceOf(project, task)

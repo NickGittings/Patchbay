@@ -1,4 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest'
+const pending = vi.hoisted(() => vi.fn(() => false))
+vi.mock('./limitState', () => ({ limitPending: pending }))
 const mergeRequest = vi.hoisted(() => ({
   source: '/p',
   sourceBranch: 'feature',
@@ -411,6 +413,32 @@ test('a closed plan or merge agent still completes work it had finished', async 
     passive: true,
     result: expect.stringContaining('The lead closed its agent: usage limit.'),
   })
+})
+
+const limited = (id: string) =>
+  withSessions({
+    [id]: {
+      running: true,
+      status: { agent: { state: 'idle', sinceMs: 200, limitStoppedMs: 200 } },
+    },
+  })
+test('a stage stopped at its usage limit reports it unless a switch is under way', async () => {
+  limited('build')
+  pending.mockReturnValueOnce(true)
+  await settleLeadStage(team, running)
+  expect(controlTeam).not.toHaveBeenCalled()
+  await settleLeadStage(team, running)
+  expect(lastControl()).toMatchObject({
+    state: 'failed',
+    result: expect.stringContaining('stopped at its usage limit'),
+  })
+})
+
+test('a planner that saved its plan before its limit still completes', async () => {
+  limited('plan')
+  vi.mocked(planRead).mockResolvedValueOnce({ text: 'Plan', savedMs: 150, cut: false })
+  await settleLeadStage(team, planRun)
+  expect(lastControl()).toMatchObject({ state: 'completed' })
 })
 
 test('a stage whose session no longer exists fails', async () => {

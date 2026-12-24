@@ -3,6 +3,7 @@ import { useStore } from '../store'
 import type { AgentRoles, DeviceManifest } from '../types'
 import { restoredAgentRoles } from './agentRoles'
 import { CONTINUE_REVIEW } from './fixOwner'
+import { AGENT_BACKUPS, restoredBackups } from './backupSettings'
 import { AGENT_MODELS } from './agentModels'
 import { restoredNotifications } from './notificationSettings'
 import { restoredUsage } from './usageSettings'
@@ -14,6 +15,7 @@ import { flushWorkspace, workspaceDocument, workspaceSaveBlocked } from './works
 export const PORTABLE_SETTINGS = [
   'agentRoles',
   AGENT_MODELS,
+  AGENT_BACKUPS,
   'notifications',
   'usage',
   'chatAgent',
@@ -74,6 +76,7 @@ export function missingPresets(state: SettingsState, devices: Pick<DeviceManifes
   const ids = [
     ...Object.values(state.agentRoles).flat(),
     state.workspaceSettings.chatAgent,
+    ...(restoredBackups(state.workspaceSettings[AGENT_BACKUPS]).order ?? []),
     ...(Array.isArray(council?.members) ? council.members : []),
   ].filter((id): id is string => typeof id === 'string' && !!id)
   return [...new Set(ids.filter((id) => !known.has(id)))]

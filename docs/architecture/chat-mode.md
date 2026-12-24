@@ -189,9 +189,13 @@ retries, so a brief rate limit does not stall a team. OpenRouter profiles and lo
 (`PATCHBAY_LOCAL_MODEL`) spend no subscription window, so only the 15-minute hold applies to them. Held messages never hold the user's prompt, which
 can start the next turn at any time. A queued prompt waits for **Send now** or Send. `ChatLimitNotice`
 names the reset and offers **Continue with** each other preset. It and **Retry with…** disable presets
-whose own subscription is exhausted. Nothing switches automatically. A limited sub-builder fails with that
+whose own subscription is exhausted. Backups come first, in the order and with the models of the [backup policy](scheduler.md#backup-agents). A limited sub-builder fails with that
 reason, and **Retry with…** reruns its assignment on another agent while keeping the lead's requested
 `preset` for idempotent delegation.
+
+`lib/limitSwitch.ts` covers the lead and every stage agent Auto doesn't own, whether started from Chat, the regular views or the lead. `limitedWork` finds them through the worktree's stage log and provider jobs; an agent added by hand has no recorded task, so it is never offered a backup, and neither is a stage another has followed. `useLimitedWork` feeds the same notice to Chat's tray (all worktrees) and Plan, Implementation and Review (the active one). `continueStage` stops the old agent, then starts the stage through its usual launch function with `takeover` (matched model and `Continuation`). A review replacement keeps its lane and round.
+
+In `auto` mode `followLimits`, in the main window, answers each stop once (`limitKey`: session, generation, stop time). Stops from before the app started only ask. `limitPending` tells `settleLeadStage` to wait while a switch is possible; afterwards the lead's request points at the new session. Otherwise the request fails, naming the limit, and tells the lead not to start its own replacement. The lead's reviews replace their own members (`council.ts`, `reviewerBackup`). A replaced lead takes the coordination handoff, and the user sends their last message again.
 
 ### Persistent lead and coordinated sub-builders
 

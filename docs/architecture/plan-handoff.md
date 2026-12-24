@@ -19,6 +19,10 @@ Plans remain capped at 64 KiB and atomically written. The editor uses compare-an
 
 Claude’s opt-in status integration also captures native plans from `ExitPlanMode` hook payloads (`agent_hooks::plan_signal`), without reading provider-supplied paths or approving its dialog. `PreToolUse`/`PermissionRequest` capture a presented plan; `PostToolUse` records approval. A later turn event withdraws an unapproved presentation, restoring the previous plan only if the presented text is still current; editor changes are preserved. `plans::capture`/`withdraw` serialize these writes with the plan editor and proposal apply. Status is journaled first, then the hook uses a short bridge timeout so a disconnected desktop cannot hold up Claude. The bridge accepts captures and withdrawals only from a planner and checks its provider conversation to reject nested runs; subagent events are ignored. Repeated captures of unchanged text retain applied assignments.
 
+#### Continuing a stopped agent's work
+
+A launch that takes over from an agent stopped at its limit carries `TerminalSpec.continuation` (agent, stage, start time). `context::continuation_section` adds **Continuing earlier work** to its briefing: the uncommitted changes, the commits since that agent started, and an instruction to check and complete them rather than redo or revert them. Plan, root, merge and provider-job launches include it; reviewers start afresh. The other conversation is never copied.
+
 #### Build dispatch and recovery
 
 Build always starts a new Builder with the written plan for every provider (see [Why Build starts fresh](#why-build-starts-fresh)). Planners name the files to change or reuse and summarize relevant findings, decisions and constraints. The briefing asks for `file:line` references where they help the Builder locate existing code.

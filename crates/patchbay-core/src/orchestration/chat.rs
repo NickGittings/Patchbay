@@ -418,7 +418,8 @@ const STATUS_NOTE_LIMIT: usize = 200;
 /// Role → preset id → model id, as the desktop's `agentModels` setting.
 pub type AgentModels = BTreeMap<String, BTreeMap<String, String>>;
 
-/// Put the model chosen for `kind`'s role on `worker`, replacing any it carries.
+/// Put the model chosen for `kind`'s role on `worker`, replacing any it carries. A backup agent
+/// without a chosen model keeps the one matched to it.
 fn set_role_model(models: &AgentModels, worker: &mut TerminalSpec, kind: ResultKind) {
     let role = if kind == ResultKind::Task {
         TASK_ROLE
@@ -432,6 +433,9 @@ fn set_role_model(models: &AgentModels, worker: &mut TerminalSpec, kind: ResultK
             .or_else(|| chosen.get(worker.device.as_ref()?))
             .cloned()
     });
+    if worker.model.is_none() {
+        worker.model.clone_from(&worker.backup_model);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13791,6 +13795,20 @@ mod tests {
         let jobs = super::super::read(&f.dir, "p", "shared").unwrap().jobs;
         assert_eq!(jobs[0].terminal.model.as_deref(), Some("next-model"));
         assert_eq!(jobs[1].terminal.model.as_deref(), Some("last-model"));
+    }
+
+    #[test]
+    fn a_backup_agents_matched_model_survives_until_its_role_has_a_choice() {
+        let mut worker = preset();
+        worker.backup_model = Some("matched".into());
+        set_role_model(&AgentModels::new(), &mut worker, ResultKind::Code);
+        assert_eq!(worker.model.as_deref(), Some("matched"));
+        let chosen = AgentModels::from([(
+            WORKER_ROLE.into(),
+            BTreeMap::from([(worker.id.clone(), "chosen".into())]),
+        )]);
+        set_role_model(&chosen, &mut worker, ResultKind::Code);
+        assert_eq!(worker.model.as_deref(), Some("chosen"));
     }
 
     #[test]

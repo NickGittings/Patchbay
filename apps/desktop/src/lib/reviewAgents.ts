@@ -327,6 +327,8 @@ export async function startReviewAgents(
   request: ReviewRequest,
   devices: DeviceManifest[],
   auto?: import('../types').AutoBrief,
+  /** Take over one lane of a round already under way, instead of starting a round. */
+  replacing?: { round: string; lane?: string },
 ): Promise<{
   started: { sessionId: string; requestId: string; lane: string | null }[]
   round: string
@@ -334,14 +336,18 @@ export async function startReviewAgents(
 }> {
   if (!devices.length) throw new Error('Choose at least one agent')
   await listenForTerminals()
-  const round = crypto.randomUUID()
+  const round = replacing?.round ?? crypto.randomUUID()
   const requests = devices.map(() => crypto.randomUUID())
   const results = await Promise.allSettled(
     devices.map((device, index) =>
       launchJob(
         reviewAgentStart,
         project,
-        devices.length > 1 ? { ...request, lane: device.id, round } : { ...request, round },
+        replacing
+          ? { ...request, ...(replacing.lane ? { lane: replacing.lane } : {}), round }
+          : devices.length > 1
+            ? { ...request, lane: device.id, round }
+            : { ...request, round },
         withModel(device, 'review'),
         requests[index],
         auto,

@@ -56,6 +56,14 @@
       assertCentered(card, title)
       assert(card.querySelector('.settings-description'), `${title}: missing save behavior`)
       await until('initial focus', () => card.contains(document.activeElement))
+      if (setting === 'roles') {
+        const mode = card.querySelector('[aria-label="When an agent runs out of usage"]')
+        assert(mode?.value === 'ask', 'Backups should ask before switching by default')
+        assert(
+          card.querySelector('[aria-label="Backup order"]')?.value === 'automatic',
+          'Backups should need no order by default',
+        )
+      }
       const close = card.querySelector(`button[aria-label="Close ${title}"]`)
       assert(close, `${title}: missing close button`)
       close.focus()

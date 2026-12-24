@@ -21,6 +21,7 @@ pub const VERSION: u32 = 1;
 pub const PORTABLE_SETTINGS: &[&str] = &[
     "agentRoles",
     "agentModels",
+    "agentBackups",
     "notifications",
     "usage",
     "chatAgent",

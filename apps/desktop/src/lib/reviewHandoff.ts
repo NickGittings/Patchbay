@@ -57,7 +57,10 @@ export async function fixReviewFindings(
         chosen:
           agents.find((d) => d.id === deviceId) ?? assigned(s.devices, s.agentRoles, 'fix')[0],
       })
-  const device = ownDevice ?? roleDevice(s.devices, s.agentRoles, 'fix')
+  const device = {
+    ...(ownDevice ?? roleDevice(s.devices, s.agentRoles, 'fix')),
+    ...target?.takeover,
+  }
   const selectedTask = s.activeTask
   await requireDeviceAuth(device, projectId, task)
   const current = useStore.getState()
@@ -88,6 +91,7 @@ export async function fixReviewFindings(
         continueReview: continues,
       },
       auto,
+      ...(target?.takeover ? { takeover: target.takeover } : {}),
       chatTeam: target?.chatTeam,
     })
   } catch (e) {

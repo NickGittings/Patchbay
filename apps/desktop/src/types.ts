@@ -253,8 +253,16 @@ export interface AutoRun {
   usageWait?: {
     providers: UsageProvider[]
     atMs: number
+    /** The stopped agent stays open, to be prompted on after the reset. */
+    keep?: boolean
     /** The windows that caused the wait; without them it never ends before `atMs`. */
     windows?: UsageWaitWindow[]
+  }
+  /** Backups standing in for this stage's presets; the next stage uses the run's own again. */
+  backup?: {
+    agents: Record<string, Takeover & { device: string }>
+    /** Presets that ran out in this stage, never tried twice in it. */
+    tried: string[]
   }
   /** Providers whose agents stopped at a limit mid-turn, known even without a reset time. */
   limitedProviders?: UsageProvider[]
@@ -395,6 +403,14 @@ export const COMPONENT_KINDS: ComponentKind[] = [
 export type TerminalKind = 'shell' | 'task' | 'agent'
 export type TerminalAction = 'development' | 'validation'
 
+/** `model::Continuation`: an agent that stopped at its usage limit, whose work another continues. */
+export interface Continuation {
+  agent: string
+  stage: string
+  sinceMs?: number
+}
+/** What a backup's launch carries besides its preset. */
+export type Takeover = Pick<TerminalSpec, 'backupModel' | 'continuation'>
 export interface TerminalSpec {
   id: string
   name: string
@@ -417,6 +433,13 @@ export interface TerminalSpec {
   device?: string
   /** The model chosen for its role (`model::TerminalSpec::model`); absent keeps the command's. */
   model?: string
+  /**
+   * The model matched to a backup agent (`model::TerminalSpec::backup_model`), used while its role
+   * has no chosen one.
+   */
+  backupModel?: string
+  /** The stopped agent this launch takes over from; launch payloads only. */
+  continuation?: Continuation
   /** The role a root agent was added for; frontend only. Each launch takes that role's model. */
   role?: AgentRole
 }
@@ -736,6 +759,9 @@ export interface DeviceManifest {
   source: string
   /** The model its role launches it with; frontend only, set by `withModel` before a launch. */
   model?: string
+  /** Set on a preset chosen as a backup (`TerminalSpec.backupModel`, `continuation`). */
+  backupModel?: string
+  continuation?: Continuation
 }
 /** `agent_models::AgentModel`: a model a provider offers. */
 export interface AgentModel {

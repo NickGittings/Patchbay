@@ -1,0 +1,352 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+vi.mock('./providerAuth', () => ({
+  requireDeviceAuth: vi.fn(async () => {}),
+  checkProviderAuth: vi.fn(),
+}))
+vi.mock('./agentHooks', () => ({
+  checkHooks: vi.fn(async () => ({})),
+  hooksUsable: vi.fn(() => true),
+}))
+vi.mock('./ipc', () => ({
+  agentProvider: vi.fn(async () => 'codex'),
+  agentModels: vi.fn(async () => []),
+  gitWorktrees: vi.fn(async () => [{ path: '/p', branch: 'feature' }]),
+  mergeOutcome: vi.fn(async () => 'notMerged'),
+  reviewRead: vi.fn(async () => null),
+  terminalPrompt: vi.fn(async () => {}),
+}))
+vi.mock('./usage', async (original) => ({
+  ...(await original<typeof import('./usage')>()),
+  refreshUsage: vi.fn(async () => null),
+}))
+vi.mock('./notifications', () => ({ sendUsageNotification: vi.fn() }))
+vi.mock('./simpleActions', () => ({ logSimple: vi.fn() }))
+vi.mock('./chatAgent', () => ({ changeChatAgent: vi.fn(async () => {}) }))
+vi.mock('./chatTeams', async () => {
+  const { create } = await import('zustand')
+  return {
+    controlTeam: vi.fn(async () => {}),
+    projectTeam: vi.fn(() => undefined),
+    retryOnAgent: vi.fn(async () => {}),
+    useChatTeams: create(() => ({ teams: {}, runs: {} })),
+  }
+})
+vi.mock('./launchStage', () => ({ planningAgent: vi.fn(() => 'planner') }))
+vi.mock('./orchestration', () => ({
+  controlProviderRun: vi.fn(async () => {}),
+  providerRuns: vi.fn(async () => []),
+}))
+vi.mock('./planHandoff', () => ({
+  implementPlannerPlan: vi.fn(async () => ({ sessionId: 'next', requestId: 'next-launch' })),
+}))
+vi.mock('./reviewAgents', () => ({
+  startMerge: vi.fn(async () => ({ kind: 'started', sessionId: 'next', requestId: 'n' })),
+  startReviewAgents: vi.fn(async () => ({ started: [{ sessionId: 'next', requestId: 'n' }] })),
+}))
+vi.mock('./reviewGate', () => ({ reviewRecordForFix: vi.fn(() => ({ id: 'reviewer' })) }))
+vi.mock('./reviewHandoff', () => ({
+  fixReviewFindings: vi.fn(async () => ({ sessionId: 'next', requestId: 'n' })),
+}))
+vi.mock('./sessions', () => ({ startTerminal: vi.fn(async () => 'n') }))
+vi.mock('./simpleComposer', () => ({
+  withTerminalAuthority: vi.fn(async (_: string, act: () => unknown) => act()),
+}))
+vi.mock('./stageRecord', () => ({
+  recordStageLaunch: vi.fn(async () => {}),
+  refuseWhileAutoRuns: vi.fn(),
+}))
+vi.mock('./stopAndWait', () => ({ stopAndWait: vi.fn(async () => true) }))
+import { useStore } from '../store'
+import { PLAN_SCOPE, type DeviceManifest, type SessionRecord, type SessionState } from '../types'
+import { controlTeam, projectTeam } from './chatTeams'
+import { mergeOutcome, reviewRead, terminalPrompt } from './ipc'
+import { useLimits } from './limitState'
+import { continueStage, followLimits, limitedWork } from './limitSwitch'
+import { implementPlannerPlan } from './planHandoff'
+import { startMerge, startReviewAgents } from './reviewAgents'
+import { fixReviewFindings } from './reviewHandoff'
+import { startTerminal } from './sessions'
+import { recordStageLaunch } from './stageRecord'
+import { stopAndWait } from './stopAndWait'
+import { useUsage } from './usage'
+
+const preset = (id: 'claude' | 'codex' | 'antigravity') =>
+  ({
+    id,
+    name: id,
+    command: id,
+    kind: 'agent',
+    adapter: id,
+    category: 'agent',
+    source: 'builtin',
+  }) as DeviceManifest
+const codex = preset('codex')
+const START = 10_000
+function stopped(action: string | null, entry: object = {}, record: object = {}, atMs = START + 5) {
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 's',
+        requestIds: ['launch'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__root__',
+          terminalId: 'r',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+          ...record,
+        },
+      } as unknown as SessionRecord,
+    ],
+    sessions: {
+      s: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: { state: 'idle', authoritative: true, sinceMs: atMs, limitStoppedMs: atMs },
+        },
+      } as SessionState,
+    },
+  })
+  useStore.getState().patchTask('p', 't', {
+    simple: {
+      startedMs: 1,
+      log: action
+        ? [
+            {
+              id: 'e',
+              kind: 'action',
+              action,
+              stage: 'build',
+              sessionId: 's',
+              generation: 1,
+              atMs: 9000,
+              origin: 'manual',
+              ...entry,
+            } as never,
+          ]
+        : [],
+    },
+  })
+}
+const mode = (value: string, extra: object = {}) =>
+  useStore.setState({ workspaceSettings: { agentBackups: { mode: value, ...extra } } })
+const flush = async () => {
+  await vi.advanceTimersByTimeAsync(10)
+}
+let stop: (() => void) | undefined
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(START)
+  vi.clearAllMocks()
+  vi.stubGlobal('document', { hasFocus: () => true })
+  useStore.setState(useStore.getInitialState())
+  useLimits.setState({ busy: {}, waits: {}, failed: {}, done: {} })
+  useUsage.setState({ usage: null, error: null })
+  useStore.setState({
+    project: { projectId: 'p', id: 'p', name: 'P', root: '/p', components: [], links: [] } as never,
+    projectOrder: ['p'],
+    activeTask: 't',
+    serviceConnected: true,
+    restoring: false,
+    devices: [preset('claude'), codex, preset('antigravity')],
+  })
+})
+afterEach(() => {
+  stop?.()
+  stop = undefined
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+test('an agent added by hand is never offered a backup', () => {
+  stopped(null)
+  expect(limitedWork('p')).toEqual([])
+})
+
+test('a stage the user has moved past is no longer offered', () => {
+  stopped('implement')
+  expect(limitedWork('p')).toHaveLength(1)
+  const simple = useStore.getState().simple!
+  useStore.getState().patchTask('p', 't', {
+    simple: {
+      ...simple,
+      log: [
+        ...simple.log,
+        { ...simple.log[0], id: 'later', sessionId: 'other', atMs: 9500 } as never,
+      ],
+    },
+  })
+  expect(limitedWork('p')).toEqual([])
+})
+
+test.each([
+  ['implement', () => vi.mocked(implementPlannerPlan)],
+  ['fix', () => vi.mocked(fixReviewFindings)],
+] as const)(
+  '%s continues once in its worktree, told whose work it takes over',
+  async (action, fn) => {
+    stopped(action)
+    const [work] = limitedWork('p')
+    await continueStage(work, { ...codex, backupModel: 'gpt-9' })
+    expect(stopAndWait).toHaveBeenCalledWith('s', expect.any(String))
+    expect(fn()).toHaveBeenCalledTimes(1)
+    expect(fn().mock.calls[0][2]).toBe('codex')
+    expect(fn().mock.calls[0][4]).toMatchObject({
+      projectId: 'p',
+      task: 't',
+      takeover: {
+        backupModel: 'gpt-9',
+        continuation: { agent: 'claude', stage: action === 'fix' ? 'Fix' : 'Build', sinceMs: 9000 },
+      },
+    })
+    expect(recordStageLaunch).toHaveBeenCalledWith(expect.objectContaining({ action, task: 't' }))
+  },
+)
+
+test('a planner is asked for the same plan', async () => {
+  stopped('plan', { goal: 'Add login' }, { componentId: PLAN_SCOPE, terminalId: 'claude' })
+  await continueStage(limitedWork('p')[0], codex)
+  expect(startTerminal).toHaveBeenCalledWith(
+    PLAN_SCOPE,
+    'codex',
+    't',
+    'p',
+    expect.objectContaining({ kickoff: { kind: 'planRequest' }, planRequest: 'Add login' }),
+  )
+})
+
+test('a reviewer is replaced in its own lane, unless it already wrote its findings', async () => {
+  stopped('review', { base: 'main' }, { lane: 'claude', componentId: '__review__' })
+  const findings = (finished: boolean) =>
+    ({ round: 'r1', base: 'main', reviewers: [{ lane: 'claude', finished }] }) as never
+  vi.mocked(reviewRead).mockResolvedValueOnce(findings(true))
+  const [work] = limitedWork('p')
+  await continueStage(work, codex)
+  expect(limitedWork('p')).toEqual([])
+  expect(stopAndWait).not.toHaveBeenCalled()
+  vi.mocked(reviewRead).mockResolvedValueOnce(findings(false))
+  await continueStage(work, codex)
+  expect(startReviewAgents).toHaveBeenCalledWith(
+    expect.anything(),
+    { worktree: '/p', branch: 'feature', base: 'main' },
+    [expect.objectContaining({ id: 'codex' })],
+    undefined,
+    { round: 'r1', lane: 'claude' },
+  )
+})
+
+test('a merge that already finished is not started again', async () => {
+  const request = {
+    source: '/p',
+    sourceBranch: 'feature',
+    destination: '/m',
+    destinationBranch: 'main',
+  }
+  stopped('merge', { request })
+  vi.mocked(mergeOutcome).mockResolvedValueOnce('merged' as never)
+  const [work] = limitedWork('p')
+  await continueStage(work, codex)
+  expect(startMerge).not.toHaveBeenCalled()
+  await continueStage(work, codex)
+  expect(startMerge).toHaveBeenCalledWith(expect.objectContaining({ request }))
+})
+
+test('a failed launch keeps the notice, with the reason', async () => {
+  stopped('implement')
+  vi.mocked(implementPlannerPlan).mockRejectedValueOnce(new Error('No plan'))
+  const [work] = limitedWork('p')
+  await expect(continueStage(work, codex)).rejects.toThrow('No plan')
+  expect(useLimits.getState()).toMatchObject({ busy: {}, failed: { [work.key]: 'No plan' } })
+  expect(limitedWork('p')).toHaveLength(1)
+})
+
+test('automatic mode switches each stop once; ask mode never starts anything', async () => {
+  mode('ask')
+  stop = followLimits()
+  stopped('implement')
+  await flush()
+  expect(implementPlannerPlan).not.toHaveBeenCalled()
+  mode('auto')
+  await flush()
+  useStore.setState((s) => ({ sessions: { ...s.sessions } }))
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(implementPlannerPlan).toHaveBeenCalledTimes(1)
+})
+
+test('a limit from before Patchbay started only asks', async () => {
+  mode('auto')
+  stopped('implement', {}, {}, START - 1)
+  stop = followLimits()
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(implementPlannerPlan).not.toHaveBeenCalled()
+  expect(limitedWork('p')).toHaveLength(1)
+})
+
+test('a near reset is waited out in the same conversation', async () => {
+  mode('auto')
+  stop = followLimits()
+  useUsage.setState({
+    usage: {
+      claude: {
+        fiveHour: { usedPercent: 100, resetsAtMs: START + 60_000, windowMinutes: 300 },
+        weekly: null,
+        observedMs: START,
+      },
+      errors: {},
+    } as never,
+  })
+  stopped('implement')
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(Object.values(useLimits.getState().waits)).toEqual([START + 60_000])
+  await vi.advanceTimersByTimeAsync(90_000)
+  expect(terminalPrompt).toHaveBeenCalledTimes(1)
+  expect(terminalPrompt).toHaveBeenCalledWith('s', 1, expect.stringContaining('Continue the task'))
+  expect(implementPlannerPlan).not.toHaveBeenCalled()
+  expect(useLimits.getState().waits).toEqual({})
+})
+
+test('with no backup left the user is told why nothing switched', async () => {
+  useStore.setState({ devices: [preset('claude')] })
+  mode('auto')
+  stop = followLimits()
+  stopped('implement')
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(Object.values(useLimits.getState().failed)).toEqual(['No backup agent has usage left.'])
+})
+
+test('a lead’s running stage goes on under the new agent', async () => {
+  const team = {
+    id: 'team',
+    requests: [
+      {
+        id: 'request',
+        action: 'startBuild',
+        state: 'running',
+        settings: {},
+        result: '{"sessionId":"s","startedMs":100}',
+      },
+    ],
+  }
+  vi.mocked(projectTeam).mockReturnValue(team as never)
+  stopped('implement', { origin: 'lead' })
+  await continueStage(limitedWork('p')[0], codex)
+  expect(controlTeam).toHaveBeenCalledWith(
+    team,
+    expect.objectContaining({
+      kind: 'requestState',
+      id: 'request',
+      state: 'running',
+      result: expect.stringContaining('"sessionId":"next"'),
+    }),
+  )
+  vi.mocked(projectTeam).mockReturnValue(undefined)
+})

@@ -45,6 +45,10 @@ export interface StageLaunch {
   launched: readonly LaunchedAgent[]
   /** A merge's resolved request, which tells its outcome and retry branch. */
   request?: MergeRequest
+  /** What the lead asked a planner for. */
+  goal?: string
+  /** The branch a review compares with. */
+  base?: string
   /** What the lead hears it as, e.g. `a review of feature`; the lead's own launches tell it. */
   what?: string
   autoRunId?: string
@@ -81,6 +85,8 @@ export async function recordStageLaunch(launch: StageLaunch) {
           origin,
           ...(autoRunId ? { autoRunId } : {}),
           ...(request ? { request } : {}),
+          ...(launch.base ? { base: launch.base } : {}),
+          ...(launch.goal ? { goal: launch.goal } : {}),
           ...(launch.text ? { text: launch.text } : {}),
           ...(launch.atMs !== undefined ? { atMs: launch.atMs } : {}),
         },

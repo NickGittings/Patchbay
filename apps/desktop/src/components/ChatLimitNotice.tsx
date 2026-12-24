@@ -1,6 +1,11 @@
 import { useState } from 'react'
 import { useStore } from '../store'
-import type { SessionRecord } from '../types'
+import type { DeviceManifest, SessionRecord } from '../types'
+import { backupContext, backupPresets, recordPreset, savedBackups } from '../lib/agentBackups'
+import { recordedModel } from '../lib/agentModels'
+import { limitKey, useLimits } from '../lib/limitState'
+import { backupLabel, useLimitedWork } from '../lib/useLimitedWork'
+import { LimitMenuItems, LimitPrimary } from './LimitNotice'
 import { agentDevices } from '../lib/plan'
 import { chatAutoActive, chatRecipient, limitStopped, recipientProvider } from '../lib/chat'
 import { changeChatAgent } from '../lib/chatAgent'
@@ -32,6 +37,9 @@ export function useLimitTrayRows(
   })
   const error = errorState.scope === errorScope ? errorState.text : ''
   const session = recipient && s.sessions[recipient.id]
+  const stages = useLimitedWork()
+  const { waits, busy } = useLimits()
+  const { mode } = savedBackups()
   const provider = recipient ? recipientProvider(recipient) : null
   const presets = agentDevices(s.devices)
   const now = useClockNow(
@@ -40,7 +48,34 @@ export function useLimitTrayRows(
       ...presets.flatMap((preset) => presetExhausted(usage, preset, 0)),
     ].map((w) => w.window.resetsAtMs),
   )
-  if (!recipient || !limitStopped(session)) return []
+  const stageRows = stages
+    // A failed sub-builder has its own row, with Retry with….
+    .filter((state) => !state.work.job && state.work.sid !== recipient?.id)
+    .map((state): CoordinationTrayRow => ({
+      id: `limit:${state.work.key}`,
+      priority: 47,
+      tone: 'warning',
+      role: 'status',
+      className: 'chat-limit-notice',
+      content: (
+        <>
+          {state.text}
+          {state.error && <> {state.error}</>}
+        </>
+      ),
+      announcement: state.text,
+      ...(state.backups.length
+        ? {
+            actions: <LimitPrimary state={state} />,
+            overflowLabel: 'More backup options',
+            overflow: <LimitMenuItems state={state} />,
+          }
+        : {}),
+    }))
+  // A stage agent picked as the recipient is stopped work like any other.
+  const recipientStage = stages.find((state) => state.work.sid === recipient?.id && !state.work.job)
+  if (!recipient || !session || !limitStopped(session)) return stageRows
+  const key = limitKey(recipient.id, session)
   const base = baseProvider(provider)
   const name = base ? providerLabel(base) : recipient.metadata.name
   const resetsAt = Math.max(
@@ -50,6 +85,7 @@ export function useLimitTrayRows(
   const isLead = team?.lead.sessionId === recipient.id
   const disabled =
     !!ui.pendingAction ||
+    !!busy[key] ||
     !!ui.pendingWorkflow ||
     !!team?.reset ||
     chatAutoActive(autoOf(s, task)?.status)
@@ -58,12 +94,23 @@ export function useLimitTrayRows(
   // The lead's own preset, by its link first: an edited preset's command has changed.
   const own = (preset: { id: string; command: string }) =>
     linked ? preset.id === linked : preset.command === command
-  const alternatives = isLead ? presets.filter((preset) => !own(preset)) : []
+  // Backups first, in the order and with the models Settings gives; then any other preset.
+  const offered = backupPresets(
+    { role: 'chat', stopped: recordPreset(recipient), model: recordedModel(recipient.metadata) },
+    backupContext(now),
+  )
+  const alternatives =
+    isLead && mode !== 'off'
+      ? [
+          ...offered,
+          ...presets.filter((preset) => !own(preset) && !offered.some((o) => o.id === preset.id)),
+        ]
+      : []
   const inlinePresets = alternatives.slice(0, 2)
   const overflowPresets = alternatives.slice(2)
-  const switchTo = (presetId: string) => {
+  const switchTo = (preset: DeviceManifest) => {
     setErrorState({ scope: errorScope, text: '' })
-    changeChatAgent(projectId, task, presetId).catch((e) =>
+    changeChatAgent(projectId, task, preset.id, preset.backupModel).catch((e) =>
       setErrorState({ scope: errorScope, text: String(e) }),
     )
   }
@@ -80,9 +127,12 @@ export function useLimitTrayRows(
           {resetsAt
             ? `Resets ${resetLabel(resetsAt, now)} · in ${resetsIn(resetsAt, now)}.`
             : 'Send again once it resets.'}
+          {waits[key] ? ' Patchbay continues it after the reset.' : ''}
         </>
       ),
-      actions: inlinePresets.length ? (
+      actions: recipientStage?.backups.length ? (
+        <LimitPrimary state={recipientStage} />
+      ) : inlinePresets.length ? (
         <>
           {inlinePresets.map((preset) => {
             const blocked = presetExhausted(usage, preset, now).length > 0
@@ -91,16 +141,18 @@ export function useLimitTrayRows(
                 key={preset.id}
                 disabled={disabled || blocked}
                 title={blocked ? `${preset.name} is also at its usage limit` : undefined}
-                onClick={() => switchTo(preset.id)}
+                onClick={() => switchTo(preset)}
               >
-                Continue with {preset.name}
+                Continue with {backupLabel(preset, 'chat')}
               </button>
             )
           })}
         </>
       ) : undefined,
       overflowLabel: 'More agents to continue with',
-      overflow: overflowPresets.length ? (
+      overflow: recipientStage?.backups.length ? (
+        <LimitMenuItems state={recipientStage} />
+      ) : overflowPresets.length ? (
         <>
           {overflowPresets.map((preset) => {
             const blocked = presetExhausted(usage, preset, now).length > 0
@@ -109,9 +161,9 @@ export function useLimitTrayRows(
                 key={preset.id}
                 disabled={disabled || blocked}
                 title={blocked ? `${preset.name} is also at its usage limit` : undefined}
-                onClick={() => switchTo(preset.id)}
+                onClick={() => switchTo(preset)}
               >
-                Continue with {preset.name}
+                Continue with {backupLabel(preset, 'chat')}
               </MenuItem>
             )
           })}
@@ -128,5 +180,5 @@ export function useLimitTrayRows(
       content: error,
     })
   }
-  return rows
+  return [...rows, ...stageRows]
 }

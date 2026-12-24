@@ -77,6 +77,8 @@ export interface ModelPreset {
   adapter?: AgentProvider | null
   source?: string
   device?: string
+  /** The model matched to a backup, used while its role has no chosen one. */
+  backupModel?: string
 }
 
 /** The provider behind `preset`; none for a local model or an unknown program. */
@@ -156,16 +158,16 @@ export function setModel(role: ModelRole, presetId: string, model: string) {
   })
 }
 
-/** `preset` as `role` launches it: carrying the chosen model, or none. */
+/** `preset` as `role` launches it: carrying the chosen model, else a backup's matched one. */
 export function withModel<T extends ModelPreset>(preset: T, role: ModelRole): T {
   const { model: _, ...rest } = preset as T & { model?: string }
-  const model = modelFor(role, preset)
+  const model = modelFor(role, preset) ?? preset.backupModel
   return { ...rest, ...(model ? { model } : {}) } as unknown as T
 }
 
 /** `preset`'s name and the model `role` launches it with, when one is named. */
 export function presetLabel(preset: ModelPreset & { name: string }, role: ModelRole) {
-  const model = modelFor(role, preset) ?? ownModel(preset)
+  const model = modelFor(role, preset) ?? preset.backupModel ?? ownModel(preset)
   return model ? `${preset.name} · ${model}` : preset.name
 }
 

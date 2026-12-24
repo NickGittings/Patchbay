@@ -1,0 +1,43 @@
+import { create } from 'zustand'
+import type { SessionState } from '../types'
+import { savedBackups } from './agentBackups'
+
+/** Prompts an agent that waited out its limit, in the conversation it already has. */
+export const CONTINUE_PROMPT =
+  'Your usage limit has reset. Continue the task you were working on from where you stopped. Check the current state of the worktree first, since files may have changed.'
+
+/** What Patchbay is doing about agents that stopped at a usage limit, by `limitKey`. */
+export const useLimits = create<{
+  /** Switches under way. */
+  busy: Record<string, true>
+  /** When automatic mode continues an agent it kept waiting. */
+  waits: Record<string, number>
+  /** Automatic handling that ended without a replacement, and why; the user decides. */
+  failed: Record<string, string>
+  /** Stops already answered, whose stopped session may stay listed. */
+  done: Record<string, true>
+}>(() => ({ busy: {}, waits: {}, failed: {}, done: {} }))
+
+/** One stop of one run of a session, so each is handled once. */
+export const limitKey = (sid: string, session: Pick<SessionState, 'generation' | 'status'>) =>
+  JSON.stringify([sid, session.generation ?? null, session.status?.agent?.limitStoppedMs ?? null])
+
+let followingSince: number | undefined
+export const setLimitsFollowed = (sinceMs: number | undefined) => {
+  followingSince = sinceMs
+}
+
+/**
+ * Whether automatic mode is dealing with this stop, or about to. A stop from before Patchbay
+ * started is the user's to answer: they may have seen it and chosen to leave it.
+ */
+export function limitPending(sid: string, session: Pick<SessionState, 'generation' | 'status'>) {
+  const stoppedMs = session.status?.agent?.limitStoppedMs
+  const key = limitKey(sid, session)
+  const { busy, waits, failed, done } = useLimits.getState()
+  if (stoppedMs == null || failed[key] || done[key]) return false
+  if (busy[key] || waits[key]) return true
+  return (
+    savedBackups().mode === 'auto' && followingSince !== undefined && stoppedMs >= followingSince
+  )
+}

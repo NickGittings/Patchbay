@@ -31,6 +31,8 @@ export const agentTerminal = ({
   command,
   adapter,
   model,
+  backupModel,
+  continuation,
 }: DeviceManifest): TerminalSpec => ({
   id,
   name,
@@ -39,6 +41,8 @@ export const agentTerminal = ({
   kind: 'agent',
   device: id,
   ...(model ? { model } : {}),
+  ...(backupModel ? { backupModel } : {}),
+  ...(continuation ? { continuation } : {}),
 })
 
 /** Planner terminals are session UI state, never persisted on a component. */

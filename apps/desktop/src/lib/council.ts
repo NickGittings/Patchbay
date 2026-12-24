@@ -17,6 +17,7 @@ import {
   type ChatTeam,
 } from './chatTeams'
 import { roleDevices } from './agentRoles'
+import { limitStopped } from './chat'
 import { agentTerminal } from './plan'
 import { rejectionText, withModel } from './agentModels'
 import { requireProviderAuth } from './providerAuth'
@@ -301,6 +302,24 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
     } else if (memberRejection(member)) {
       member.state = 'failed'
       member.error = memberRejection(member)
+    } else if (limitStopped(session)) {
+      const { reviewerBackup } = await import('./limitSwitch')
+      const backup = await reviewerBackup(team.projectId, member.sessionId!)
+      if (backup === 'pending') continue
+      if (backup) {
+        // Its lane keeps the id, so the round still expects the same reviewers.
+        member.preset = {
+          ...withModel(agentTerminal(backup.preset), 'review'),
+          id: member.preset.id,
+        }
+        member.requestId = crypto.randomUUID()
+        member.state = 'queued'
+        active.add(request.id)
+        backup.switched(member.requestId)
+      } else {
+        member.state = 'failed'
+        member.error = 'Stopped at its usage limit before finishing'
+      }
     } else if (session?.running === false || lane?.error) {
       member.state = 'failed'
       member.error = lane?.error ?? 'Reviewer exited without complete findings'

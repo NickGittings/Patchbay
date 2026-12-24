@@ -12,6 +12,7 @@ import {
   terminalSnapshot,
   terminalStop,
 } from './ipc'
+import { limitPending } from './limitState'
 import { savedStage, type StageRun } from './leadStageRun'
 import { stageWhere } from './worktreeLabel'
 import { implementPlannerPlan, type HandoffTarget } from './planHandoff'
@@ -65,6 +66,7 @@ const recordLead = (
   action: StageAction,
   launched: LaunchedAgent,
   request?: MergeRequest,
+  goal?: string,
 ) =>
   recordStageLaunch({
     projectId: team.projectId,
@@ -73,6 +75,7 @@ const recordLead = (
     action,
     launched: [launched],
     ...(request ? { request } : {}),
+    ...(goal ? { goal } : {}),
   })
 
 async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
@@ -109,7 +112,7 @@ async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<Launche
           components,
         })
   const launched = { sessionId, requestId }
-  await recordLead(team, 'plan', launched)
+  await recordLead(team, 'plan', launched, undefined, typeof goal === 'string' ? goal : undefined)
   return launched
 }
 
@@ -262,6 +265,8 @@ export async function startLeadStage(team: ChatTeam, request: Workflow) {
   })
 }
 
+const LIMITED =
+  'stopped at its usage limit before finishing. Its changes are kept in the worktree. Patchbay shows the user the limit and any backup agent they can continue with: tell them, and don’t start a replacement unless they ask.'
 type Finish = (state: 'completed' | 'failed', result: string, passive?: boolean) => Promise<unknown>
 
 /**
@@ -354,6 +359,20 @@ export async function settleLeadStage(team: ChatTeam, request: Workflow, closed?
     live,
   )
   if (rejected && !closed) return finish('failed', `${rejected} Tell the user.`)
+  // A limit ends the turn idle too. The plan or merge may be done already; otherwise automatic
+  // mode may still move the stage to a backup, which points this request at its agent.
+  const limitedMs = live?.status?.agent?.limitStoppedMs
+  if (!closed && live && limitedMs != null && limitedMs >= run.startedMs) {
+    let settled = false
+    const done: Finish = (...outcome) => {
+      settled = true
+      return finish(...outcome)
+    }
+    if (request.action === 'startPlan') await settlePlan(team, run, done, undefined, true)
+    if (request.action === 'startMerge') await settleMerge(team, run, done, undefined, true)
+    if (settled || limitPending(run.sessionId, live)) return
+    return finish('failed', `${name} agent ${LIMITED}`)
+  }
   const ended = agentTurnEnded(live, run.startedMs)
   if (!closed && !ended && live?.running !== false) {
     if (waitingOnBackground(live)) {

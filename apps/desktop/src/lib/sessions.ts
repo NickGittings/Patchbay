@@ -301,6 +301,7 @@ export function listenForTerminals() {
 
 /** Everything a launch needs, read when it is requested, so a tab switch can't redirect it. */
 interface Launch {
+  takeover?: import('../types').Takeover
   purpose?: 'ordinary' | 'chat'
   sid: string
   componentId: string
@@ -415,6 +416,8 @@ export interface StartTerminalOptions {
   components?: string[]
   /** Auto's instructions for this launch, in the backend-owned briefing. */
   auto?: AutoBrief
+  /** Set when this agent takes over from one that ran out of usage. */
+  takeover?: import('../types').Takeover
   /** The chat team that owns this worktree, when the stage is launched on its behalf. */
   chatTeam?: string
 }
@@ -442,6 +445,12 @@ export function startTerminal(
     launch.fix = options.fix
     launch.kickoff = options.kickoff
     launch.planRequest = options.planRequest
+    launch.takeover = options.takeover
+    if (launch.rootTerminal && options.takeover?.continuation)
+      launch.rootTerminal = {
+        ...launch.rootTerminal,
+        continuation: options.takeover.continuation,
+      }
     if (options.components) launch.highlighted = options.components
     launch.story = options.story
     launch.auto = options.auto
@@ -753,7 +762,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         await planStart(
           project,
           ids,
-          withModel(terminal, 'plan'),
+          withModel({ ...terminal, ...launch.takeover }, 'plan'),
           requestId,
           !!launch.restart,
           kickoff,

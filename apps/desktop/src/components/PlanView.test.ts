@@ -10,6 +10,11 @@ const hooks = vi.hoisted(() => ({
   docProps: null as Record<string, unknown> | null,
 }))
 
+vi.mock('./LimitNotice', () => ({
+  default: () => null,
+  LimitPrimary: () => null,
+  LimitMenuItems: () => null,
+}))
 vi.mock('react', async (original) => ({
   ...(await original<typeof import('react')>()),
   useState: (initial: unknown) => {

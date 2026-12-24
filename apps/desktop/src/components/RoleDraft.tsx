@@ -14,6 +14,8 @@ import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
 import { approvePermissionsEnabled, DANGEROUSLY_APPROVE_PERMISSIONS } from '../lib/agentPermissions'
 import { CONTINUE_REVIEW, continueReview } from '../lib/fixOwner'
 import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
+import { AGENT_BACKUPS, MAX_BACKUP_WAIT_MINUTES, restoredBackups } from '../lib/backupSettings'
+import { parseThreshold } from '../lib/usageSettings'
 import { AGENT_ROLES } from '../types'
 
 export function useRoleDraft() {
@@ -27,6 +29,8 @@ export function useRoleDraft() {
       team,
       roles: s.agentRoles,
       models: restoredAgentModels(settings[AGENT_MODELS]),
+      backups: restoredBackups(settings[AGENT_BACKUPS]),
+      switchPercent: s.usageSettings.pausePercent,
       settings: {
         [CONTINUE_REVIEW]: continueReview(settings),
         chatAgent: settings.chatAgent,
@@ -42,6 +46,11 @@ export function useRoleDraft() {
   const [settings, setSettings] = useState(base.settings)
   const [limit, setLimit] = useState(String(base.team?.limit ?? 1))
   const [models, setModels] = useState(base.models)
+  const [backups, setBackups] = useState(base.backups)
+  const [waitMinutes, setWaitMinutes] = useState(String(base.backups.waitMinutes))
+  const [switchPercent, setSwitchPercent] = useState(String(base.switchPercent))
+  const wait = waitMinutes.trim() ? Number(waitMinutes) : NaN
+  const percent = parseThreshold(switchPercent)
   const setModel = (role: ModelRole, id: string, model: string) =>
     setModels((prev) => {
       const next = { ...prev[role] }
@@ -60,9 +69,24 @@ export function useRoleDraft() {
     ),
   )
   const modelsChanged = !sameAgentModels(base.models, models)
-  const workspaceChanged = !!(rolesChanged.length || Object.keys(changes).length || modelsChanged)
+  const nextBackups = restoredBackups({ ...backups, waitMinutes: wait })
+  const backupsChanged =
+    waitMinutes !== String(base.backups.waitMinutes) ||
+    JSON.stringify(nextBackups) !== JSON.stringify(base.backups)
+  const percentChanged = switchPercent !== String(base.switchPercent)
+  const workspaceChanged = !!(
+    rolesChanged.length ||
+    Object.keys(changes).length ||
+    modelsChanged ||
+    backupsChanged ||
+    percentChanged
+  )
   const dirty = !!(limitChanged || workspaceChanged)
   const invalid =
+    percent === null ||
+    !Number.isInteger(wait) ||
+    wait < 0 ||
+    wait > MAX_BACKUP_WAIT_MINUTES ||
     (!!base.team &&
       (!limit.trim() ||
         !Number.isInteger(Number(limit)) ||
@@ -88,9 +112,13 @@ export function useRoleDraft() {
           }
           return {
             agentRoles,
+            ...(percentChanged && percent !== null
+              ? { usageSettings: { ...s.usageSettings, pausePercent: percent } }
+              : {}),
             workspaceSettings: {
               ...s.workspaceSettings,
               ...changes,
+              ...(backupsChanged ? { [AGENT_BACKUPS]: nextBackups } : {}),
               ...(modelsChanged ? { [AGENT_MODELS]: restoredAgentModels(models) } : {}),
             },
           }
@@ -104,6 +132,12 @@ export function useRoleDraft() {
     setSettings,
     models,
     setModel,
+    backups,
+    setBackups,
+    waitMinutes,
+    setWaitMinutes,
+    switchPercent,
+    setSwitchPercent,
     limit,
     setLimit,
     team: base.team,

@@ -2,6 +2,7 @@ import WorkFeedback from './WorkFeedback'
 import { autoBlocker } from '../lib/workBlocker'
 import { reviewBase } from '../lib/reviewAgents'
 import PanelStatus from './PanelStatus'
+import LimitNotice from './LimitNotice'
 import EmptyState from './EmptyState'
 import CommitDetails from './changes/CommitDetails'
 import { setChosenCommit as setHistory, useChosenCommit } from '../lib/gitSync'
@@ -472,6 +473,7 @@ export default function ReviewView() {
                     </div>
                   )}
                 </div>
+                <LimitNotice stages={['review', 'merge']} />
                 {error && (
                   <PanelStatus
                     kind="error"

@@ -24,6 +24,7 @@ import { agentsShown, pinChatTerminal, simpleKey, useSimpleUi } from './lib/simp
 import { LEAD_HOME_TASK } from './lib/chatHome'
 import ChatMode from './components/ChatMode'
 import { followNotifications } from './lib/notifications'
+import { followLimits } from './lib/limitSwitch'
 import { followUsage } from './lib/usage'
 import PersistedGroup from './components/PersistedGroup'
 import { initializeWorkspace } from './lib/workspace'
@@ -396,6 +397,7 @@ function AppWorkspace() {
     const stopQueues = followQueuedPrompts()
     const stopNotifications = followNotifications()
     const stopUsage = followUsage()
+    const stopLimits = followLimits()
     const stopDependencies = initializeDependencyDetection()
     const stopValidation = initializeValidationProposals()
     const stopStack = initializeStackProposals()
@@ -406,6 +408,7 @@ function AppWorkspace() {
       stopTasks()
       stopPlaces()
       stopAuto()
+      stopLimits()
       stopPower()
       stopWake()
       stopQueues()

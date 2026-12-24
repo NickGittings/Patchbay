@@ -6704,6 +6704,110 @@ test('a limit reached mid-turn pauses for usage, stops the agent and schedules t
   expect(ipc.terminalStop).toHaveBeenCalledWith('s')
 })
 
+/** Claude's build stopped by its limit, with Codex free to take over in automatic mode. */
+function backupRun(patch: Partial<AutoRun> = {}) {
+  vi.stubGlobal('document', { hasFocus: () => true })
+  loadLimitPresets()
+  vi.mocked(ipc.usageRead).mockResolvedValue({ ...limitUsage(0), codex: null } as never)
+  useStore.setState({
+    workspaceSettings: { agentBackups: { mode: 'auto' } },
+    sessionRecords: [
+      {
+        id: 's',
+        spec: { cwd: '/p', command: 'codex' },
+        metadata: { projectId: 'p', task: 't', name: 'Codex', device: 'codex', command: 'codex' },
+        snapshot: { startedMs: 1000 },
+      } as never,
+    ],
+  })
+  setRun({
+    stage: 'implement',
+    device: 'codex',
+    agents: {},
+    sessionId: 's',
+    sessionOwned: true,
+    sessionStartedMs: 1000,
+    turnSince: 1000,
+    ...patch,
+  })
+}
+
+test('automatic mode restarts the interrupted stage on a backup without pausing', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun()
+  const { implementPlannerPlan } = await import('./planHandoff')
+  let atLaunch: AutoRun | null | undefined
+  vi.mocked(implementPlannerPlan).mockImplementationOnce(async () => {
+    atLaunch = autoRun('p', 't')
+    return { sessionId: 'next', requestId: 'launch', implementationRun: undefined }
+  })
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(implementPlannerPlan).toHaveBeenCalled())
+  })
+  expect(ipc.terminalStop).toHaveBeenCalledWith('s')
+  // The run keeps its own agent; only this stage's launch uses the backup.
+  expect(atLaunch).toMatchObject({
+    status: 'running',
+    stage: 'implement',
+    device: 'codex',
+    backup: { agents: { codex: { device: 'claude' } }, tried: ['codex'] },
+  })
+  const call = vi.mocked(implementPlannerPlan).mock.calls[0]
+  expect(call[0]).toBe('codex')
+  expect(call[2]).toBe('claude')
+  expect(call[4]).toMatchObject({
+    takeover: { continuation: { stage: 'Build', sinceMs: 1000 } },
+  })
+})
+
+test('Resume after a limit goes back to the interrupted build, not past it', async () => {
+  backupRun({ status: 'paused', pauseKind: 'usage', limitedProviders: ['codex'] })
+  useStore.setState({ sessions: {} })
+  await resumeAuto('p', 't')
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running', stage: 'implement' })
+})
+
+test('a fix moved to a backup keeps its round', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({ stage: 'fix', round: 2 })
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(autoRun('p', 't')?.backup).toBeDefined())
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'fix', round: 1 })
+  })
+})
+
+test('automatic mode waits for a near reset with the agent still open', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun()
+  vi.mocked(ipc.usageRead).mockResolvedValue(limitUsage(61_000) as never)
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(autoRun('p', 't')?.status).toBe('paused'))
+  })
+  expect(autoRun('p', 't')).toMatchObject({
+    pauseKind: 'usage',
+    usageWait: { atMs: 61_000, keep: true },
+    resumeTrigger: { kind: 'usage', atMs: 61_000 },
+  })
+  expect(ipc.terminalStop).not.toHaveBeenCalled()
+})
+
+test('with every backup tried, automatic mode pauses for the user', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({ backup: { agents: {}, tried: ['claude', 'other'] } })
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(autoRun('p', 't')?.status).toBe('paused'))
+  })
+  expect(autoRun('p', 't')).toMatchObject({ pauseKind: 'usage', limitedProviders: ['codex'] })
+})
+
 test('a limit from before the tracked turn does not pause the run', async () => {
   vi.useFakeTimers()
   vi.setSystemTime(2000)

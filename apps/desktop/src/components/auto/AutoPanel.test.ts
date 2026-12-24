@@ -37,6 +37,7 @@ vi.mock('../../lib/reviewAgents', () => ({
   useRunningReviewLanes: () => 'reviewer',
   laneRunning: (running: string, lane: string) => running === lane,
 }))
+vi.mock('./BackupButton', () => ({ default: () => null }))
 vi.mock('./AutoDialog', () => ({ default: () => null }))
 vi.mock('../../lib/useStageModel', () => ({ useStageModel: () => mock.stage }))
 vi.mock('../../lib/clock', () => ({ useClockNow: () => Date.now() }))
