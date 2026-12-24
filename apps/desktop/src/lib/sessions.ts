@@ -3,6 +3,7 @@ import { buildControl } from './ipc'
 import { teamFor, resetLead, useChatTeams } from './chatTeams'
 import { beginAgentChat, claimAgentChat, endAgentChat } from './agentChats'
 import { leadTileClosed, withClosedLead } from './simple'
+import { leadStageSessions } from './leadStageRun'
 import { launchedRun, logLaunch } from './simpleActions'
 import { requireProviderAuth } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
@@ -39,6 +40,7 @@ import {
   type TerminalSnapshot,
   type TerminalSpec,
   type ServiceIssue,
+  type StartupFailure,
 } from '../types'
 import {
   mapAgentStart,
@@ -94,6 +96,8 @@ const serviceStatus = () =>
     retirement?: ServiceRetirement
     /** A previous build kept running work through an update. */
     outdated?: boolean
+    issue?: ServiceIssue | null
+    startup?: StartupFailure | null
   }>('service_status')
 
 /** Window event fired after the service connection comes back. */
@@ -140,7 +144,10 @@ function claimPendingChat(
 const closing = new Set<string>()
 const terminalKey = (projectId: string, componentId: string, terminalId: string) =>
   JSON.stringify([projectId, componentId, terminalId])
+/** Sessions being closed on their own, leaving the terminal's copies in other worktrees alone. */
+const closingSessions = new Set<string>()
 const isClosing = (launch: Launch) =>
+  closingSessions.has(launch.sid) ||
   closing.has(terminalKey(launch.projectId, launch.componentId, launch.terminalId))
 let listening: Promise<void> | undefined
 /** Events at or below this generation belong to a project that has since been closed. */
@@ -220,6 +227,7 @@ export function resetSessions(generationFloor: number) {
   for (const sid of pendingChatLaunches.keys()) endAgentChat(sid)
   pendingChatLaunches.clear()
   closing.clear()
+  closingSessions.clear()
   disposeAll()
 }
 
@@ -276,17 +284,20 @@ export function listenForTerminals() {
   listening = Promise.all([
     onTerminalEvent(handleTerminalEvent),
     listen<ServiceRetirement>(SERVICE_RETIREMENT_EVENT, (e) => applyRetirement(e.payload)),
-    listen<{ connected: boolean; instanceId?: string; issue?: ServiceIssue | null }>(
-      SERVICE_EVENT,
-      (e) => {
-        if (!e.payload.connected)
-          useStore.setState({
-            serviceConnected: false,
-            serviceIssue: e.payload.issue ?? undefined,
-          })
-        else void reconcileSessions().catch(() => {})
-      },
-    ),
+    listen<{
+      connected: boolean
+      instanceId?: string
+      issue?: ServiceIssue | null
+      startup?: StartupFailure | null
+    }>(SERVICE_EVENT, (e) => {
+      if (!e.payload.connected)
+        useStore.setState({
+          serviceConnected: false,
+          serviceIssue: e.payload.issue ?? undefined,
+          serviceStartup: e.payload.startup ?? undefined,
+        })
+      else void reconcileSessions().catch(() => {})
+    }),
   ])
     .then(() => {
       setInterval(() => void reconcileSessions(false).catch(() => {}), 2000)
@@ -574,6 +585,12 @@ function handoffArgs({
 /** A handoff or Auto launch, whose caller reports every failure itself. */
 const reports = (launch: Launch) => !!(launch.kickoff || launch.auto || launch.story)
 
+/**
+ * The person's own launch, which a merge agent's reservation never refuses. Only they restart a
+ * terminal, also one whose story it keeps.
+ */
+const manual = (launch: Launch) => !!launch.restart || !reports(launch)
+
 /** A manual launch beside a running merge agent: see `warnReservedFolder`. */
 function warnReservedWorktree(launch: Launch) {
   const worktree = launch.task
@@ -728,7 +745,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           !!launch.freshConversation,
           purpose,
           launch.chatTeam,
-          !reports(launch),
+          manual(launch),
           ...handoffArgs(launch),
         )
         if (fix) fixSessions.add(sid)
@@ -742,7 +759,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           runtime.run ?? { command: runtime.terminal.command },
           runtime.key,
           task,
-          !reports(launch),
+          manual(launch),
         )
       else if (componentId === MAP_SCOPE && terminalId === STACK_AGENT_TERMINAL)
         await stackAgentStart(
@@ -751,10 +768,10 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           requestId,
           !!launch.restart,
           launch.stackDetection,
-          !reports(launch),
+          manual(launch),
         )
       else if (componentId === MAP_SCOPE)
-        await mapAgentStart(project, mapPreset(sid), requestId, !!launch.restart, !reports(launch))
+        await mapAgentStart(project, mapPreset(sid), requestId, !!launch.restart, manual(launch))
       else if (componentId === PLAN_SCOPE) {
         const terminal = planTerminals(useStore.getState().devices).find((t) => t.id === terminalId)
         if (!terminal) throw new Error(`Unknown planner terminal ${terminalId}`)
@@ -772,7 +789,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           launch.task,
           !!launch.freshConversation,
           launch.planRequest,
-          !reports(launch),
+          manual(launch),
         )
       } else {
         await terminalStart(
@@ -785,7 +802,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           peersFor(componentId, launch.highlighted),
           resume,
           !!launch.freshConversation,
-          !reports(launch),
+          manual(launch),
         )
       }
       launchRequests.delete(sid)
@@ -821,7 +838,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           useStore.getState().setMessage(launchFailureText(e), undefined, undefined, 'error')
       }
     }
-    if (launch.started && !reports(launch)) warnReservedWorktree(launch)
+    if (launch.started && manual(launch)) warnReservedWorktree(launch)
     if (launch.started && sharedChat) {
       const run = await launchedRun(sid, requestId)
       if (requestedEpoch === epoch) claimPendingChat(sid, requestId, run)
@@ -841,8 +858,16 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         { atRunStart: true },
       )
     }
+    if (launch.started && componentId === PLAN_SCOPE) {
+      // A resumed planner may keep its earlier briefing, whose highlights stay the ones it knows.
+      // Without its record that isn't known, so the warning stays too.
+      const record = useStore
+        .getState()
+        .sessionRecords.find((r) => r.id === sid && r.requestIds?.at(-1) === requestId)
+      if (record ? !record.conversationBriefing?.outdated : !launch.restart)
+        markPlanStarted(launch.projectId, sid, launch.highlighted)
+    }
     if (launch.started && !launch.freshConversation && componentId === PLAN_SCOPE) {
-      markPlanStarted(launch.projectId, sid, launch.highlighted)
       if (
         launch.story ||
         workspaceOf(projectStateOf(launch.projectId)!, launch.task)?.planStoryTerminal ===
@@ -979,8 +1004,33 @@ function isChatLead(
   // A stopped per-worktree team is retired: Chat never resumes its lead.
   const own = teamFor(projectId, task)
   const teams = [home, own?.state === 'stopped' ? undefined : own]
-  if (teams.some((team) => team?.lead.sessionId === sid)) return true
+  // A queued replacement is already the lead to be: core needs its record to finish the switch.
+  if (teams.some((team) => team?.lead.sessionId === sid || team?.reset?.nextSession === sid))
+    return true
   return !home && workspaceOf(state, LEAD_HOME_TASK).simple?.selectedAgent === sid
+}
+
+/** Remember the lead run the user closed, so its tile stays away until a later run. */
+function markLeadClosed(
+  projectId: string,
+  state: Parameters<typeof workspaceOf>[0],
+  sid: string,
+  task: string | null,
+) {
+  const s = useStore.getState()
+  const record = s.sessionRecords.find((r) => r.id === sid)
+  const generation = s.sessions[sid]?.generation ?? record?.snapshot?.generation ?? 0
+  const simple = workspaceOf(state, task).simple ?? { startedMs: Date.now(), log: [] }
+  s.patchTask(projectId, task, { simple: withClosedLead(simple, sid, generation) })
+}
+
+function dropRuntimeTerminal(sid: string) {
+  useStore.setState((state) => {
+    if (!state.runtimeTerminals[sid]) return {}
+    const runtimeTerminals = { ...state.runtimeTerminals }
+    delete runtimeTerminals[sid]
+    return { runtimeTerminals }
+  })
 }
 
 /**
@@ -1008,21 +1058,10 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
   const lead = !saved && !!s.project && isChatLead(s.project.id, s, sid, s.activeTask)
   const keepsRecord = saved || lead
   s.removeTaskTerminal(componentId, terminalId)
-  if (lead) {
-    const record = s.sessionRecords.find((r) => r.id === sid)
-    const generation = s.sessions[sid]?.generation ?? record?.snapshot?.generation ?? 0
-    s.patchTask(s.project!.id, s.activeTask, {
-      simple: withClosedLead(s.simple ?? { startedMs: Date.now(), log: [] }, sid, generation),
-    })
-  }
+  if (lead) markLeadClosed(s.project!.id, s, sid, s.activeTask)
   // An exited run Build kept for its output leaves with its tile.
   closeTile(sid)
-  useStore.setState((state) => {
-    if (!state.runtimeTerminals[sid]) return {}
-    const runtimeTerminals = { ...state.runtimeTerminals }
-    delete runtimeTerminals[sid]
-    return { runtimeTerminals }
-  })
+  dropRuntimeTerminal(sid)
   try {
     if (keepsRecord) {
       if (useStore.getState().sessions[sid]?.running) await terminalStop(sid)
@@ -1033,6 +1072,63 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
     if (sessionMetadata.has(sid)) await forgetSessionRecord(sid)
   } catch (e) {
     useStore.getState().setMessage(String(e), undefined, undefined, 'error')
+  }
+}
+
+/**
+ * Stop a session of any project, take its terminal out of its worktree and forget its record, as
+ * the Sessions rail's × does. Terminals saved on the map stay there. Agents whose record something
+ * reads back only stop: the Chat lead, detection, review, merge and coordinated runs, and those a
+ * running lead stage or an unfinished Auto run owns. A closed project can't tell whether it needs an agent, so its agents
+ * keep their records too.
+ */
+export async function closeSession({ id: sid, metadata }: SessionRecord) {
+  if (closingSessions.has(sid)) return
+  const { projectId, componentId, terminalId, kind } = metadata
+  const task = metadata.task ?? null
+  const inWorktree = componentId === TASK_ROOT_SCOPE || !isReservedScope(componentId)
+  const owners = () => {
+    const state = projectStateOf(projectId)
+    return {
+      lead: !!state && isChatLead(projectId, state, sid, task),
+      auto: autoControlsAgent(projectId, sid),
+      stage: (useChatTeams.getState().teams[projectId] ?? []).some((team) =>
+        leadStageSessions(team).includes(sid),
+      ),
+      unknown: !state && kind === 'agent',
+    }
+  }
+  closingSessions.add(sid)
+  try {
+    const before = owners()
+    await cancelPreparing(sid)
+    // A launch between its stop and its start has no process yet, so would outlive the stop.
+    await Promise.allSettled([restarting.get(sid), starting.get(sid)])
+    await stopAndWait(sid, `${metadata.name} is still stopping. Try closing it again.`)
+    // Its owner may have changed while it stopped; either one still reads the record.
+    const now = owners()
+    const lead = before.lead || now.lead
+    const auto = before.auto || now.auto
+    const state = projectStateOf(projectId)
+    // Only once it has stopped, so a failed close leaves the terminal where it was.
+    if (lead && state) markLeadClosed(projectId, state, sid, task)
+    if (inWorktree && !auto)
+      useStore.getState().removeTaskTerminal(componentId, terminalId, { projectId, task })
+    closeTile(sid)
+    dropRuntimeTerminal(sid)
+    const keepsRecord =
+      lead ||
+      auto ||
+      before.stage ||
+      now.stage ||
+      now.unknown ||
+      (!inWorktree && componentId !== PLAN_SCOPE)
+    if (!keepsRecord) await forgetSessionRecord(sid)
+    // A list already being read may predate this close and bring back its row and tile.
+    await reconcileFreshSessions()
+    if (!keepsRecord) dropRuntimeTerminal(sid)
+  } finally {
+    closingSessions.delete(sid)
   }
 }
 
@@ -1098,11 +1194,12 @@ export function restartTerminal(
   componentId: string,
   terminalId: string,
   task?: string | null,
+  projectId?: string,
 ): Promise<string | undefined> {
   const requestedEpoch = epoch
   let launch: Launch
   try {
-    launch = captureLaunch(componentId, terminalId, task)
+    launch = captureLaunch(componentId, terminalId, task, projectId)
   } catch (e) {
     useStore.getState().setMessage(String(e), undefined, undefined, 'error')
     return Promise.resolve(undefined)
@@ -1532,6 +1629,13 @@ export function reconcileSessions(force = true): Promise<void> {
         // An outdated service that is gone no longer needs a restart, unless one is under way.
         useStore.setState((s) => ({
           serviceConnected: false,
+          // A window opened since the failure missed its event.
+          ...(status.issue !== undefined
+            ? {
+                serviceIssue: status.issue ?? undefined,
+                serviceStartup: status.startup ?? undefined,
+              }
+            : {}),
           ...(s.serviceRetirement === 'idle' ? { serviceOutdated: false } : {}),
         }))
         return
@@ -1683,6 +1787,7 @@ export function reconcileSessions(force = true): Promise<void> {
       useStore.setState({
         serviceConnected: true,
         serviceIssue: undefined,
+        serviceStartup: undefined,
         // A previous build stays connected while it stops for a restart, so only a new
         // connection ends a retirement; otherwise the service's own status above stands.
         ...(reconnecting

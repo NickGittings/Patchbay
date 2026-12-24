@@ -45,6 +45,7 @@
       state.clearHighlights()
       state.select(node.id)
       state.setView('implementation')
+      state.setBuildTab('all')
       await until('implementation tile', () =>
         document.querySelector(
           `.implementation-view [data-component="${node.id}"] button[aria-label^="Maximize"]`,

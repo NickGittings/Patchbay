@@ -509,10 +509,9 @@
         agent: { state: 'needsInput', sinceMs: Date.now(), message: 'Smoke input', prompt: null },
       },
     })
-    click(
+    smoke.revealTerminal(
       await until('merge attention entry', () => {
-        // Mounting a restored terminal can move focus and close the synthetic popup.
-        // Session reconciliation can also replace this local stand-in status.
+        // Session reconciliation can replace this local stand-in status.
         if (state().sessions[sid]?.status?.agent?.state !== 'needsInput')
           state().setSession(sid, {
             ...state().sessions[sid],
@@ -526,12 +525,7 @@
               },
             },
           })
-        const entry = [...document.querySelectorAll('.attention-item')].find((b) =>
-          b.textContent.includes('Merge agent'),
-        )
-        if (entry) return entry
-        smoke.selectPanel('activity')
-        return null
+        return smoke.attentionItems(state()).find((item) => item.sid === sid)
       }),
     )
     await until('attention reveals the already active merge', () => mergeHeight() > 100)
@@ -737,7 +731,7 @@
     const mergeRow = await until('finished destination session row', () =>
       [...document.querySelectorAll('.session-row')].find((r) => {
         const cwd = r.title
-        const state = r.querySelector(':scope > .status-dot')?.title
+        const state = r.querySelector('.status-dot')?.title
         return (
           !!r.querySelector('.session-role.merge') &&
           cwd === opened.project.root &&

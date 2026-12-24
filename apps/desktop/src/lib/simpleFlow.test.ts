@@ -124,6 +124,24 @@ test('Auto drives steps and renders its gates without launching manual actions',
     stage: 'review',
     merge: { destinationBranch: 'main' },
   } as AutoRun
+  const incomplete: AutoRun = {
+    ...auto,
+    stage: 'validate',
+    status: 'paused',
+    pauseKind: 'needsUser',
+    reviewChecks: ['lint:secrets'],
+    validationChecks: [{ id: 'lint:secrets', status: 'notRun' }],
+  }
+  expect(flow({ ...snapshot(), auto: incomplete }).prompt?.actions).toEqual([
+    { action: 'resumeAuto', label: 'Retry validation' },
+  ])
+  expect(
+    flow({ ...snapshot(), auto: { ...incomplete, pauseKind: 'interrupted' } }).prompt?.actions,
+  ).toEqual([{ action: 'resumeAuto', label: 'Continue Auto' }])
+  expect(
+    flow({ ...snapshot(), auto: { ...incomplete, stage: 'mergeGate', status: 'waitingOnYou' } })
+      .prompt?.text,
+  ).toContain('lint:secrets did not run')
   expect(flow({ ...snapshot('@task'), auto }).step).toBe('reviewing')
   expect(
     flow({ ...snapshot(), auto: { ...auto, stage: 'mergeGate', status: 'waitingOnYou' } }).prompt

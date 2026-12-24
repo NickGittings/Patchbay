@@ -112,6 +112,128 @@ pub fn list_dir(roots: &[PathBuf], rel: &Path) -> Result<Vec<DirEntry>> {
     Ok(entries)
 }
 
+/// Maximum editable text size; never return a truncated document.
+pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFile {
+    pub path: String,
+    pub text: String,
+    pub fingerprint: String,
+}
+
+fn text_fingerprint(bytes: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
+/// Read a complete bounded UTF-8 file inside the granted roots.
+/// # Errors
+/// Rejects directories, binary text, oversized files and paths outside the roots.
+pub fn read_text(roots: &[PathBuf], path: &Path) -> Result<TextFile> {
+    use std::io::Read;
+    let path = resolve(roots, path)?;
+    let file = std::fs::File::open(&path)?;
+    anyhow::ensure!(
+        file.metadata()?.is_file(),
+        "This is a folder; open it in an external editor"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_TEXT_BYTES,
+        "Files larger than 2 MiB must be opened externally"
+    );
+    anyhow::ensure!(
+        !bytes.contains(&0),
+        "Binary files must be opened externally"
+    );
+    let fingerprint = text_fingerprint(&bytes);
+    let text = String::from_utf8(bytes)
+        .map_err(|_| anyhow::anyhow!("Only UTF-8 text can be edited here"))?;
+    Ok(TextFile {
+        path: plain_path(&path.to_string_lossy()),
+        text,
+        fingerprint,
+    })
+}
+
+/// Create a new text file whose folder already exists inside the allowed roots.
+/// # Errors
+/// Fails when the file exists, its folder is outside the roots, or the text is too large.
+pub fn create_text(roots: &[PathBuf], path: &Path, text: &str) -> Result<TextFile> {
+    use std::io::Write;
+    anyhow::ensure!(
+        text.len() as u64 <= MAX_TEXT_BYTES && !text.contains('\0'),
+        "Draft is too large or contains binary data"
+    );
+    let name = path
+        .file_name()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Name a file"))?;
+    let parent = path.parent().unwrap_or(Path::new(""));
+    let folder = resolve(roots, parent)?;
+    anyhow::ensure!(folder.is_dir(), "The folder doesn't exist");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(folder.join(name))
+        .map_err(|e| anyhow::anyhow!("Could not create the file: {e}"))?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    read_text(roots, path)
+}
+
+/// Save a draft only while the file still matches its read fingerprint.
+/// # Errors
+/// Fails on conflicts, invalid paths, oversized drafts or filesystem errors.
+pub fn save_text(roots: &[PathBuf], path: &Path, text: &str, expected: &str) -> Result<TextFile> {
+    use std::io::Write;
+    static SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _save = SAVES
+        .lock()
+        .map_err(|_| anyhow::anyhow!("File save lock unavailable"))?;
+    anyhow::ensure!(
+        text.len() as u64 <= MAX_TEXT_BYTES && !text.contains('\0'),
+        "Draft is too large or contains binary data"
+    );
+    let current = read_text(roots, path)?;
+    anyhow::ensure!(
+        current.fingerprint == expected,
+        "File changed on disk. Reload before saving to avoid overwriting changes."
+    );
+    let path = resolve(roots, path)?;
+    let permissions = std::fs::metadata(&path)?.permissions();
+    anyhow::ensure!(!permissions.readonly(), "File is read-only");
+    let temporary = path.with_file_name(format!(".patchbay-{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.set_permissions(permissions)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        anyhow::ensure!(
+            read_text(roots, &path)?.fingerprint == expected,
+            "File changed on disk. Reload before saving."
+        );
+        std::fs::rename(&temporary, &path)?;
+        read_text(roots, &path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,126 +477,4 @@ mod tests {
         assert_eq!(roots.len(), 2);
         assert_eq!(roots[1], billing);
     }
-}
-
-/// Maximum editable text size; never return a truncated document.
-pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextFile {
-    pub path: String,
-    pub text: String,
-    pub fingerprint: String,
-}
-
-fn text_fingerprint(bytes: &[u8]) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hash);
-    format!("{:016x}", hash.finish())
-}
-
-/// Read a complete bounded UTF-8 file inside the granted roots.
-/// # Errors
-/// Rejects directories, binary text, oversized files and paths outside the roots.
-pub fn read_text(roots: &[PathBuf], path: &Path) -> Result<TextFile> {
-    use std::io::Read;
-    let path = resolve(roots, path)?;
-    let file = std::fs::File::open(&path)?;
-    anyhow::ensure!(
-        file.metadata()?.is_file(),
-        "This is a folder; open it in an external editor"
-    );
-    let mut bytes = Vec::new();
-    file.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)?;
-    anyhow::ensure!(
-        bytes.len() as u64 <= MAX_TEXT_BYTES,
-        "Files larger than 2 MiB must be opened externally"
-    );
-    anyhow::ensure!(
-        !bytes.contains(&0),
-        "Binary files must be opened externally"
-    );
-    let fingerprint = text_fingerprint(&bytes);
-    let text = String::from_utf8(bytes)
-        .map_err(|_| anyhow::anyhow!("Only UTF-8 text can be edited here"))?;
-    Ok(TextFile {
-        path: plain_path(&path.to_string_lossy()),
-        text,
-        fingerprint,
-    })
-}
-
-/// Create a new text file whose folder already exists inside the allowed roots.
-/// # Errors
-/// Fails when the file exists, its folder is outside the roots, or the text is too large.
-pub fn create_text(roots: &[PathBuf], path: &Path, text: &str) -> Result<TextFile> {
-    use std::io::Write;
-    anyhow::ensure!(
-        text.len() as u64 <= MAX_TEXT_BYTES && !text.contains('\0'),
-        "Draft is too large or contains binary data"
-    );
-    let name = path
-        .file_name()
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Name a file"))?;
-    let parent = path.parent().unwrap_or(Path::new(""));
-    let folder = resolve(roots, parent)?;
-    anyhow::ensure!(folder.is_dir(), "The folder doesn't exist");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(folder.join(name))
-        .map_err(|e| anyhow::anyhow!("Could not create the file: {e}"))?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    read_text(roots, path)
-}
-
-/// Save a draft only while the file still matches its read fingerprint.
-/// # Errors
-/// Fails on conflicts, invalid paths, oversized drafts or filesystem errors.
-pub fn save_text(roots: &[PathBuf], path: &Path, text: &str, expected: &str) -> Result<TextFile> {
-    use std::io::Write;
-    static SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _save = SAVES
-        .lock()
-        .map_err(|_| anyhow::anyhow!("File save lock unavailable"))?;
-    anyhow::ensure!(
-        text.len() as u64 <= MAX_TEXT_BYTES && !text.contains('\0'),
-        "Draft is too large or contains binary data"
-    );
-    let current = read_text(roots, path)?;
-    anyhow::ensure!(
-        current.fingerprint == expected,
-        "File changed on disk. Reload before saving to avoid overwriting changes."
-    );
-    let path = resolve(roots, path)?;
-    let permissions = std::fs::metadata(&path)?.permissions();
-    anyhow::ensure!(!permissions.readonly(), "File is read-only");
-    let temporary = path.with_file_name(format!(".patchbay-{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
-        file.set_permissions(permissions)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        anyhow::ensure!(
-            read_text(roots, &path)?.fingerprint == expected,
-            "File changed on disk. Reload before saving."
-        );
-        std::fs::rename(&temporary, &path)?;
-        read_text(roots, &path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
 }

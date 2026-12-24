@@ -8,8 +8,10 @@ import {
   sameNotifications,
 } from './notificationSettings'
 import { restoredAgentDefaults } from './agentRoles'
+import { DANGEROUSLY_APPROVE_PERMISSIONS } from './agentPermissions'
 import { AGENT_MODELS } from './agentModels'
 import { mergeRestoredHookSources } from './agentHooks'
+import { isBuildTab } from './buildTabs'
 import { restoredSimple } from './simple'
 import { restoredAuto } from './autoRestore'
 import { listen } from '@tauri-apps/api/event'
@@ -94,6 +96,7 @@ export function workspaceDocument(): WorkspaceDocument {
               rootTerminals: state.rootTerminals,
               componentTerminals: state.componentTerminals,
               maximizedTerminal: state.maximizedTerminal,
+              buildTab: state.buildTab,
               auto: state.auto,
               graphActionReport: state.graphActionReport,
             }
@@ -245,6 +248,7 @@ export function restoredLayout(
     )
   if (typeof layout.maximizedTerminal === 'string' || layout.maximizedTerminal === null)
     out.maximizedTerminal = layout.maximizedTerminal
+  if (isBuildTab(layout.buildTab)) out.buildTab = layout.buildTab
   if (!nested && layout.taskWorkspaces && typeof layout.taskWorkspaces === 'object') {
     out.taskWorkspaces = {}
     for (const [key, value] of Object.entries(layout.taskWorkspaces)) {
@@ -327,6 +331,9 @@ export function initializeWorkspace() {
     } catch (e) {
       // Keep an invalid document on disk for explicit recovery instead of autosaving over it.
       recoveryBlocked = true
+      useStore.setState((s) => ({
+        workspaceSettings: { ...s.workspaceSettings, [DANGEROUSLY_APPROVE_PERMISSIONS]: false },
+      }))
       useStore.getState().setMessage(String(e), undefined, undefined, 'error')
     }
     try {
@@ -484,7 +491,8 @@ export function initializeWorkspace() {
           s.taskWorkspaces === prev.taskWorkspaces &&
           s.rootTerminals === prev.rootTerminals &&
           s.componentTerminals === prev.componentTerminals &&
-          s.maximizedTerminal === prev.maximizedTerminal)
+          s.maximizedTerminal === prev.maximizedTerminal &&
+          s.buildTab === prev.buildTab)
       )
         return
       clearTimeout(timer)

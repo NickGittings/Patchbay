@@ -17,6 +17,7 @@ const revealState = vi.hoisted(() => ({
   revealChat: vi.fn(),
   setRevealed: vi.fn(),
   setMaximizedTerminal: vi.fn(),
+  showBuildTab: vi.fn(),
   runtimeTerminals: {} as Record<string, unknown>,
   setActiveSession: vi.fn(),
   setView: vi.fn(),
@@ -29,6 +30,7 @@ const {
   attentionItems,
   componentTerminals,
   recordWorktree,
+  pickerWorktrees,
   worktreeAttention,
   revealTerminal,
 } = await import('./attention')
@@ -121,6 +123,12 @@ test("worktree attention adds the open project's finished actions not yet seen",
   expect(worktreeAttention({ ...s, activeTask: 'abc' })).toEqual({ abc: 1, '': 1 })
 })
 
+test('the picker lists present worktrees, and the project folder unless a task is open in it', () => {
+  const task = (id: string, extra = {}) => ({ id, ...extra }) as Task
+  expect([...pickerWorktrees([task('a'), task('gone', { missing: true })])]).toEqual([null, 'a'])
+  expect([...pickerWorktrees([task('a', { current: true })])]).toEqual(['a'])
+})
+
 test("extension-started terminals count, but only the open project's", () => {
   const ext = sessionId('web', 'ext:lint')
   const runtimeTerminals = {
@@ -161,6 +169,7 @@ test('revealing the dependency agent opens its Build tile without switching task
   expect(revealState.setView).not.toHaveBeenCalledWith('navigation')
   expect(revealState.setRevealed).toHaveBeenCalledWith({ componentId: '@map', sid: 'map-session' })
   expect(revealState.setActiveSession).toHaveBeenCalledWith('map-session')
+  expect(revealState.showBuildTab).toHaveBeenLastCalledWith('map-session')
   expect(revealState.setActiveTask).not.toHaveBeenCalled()
 })
 
@@ -173,6 +182,7 @@ test('revealing an extension terminal opens its Build tile without switching tas
   expect(revealState.setView).toHaveBeenCalledWith('implementation')
   expect(revealState.setView).not.toHaveBeenCalledWith('navigation')
   expect(revealState.setRevealed).toHaveBeenCalledWith({ componentId: 'web', sid: 'ext-session' })
+  expect(revealState.showBuildTab).toHaveBeenLastCalledWith('ext-session')
   expect(revealState.setActiveTask).not.toHaveBeenCalled()
   revealState.runtimeTerminals = {}
 })

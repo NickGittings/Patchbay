@@ -482,10 +482,7 @@ impl AntigravityCache {
 
         if !force {
             let mut state = self.lock();
-            let current = state
-                .cached
-                .as_ref()
-                .map_or_else(|| Ok(None), |(_, r)| r.clone());
+            let current = state.cached.as_ref().map_or(Ok(None), |(_, r)| r.clone());
             if state
                 .cached
                 .as_ref()

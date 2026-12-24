@@ -195,8 +195,12 @@ the code registers with `reviews.registerCheck(id, fn)`. Auto runs every check o
 enabled when the run started in its validate stage, before each review, even when the effort
 skips the project's own validation. `fn` receives `{ taskId, componentIds }` and returns
 findings (`{ severity, title, detail?, file? }`). Findings at or above the run's severity floor
-send the run to fix, and the fix agent reads them as untrusted text. A check that throws or
-takes over 60 seconds is skipped and never blocks the run on its own.
+send the run to fix, and the fix agent reads them as untrusted text. Auto keeps the same
+check IDs across resumes. Unavailable checks, exceptions, timeouts after 60 seconds and malformed
+answers count as “did not run” unless the answer includes a blocking finding. Auto sends failures
+to review and fix first. If only missing results remain, automatic merge runs pause at Validate.
+Retry validation or explicitly continue without those checks for this revision. Ask-to-merge and
+in-place runs show incomplete validation and continue to review.
 
 ## Story board, network and secrets
 

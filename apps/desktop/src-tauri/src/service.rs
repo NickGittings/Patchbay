@@ -40,6 +40,8 @@ pub struct Bridge {
     routes: Mutex<HashMap<String, String>>,
     stopped: AtomicBool,
     retirement: Mutex<Retirement>,
+    /// Why the last connection attempts failed; cleared on connecting.
+    problem: Mutex<Problem>,
     /// The connected service is a previous build that kept running work through an update.
     outdated: AtomicBool,
     /// Held by the poller while it connects (possibly starting a service), so `shutdown`
@@ -63,6 +65,11 @@ enum RetirementState {
 struct Retirement {
     state: RetirementState,
     error: Option<String>,
+}
+#[derive(Default, serde::Serialize)]
+struct Problem {
+    issue: Option<session::ServiceIssue>,
+    startup: Option<session::StartupFailure>,
 }
 /// How long, and how far apart, recovery looks for a launch whose reply was lost.
 /// The service lists a launch only once it spawned, which takes well under a second.
@@ -109,6 +116,7 @@ impl Default for Bridge {
             routes: Mutex::default(),
             stopped: AtomicBool::new(false),
             retirement: Mutex::default(),
+            problem: Mutex::default(),
             outdated: AtomicBool::new(false),
             ensuring: Mutex::default(),
             stop_on_exit: AtomicBool::new(true),
@@ -361,7 +369,8 @@ impl Bridge {
     pub fn status(&self) -> serde_json::Value {
         let instance = self.instance.lock().unwrap().clone();
         let retirement = self.retirement.lock().unwrap();
-        serde_json::json!({"connected": instance.is_some(), "instanceId": instance.unwrap_or_default(), "retirement": *retirement, "outdated": self.outdated.load(Ordering::Acquire)})
+        let problem = self.problem.lock().unwrap();
+        serde_json::json!({"connected": instance.is_some(), "instanceId": instance.unwrap_or_default(), "issue": problem.issue, "startup": problem.startup, "retirement": *retirement, "outdated": self.outdated.load(Ordering::Acquire)})
     }
     /// One stop action is shared by all tiles and webviews until reconnection.
     pub fn retire(&self, app: &AppHandle) -> Result<(), String> {
@@ -416,6 +425,19 @@ impl Bridge {
         notify(serde_json::to_value(&*retirement).unwrap());
         result.map(|_| ())
     }
+    /// Record a failed connection attempt and return the event that reports it. A retry that fails
+    /// before it starts the service again says nothing new, so a startup failure stays reported.
+    fn failed(&self, error: &anyhow::Error) -> serde_json::Value {
+        let mut problem = self.problem.lock().unwrap();
+        let issue = session::service_issue(error);
+        if issue.is_some() || problem.issue != Some(session::ServiceIssue::StartupFailed) {
+            *problem = Problem {
+                issue,
+                startup: session::startup_failure(error).cloned(),
+            };
+        }
+        serde_json::json!({"connected": false, "issue": problem.issue, "startup": problem.startup})
+    }
     fn connected(&self, instance: &str) {
         // The same lock keeps a completed stop from restoring Reconnecting after
         // the poller has already connected to the replacement service.
@@ -423,6 +445,7 @@ impl Bridge {
         *self.instance.lock().unwrap() = Some(instance.into());
         self.outdated.store(false, Ordering::Release);
         *retirement = Retirement::default();
+        *self.problem.lock().unwrap() = Problem::default();
     }
     fn disconnected(&self) {
         self.instance.lock().unwrap().take();
@@ -601,10 +624,7 @@ impl Bridge {
                             }
                         }
                         Err(e) => {
-                            let _ = app.emit(
-                                SERVICE_EVENT,
-                                serde_json::json!({"connected": false, "issue": session::service_issue(&e)}),
-                            );
+                            let _ = app.emit(SERVICE_EVENT, bridge.failed(&e));
                             std::thread::sleep(Duration::from_millis(delay));
                             delay = (delay * 2).min(5000);
                         }
@@ -846,6 +866,23 @@ mod retirement_tests {
         );
         assert_eq!(missing, lost());
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_startup_failure_stays_reported_until_connected() {
+        let bridge = Bridge::default();
+        let startup = session::StartupFailure {
+            message: "History is invalid".into(),
+            damage: None,
+        };
+        bridge.failed(&startup.into());
+        let later = bridge.failed(&anyhow::anyhow!("startup lock unavailable"));
+        assert_eq!(later["issue"], "startupFailed");
+        assert_eq!(later["startup"]["message"], "History is invalid");
+        assert_eq!(bridge.status()["startup"], later["startup"]);
+        bridge.connected("replacement");
+        assert!(bridge.status()["issue"].is_null());
+        assert!(bridge.failed(&anyhow::anyhow!("gone"))["startup"].is_null());
     }
 
     #[test]

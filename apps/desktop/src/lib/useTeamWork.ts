@@ -47,6 +47,10 @@ export function useTeamWork(team: ChatTeam | undefined) {
   const restartNotice = team?.error === RESTART_NOTICE
   const issues = {
     teamError: !!team?.error && !restartNotice,
+    // Integrations held for the user; Chat's conflicts already repeat theirs as the team's error.
+    integrations: jobs.filter(
+      (job) => job.state === 'integrating' && !!job.error && job.error !== team?.error,
+    ),
     // A failed request's result goes to the lead, which reports it; only an unconfirmed one needs
     // the user to check what happened.
     requests: (team?.requests ?? []).filter((r) => r.state === 'uncertain'),
@@ -88,9 +92,13 @@ export type TeamWork = ReturnType<typeof useTeamWork>
 
 /** How many items need the user, and what they are in words. */
 export function teamFlags(work: TeamWork, team: ChatTeam | undefined) {
-  const { teamError, requests, messages } = work.issues
+  const { teamError, integrations, requests, messages } = work.issues
   const coordination =
-    Number(teamError) + Number(!!team?.reset?.error) + requests.length + messages.length
+    Number(teamError) +
+    Number(!!team?.reset?.error) +
+    integrations.length +
+    requests.length +
+    messages.length
   return {
     flagged: work.failures.length + work.asking.length + coordination,
     details: [

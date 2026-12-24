@@ -1,5 +1,4 @@
 import { LEAD_REDIRECT } from '../lib/autoSettings'
-import { isWindows } from '../lib/platform'
 import { discardSettings } from '../lib/confirm'
 import { RoleDraft, useRoleDraft } from './RoleDraft'
 import BackupSettings from './BackupSettings'
@@ -193,26 +192,27 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
             Review merges still ask.
           </p>
         </SettingsSection>
-        {isWindows && (
-          <SettingsSection title="Windows permissions">
-            <label className="settings-toggle">
-              <input
-                type="checkbox"
-                role="switch"
-                checked={settings[DANGEROUSLY_APPROVE_PERMISSIONS]}
-                onChange={(e) =>
-                  setSettings({ ...settings, [DANGEROUSLY_APPROVE_PERMISSIONS]: e.target.checked })
-                }
-              />
-              Dangerously auto-approve permissions
-            </label>
-            <p className="hint">
-              All agents, including reviewers and scanners, can run commands and change files
-              outside your project with your Windows account’s access. Disables supported provider
-              sandboxes. Applies when agents start or resume.
-            </p>
-          </SettingsSection>
-        )}
+        <SettingsSection title="Permissions">
+          <label className="settings-toggle">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={settings[DANGEROUSLY_APPROVE_PERMISSIONS]}
+              onChange={(e) =>
+                setSettings({ ...settings, [DANGEROUSLY_APPROVE_PERMISSIONS]: e.target.checked })
+              }
+            />
+            Dangerously auto-approve permissions
+          </label>
+          <p className="hint">
+            All agents, including planners, reviewers, scanners and Chat agents, can run any command
+            and change any file your user account can, inside or outside your project, without
+            asking. Turns off supported provider sandboxes. Applies when agents start or resume.
+            Before leaving Claude unattended, start it interactively and review its one-time bypass
+            warning. Claude waits for your choice. On macOS and Linux, Patchbay skips the Claude
+            bypass flag when running as root.
+          </p>
+        </SettingsSection>
         <SettingsSection title="Role defaults">
           {AGENT_ROLES.map((role) => {
             if (role === 'review')

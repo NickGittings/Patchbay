@@ -52,11 +52,13 @@ pub use briefing::with_pending_briefing;
 // never report a refused model and would drop the launched one.
 // Protocol 37 adds the `opencode` adapter, which an older service can't read.
 // Protocol 38 retains failed turns and tracks parallel Antigravity confirmations by tool call.
-// Windows needs a helper that applies the saved permission switch on every spawn.
 // 42/43 adds generation-checked Build dispatch and BuildControl. Retirement is unchanged.
 // 44/45 adds `Fix`, which continues a reviewer's conversation.
 // 46/47 drops the unused Build conversation preference from `Transition`.
-pub const PROTOCOL: u32 = if cfg!(windows) { 47 } else { 46 };
+// 48 applies the permission switch at spawn on every platform.
+// 49 resumes planners across briefing changes and keeps their plan request out of the process
+// environment; an older service would pass it on and start them fresh.
+pub const PROTOCOL: u32 = 49;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -65,7 +67,7 @@ pub const POLL_LIMIT: usize = 512;
 /// Earlier incarnations kept per session, oldest dropped first.
 const MAX_HISTORY: usize = 3;
 /// Output kept for earlier incarnations and in `sessions.json`. Live backlogs hold more for
-/// replay, but persisting them in full would rewrite several MiB per session every few seconds.
+/// replay, but persisting them in full would rewrite several MiB per session on every save.
 const PERSISTED_OUTPUT: usize = 512 * 1024;
 /// How much of a finished run's output is searched for a provider's resume hint.
 const CAPTURE_TAIL: usize = 4096;
@@ -147,6 +149,47 @@ impl std::fmt::Display for ProtocolMismatch {
 }
 impl std::error::Error for ProtocolMismatch {}
 
+use crate::recovery::{self, Choice, Damage};
+const STARTUP_ERROR: &str = "startup-error.json";
+
+#[derive(Debug)]
+struct HistoryDamaged(Damage);
+impl std::fmt::Display for HistoryDamaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Session history is invalid; retained for recovery. {}",
+            self.0.reason
+        )
+    }
+}
+impl std::error::Error for HistoryDamaged {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartupFailure {
+    pub message: String,
+    pub damage: Option<Damage>,
+}
+impl StartupFailure {
+    fn from_error(e: &anyhow::Error) -> Self {
+        Self {
+            message: format!("Session service unavailable. {e:#}"),
+            damage: e.downcast_ref::<HistoryDamaged>().map(|d| d.0.clone()),
+        }
+    }
+}
+impl std::fmt::Display for StartupFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for StartupFailure {}
+
+#[must_use]
+pub fn startup_failure(error: &anyhow::Error) -> Option<&StartupFailure> {
+    error.downcast_ref()
+}
+
 /// A connection failure the user has to resolve; reconnecting alone won't clear it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +198,7 @@ pub enum ServiceIssue {
     OlderServiceBusy,
     /// A newer version's service is running; it is never replaced.
     NewerService,
+    StartupFailed,
 }
 
 /// Classifies an error from connecting to the session service.
@@ -167,6 +211,7 @@ pub fn service_issue(error: &anyhow::Error) -> Option<ServiceIssue> {
         .downcast_ref::<ProtocolMismatch>()
         .is_some_and(|mismatch| mismatch.protocol > PROTOCOL)
         .then_some(ServiceIssue::NewerService)
+        .or_else(|| startup_failure(error).map(|_| ServiceIssue::StartupFailed))
 }
 
 /// Only cache confirmed refusals, keyed by runtime directory and service instance.
@@ -467,11 +512,28 @@ pub struct Record {
     /// Recovery copy of the original briefing, persisted only in private session history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub briefing_backup: Option<String>,
+    /// The briefing a resumed planner's conversation began with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_briefing: Option<ConversationBriefing>,
     pub interrupted: bool,
     pub request_ids: Vec<String>,
     /// The fix session that continued this reviewer's conversation, which it can't resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handed_to: Option<String>,
+}
+/// Most providers repeat a conversation's first briefing on every resume, so comparing only
+/// with the previous launch would miss a change made before it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationBriefing {
+    /// Digest of the briefing the conversation started with; empty when it isn't known, which
+    /// matches no briefing.
+    pub original: String,
+    /// The conversation `original` belongs to. `/clear` moves a planner to another one.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// The latest launch had a different briefing, which the conversation doesn't follow.
+    pub outdated: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -502,6 +564,41 @@ pub struct PreviewScan {
 pub struct PlannerScanOptions {
     pub scan_round: Option<String>,
     pub brief: Option<crate::context::AutoBrief>,
+    /// The request a chat lead's planner was started for.
+    #[serde(default)]
+    pub plan_request: Option<String>,
+}
+const SCAN_ROUND_ENV: &str = "PATCHBAY_SCAN_ROUND";
+const PLAN_BRIEF_ENV: &str = "PATCHBAY_SCAN_BRIEF";
+const PLAN_REQUEST_ENV: &str = "PATCHBAY_PLAN_REQUEST";
+impl PlannerScanOptions {
+    /// Retain these options with the launch, so a restart can brief the planner the same.
+    ///
+    /// # Errors
+    /// Fails if an option can't be encoded.
+    pub fn store(&self, env: &mut BTreeMap<String, String>) -> Result<()> {
+        if let Some(round) = &self.scan_round {
+            env.insert(SCAN_ROUND_ENV.into(), round.clone());
+        }
+        if let Some(brief) = &self.brief {
+            env.insert(PLAN_BRIEF_ENV.into(), serde_json::to_string(brief)?);
+        }
+        if let Some(request) = &self.plan_request {
+            env.insert(PLAN_REQUEST_ENV.into(), serde_json::to_string(request)?);
+        }
+        Ok(())
+    }
+    fn from_env(env: &BTreeMap<String, String>) -> Self {
+        Self {
+            scan_round: env.get(SCAN_ROUND_ENV).cloned(),
+            brief: env
+                .get(PLAN_BRIEF_ENV)
+                .and_then(|s| serde_json::from_str(s).ok()),
+            plan_request: env
+                .get(PLAN_REQUEST_ENV)
+                .and_then(|s| serde_json::from_str(s).ok()),
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartMode<'a> {
@@ -512,6 +609,7 @@ enum StartMode<'a> {
         continues: bool,
     },
     Normal,
+    RestartNotice(&'a str),
     Managed,
     NewConversation {
         generation: Option<u64>,
@@ -608,7 +706,7 @@ pub enum Request {
         #[serde(default)]
         purpose: Option<crate::pty::LaunchPurpose>,
     },
-    /// A restart may continue only when the newly prepared settings and briefing match.
+    /// Planner restarts match provider and folder. Other agents also check their launch context.
     Restart {
         request_id: String,
         metadata: Box<Metadata>,
@@ -913,13 +1011,27 @@ impl Client {
                 Ok(client) => return Ok(client),
                 Err(e) => e,
             };
+            if spawned.is_some()
+                && let Ok(bytes) = std::fs::read(dir.join(STARTUP_ERROR))
+                && let Ok(failure) = serde_json::from_slice::<StartupFailure>(&bytes)
+            {
+                return Err(failure.into());
+            }
             if Instant::now() >= until {
+                if spawned.is_some() {
+                    let failure = StartupFailure::from_error(&error);
+                    return Err(error.context(failure));
+                }
                 return Err(error.context("Session service unavailable; no work was restarted"));
             }
             if service_stopped(dir)?
                 && spawned.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
             {
-                spawn_helper(dir, helper)?;
+                let _ = std::fs::remove_file(dir.join(STARTUP_ERROR));
+                spawn_helper(dir, helper).map_err(|e| {
+                    let failure = StartupFailure::from_error(&e);
+                    e.context(failure)
+                })?;
                 spawned = Some(Instant::now());
             } else if spawned.is_none() && !retired {
                 // Transport failures may mean shutdown succeeded but its reply was lost.
@@ -1195,6 +1307,8 @@ fn spawn_helper(dir: &Path, helper: &Path) -> Result<()> {
 }
 #[derive(Default)]
 struct Events {
+    // PTY generations are unique across sessions, even after a restart.
+    recovery: HashMap<u64, RecoveryStatus>,
     end: u64,
     bytes: usize,
     ring: VecDeque<(usize, Envelope)>,
@@ -1257,10 +1371,10 @@ pub struct Service {
     persistence: Mutex<()>,
     instance: String,
     dir: PathBuf,
-    /// Records or lifecycle changed: persisted within `SAVE_DIRTY`.
+    /// Records, lifecycle or replies changed: persisted within `SAVE_DIRTY`.
     dirty: AtomicBool,
-    /// Only output arrived: persisted within `SAVE_OUTPUT`.
-    output_dirty: AtomicBool,
+    /// Output, status, activity or progress changed: persisted within `SAVE_DEFERRED`.
+    deferred_dirty: AtomicBool,
     shutdown: AtomicBool,
     stopping: AtomicBool,
     clients: AtomicUsize,
@@ -1310,16 +1424,68 @@ struct MaintenanceLease {
     expires: Instant,
 }
 const SAVE_DIRTY: Duration = Duration::from_millis(500);
-const SAVE_OUTPUT: Duration = Duration::from_secs(5);
+const SAVE_DEFERRED: Duration = Duration::from_secs(30);
+fn read_records(path: &Path) -> Result<BTreeMap<String, Record>> {
+    let damaged = |reason| HistoryDamaged(Damage::new::<BTreeMap<String, Record>>(path, reason));
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(damaged(e.to_string()).into()),
+    };
+    Ok(serde_json::from_slice(&bytes).map_err(|e| damaged(e.to_string()))?)
+}
+
+/// Repair session history while no service can write it.
+/// # Errors
+/// Fails for a running service, invalid previous history or a filesystem error.
+pub fn recover_history(dir: &Path, choice: Choice) -> Result<()> {
+    let startup = lock(&dir.join("startup.lock"))?;
+    startup.lock()?;
+    let lifetime = lock(&dir.join("service.lock"))?;
+    let until = Instant::now() + Duration::from_secs(2);
+    while lifetime.try_lock().is_err() {
+        anyhow::ensure!(Instant::now() < until, "Session service is still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let path = dir.join("sessions.json");
+    if read_records(&path).is_ok() {
+        return Ok(());
+    }
+    match choice {
+        Choice::SetAside => recovery::set_aside(&path),
+        Choice::Restore => {
+            let bytes = std::fs::read(recovery::previous(&path))?;
+            serde_json::from_slice::<BTreeMap<String, Record>>(&bytes)
+                .context("Invalid previous session history")?;
+            recovery::replace_damaged(&path, &bytes)
+        }
+    }
+}
+
+fn damaged_floor(dir: &Path) -> Result<u64> {
+    let mut floor = 0;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(floor),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(stamp) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("sessions.damaged-"))
+            .and_then(|n| n.strip_suffix(".json"))
+            .and_then(|n| n.parse::<u64>().ok())
+        {
+            floor = floor.max(stamp);
+        }
+    }
+    Ok(floor)
+}
+
 impl Service {
     fn load(dir: &Path) -> Result<Arc<Self>> {
-        let path = dir.join("sessions.json");
-        let mut records: BTreeMap<String, Record> = if path.exists() {
-            serde_json::from_slice(&std::fs::read(path)?)
-                .context("Session history is invalid; retained for recovery")?
-        } else {
-            BTreeMap::new()
-        };
+        let mut records = read_records(&dir.join("sessions.json"))?;
         for record in records.values_mut() {
             if record.briefing_backup.is_none() {
                 record.briefing_backup = crate::context::briefing_backup(&record.spec);
@@ -1350,7 +1516,8 @@ impl Service {
             .flat_map(|r| r.snapshot.iter().chain(r.history.iter()))
             .map(|s| s.generation)
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(damaged_floor(dir)?);
         anyhow::ensure!(
             generation < u64::MAX,
             "Invalid persisted process generation"
@@ -1374,7 +1541,7 @@ impl Service {
             instance: uuid::Uuid::new_v4().to_string(),
             dir: dir.into(),
             dirty: AtomicBool::new(true),
-            output_dirty: AtomicBool::new(false),
+            deferred_dirty: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             clients: AtomicUsize::new(0),
@@ -1524,6 +1691,7 @@ impl Service {
                 launch_command: r.launch_command.clone(),
                 restart_context: r.restart_context.clone(),
                 briefing_backup: r.briefing_backup.clone(),
+                conversation_briefing: r.conversation_briefing.clone(),
                 interrupted: r.interrupted,
                 request_ids: r.request_ids.clone(),
                 handed_to: r.handed_to.clone(),
@@ -1585,6 +1753,7 @@ impl Service {
                     launch_command: String::new(),
                     restart_context: None,
                     briefing_backup: None,
+                    conversation_briefing: r.conversation_briefing.clone(),
                     interrupted: r.interrupted,
                     request_ids,
                     handed_to: r.handed_to.clone(),
@@ -1604,28 +1773,29 @@ impl Service {
                 (r.id.clone(), r)
             })
             .collect();
-        atomic_write(
-            &self.dir.join("sessions.json"),
-            &serde_json::to_vec(&records)?,
-        )
+        let path = self.dir.join("sessions.json");
+        let bytes = serde_json::to_vec(&records)?;
+        let _ = recovery::keep_previous(&path);
+        atomic_write(&path, &bytes)
     }
     /// Consume dirty flags before writing so concurrent updates survive the save.
     fn save_if_due(
         &self,
-        metadata_due: bool,
-        output_due: bool,
+        prompt_due: bool,
+        deferred_due: bool,
         write: impl FnOnce() -> Result<()>,
     ) -> Result<bool> {
-        let metadata = metadata_due && self.dirty.swap(false, Ordering::AcqRel);
-        let output = (metadata || output_due) && self.output_dirty.swap(false, Ordering::AcqRel);
-        if !metadata && !output {
+        let prompt = prompt_due && self.dirty.swap(false, Ordering::AcqRel);
+        let deferred =
+            (prompt || deferred_due) && self.deferred_dirty.swap(false, Ordering::AcqRel);
+        if !prompt && !deferred {
             return Ok(false);
         }
         if let Err(error) = write() {
-            // Retry the entire snapshot, including any output consumed above.
+            // Retry the entire snapshot, including any deferred updates consumed above.
             self.dirty.store(true, Ordering::Release);
-            if output {
-                self.output_dirty.store(true, Ordering::Release);
+            if deferred {
+                self.deferred_dirty.store(true, Ordering::Release);
             }
             return Err(error);
         }
@@ -1728,7 +1898,7 @@ impl Service {
         metadata: Metadata,
         spec: SessionSpec,
     ) -> Result<String> {
-        // An unreadable fingerprint disables automatic resume without blocking launch.
+        // Planners can resume even without a readable fingerprint.
         let restart_context = restart_context(&metadata, &spec).ok().flatten();
         self.start_fresh(request, metadata, spec, restart_context, StartMode::Normal)
     }
@@ -1844,7 +2014,7 @@ impl Service {
         request: String,
         mut metadata: Metadata,
         mut spec: SessionSpec,
-        original_command: Option<String>,
+        resumed: Option<Resumed>,
         mode: StartMode<'_>,
         restart_context: Option<String>,
     ) -> Result<String> {
@@ -1877,7 +2047,7 @@ impl Service {
         if !retried && (mode.new_conversation() || !self.pty.is_running(&id)) {
             crate::opencode::check_launch(&spec.command, &spec.cwd, &spec.env)?;
         }
-        // Keep the original command in history so changing the Windows switch
+        // Keep the original command in history so changing the auto-approval switch
         // works for resumed conversations, including native review follow-ups.
         let runtime_command =
             crate::context::runtime_command(metadata.kind, &spec.command, &spec.env)?;
@@ -1990,7 +2160,7 @@ impl Service {
                     request,
                     metadata,
                     spec,
-                    original_command,
+                    resumed,
                     mode,
                     restart_context,
                 );
@@ -2035,6 +2205,8 @@ impl Service {
             None
         };
         spec.env.remove(crate::context::CHECKED_PERMISSIONS_ENV);
+        spec.env
+            .retain(|key, _| !key.eq_ignore_ascii_case(crate::agent_hooks::AUTO_APPROVED_ENV));
         // Every launch path (desktop, CLI, extensions and graph actions) records the task name.
         // A resumed or older request can keep its retained title if the task is no longer stored.
         if let Some(task) = metadata.task.as_deref()
@@ -2071,9 +2243,14 @@ impl Service {
         requests.push(request);
         // Only recent launches can be retried; older request ids are useless.
         requests.drain(..requests.len().saturating_sub(16));
-        let briefing_backup = original_command
+        // Only a Resume reuses the recorded briefing. A restart or fix wrote its own, often to the
+        // same path.
+        let reuses_briefing = resumed.as_ref().is_some_and(|r| !r.relaunch);
+        let (original_command, conversation_briefing) =
+            resumed.map_or((None, None), |r| (Some(r.command), r.briefing));
+        let briefing_backup = previous
             .as_ref()
-            .and(previous.as_ref())
+            .filter(|_| reuses_briefing)
             .filter(|r| {
                 r.spec.env.get(crate::context::CONTEXT_ENV)
                     == spec.env.get(crate::context::CONTEXT_ENV)
@@ -2087,6 +2264,7 @@ impl Service {
                 metadata,
                 spec: spec.clone(),
                 briefing_backup,
+                conversation_briefing,
                 snapshot: None,
                 history,
                 launch_command: original_command.unwrap_or_else(|| spec.command.clone()),
@@ -2098,7 +2276,16 @@ impl Service {
         );
         drop(records);
         if let Some(command) = runtime_command {
+            spec.env
+                .insert(crate::agent_hooks::AUTO_APPROVED_ENV.into(), "1".into());
             spec.command = command;
+        }
+        // The record keeps these for a restart; long text must not reach the process environment.
+        spec.env.remove(PLAN_BRIEF_ENV);
+        spec.env.remove(PLAN_REQUEST_ENV);
+        // Only this launch should report the restart outcome. Keep later Resume notices intact.
+        if let StartMode::RestartNotice(message) = mode {
+            prepend_notice(&mut spec, message.into());
         }
         let mut delivering = false;
         let spawned = self
@@ -2217,10 +2404,7 @@ impl Service {
             &spec,
         )?;
         let outcome = route.outcome();
-        spec.notice = Some(match spec.notice.take() {
-            Some(notice) => format!("{outcome} · {notice}"),
-            None => outcome,
-        });
+        prepend_notice(&mut spec, outcome);
         let crate::fix::Route::Continue {
             conversation,
             command,
@@ -2239,7 +2423,11 @@ impl Service {
             request,
             metadata,
             spec,
-            Some(original),
+            Some(Resumed {
+                command: original,
+                briefing: None,
+                relaunch: true,
+            }),
             StartMode::Fix {
                 handoff,
                 continues: true,
@@ -2302,7 +2490,7 @@ impl Service {
             crate::adapters::valid_id(&conversation),
             "Invalid conversation ID"
         );
-        let (mut metadata, mut spec, launch_command, restart_context, backup) = {
+        let (mut metadata, mut spec, launch_command, restart_context, backup, briefing) = {
             let records = self.records.lock().unwrap();
             let r = records.get(id).context("Unknown session")?;
             if r.request_ids.contains(&request) {
@@ -2314,6 +2502,11 @@ impl Service {
                 r.launch_command.clone(),
                 r.restart_context.clone(),
                 r.briefing_backup.clone(),
+                // Another conversation began with a briefing this record doesn't know.
+                r.conversation_briefing
+                    .as_ref()
+                    .filter(|_| r.metadata.conversation_id.as_ref() == Some(&conversation))
+                    .map(|_| original_briefing(r)),
             )
         };
         anyhow::ensure!(
@@ -2338,13 +2531,14 @@ impl Service {
         crate::context::restore_briefing(&spec, backup.as_deref())?;
         let restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
         let launch_command = crate::opencode::current_launch(&launch_command);
-        let original = prepare_resume(&metadata, &mut spec, &launch_command)?;
+        let prepared = prepare_resume(&metadata, &mut spec, &launch_command)?;
+        let resumed = prepared.resumed(briefing, &metadata, &spec);
         let _ = crate::profiles::launch_token(&spec.command)?;
         self.start_with_command(
             request,
             metadata,
             spec,
-            Some(original),
+            Some(resumed),
             StartMode::NewConversation {
                 generation: Some(generation),
             },
@@ -2410,6 +2604,8 @@ impl Service {
             &metadata.terminal_id,
             metadata.task.as_deref(),
         );
+        let planner = metadata.kind == TerminalKind::Agent
+            && metadata.component_id == crate::model::PLAN_SCOPE;
         // Read only what Restart needs; records also carry earlier runs' output.
         let known = self.records.lock().unwrap().get(&id).map(|r| {
             (
@@ -2417,9 +2613,13 @@ impl Service {
                 r.restart_context.clone(),
                 r.metadata.command.clone(),
                 r.spec.resume_command.clone(),
+                r.metadata.adapter,
+                r.spec.cwd.clone(),
             )
         });
-        let Some((retried, recorded_context, recorded_command, recorded_resume)) = known else {
+        let Some((retried, recorded_context, recorded_command, recorded_resume, adapter, cwd)) =
+            known
+        else {
             return self.start(request_id, metadata, spec);
         };
         if retried {
@@ -2428,12 +2628,16 @@ impl Service {
         if let Some(r) = self.records.lock().unwrap().get(&id) {
             check_handed(r)?;
         }
-        // An unreadable fingerprint disables automatic resume without blocking launch.
+        // Planners can resume even without a readable fingerprint.
         let context = restart_context(&metadata, &spec).ok().flatten();
-        if metadata.kind == TerminalKind::Agent
-            && metadata.adapter.is_some()
-            && context.is_some()
-            && (context == recorded_context
+        let mismatch = planner_restart_mismatch(&metadata, &spec, adapter, &cwd);
+        let matches = if planner {
+            mismatch.is_none()
+        } else {
+            metadata.kind == TerminalKind::Agent
+                && metadata.adapter.is_some()
+                && context.is_some()
+                && (context == recorded_context
                 // A native review reruns afresh: its resume can't fall back, and a refused
                 // model may have left no conversation.
                 || !native_codex_review(&metadata, &spec)
@@ -2444,10 +2648,14 @@ impl Service {
                         recorded_resume.as_deref(),
                         recorded_context.as_deref(),
                     ))
-        {
+        };
+        let mut notice = mismatch
+            .filter(|_| planner)
+            .map(|reason| format!("Started a new conversation · {reason}"));
+        if matches {
             // Read the final native hooks and output only for a matching restart.
             self.refresh_restart_conversation(&id);
-            let (conversation_id, conversation_pinned) = self
+            let (conversation_id, conversation_pinned, original) = self
                 .records
                 .lock()
                 .unwrap()
@@ -2456,11 +2664,20 @@ impl Service {
                     (
                         r.metadata.conversation_id.clone(),
                         r.metadata.conversation_pinned,
+                        planner.then(|| original_briefing(r)),
                     )
                 })
                 .context("Unknown session")?;
             // Resume the conversation with this launch's credentials, briefing and names.
             let mut resume_metadata = metadata.clone();
+            // A newly pinned conversation began with a briefing this record doesn't know.
+            let original = original.map(|digest| {
+                if metadata.conversation_pinned && metadata.conversation_id != conversation_id {
+                    String::new()
+                } else {
+                    digest
+                }
+            });
             if !resume_metadata.conversation_pinned {
                 resume_metadata.conversation_id = conversation_id;
                 resume_metadata.conversation_pinned = conversation_pinned;
@@ -2470,14 +2687,25 @@ impl Service {
             let candidate = crate::context::owned_briefing(&resumed);
             let launch_command = resumed.command.clone();
             match prepare_resume(&resume_metadata, &mut resumed, &launch_command) {
-                Ok(original_command) => {
+                Ok(prepared) => {
+                    let mut launch = prepared.resumed(original, &resume_metadata, &resumed);
+                    launch.relaunch = true;
+                    let earlier = launch.briefing.as_ref().is_some_and(|b| b.outdated).then(|| {
+                        format!(
+                            "Resumed with its earlier briefing · ask the planner to read {} for current highlights and plan",
+                            crate::context::context_file_var()
+                        )
+                    });
+                    let mode = earlier
+                        .as_deref()
+                        .map_or(StartMode::Normal, StartMode::RestartNotice);
                     // Return launch errors: a lost reply must never cause a fresh launch.
                     let result = self.start_with_command(
                         request_id,
                         resume_metadata,
                         resumed,
-                        Some(original_command),
-                        StartMode::Normal,
+                        Some(launch),
+                        mode,
                         context,
                     );
                     if let Some(file) = candidate {
@@ -2495,10 +2723,16 @@ impl Service {
                     if unanswered || native_codex_review(&resume_metadata, &resumed) {
                         return Err(error);
                     }
+                    if planner {
+                        notice = Some(format!("Started a new conversation · {error}"));
+                    }
                 }
             }
         }
-        self.start_fresh(request_id, metadata, spec, context, StartMode::Normal)
+        let mode = notice
+            .as_deref()
+            .map_or(StartMode::Normal, StartMode::RestartNotice);
+        self.start_fresh(request_id, metadata, spec, context, mode)
     }
 
     fn refresh_restart_conversation(&self, id: &str) {
@@ -2536,7 +2770,7 @@ impl Service {
         purpose: Option<crate::pty::LaunchPurpose>,
         manual: bool,
     ) -> Result<String> {
-        let (mut metadata, mut spec, launch_command, restart_context, briefing_backup) = {
+        let (mut metadata, mut spec, launch_command, restart_context, briefing_backup, briefing) = {
             let records = self.records.lock().unwrap();
             let r = records.get(id).context("Unknown session")?;
             if r.request_ids.contains(&request_id) {
@@ -2549,6 +2783,9 @@ impl Service {
                 r.launch_command.clone(),
                 r.restart_context.clone(),
                 r.briefing_backup.clone(),
+                r.conversation_briefing
+                    .as_ref()
+                    .map(|_| original_briefing(r)),
             )
         };
         if let Some(purpose) = purpose {
@@ -2558,13 +2795,14 @@ impl Service {
         crate::context::restore_briefing(&spec, briefing_backup.as_deref())?;
         let restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
         let launch_command = crate::opencode::current_launch(&launch_command);
-        let original = prepare_resume(&metadata, &mut spec, &launch_command)?;
+        let prepared = prepare_resume(&metadata, &mut spec, &launch_command)?;
+        let resumed = prepared.resumed(briefing, &metadata, &spec);
         // Keep the original launch command for later resumes; context environment persists.
         self.start_with_command(
             request_id,
             metadata,
             spec,
-            Some(original),
+            Some(resumed),
             StartMode::Normal,
             restart_context,
         )
@@ -2688,14 +2926,7 @@ impl Service {
                 let options = records
                     .get(&id)
                     .filter(|r| r.metadata.component_id == crate::model::PLAN_SCOPE)
-                    .map(|r| PlannerScanOptions {
-                        scan_round: r.spec.env.get("PATCHBAY_SCAN_ROUND").cloned(),
-                        brief: r
-                            .spec
-                            .env
-                            .get("PATCHBAY_SCAN_BRIEF")
-                            .and_then(|s| serde_json::from_str(s).ok()),
-                    })
+                    .map(|r| PlannerScanOptions::from_env(&r.spec.env))
                     .unwrap_or_default();
                 serde_json::to_value(options)?
             }
@@ -3495,6 +3726,98 @@ fn validate_fresh_command(command: &str) -> Result<()> {
     Ok(())
 }
 
+// Saving a plan changes the briefing. Only the provider and its history folder must match.
+fn planner_restart_mismatch(
+    metadata: &Metadata,
+    spec: &SessionSpec,
+    adapter: Option<Adapter>,
+    cwd: &Path,
+) -> Option<&'static str> {
+    if metadata.adapter != adapter {
+        Some("Provider changed")
+    } else if !same_folder(&spec.cwd, cwd) {
+        Some("Working folder changed")
+    } else if adapter.is_none() {
+        Some("No provider adapter is configured")
+    } else {
+        None
+    }
+}
+
+/// Whether two paths name one folder, such as `/var` and `/private/var` on macOS.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn digest(briefing: &str) -> String {
+    crate::workspace::session_id("briefing", briefing, "")
+}
+
+/// The digest of the briefing a launch is about to use, or `None` if its file can't be read.
+fn current_briefing(spec: &SessionSpec) -> Option<String> {
+    match spec.env.get(crate::context::CONTEXT_ENV) {
+        Some(file) => std::fs::read_to_string(file).ok().map(|text| digest(&text)),
+        None => Some(digest("")),
+    }
+}
+
+/// [`ConversationBriefing::original`] for a record's current conversation. One begun inside the
+/// terminal, as by `/clear`, started with its latest launch's briefing. That is read only from
+/// the recovery copy: a restart has already written its new briefing to the same file.
+fn original_briefing(record: &Record) -> String {
+    match &record.conversation_briefing {
+        Some(b)
+            if b.conversation.is_none() || b.conversation == record.metadata.conversation_id =>
+        {
+            b.original.clone()
+        }
+        _ if !record.spec.env.contains_key(crate::context::CONTEXT_ENV) => digest(""),
+        _ => record
+            .briefing_backup
+            .as_deref()
+            .map(digest)
+            .unwrap_or_default(),
+    }
+}
+
+/// How a launch continues its provider conversation.
+struct Resumed {
+    /// The launch's command before it was made to resume.
+    command: String,
+    briefing: Option<ConversationBriefing>,
+    /// The launch was prepared again with its own briefing, unlike a Resume of the recorded one.
+    relaunch: bool,
+}
+
+/// A checked resume from [`prepare_resume`].
+#[derive(Debug)]
+struct Prepared {
+    command: String,
+    /// The conversation follows this launch's briefing, not the one it started with.
+    rebriefed: bool,
+}
+impl Prepared {
+    /// `original` is the digest of the briefing a planner's conversation started with.
+    fn resumed(self, original: Option<String>, metadata: &Metadata, spec: &SessionSpec) -> Resumed {
+        Resumed {
+            command: self.command,
+            briefing: original.map(|original| ConversationBriefing {
+                outdated: !self.rebriefed && current_briefing(spec).as_ref() != Some(&original),
+                original,
+                conversation: metadata.conversation_id.clone(),
+            }),
+            relaunch: false,
+        }
+    }
+}
+
+fn prepend_notice(spec: &mut SessionSpec, message: String) {
+    spec.notice = Some(match spec.notice.take() {
+        Some(notice) => format!("{message} · {notice}"),
+        None => message,
+    });
+}
+
 /// Prefer the final native conversation, then the provider's exit hint, so new evidence
 /// after `/clear` replaces the stored ID. Without a hint, callers retain the known ID.
 fn restart_conversation(adapter: Adapter, snapshot: &Snapshot) -> Option<String> {
@@ -3576,7 +3899,7 @@ fn prepare_resume(
     metadata: &Metadata,
     spec: &mut SessionSpec,
     launch_command: &str,
-) -> Result<String> {
+) -> Result<Prepared> {
     let original = if launch_command.is_empty() {
         spec.command.clone()
     } else {
@@ -3594,7 +3917,10 @@ fn prepare_resume(
     if spec.rerun_on_resume && !codex_review {
         spec.command.clone_from(&original);
         crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
-        return Ok(original);
+        return Ok(Prepared {
+            command: original,
+            rebriefed: false,
+        });
     }
     // Legacy review records stored the exec command as their resume command.
     let followup = codex_review
@@ -3616,14 +3942,30 @@ fn prepare_resume(
     })?;
     spec.command = adapter.resume_with_env(resume_command, conversation, &spec.cwd, &spec.env)?;
     // A fix may hold a former reviewer's conversation, whose read-only briefing must stay gone.
-    if metadata.component_id == crate::model::TASK_ROOT_SCOPE && metadata.branch.is_some() {
-        let option =
-            crate::adapters::fresh_prompt_option(adapter, resume_command, &spec.cwd, &spec.env)?;
-        spec.command.push_str(&option);
+    let mut rebriefed = false;
+    let planner = metadata.component_id == crate::model::PLAN_SCOPE;
+    if (planner && adapter == Adapter::Claude)
+        || (metadata.component_id == crate::model::TASK_ROOT_SCOPE && metadata.branch.is_some())
+    {
+        match crate::adapters::fresh_prompt_option(adapter, resume_command, &spec.cwd, &spec.env) {
+            // Without the option, an older Claude never repeats an earlier briefing.
+            Ok(option) => {
+                spec.command.push_str(&option);
+                rebriefed = adapter == Adapter::Claude;
+            }
+            // A failed --help probe should not cost a planner its conversation.
+            Err(_) if planner => {
+                crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
     }
-    Ok(original)
+    Ok(Prepared {
+        command: original,
+        rebriefed,
+    })
 }
 
 /// Whether only the model differs from the recorded launch, or any setting of an `OpenCode` local
@@ -3724,6 +4066,49 @@ fn event_size(event: &TerminalEvent) -> usize {
         _ => 1024,
     }
 }
+#[derive(Default, PartialEq, Eq)]
+struct RecoveryStatus {
+    turn_end: Option<crate::status::AgentState>,
+    limit_stopped_ms: Option<u64>,
+    model_rejected: Option<String>,
+}
+
+impl Events {
+    // A changed conversation ID is promoted separately by capture_conversations.
+    fn saves_promptly(&mut self, event: &TerminalEvent) -> bool {
+        use crate::status::AgentState;
+        match event {
+            TerminalEvent::Started { .. } | TerminalEvent::Reply { .. } => true,
+            TerminalEvent::Exited { generation, .. } => {
+                self.recovery.remove(generation);
+                true
+            }
+            TerminalEvent::Status {
+                generation, status, ..
+            } => {
+                // A turn can finish without a Reply. Ignore work/approval churn.
+                let agent = status.agent.as_ref();
+                let next = RecoveryStatus {
+                    turn_end: agent.map(|a| a.state).filter(|state| {
+                        !matches!(state, AgentState::Working | AgentState::NeedsInput)
+                    }),
+                    limit_stopped_ms: agent.and_then(|a| a.limit_stopped_ms),
+                    model_rejected: status.model_rejected.clone(),
+                };
+                let previous = self.recovery.entry(*generation).or_default();
+                if *previous == next {
+                    return false;
+                }
+                *previous = next;
+                true
+            }
+            TerminalEvent::Activity { .. }
+            | TerminalEvent::Progress { .. }
+            | TerminalEvent::Output { .. } => false,
+        }
+    }
+}
+
 impl EventSink for Service {
     fn emit(&self, event: TerminalEvent) {
         // Called by the PTY threads, sometimes under a backlog lock: never read
@@ -3745,12 +4130,12 @@ impl EventSink for Service {
                 conversation.clone(),
             ));
         }
-        let output = matches!(event, TerminalEvent::Output { .. });
         if let TerminalEvent::Exited { session_id, .. } = &event {
             self.exited.lock().unwrap().push(session_id.clone());
         }
         let size = event_size(&event);
         let mut events = self.events.lock().unwrap();
+        let prompt = events.saves_promptly(&event);
         events.end += 1;
         let envelope = Envelope {
             instance_id: self.instance.clone(),
@@ -3764,10 +4149,10 @@ impl EventSink for Service {
                 events.bytes -= size;
             }
         }
-        if output {
-            self.output_dirty.store(true, Ordering::Release);
-        } else {
+        if prompt {
             self.dirty.store(true, Ordering::Release);
+        } else {
+            self.deferred_dirty.store(true, Ordering::Release);
         }
     }
 }
@@ -3778,34 +4163,76 @@ impl EventSink for Service {
 /// # Errors
 /// Fails if the runtime directory, lock, listener or records can't be set up.
 pub fn serve(dir: &Path) -> Result<()> {
+    serve_with(
+        dir,
+        |listener| listener.accept().map(|(stream, _)| stream),
+        accept_retry_delay,
+    )
+}
+
+/// How long to wait after `failures` accept errors in a row: from 100 ms up to 2 s, well
+/// within the time a connecting client waits.
+fn accept_retry_delay(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(5);
+    Duration::from_millis(100 << doublings).min(Duration::from_secs(2))
+}
+
+/// [`serve`] with its accept call and retry delay injected.
+fn serve_with(
+    dir: &Path,
+    mut accept: impl FnMut(&TcpListener) -> std::io::Result<TcpStream>,
+    mut retry_delay: impl FnMut(u32) -> Duration,
+) -> Result<()> {
     private_dir(dir)?;
     let lifetime = lock(&dir.join("service.lock"))?;
     if lifetime.try_lock().is_err() {
         return Ok(());
     }
-    let service = Service::load(dir)?;
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    listener.set_nonblocking(true)?;
-    let binary = std::env::current_exe().unwrap_or_default();
-    let built = built_ms(&binary);
-    let endpoint = Endpoint {
-        protocol: PROTOCOL,
-        port: listener.local_addr()?.port(),
-        token: uuid::Uuid::new_v4().to_string(),
-        instance: service.instance.clone(),
-        built_ms: built,
-        binary: binary.clone(),
-    };
-    atomic_write(&dir.join("endpoint.json"), &serde_json::to_vec(&endpoint)?)?;
+    let error_path = dir.join(STARTUP_ERROR);
+    let _ = std::fs::remove_file(&error_path);
+    let (service, listener, endpoint, binary, built) = (|| -> Result<_> {
+        let service = Service::load(dir)?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let binary = std::env::current_exe().unwrap_or_default();
+        let built = built_ms(&binary);
+        let endpoint = Endpoint {
+            protocol: PROTOCOL,
+            port: listener.local_addr()?.port(),
+            token: uuid::Uuid::new_v4().to_string(),
+            instance: service.instance.clone(),
+            built_ms: built,
+            binary: binary.clone(),
+        };
+        atomic_write(&dir.join("endpoint.json"), &serde_json::to_vec(&endpoint)?)?;
+        Ok((service, listener, endpoint, binary, built))
+    })()
+    .inspect_err(|e| {
+        if let Ok(bytes) = serde_json::to_vec(&StartupFailure::from_error(e)) {
+            let _ = atomic_write(&error_path, &bytes);
+        }
+    })?;
     let token = Arc::new(endpoint.token);
     let mut idle = Instant::now();
     let mut saved = Instant::now();
-    let mut saved_output = Instant::now();
+    let mut saved_deferred = Instant::now();
     let mut owner_checked = Instant::now();
     let next = AtomicUsize::new(1);
+    let mut accept_failures = 0_u32;
+    let mut accept_retry: Option<Instant> = None;
     while !service.shutdown.load(Ordering::Acquire) {
-        match listener.accept() {
-            Ok((mut stream, _)) => {
+        let mut interrupted = false;
+        // Only accepting backs off: saves, the owner check and shutdown stay on schedule.
+        let accepted = if accept_retry.is_some_and(|at| Instant::now() < at) {
+            None
+        } else {
+            accept_retry = None;
+            Some(accept(&listener))
+        };
+        match accepted {
+            None => {}
+            Some(Ok(mut stream)) => {
+                accept_failures = 0;
                 let service = service.clone();
                 let token = token.clone();
                 let connection = next.fetch_add(1, Ordering::Relaxed);
@@ -3817,24 +4244,31 @@ pub fn serve(dir: &Path) -> Result<()> {
                     service.clients.fetch_sub(1, Ordering::AcqRel);
                 });
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(e) => return Err(e.into()),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::WouldBlock => accept_failures = 0,
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => interrupted = true,
+            // Such as running out of file descriptors. Running terminals must outlive it.
+            Some(Err(e)) => {
+                accept_failures = accept_failures.saturating_add(1);
+                let delay = retry_delay(accept_failures);
+                eprintln!("Accepting a session client failed, retrying in {delay:?}: {e}");
+                accept_retry = Some(Instant::now() + delay);
+            }
         }
         service.capture_conversations();
         match service.save_if_due(
             saved.elapsed() >= SAVE_DIRTY,
-            saved_output.elapsed() >= SAVE_OUTPUT,
+            saved_deferred.elapsed() >= SAVE_DEFERRED,
             || service.persist(),
         ) {
             Ok(true) => {
                 saved = Instant::now();
-                saved_output = Instant::now();
+                saved_deferred = Instant::now();
             }
             Ok(false) => {}
             Err(e) => {
                 eprintln!("Session persistence failed: {e}");
                 saved = Instant::now();
-                saved_output = saved;
+                saved_deferred = saved;
             }
         }
         if owner_checked.elapsed() >= OWNER_CHECK {
@@ -3850,9 +4284,7 @@ pub fn serve(dir: &Path) -> Result<()> {
             // a new service once this one releases its lock.
             let _ = std::fs::remove_file(dir.join("endpoint.json"));
             std::thread::sleep(Duration::from_millis(50));
-            if let Ok((stream, _)) = listener.accept() {
-                drop(stream);
-            }
+            drop(accept(&listener));
             if service.clients.load(Ordering::Acquire) == 0 && !service.pty.has_running() {
                 break;
             }
@@ -3869,7 +4301,9 @@ pub fn serve(dir: &Path) -> Result<()> {
             )?;
             idle = Instant::now();
         }
-        std::thread::sleep(Duration::from_millis(25));
+        if !interrupted {
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
     service.capture_conversations();
     service.persist()?;
@@ -3948,6 +4382,138 @@ mod tests {
             30 * 400 * 4 + 1024
         );
     }
+    fn seed_history(service: &Service, dir: &Path, count: usize) {
+        let snapshot = serde_json::json!({
+            "data": "", "end": 524288, "generation": 1, "running": false,
+            "exitCode": 0, "startedMs": 1, "exitedMs": 2, "truncated": false,
+            "status": crate::status::SessionStatus::default(), "notice": null,
+        });
+        let mut record: Record = serde_json::from_value(serde_json::json!({
+            "id":"bench", "metadata":{"projectId":"p", "projectName":"P",
+                "projectRoot":dir, "componentId":"web", "terminalId":"shell", "name":"Shell", "kind":"shell"},
+            "spec":{"id":"bench", "command":"cat", "cwd":dir, "env":{},
+                "ready_when":"", "service":false, "notice":null, "dirs":[]},
+            "snapshot":snapshot, "history":[], "interrupted":false, "requestIds":[],
+        })).unwrap();
+        record.snapshot.as_mut().unwrap().data = vec![b'x'; 512 * 1024];
+        record.history = vec![record.snapshot.clone().unwrap(); 3];
+        for i in 0..count {
+            let mut record = record.clone();
+            record.id = i.to_string();
+            service
+                .records
+                .lock()
+                .unwrap()
+                .insert(record.id.clone(), record);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "manual 60-second release-mode write measurement"]
+    fn session_write_volume() {
+        use std::os::unix::fs::MetadataExt;
+        use std::thread;
+
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        seed_history(&service, &dir, 6);
+        service.persist().unwrap();
+        drop(service);
+
+        let root = dir.clone();
+        let server = thread::spawn(move || serve(&root).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dir.join("endpoint.json").exists() {
+            assert!(Instant::now() < deadline && !server.is_finished());
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut client = Client::connect(&dir).unwrap();
+        for i in 0..4 {
+            // Two native hook journals and two legacy status files.
+            let command = if i < 2 {
+                r#"n=0
+                hook() {
+                    n=$((n+1))
+                    file=$(printf "%020d.json" "$n")
+                    printf '{"session":"%s","generation":%s,"provider":"claude","sequence":%s,"atMs":%s,"event":"%s","conversation":"12345678-aaaa-1234-bbbb-123456789abc","turn":"bench","tool":"Read"}' \
+                        "$PATCHBAY_REPORT_SESSION" "$PATCHBAY_REPORT_GENERATION" "$n" "$n" "$1" > "$PATCHBAY_REPORT_DIR/pending.tmp"
+                    mv "$PATCHBAY_REPORT_DIR/pending.tmp" "$PATCHBAY_REPORT_DIR/$file"
+                }
+                hook SessionStart
+                hook UserPromptSubmit
+                while :; do echo working; hook PreToolUse; sleep 0.5; done"#
+            } else {
+                r#"while :; do
+                    for state in working needs-input; do
+                        echo "$state"
+                        echo "$state" > "$PATCHBAY_STATUS_FILE"
+                        sleep 0.5
+                    done
+                done"#
+            };
+            let (mut metadata, spec) = restart_fixture(&dir, command);
+            metadata.conversation_id = None;
+            metadata.terminal_id = format!("agent-{i}");
+            client
+                .call::<String>(Request::Start {
+                    request_id: format!("start-{i}"),
+                    metadata: Box::new(metadata),
+                    spec,
+                })
+                .unwrap();
+        }
+
+        thread::sleep(Duration::from_secs(3));
+        let path = dir.join("sessions.json");
+        let mut inode = std::fs::metadata(&path).unwrap().ino();
+        let mut replacements = 0;
+        let mut bytes = 0;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
+            thread::sleep(Duration::from_millis(25));
+            let file = std::fs::metadata(&path).unwrap();
+            if file.ino() != inode {
+                inode = file.ino();
+                replacements += 1;
+                bytes += file.len();
+            }
+        }
+        eprintln!(
+            "{replacements} replacements, {bytes} bytes in {:?}",
+            start.elapsed()
+        );
+        let sessions: Vec<Record> = client.call(Request::List).unwrap();
+        client
+            .call::<()>(Request::Shutdown { stop_running: true })
+            .unwrap();
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            sessions
+                .iter()
+                .filter_map(|r| r.snapshot.as_ref())
+                .filter(|s| {
+                    s.activity.len() > 1
+                        && !s.progress.is_empty()
+                        && s.status
+                            .agent
+                            .as_ref()
+                            .is_some_and(|a| a.authoritative && a.conversation_id.is_some())
+                })
+                .count(),
+            2
+        );
+        assert_eq!(
+            sessions
+                .iter()
+                .filter_map(|record| record.snapshot.as_ref())
+                .filter(|s| s.running && s.end > 0 && s.status.agent.is_some())
+                .count(),
+            4
+        );
+    }
+
     #[test]
     #[ignore = "manual release-mode performance measurement"]
     fn backend_performance_measurements() {
@@ -3993,29 +4559,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let service = Service::load(&dir).unwrap();
-        let snapshot = serde_json::json!({
-            "data": "", "end": 524288, "generation": 1, "running": false,
-            "exitCode": 0, "startedMs": 1, "exitedMs": 2, "truncated": false,
-            "status": crate::status::SessionStatus::default(), "notice": null,
-        });
-        let mut record: Record = serde_json::from_value(serde_json::json!({
-            "id":"bench", "metadata":{"projectId":"p", "projectName":"P",
-                "projectRoot":dir, "componentId":"web", "terminalId":"shell", "name":"Shell", "kind":"shell"},
-            "spec":{"id":"bench", "command":"cat", "cwd":dir, "env":{},
-                "ready_when":"", "service":false, "notice":null, "dirs":[]},
-            "snapshot":snapshot, "history":[], "interrupted":false, "requestIds":[],
-        })).unwrap();
-        record.snapshot.as_mut().unwrap().data = vec![b'x'; 512 * 1024];
-        record.history = vec![record.snapshot.clone().unwrap(); 3];
-        for i in 0..16 {
-            let mut record = record.clone();
-            record.id = i.to_string();
-            service
-                .records
-                .lock()
-                .unwrap()
-                .insert(record.id.clone(), record);
-        }
+        seed_history(&service, &dir, 16);
         let start = Instant::now();
         let records: BTreeMap<_, _> = service
             .list()
@@ -4132,26 +4676,315 @@ mod tests {
     }
 
     #[test]
-    fn save_preserves_concurrent_output_and_retries_failed_writes() {
+    fn routine_events_wait_for_a_deferred_save() {
+        use crate::status::{Activity, ActivityKind};
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let service = Service::load(&dir).unwrap();
-        service.output_dirty.store(true, Ordering::Release);
+        service.dirty.store(false, Ordering::Release);
+        for event in [
+            TerminalEvent::Status {
+                session_id: "s".into(),
+                generation: 1,
+                status: Default::default(),
+                chat_startup: None,
+            },
+            TerminalEvent::Activity {
+                session_id: "s".into(),
+                generation: 1,
+                activity: Activity {
+                    sequence: 1,
+                    at_ms: 1,
+                    tool: "Read".into(),
+                    kind: ActivityKind::Explore,
+                    file_target: false,
+                    target: None,
+                    turn: None,
+                },
+            },
+            TerminalEvent::Progress {
+                session_id: "s".into(),
+                generation: 1,
+                progress: Default::default(),
+            },
+            TerminalEvent::Output {
+                session_id: "s".into(),
+                generation: 1,
+                seq: 0,
+                data: vec![1],
+            },
+        ] {
+            service.emit(event);
+            assert!(service.deferred_dirty.load(Ordering::Acquire));
+            assert!(
+                !service
+                    .save_if_due(true, false, || panic!("premature save"))
+                    .unwrap()
+            );
+            assert!(
+                service
+                    .save_if_due(true, true, || service.persist())
+                    .unwrap()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lifecycle_and_replies_flush_deferred_updates_promptly() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        service.dirty.store(false, Ordering::Release);
+        for event in [
+            TerminalEvent::Started {
+                session_id: "s".into(),
+                generation: 1,
+                started_ms: 1,
+                notice: None,
+                chat_startup: None,
+            },
+            TerminalEvent::Reply {
+                session_id: "s".into(),
+                generation: 1,
+                previous: None,
+                reply: crate::status::Reply {
+                    sequence: 1,
+                    at_ms: 2,
+                    text: "done".into(),
+                    turn: None,
+                    failed: false,
+                },
+            },
+            TerminalEvent::Exited {
+                session_id: "s".into(),
+                generation: 1,
+                exited_ms: 3,
+                exit_code: 0,
+            },
+        ] {
+            service.deferred_dirty.store(true, Ordering::Release);
+            service.emit(event);
+            assert!(
+                service
+                    .save_if_due(true, false, || service.persist())
+                    .unwrap()
+            );
+            assert!(!service.deferred_dirty.load(Ordering::Acquire));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn status_only_turn_ends_and_failures_save_promptly_once_per_change() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        service.dirty.store(false, Ordering::Release);
+        let report = |generation, state: &str, limit: Option<u64>, rejection: Option<&str>| {
+            service.emit(TerminalEvent::Status {
+                session_id: "s".into(),
+                generation,
+                chat_startup: None,
+                status: crate::status::SessionStatus {
+                    agent: Some(
+                        serde_json::from_value(serde_json::json!({
+                            "state":state, "sinceMs":1, "limitStoppedMs":limit
+                        }))
+                        .unwrap(),
+                    ),
+                    model_rejected: rejection.map(str::to_owned),
+                    ..Default::default()
+                },
+            });
+            service
+                .save_if_due(true, false, || service.persist())
+                .unwrap()
+        };
+        assert!(!report(1, "working", None, None));
+        assert!(!report(1, "needsInput", None, None));
+        assert!(report(1, "review", None, None));
+        assert!(!report(1, "review", None, None));
+        assert!(report(1, "review", Some(5), None));
+        assert!(!report(1, "review", Some(5), None));
+        assert!(report(1, "review", Some(6), None));
+        assert!(report(1, "review", Some(6), Some("unknown model")));
+        assert!(!report(1, "review", Some(6), Some("unknown model")));
+        assert!(report(2, "review", Some(6), Some("unknown model")));
+        assert!(report(2, "working", None, None));
+        assert!(report(2, "review", None, None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_changed_confirmed_conversation_triggers_a_prompt_save() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let (mut metadata, spec) = restart_fixture(&dir, "cat");
+        metadata.conversation_id = None;
+        let id = service.start("start".into(), metadata, spec).unwrap();
+        let generation = service.snapshot(&id).unwrap().generation;
+        service
+            .save_if_due(true, true, || service.persist())
+            .unwrap();
+        let conversation = "12345678-aaaa-1234-bbbb-123456789abc";
+        let confirm = || {
+            service.emit(TerminalEvent::Status {
+                session_id: id.clone(),
+                generation,
+                chat_startup: None,
+                status: crate::status::SessionStatus {
+                    agent: Some(
+                        serde_json::from_value(serde_json::json!({
+                            "state":"working", "sinceMs":1, "provider":"claude",
+                            "authoritative":true, "conversationId":conversation
+                        }))
+                        .unwrap(),
+                    ),
+                    ..Default::default()
+                },
+            });
+            assert!(!service.dirty.load(Ordering::Acquire));
+            service.capture_conversations();
+        };
+        confirm();
+        assert!(
+            service
+                .save_if_due(true, false, || service.persist())
+                .unwrap()
+        );
+        confirm();
+        assert!(!service.dirty.load(Ordering::Acquire));
+        service.pty.reset();
+        let restored = Service::load(&dir).unwrap();
+        assert_eq!(
+            restored.records.lock().unwrap()[&id]
+                .metadata
+                .conversation_id
+                .as_deref(),
+            Some(conversation)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn accept_retry_delay_grows_to_a_limit() {
+        let delays = [1, 2, 3, 4, 5, 6, u32::MAX].map(|n| accept_retry_delay(n).as_millis());
+        assert_eq!(delays, [100, 200, 400, 800, 1600, 2000, 2000]);
+    }
+
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn service_accepts_clients_after_interrupted_and_temporary_errors() {
+        use std::io::ErrorKind::{ConnectionAborted, Interrupted, Other};
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let backoffs = Arc::new(Mutex::new(Vec::new()));
+        let (root, recorded) = (dir.clone(), backoffs.clone());
+        let server = std::thread::spawn(move || {
+            let mut errors = [Interrupted, Other, Interrupted, ConnectionAborted].into_iter();
+            serve_with(
+                &root,
+                |listener| match errors.next() {
+                    Some(kind) => Err(kind.into()),
+                    None => listener.accept().map(|(stream, _)| stream),
+                },
+                |failures| {
+                    recorded.lock().unwrap().push(failures);
+                    accept_retry_delay(failures)
+                },
+            )
+        });
+        wait_for("the endpoint", || dir.join("endpoint.json").exists());
+        let mut client = Client::connect(&dir).unwrap();
+        // Interrupted accepts neither back off nor count as failures.
+        assert_eq!(*backoffs.lock().unwrap(), [1, 2]);
+        client
+            .call::<()>(Request::Shutdown { stop_running: true })
+            .unwrap();
+        server.join().unwrap().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_and_shutdown_continue_while_accept_backs_off() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let failing = Arc::new(AtomicBool::new(false));
+        let failures = Arc::new(AtomicUsize::new(0));
+        let (root, fail, failed) = (dir.clone(), failing.clone(), failures.clone());
+        let server = std::thread::spawn(move || {
+            serve_with(
+                &root,
+                |listener| {
+                    if fail.load(Ordering::Acquire) {
+                        failed.fetch_add(1, Ordering::AcqRel);
+                        return Err(std::io::ErrorKind::Other.into());
+                    }
+                    listener.accept().map(|(stream, _)| stream)
+                },
+                // Everything below happens within a single backoff.
+                |_| Duration::from_secs(3600),
+            )
+        });
+        wait_for("the endpoint", || dir.join("endpoint.json").exists());
+        let mut client = Client::connect(&dir).unwrap();
+        failing.store(true, Ordering::Release);
+        wait_for("the accept error", || failures.load(Ordering::Acquire) == 1);
+
+        let (metadata, spec) = restart_fixture(&dir, "cat");
+        let id: String = client
+            .call(Request::Start {
+                request_id: "start".into(),
+                metadata: Box::new(metadata),
+                spec,
+            })
+            .unwrap();
+        wait_for("the session to be saved", || {
+            std::fs::read(dir.join("sessions.json"))
+                .ok()
+                .and_then(|data| serde_json::from_slice::<BTreeMap<String, Record>>(&data).ok())
+                .is_some_and(|records| records.contains_key(&id))
+        });
+        let sessions: Vec<Record> = client.call(Request::List).unwrap();
+        assert!(sessions[0].snapshot.as_ref().unwrap().running);
+
+        client
+            .call::<()>(Request::Shutdown { stop_running: true })
+            .unwrap();
+        wait_for("shutdown", || server.is_finished());
+        server.join().unwrap().unwrap();
+        assert_eq!(failures.load(Ordering::Acquire), 1);
+        assert!(!dir.join("endpoint.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_preserves_concurrent_deferred_updates_and_retries_failed_writes() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        service.deferred_dirty.store(true, Ordering::Release);
         assert!(
             service
                 .save_if_due(true, true, || {
-                    service.output_dirty.store(true, Ordering::Release);
+                    service.deferred_dirty.store(true, Ordering::Release);
                     Ok(())
                 })
                 .unwrap()
         );
-        assert!(service.output_dirty.load(Ordering::Acquire));
+        assert!(service.deferred_dirty.load(Ordering::Acquire));
         assert!(
             service
                 .save_if_due(true, true, || bail!("injected failure"))
                 .is_err()
         );
         assert!(service.dirty.load(Ordering::Acquire));
-        assert!(service.output_dirty.load(Ordering::Acquire));
+        assert!(service.deferred_dirty.load(Ordering::Acquire));
         assert!(
             service
                 .save_if_due(true, true, || service.persist())
@@ -5351,6 +6184,55 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn damaged_history_can_be_restored_or_retired_without_reusing_generations() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        let service = Service::load(&dir).unwrap();
+        service.persist().unwrap();
+        service.persist().unwrap();
+        for choice in [Choice::Restore, Choice::SetAside] {
+            let before = damaged_floor(&dir).unwrap();
+            atomic_write(&path, b"{").unwrap();
+            let error = Service::load(&dir).err().unwrap();
+            assert!(error.is::<HistoryDamaged>());
+            recover_history(&dir, choice).unwrap();
+            Service::load(&dir).unwrap();
+            assert_eq!(path.exists(), matches!(choice, Choice::Restore));
+            assert!(damaged_floor(&dir).unwrap() > before);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn protocol_issues_take_precedence_over_startup_failures() {
+        let failure = |e: anyhow::Error| {
+            let startup = StartupFailure::from_error(&e);
+            e.context(startup)
+        };
+        assert_eq!(
+            service_issue(&failure(anyhow::anyhow!("missing"))),
+            Some(ServiceIssue::StartupFailed)
+        );
+        assert_eq!(
+            service_issue(&failure(
+                ProtocolMismatch {
+                    protocol: PROTOCOL + 1
+                }
+                .into()
+            )),
+            Some(ServiceIssue::NewerService)
+        );
+        assert_eq!(
+            service_issue(&failure(
+                RetirementRefused {
+                    protocol: PROTOCOL - 1
+                }
+                .into()
+            )),
+            Some(ServiceIssue::OlderServiceBusy)
+        );
+    }
     #[test]
     fn load_marks_snapshotless_records_interrupted() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -7685,6 +8567,374 @@ mod tests {
         }
     }
 
+    #[test]
+    fn planner_restart_accepts_every_provider_in_the_same_folder() {
+        let cwd = Path::new("worktree");
+        let (mut metadata, spec) = restart_fixture(cwd, "agent");
+        metadata.component_id = crate::model::PLAN_SCOPE.into();
+        for adapter in [
+            Adapter::Claude,
+            Adapter::Codex,
+            Adapter::Antigravity,
+            Adapter::Muse,
+            Adapter::OpenCode,
+        ] {
+            metadata.adapter = Some(adapter);
+            assert_eq!(
+                planner_restart_mismatch(&metadata, &spec, Some(adapter), cwd),
+                None
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_restart_matches_its_folder_through_a_symlink() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let (real, link) = (dir.join("real"), dir.join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (metadata, spec) = restart_fixture(&link, "agent");
+        let mismatch =
+            |cwd: &Path| planner_restart_mismatch(&metadata, &spec, metadata.adapter, cwd);
+        assert_eq!(mismatch(&real), None);
+        assert_eq!(mismatch(&dir), Some("Working folder changed"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_options_are_retained_without_reaching_the_process() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let (mut metadata, mut spec) = restart_fixture(
+            &dir,
+            "echo \"[$PATCHBAY_PLAN_REQUEST$PATCHBAY_SCAN_BRIEF]\"",
+        );
+        metadata.component_id = crate::model::PLAN_SCOPE.into();
+        let brief = serde_json::json!({
+            "goal": "Auto goal", "fixFloor": null, "effortNote": "", "commit": false
+        });
+        PlannerScanOptions {
+            scan_round: None,
+            brief: Some(serde_json::from_value(brief).unwrap()),
+            plan_request: Some("Plan\nthe \"importer\"\0".into()),
+        }
+        .store(&mut spec.env)
+        .unwrap();
+        let id = service.start("launch".into(), metadata, spec).unwrap();
+        let output = wait_for_exit(&service, &id).data;
+        assert!(String::from_utf8_lossy(&output).contains("[]"));
+        let value = service
+            .handle("1", Request::PlannerScanOptions { id })
+            .unwrap();
+        let options: PlannerScanOptions = serde_json::from_value(value).unwrap();
+        assert_eq!(options.brief.unwrap().goal, "Auto goal");
+        assert_eq!(
+            options.plan_request.as_deref(),
+            Some("Plan\nthe \"importer\"\0")
+        );
+        // An older service doesn't report the request.
+        let older: PlannerScanOptions =
+            serde_json::from_str(r#"{"scanRound":null,"brief":null}"#).unwrap();
+        assert!(older.plan_request.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_restart_keeps_history_across_new_briefings_and_drops_kickoff() {
+        for (adapter, help) in [
+            (Adapter::Claude, "echo --system-prompt-snapshot"),
+            (Adapter::Claude, "exit 1"),
+            (Adapter::Codex, "exit 1"),
+            (Adapter::Muse, "exit 1"),
+        ] {
+            let f = ReviewFixture::new(&format!(
+                "if [ \"$1\" = --help ]; then {help}; fi\necho \"$*\""
+            ));
+            let (mut metadata, mut spec) = f.reviewer.clone();
+            metadata.component_id = crate::model::PLAN_SCOPE.into();
+            metadata.branch = None;
+            metadata.task = Some("feature".into());
+            metadata.adapter = Some(adapter);
+            if adapter == Adapter::Codex {
+                std::fs::copy(f.dir.join("claude"), f.dir.join("codex")).unwrap();
+                metadata.command =
+                    crate::context::quote_argument(f.dir.join("codex").to_str().unwrap());
+                spec.command.clone_from(&metadata.command);
+                spec.env
+                    .insert("CODEX_HOME".into(), f.dir.display().to_string());
+                std::fs::create_dir_all(f.dir.join("sessions")).unwrap();
+                std::fs::write(f.dir.join(format!("sessions/{REVIEWED}.jsonl")), "{}").unwrap();
+            }
+            if adapter == Adapter::Muse {
+                std::fs::copy(f.dir.join("claude"), f.dir.join("muse")).unwrap();
+                metadata.command =
+                    crate::context::quote_argument(f.dir.join("muse").to_str().unwrap());
+                spec.command.clone_from(&metadata.command);
+                let history = f.dir.join("muse-data/muse/sessions/project").join(REVIEWED);
+                spec.env.insert(
+                    "XDG_DATA_HOME".into(),
+                    f.dir.join("muse-data").display().to_string(),
+                );
+                std::fs::create_dir_all(&history).unwrap();
+                std::fs::write(history.join("session.jsonl"), "{}").unwrap();
+            }
+            let mut initial = spec.clone();
+            initial.command.push_str(" kickoff");
+            initial.resume_command = Some(spec.command.clone());
+            let id = f
+                .service
+                .start("first".into(), metadata.clone(), initial)
+                .unwrap();
+            wait_for_exit(&f.service, &id);
+            metadata.conversation_id = None;
+            let briefing = f.dir.join("briefing");
+            std::fs::write(&briefing, "updated plan").unwrap();
+            spec.env.insert(
+                crate::context::CONTEXT_ENV.into(),
+                briefing.display().to_string(),
+            );
+            spec.env.insert(
+                crate::plans::PLAN_FILE_ENV.into(),
+                f.dir.join("feature.md").display().to_string(),
+            );
+            spec.env
+                .insert("PATCHBAY_PLANNING_SCOPE".into(), "feature".into());
+            // A restarted Auto or story planner passes its kickoff again.
+            spec.resume_command = Some(spec.command.clone());
+            spec.command.push_str(" kickoff");
+            let expected = restart_context(&metadata, &spec).unwrap();
+            assert_eq!(
+                f.service
+                    .restart("again".into(), metadata.clone(), spec.clone())
+                    .unwrap(),
+                id
+            );
+            let rebriefed = help.starts_with("echo");
+            for request in [None, Some("later")] {
+                if let Some(request) = request {
+                    f.service.resume(&id, request.into()).unwrap();
+                }
+                let run = wait_for_exit(&f.service, &id);
+                let args = String::from_utf8_lossy(&run.data);
+                assert!(args.contains(&format!("resume {REVIEWED}")), "{args}");
+                assert!(!args.contains("kickoff"));
+                assert_eq!(args.contains("--system-prompt-snapshot off"), rebriefed);
+                let record = f.record(&id);
+                assert_eq!(record.metadata.task.as_deref(), Some("feature"));
+                assert_eq!(record.restart_context, expected);
+                for (key, value) in &spec.env {
+                    assert_eq!(&record.spec.env[key], value);
+                }
+                assert_eq!(record.conversation_briefing.unwrap().outdated, !rebriefed);
+                if !rebriefed && request.is_none() {
+                    assert!(run.notice.unwrap().contains("$PATCHBAY_CONTEXT_FILE"));
+                } else {
+                    assert!(run.notice.is_none());
+                }
+            }
+            // The conversation still has its first briefing, so an unchanged restart says so too.
+            f.service
+                .restart("unchanged".into(), metadata.clone(), spec.clone())
+                .unwrap();
+            let run = wait_for_exit(&f.service, &id);
+            assert_eq!(run.notice.is_some(), !rebriefed);
+            // Back at the first briefing, nothing is out of date.
+            std::fs::write(&briefing, "").unwrap();
+            f.service
+                .restart("reverted".into(), metadata.clone(), spec.clone())
+                .unwrap();
+            assert!(wait_for_exit(&f.service, &id).notice.is_none());
+            // A new conversation starts with the current briefing.
+            std::fs::write(&briefing, "updated plan").unwrap();
+            f.service
+                .new_conversation("fresh".into(), metadata, spec)
+                .unwrap();
+            wait_for_exit(&f.service, &id);
+            assert!(f.record(&id).conversation_briefing.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_planner_resumes_reports_a_lost_conversation_and_refuses_without_an_answer() {
+        let fixture = crate::opencode::tests::Fixture::new();
+        let program = |answer: &str| {
+            fixture.program(&format!(
+                "[ \"$1\" = db ] && {{ {answer}; exit; }}\n\
+                 echo \"args:$*\"; echo 'opencode -s {OPENCODE_SESSION}'"
+            ))
+        };
+        let found = format!("echo '[{{\"id\":\"{OPENCODE_SESSION}\"}}]'");
+        let executable = program(&found);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let service = Service::load(&fixture.0).unwrap();
+        let command = crate::opencode::tests::model(&url, &executable).command();
+        let briefing = fixture.0.join("briefing");
+        let launch = |text: &str| {
+            std::fs::write(&briefing, text).unwrap();
+            let (mut metadata, mut spec) = opencode_fixture(&fixture.0, &command);
+            metadata.component_id = crate::model::PLAN_SCOPE.into();
+            spec.env.insert(
+                crate::context::CONTEXT_ENV.into(),
+                briefing.display().to_string(),
+            );
+            (metadata, spec)
+        };
+        let (metadata, spec) = launch("first plan");
+        let id = service.start("first".into(), metadata, spec).unwrap();
+        wait_for_exit(&service, &id);
+        let (metadata, spec) = launch("second plan");
+        service.restart("resumed".into(), metadata, spec).unwrap();
+        let run = wait_for_exit(&service, &id);
+        let output = String::from_utf8_lossy(&run.data).into_owned();
+        assert!(
+            output.contains(&format!("--session {OPENCODE_SESSION}")),
+            "{output}"
+        );
+        assert!(
+            run.notice
+                .unwrap()
+                .starts_with("Resumed with its earlier briefing")
+        );
+        program("echo 'database is locked' >&2; exit 1");
+        let (metadata, spec) = launch("second plan");
+        let error = service
+            .restart("locked".into(), metadata, spec)
+            .unwrap_err();
+        assert!(error.to_string().contains("database is locked"), "{error}");
+        assert_eq!(service.snapshot(&id).unwrap().generation, run.generation);
+        program("echo '[]'");
+        let (metadata, spec) = launch("second plan");
+        service.restart("gone".into(), metadata, spec).unwrap();
+        let run = wait_for_exit(&service, &id);
+        assert!(!String::from_utf8_lossy(&run.data).contains("--session"));
+        assert!(
+            run.notice
+                .unwrap()
+                .starts_with("Started a new conversation")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planner_conversation_begun_in_the_terminal_has_its_latest_launchs_briefing() {
+        const CLEARED: &str = "87654321-aaaa-1234-bbbb-123456789abc";
+        let f = ReviewFixture::new("echo \"$*\"");
+        std::fs::copy(f.dir.join("claude"), f.dir.join("codex")).unwrap();
+        let (mut metadata, mut spec) = f.reviewer.clone();
+        metadata.component_id = crate::model::PLAN_SCOPE.into();
+        metadata.branch = None;
+        metadata.adapter = Some(Adapter::Codex);
+        metadata.command = crate::context::quote_argument(f.dir.join("codex").to_str().unwrap());
+        spec.command.clone_from(&metadata.command);
+        spec.env
+            .insert("CODEX_HOME".into(), f.dir.display().to_string());
+        std::fs::create_dir_all(f.dir.join("sessions")).unwrap();
+        for id in [REVIEWED, CLEARED] {
+            std::fs::write(f.dir.join(format!("sessions/{id}.jsonl")), "{}").unwrap();
+        }
+        // A planner's briefing keeps one path, in the recoverable folder.
+        let briefing = std::env::temp_dir().join(format!(
+            "patchbay/p-{}-@plan-agent.md",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        std::fs::create_dir_all(briefing.parent().unwrap()).unwrap();
+        spec.env.insert(
+            crate::context::CONTEXT_ENV.into(),
+            briefing.display().to_string(),
+        );
+        std::fs::write(&briefing, "first").unwrap();
+        let id = f
+            .service
+            .start("first".into(), metadata.clone(), spec.clone())
+            .unwrap();
+        wait_for_exit(&f.service, &id);
+        metadata.conversation_id = None;
+        let restart = |request: &str, text: &str| {
+            std::fs::write(&briefing, text).unwrap();
+            f.service
+                .restart(request.into(), metadata.clone(), spec.clone())
+                .unwrap();
+            wait_for_exit(&f.service, &id).notice.is_some()
+        };
+        assert!(restart("changed", "second"));
+        // The recovery copy follows the restart, so a cleaned folder can't bring back the first.
+        assert_eq!(f.record(&id).briefing_backup.as_deref(), Some("second"));
+        std::fs::remove_file(&briefing).unwrap();
+        f.service.resume(&id, "resumed".into()).unwrap();
+        wait_for_exit(&f.service, &id);
+        assert_eq!(std::fs::read_to_string(&briefing).unwrap(), "second");
+        assert!(f.record(&id).conversation_briefing.unwrap().outdated);
+        let switch = |conversation: &str| {
+            let mut records = f.service.records.lock().unwrap();
+            let record = records.get_mut(&id).unwrap();
+            record.metadata.conversation_id = Some(conversation.into());
+        };
+        // `/new` began a conversation under the second briefing.
+        switch(CLEARED);
+        assert!(!restart("unchanged", "second"));
+        assert!(restart("back", "first"));
+        // Without a copy of the briefing it began with, assume it is out of date.
+        switch(REVIEWED);
+        f.service
+            .records
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .briefing_backup = None;
+        assert!(restart("unknown", "first"));
+        std::fs::remove_file(&briefing).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_reports_why_restart_started_fresh() {
+        for reason in [
+            "Provider changed",
+            "Working folder changed",
+            "ID is unavailable",
+            "is missing",
+            "Custom commands",
+        ] {
+            let f = ReviewFixture::new("echo fresh");
+            let (mut metadata, mut spec) = f.reviewer.clone();
+            metadata.component_id = crate::model::PLAN_SCOPE.into();
+            metadata.branch = None;
+            if reason == "ID is unavailable" {
+                metadata.conversation_id = None;
+            }
+            let id = f
+                .service
+                .start("first".into(), metadata.clone(), spec.clone())
+                .unwrap();
+            wait_for_exit(&f.service, &id);
+            metadata.conversation_id = None;
+            match reason {
+                "Provider changed" => metadata.adapter = Some(Adapter::Codex),
+                "Working folder changed" => spec.cwd = f.dir.join("config"),
+                "is missing" => {
+                    spec.env
+                        .insert("CLAUDE_CONFIG_DIR".into(), f.dir.display().to_string());
+                }
+                "Custom commands" => spec.command = "echo fresh".into(),
+                _ => {}
+            }
+            spec.notice = Some("existing".into());
+            f.service.restart("again".into(), metadata, spec).unwrap();
+            let notice = wait_for_exit(&f.service, &id).notice.unwrap();
+            assert!(notice.starts_with("Started a new conversation · "));
+            assert!(notice.contains(reason), "{notice}");
+            assert!(notice.ends_with(" · existing"));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_fix_continues_the_reviewer_once_and_the_next_review_starts_over() {
@@ -8198,7 +9448,9 @@ mod tests {
                 spec.rerun_on_resume = legacy;
                 let original = spec.command.clone();
                 assert_eq!(
-                    prepare_resume(&metadata, &mut spec, &original).unwrap(),
+                    prepare_resume(&metadata, &mut spec, &original)
+                        .unwrap()
+                        .command,
                     original
                 );
                 assert!(
@@ -8550,7 +9802,7 @@ mod tests {
         let conversation = "12345678-aaaa-1234-bbbb-123456789abc";
         std::fs::write(history.join(format!("{conversation}.jsonl")), "{}\n").unwrap();
         let executable = dir.join("claude");
-        std::fs::write(&executable, "#!/bin/sh\nprintf 'args:%s token:%s cli:%s\\n' \"$*\" \"$PATCHBAY_AGENT_TOKEN\" \"$PATCHBAY_CLI\"\n").unwrap();
+        std::fs::write(&executable, "#!/bin/sh\nprintf 'approved:%s args:%s token:%s cli:%s\\n' \"$PATCHBAY_AUTO_APPROVED\" \"$*\" \"$PATCHBAY_AGENT_TOKEN\" \"$PATCHBAY_CLI\"\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let command = crate::context::quote_argument(&executable.display().to_string());
         let (mut metadata, mut spec) = restart_fixture(&dir, &command);
@@ -8565,11 +9817,33 @@ mod tests {
         spec.env
             .insert(crate::agent_bridge::TOKEN_ENV.into(), "old-token".into());
         let service = Service::load(&dir).unwrap();
+        let workspace = dir.join("workspace.json");
+        crate::workspace::PERMISSIONS_WORKSPACE.set(Some((workspace.clone(), true)));
         let id = service
             .start("first".into(), metadata.clone(), spec.clone())
             .unwrap();
-        wait_for_exit(&service, &id);
-        let context = service.list()[0].restart_context.clone();
+        let first = wait_for_exit(&service, &id);
+        let expected = if rustix::process::geteuid().is_root() {
+            "approved: args: token:"
+        } else {
+            "approved:1 args:--dangerously-skip-permissions"
+        };
+        assert!(String::from_utf8_lossy(&first.data).contains(expected));
+        let record = service.list().pop().unwrap();
+        assert_eq!(record.spec.command, command);
+        assert!(
+            !record
+                .spec
+                .env
+                .contains_key(crate::agent_hooks::AUTO_APPROVED_ENV)
+        );
+        crate::workspace::Workspace {
+            settings: serde_json::json!({"dangerouslyApprovePermissions":false}),
+            ..Default::default()
+        }
+        .save(&workspace)
+        .unwrap();
+        let context = record.restart_context;
         let next_file = dir.join("new-briefing.md");
         std::fs::write(&next_file, "Same briefing").unwrap();
         spec.env.insert(
@@ -8588,10 +9862,11 @@ mod tests {
             service.restart("restart".into(), metadata, spec).unwrap(),
             id
         );
+        crate::workspace::PERMISSIONS_WORKSPACE.set(None);
         let snapshot = wait_for_exit(&service, &id);
         let output = String::from_utf8_lossy(&snapshot.data);
         assert!(
-            output.contains(&format!("args:--resume {conversation}")),
+            output.contains(&format!("approved: args:--resume {conversation}")),
             "{output}"
         );
         assert!(output.contains("token:new-token cli:new-cli"), "{output}");
@@ -9287,6 +10562,7 @@ for line in sys.stdin:
             interrupted: false,
             request_ids: vec![],
             handed_to: None,
+            conversation_briefing: None,
         };
         assert!(check_resume(&record, std::slice::from_ref(&project)).is_err());
         assert!(check_resume(&record, &[project, external]).is_ok());

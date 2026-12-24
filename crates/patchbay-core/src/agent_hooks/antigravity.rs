@@ -317,7 +317,10 @@ const PATH_FIELDS: &[&str] = &["Path", "TargetFile", "AbsolutePath"];
 /// predicted, and stricter modes confirm more than this can see; those confirmations show
 /// as the quiet input wait (`status::TERMINAL_CONFIRM_QUIET_MS` /
 /// `status::TERMINAL_CONFIRM_MESSAGE`).
-pub(super) fn confirmation(raw: &Value) -> Option<String> {
+pub(super) fn confirmation(raw: &Value, auto_approved: bool) -> Option<String> {
+    if auto_approved {
+        return None;
+    }
     predict(raw, cfg!(windows), Rules::read)
 }
 
@@ -828,16 +831,17 @@ mod tests {
     #[test]
     fn confirmations_are_predicted_for_sandbox_bypass_and_writes_outside_the_workspace() {
         let outside = capture("pre-tool-use-outside-write");
+        assert_eq!(confirmation(&outside, true), None);
         #[cfg(unix)]
         {
             assert_eq!(
-                confirmation(&outside).as_deref(),
+                confirmation(&outside, false).as_deref(),
                 Some("Write outside the workspace: /workspace/elsewhere/x.txt")
             );
             let with_path = |name: &str, path: &str| {
                 let mut call = outside.clone();
                 call["toolCall"] = json!({"name": name, "args": {"Path": path}});
-                confirmation(&call)
+                confirmation(&call, false)
             };
             // Inside a workspace folder, or the conversation's artifacts, it writes on its own.
             assert_eq!(
@@ -859,22 +863,22 @@ mod tests {
             // Without workspace folders nothing can be told.
             let mut unknown = outside.clone();
             unknown["workspacePaths"] = json!([]);
-            assert_eq!(confirmation(&unknown), None);
+            assert_eq!(confirmation(&unknown, false), None);
             // Blank paths never resolve to cwd and confirm, while alternate path fields still do.
             let mut blank_path = outside.clone();
             blank_path["cwd"] = json!("/workspace/elsewhere");
             blank_path["toolCall"] = json!({"name": "write_file", "args": {"Path": "  "}});
-            assert_eq!(confirmation(&blank_path), None);
+            assert_eq!(confirmation(&blank_path, false), None);
             let mut target_file = outside.clone();
             target_file["toolCall"] = json!({"name": "write_to_file", "args": {"TargetFile": "/workspace/elsewhere/y.txt"}});
             assert_eq!(
-                confirmation(&target_file).as_deref(),
+                confirmation(&target_file, false).as_deref(),
                 Some("Write outside the workspace: /workspace/elsewhere/y.txt")
             );
             let mut multi_workspace = target_file;
             multi_workspace["workspacePaths"] =
                 json!(["/workspace/patchbay-fixture", "/workspace/elsewhere"]);
-            assert_eq!(confirmation(&multi_workspace), None);
+            assert_eq!(confirmation(&multi_workspace, false), None);
         }
         // Only a command run outside the sandbox asks.
         let command = |args: Value| {
@@ -901,7 +905,7 @@ mod tests {
         {
             let mut after = outside.clone();
             after["hookEventName"] = json!("PostToolUse");
-            assert_eq!(confirmation(&after), None);
+            assert_eq!(confirmation(&after, false), None);
         }
         let mut after_command = outside;
         after_command["hookEventName"] = json!("PostToolUse");
@@ -936,8 +940,8 @@ mod tests {
             win_write["workspacePaths"] = json!([r"C:\workspace\patchbay-fixture"]);
             win_write["toolCall"]["args"]["Path"] = json!(r"C:\workspace\elsewhere\x.txt");
             assert!(predict(&win_write, false, Rules::default).is_some());
-            assert_eq!(confirmation(&win_write), None);
-            assert_eq!(confirmation(&call), None);
+            assert_eq!(confirmation(&win_write, false), None);
+            assert_eq!(confirmation(&call, false), None);
         }
         let with = |cli: Value, others: Vec<Value>| {
             predict(&call, false, || Rules {

@@ -18,6 +18,7 @@ const {
   selectPanel,
   togglePanel,
   closePanel,
+  openValidationSetup,
   selectRailView,
   selectRailShortcut,
   selectedRailView,
@@ -33,22 +34,28 @@ beforeEach(() => {
     view: 'plan',
     utilityPanel: null,
   })
-  useRail.setState({ settings: null })
+  useRail.setState({ settings: null, showValidationSetup: false })
   useSimpleUi.setState({ worktrees: {} })
 })
 test('utility selection is exclusive, toggles closed, and closes only the named panel', () => {
   const panel = () => store.getState().utilityPanel
   selectPanel('sessions')
   expect(panel()).toBe('sessions')
-  selectPanel('activity')
-  expect(panel()).toBe('activity')
-  togglePanel('activity')
+  selectPanel('stack')
+  expect(panel()).toBe('stack')
+  togglePanel('stack')
   expect(panel()).toBeNull()
   selectPanel('auto')
   closePanel('sessions')
   expect(panel()).toBe('auto')
   closePanel('auto')
   expect(panel()).toBeNull()
+})
+test('validation setup opens in the Stack panel', () => {
+  selectPanel('usage')
+  openValidationSetup()
+  expect(store.getState().utilityPanel).toBe('stack')
+  expect(useRail.getState().showValidationSetup).toBe(true)
 })
 test('panel widths leave room for the workspace at the minimum window width', () => {
   expect(panelWidth(360, 1440)).toBe(360)

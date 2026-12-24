@@ -390,6 +390,7 @@ pub struct Snapshot {
 }
 
 /// The last non-empty line of terminal output, without escape sequences.
+/// Skips the `logout` bash prints when a login shell's command calls `exit`.
 pub(crate) fn last_line(data: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(data);
     let mut plain = String::with_capacity(text.len());
@@ -428,7 +429,7 @@ pub(crate) fn last_line(data: &[u8]) -> Option<String> {
                 .unwrap_or("")
         })
         .map(str::trim)
-        .rfind(|line| !line.is_empty())
+        .rfind(|line| !line.is_empty() && *line != "logout")
         .map(|line| line.chars().take(300).collect())
 }
 
@@ -606,6 +607,7 @@ fn run_stop_command(spec: &SessionSpec, grace: Duration) -> Vec<u8> {
     for key in crate::agent_bridge::BRIDGE_ENV {
         cmd.env_remove(key);
     }
+    cmd.env_remove(crate::agent_hooks::AUTO_APPROVED_ENV);
     cmd.env_remove(DEV_PORT_ENV);
     cmd.env_remove("PATCHBAY_PROFILE_TOKEN");
     for (k, v) in user_env(spec) {
@@ -1409,6 +1411,7 @@ impl PtyManager {
             cmd.env_remove(key);
         }
         // A nested `tauri dev` would otherwise reuse this app's (occupied) Vite port.
+        cmd.env_remove(crate::agent_hooks::AUTO_APPROVED_ENV);
         cmd.env_remove(DEV_PORT_ENV);
         for (k, v) in user_env(spec) {
             cmd.env(k, v);
@@ -2271,6 +2274,15 @@ impl PtyManager {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_line_skips_bashs_logout() {
+        assert_eq!(
+            last_line(b"lookup failed\r\nlogout\r\n").as_deref(),
+            Some("lookup failed")
+        );
+        assert_eq!(last_line(b"logout\r\n"), None);
+    }
 
     #[derive(Default)]
     struct Collect(Mutex<Vec<TerminalEvent>>);

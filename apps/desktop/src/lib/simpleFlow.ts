@@ -5,7 +5,7 @@ import {
   type SessionRecord,
   type SessionState,
 } from '../types'
-import { canContinueAuto } from './autoSettings'
+import { canContinueAuto, canOverrideValidation, mergeApprovalPrompt } from './autoSettings'
 import { verdictKind, verdictTotal } from './reviewGate'
 import type { ChatTeam } from './chatTeams'
 import { savedStage } from './leadStageRun'
@@ -160,7 +160,7 @@ export function flow(
         step,
         agent,
         prompt: {
-          text: auto.gateError ?? `Merge into ${base}?`,
+          text: mergeApprovalPrompt(auto, auto.gateError ?? `Merge into ${base}?`),
           actions: [button('mergeApproval', 'Merge')],
         },
       }
@@ -170,7 +170,9 @@ export function flow(
         agent,
         prompt: {
           text: auto.reason ?? 'Auto is waiting.',
-          actions: [button('resumeAuto', 'Continue Auto')],
+          actions: canOverrideValidation(auto)
+            ? [button('resumeAuto', 'Retry validation')]
+            : [button('resumeAuto', 'Continue Auto')],
         },
       }
     return { step, agent, busyAgent: working && state?.state !== 'needsInput' ? agent : undefined }

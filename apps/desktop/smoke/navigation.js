@@ -370,6 +370,7 @@
 
     // Build tiles every one of them, with its controls and long service URL in view.
     state().setView('implementation')
+    state().setBuildTab('all')
     const tile = (sid) => document.querySelector(`.terminal-tile[data-session="${sid}"]`)
     await until('Build tiles started terminals', () =>
       crowdedIds.every((id) => tile(smoke.sessionId('navigation', id))),
@@ -444,7 +445,7 @@
     if (minimapPreference == null) localStorage.removeItem('patchbay.canvasMinimapVisible')
 
     const navigationButton = document.querySelector('.workspace-rail [aria-label="Navigation"]')
-    const activityButton = document.querySelector('.workspace-rail [aria-label="Activity"]')
+    const stackButton = document.querySelector('.workspace-rail [aria-label="Stack"]')
     navigationButton.focus()
     await until('keyboard rail tooltip', () =>
       document.querySelector('[role="tooltip"]')?.textContent.includes('Navigation'),
@@ -454,21 +455,21 @@
     navigationButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await until('Escape dismisses rail tooltip', () => !document.querySelector('[role="tooltip"]'))
     navigationButton.blur()
-    activityButton.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+    stackButton.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
     await until('pointer rail tooltip', () =>
-      document.querySelector('[role="tooltip"]')?.textContent.includes('Activity'),
+      document.querySelector('[role="tooltip"]')?.textContent.includes('Stack'),
     )
-    activityButton.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
+    stackButton.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
     await until(
       'pointer leave dismisses rail tooltip',
       () => !document.querySelector('[role="tooltip"]'),
     )
-    activityButton.click()
+    stackButton.click()
     await until(
       'view and utility remain selected together',
       () =>
         navigationButton.getAttribute('aria-pressed') === 'true' &&
-        activityButton.getAttribute('aria-pressed') === 'true',
+        stackButton.getAttribute('aria-pressed') === 'true',
     )
     const utilityHandle = document.querySelector('.utility-resize')
     const utilityWidth = Number(utilityHandle.getAttribute('aria-valuenow'))
@@ -498,6 +499,7 @@
 
     // Terminal links and keys run in the shell's Build tile, where Navigation's terminals show.
     state().setView('implementation')
+    state().setBuildTab('all')
     await until('shell tile in Build', () =>
       document.querySelector(`.terminal-tile[data-session="${sid}"] .xterm-screen`),
     )

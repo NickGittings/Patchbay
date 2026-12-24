@@ -14,7 +14,7 @@ import {
   type TerminalSpec,
 } from '../types'
 import { revealTerminal } from './attention'
-import { inBuild } from './launchNotice'
+import { shownInBuild } from './launchNotice'
 import { graphActionRun, graphGroupStop, graphValidationCancel } from './ipc'
 import { refreshSession, listenForTerminals } from './sessions'
 
@@ -87,13 +87,14 @@ export async function runGraphAction(request: ActionRequest) {
     const count = (outcome: string) => report.results.filter((r) => r.outcome === outcome).length
     const failed = count('failed')
     const stopped = count('stopped') + count('cancelled')
-    // Its terminals tile in Build; from anywhere else, offer the first failure, else the first
+    // Its terminals tile in Build; unless its open tab shows them, offer the first failure, else the first
     // result that ran.
     const shown =
       report.results.find((r) => r.outcome === 'failed') ??
       report.results.find((r) => r.outcome !== 'stopped' && r.outcome !== 'cancelled')
+    const tab = request.kind === 'startGroup' ? 'stack' : 'tests'
     const view: MessageAction | undefined =
-      shown && !inBuild(useStore.getState())
+      shown && !shownInBuild(useStore.getState(), shown.sessionId, tab)
         ? {
             label: 'View in Build',
             projectId,
@@ -110,7 +111,10 @@ export async function runGraphAction(request: ActionRequest) {
                   ),
                 )?.id
               if (componentId) revealTerminal({ sid, componentId })
-              else useStore.getState().setView('implementation')
+              else {
+                useStore.getState().setView('implementation')
+                useStore.getState().showBuildTab(sid, tab)
+              }
             },
           }
         : undefined

@@ -12,7 +12,9 @@ import {
   PLAN_SCOPE,
   TASK_ROOT_SCOPE,
   sessionId,
+  REVIEW_SCOPE,
   type Project,
+  type SessionRecord,
   type SessionState,
   type TerminalSnapshot,
 } from '../types'
@@ -65,6 +67,7 @@ const terminals = await import('./terminals')
 const { showsSession } = await import('./windows')
 const { savePlanDraft } = await import('./planDrafts')
 const {
+  closeSession,
   closeTerminal,
   removeTaskTerminal,
   finishForgettingSession,
@@ -122,6 +125,43 @@ beforeEach(() => {
 })
 afterEach(() => vi.useRealTimers())
 const hasTerminal = () => useStore.getState().nodes[0].data.terminals.length === 1
+
+test('startup failure details survive until session reconciliation succeeds', async () => {
+  vi.useFakeTimers()
+  const { listen } = await import('@tauri-apps/api/event')
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { listenForTerminals, reconcileSessions } = await import('./sessions')
+  await listenForTerminals()
+  const handler = vi.mocked(listen).mock.calls.find(([event]) => event === 'patchbay://service')![1]
+  const startup = {
+    message: 'History is invalid',
+    damage: { file: 'sessions.json', reason: 'invalid', previousMs: null },
+  }
+  handler({
+    event: 'patchbay://service',
+    id: 0,
+    payload: { connected: false, issue: 'startupFailed', startup },
+  })
+  expect(useStore.getState().serviceStartup).toEqual(startup)
+  // A window that missed the event reads it from the status.
+  useStore.setState({ serviceIssue: undefined, serviceStartup: undefined })
+  vi.mocked(invoke).mockResolvedValueOnce({
+    connected: false,
+    instanceId: '',
+    issue: 'startupFailed',
+    startup,
+  })
+  await reconcileSessions()
+  expect(useStore.getState().serviceIssue).toBe('startupFailed')
+  expect(useStore.getState().serviceStartup).toEqual(startup)
+  vi.stubGlobal('window', { dispatchEvent: vi.fn() })
+  try {
+    await reconcileSessions()
+    expect(useStore.getState().serviceStartup).toBeUndefined()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 
 test('close stops every worktree copy, including records unknown to this window', async () => {
   const own = sessionId('web', 'dev', null, 'p')
@@ -478,7 +518,43 @@ test('restarting a non-agent requests a fresh launch without conversation lookup
   expect(ipc.sessionsList).not.toHaveBeenCalled()
 })
 
+test('restarting a stopped planner from Sessions resumes in its owning project', async () => {
+  const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
+  useStore.setState({ sessions: { [sid]: { running: false } } })
+  useStore.getState().loadProject({ ...project, projectId: 'other', root: '/other' })
+  await restartTerminal(PLAN_SCOPE, 'claude', null, 'p')
+  const call = vi.mocked(ipc.planStart).mock.lastCall
+  expect(call?.[0].projectId).toBe('p')
+  expect(call?.[4]).toBe(true)
+  expect(call?.[9]).toBeNull()
+})
+
+/** List each planner launch's record, as the service does once it started. */
+function recordPlannerLaunches() {
+  let records: unknown[] = []
+  vi.mocked(ipc.planStart).mockImplementation(async (...args) => {
+    const [owner, , terminal, requestId] = args
+    const task = args[9]
+    records = [
+      {
+        id: sessionId(PLAN_SCOPE, terminal.id, task, owner.projectId),
+        requestIds: [requestId],
+        metadata: {
+          projectId: owner.projectId,
+          componentId: PLAN_SCOPE,
+          terminalId: terminal.id,
+        },
+        snapshot: { generation: 1, running: true },
+        history: [],
+      },
+    ]
+    return ''
+  })
+  vi.mocked(ipc.sessionsList).mockImplementation(async () => records as never)
+}
+
 test('planner restart applies the current highlights and clears the scope warning', async () => {
+  recordPlannerLaunches()
   useStore.setState({ highlighted: ['web'] })
   await restartTerminal(PLAN_SCOPE, 'claude')
   expect(ipc.planStart).toHaveBeenCalledWith(
@@ -498,6 +574,61 @@ test('planner restart applies the current highlights and clears the scope warnin
   )
   const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
   expect(useStore.getState().planStartedWith[sid]).toBe('web')
+})
+
+test('a resumed planner that keeps its earlier briefing keeps the highlights warning', async () => {
+  const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
+  useStore.setState({ highlighted: ['web'], planStartedWith: { [sid]: '' } })
+  let requestIds: string[] = []
+  let outdated = true
+  vi.mocked(ipc.planStart).mockImplementation(async (_project, _ids, _terminal, requestId) => {
+    requestIds = [requestId!]
+    return ''
+  })
+  vi.mocked(ipc.sessionsList).mockImplementation(
+    async () =>
+      [
+        {
+          id: sid,
+          requestIds,
+          metadata: { projectId: 'p', componentId: PLAN_SCOPE, terminalId: 'claude' },
+          snapshot: { generation: 1, running: true },
+          history: [],
+          conversationBriefing: { original: 'digest', outdated },
+        },
+      ] as never,
+  )
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(useStore.getState().planStartedWith[sid]).toBe('')
+  outdated = false
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(useStore.getState().planStartedWith[sid]).toBe('web')
+  // A new conversation is briefed with the current highlights.
+  useStore.setState({ highlighted: [] })
+  const { newConversation } = await import('./sessions')
+  await newConversation(PLAN_SCOPE, 'claude', null, 'p')
+  expect(useStore.getState().planStartedWith[sid]).toBe('')
+})
+
+test('a planner restart whose record cannot be read keeps the highlights warning', async () => {
+  const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
+  useStore.setState({ highlighted: ['web'], planStartedWith: { [sid]: '' } })
+  vi.mocked(ipc.planStart).mockResolvedValue('')
+  vi.mocked(ipc.sessionsList).mockRejectedValue(new Error('Temporary lookup failure'))
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(useStore.getState().planStartedWith[sid]).toBe('')
+  // A first start is always briefed with the current highlights.
+  await startTerminal(PLAN_SCOPE, 'claude', null, 'p')
+  expect(useStore.getState().planStartedWith[sid]).toBe('web')
+})
+
+test('restarting a story planner is the person’s launch, unlike starting it for the story', async () => {
+  useStore.setState({ planStory: 'story-1', planStoryTerminal: 'claude' })
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[7]).toBe('story-1')
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[12]).toBe(true)
+  await startTerminal(PLAN_SCOPE, 'claude', null, 'p', { story: 'story-1' })
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[12]).toBe(false)
 })
 
 test('root agent restart prepares the current scope through taskRootStart', async () => {
@@ -800,7 +931,7 @@ test('hydrating a finished run resets the modes it left on, a running one keeps 
 test.each(['not-started', 'running'])(
   'reconnect refreshes a cached %s snapshot and never launches work',
   async (cached) => {
-    const { reconnectSession } = await import('./sessionNavigation')
+    const { openSession } = await import('./sessionNavigation')
     const sid = sessionId('web', 'dev', null, 'p')
     vi.mocked(ipc.terminalSnapshot).mockResolvedValueOnce(
       cached === 'running' ? snapshot(true) : null,
@@ -827,7 +958,7 @@ test.each(['not-started', 'running'])(
       interrupted: false,
       spec: { cwd: '/p', command: 'cat' },
     } satisfies import('../types').SessionRecord
-    expect(await reconnectSession(record)).toBe(cached === 'not-started' ? 'revealed' : 'ended')
+    expect(await openSession(record)).toBe(cached === 'not-started' ? 'revealed' : 'ended')
     expect(ipc.terminalSnapshot).toHaveBeenCalledTimes(2)
     expect(useStore.getState().sessions[sid]).toMatchObject({
       running: latest.running,
@@ -1379,7 +1510,8 @@ test('a story planner keeps its kickoff on Restart and forgets it after a plain 
     null,
     false,
     undefined,
-    false,
+    // The person's own launch.
+    true,
   )
   await startTerminal(PLAN_SCOPE, 'claude', null, 'p')
   expect(useStore.getState()).toMatchObject({ planStory: null, planStoryTerminal: null })
@@ -1413,7 +1545,8 @@ test('a lost story planner reply still keeps the story for Restart', async () =>
     null,
     false,
     undefined,
-    false,
+    // The person's own launch.
+    true,
   ])
 })
 
@@ -1458,7 +1591,8 @@ test('another planner preset leaves the story planner linked for Restart and Imp
     null,
     false,
     undefined,
-    false,
+    // The person's own launch.
+    true,
   ])
 })
 test('a direct story launch cannot take an Auto planner even when its session is running', async () => {
@@ -1770,6 +1904,7 @@ test('an Auto planner uses its background worktree highlights with its own sessi
 test.each(['start', 'restart'] as const)(
   'Plan dock %s keeps a tracked Auto planner’s worktree highlights and briefing',
   async (action) => {
+    recordPlannerLaunches()
     useStore.setState({ highlighted: [] })
     const sid = sessionId(PLAN_SCOPE, 'claude', 'background', 'p')
     const auto = { goal: 'Background goal', fixFloor: null, effortNote: '', commit: false }
@@ -2119,6 +2254,193 @@ test('a root terminal that is not the Chat lead is stopped and forgotten', async
   await startTerminal(TASK_ROOT_SCOPE, 'other', null, 'p')
   await removeTaskTerminal(TASK_ROOT_SCOPE, 'other', sid)
   expect(ipc.sessionForget).toHaveBeenCalledWith(sid)
+})
+
+const railRecord = (
+  componentId: string,
+  terminalId: string,
+  { projectId = 'p', task = null as string | null, kind = 'shell' } = {},
+) =>
+  ({
+    id: sessionId(componentId, terminalId, task, projectId),
+    metadata: { projectId, componentId, terminalId, task, kind, name: terminalId },
+    spec: { command: 'cat', cwd: '/p' },
+    history: [],
+  }) as unknown as SessionRecord
+
+const closeRow = (record: SessionRecord) => {
+  // Its refresh finds the same service, so nothing counts as a reconnect.
+  useStore.setState({ serviceInstance: 'test' })
+  return closeSession(record)
+}
+
+test('closing a session waits for its exit, then forgets it and keeps the map terminal', async () => {
+  const record = railRecord('web', 'dev', { kind: 'task' })
+  vi.mocked(ipc.terminalSnapshot)
+    .mockResolvedValueOnce({ running: true } as TerminalSnapshot)
+    .mockImplementationOnce(async () => {
+      expect(ipc.sessionForget).not.toHaveBeenCalled()
+      return { running: false } as TerminalSnapshot
+    })
+  await closeRow(record)
+  expect(ipc.terminalStop).toHaveBeenCalledWith(record.id)
+  expect(ipc.terminalSnapshot).toHaveBeenCalledTimes(2)
+  expect(ipc.sessionForget).toHaveBeenCalledWith(record.id)
+  expect(hasTerminal()).toBe(true)
+})
+
+test('closing a session of an inactive project removes its worktree terminal only there', async () => {
+  const shell = { id: 'sh', name: 'Shell', command: '', kind: 'shell' as const }
+  useStore.setState({ rootTerminals: [shell] })
+  useStore.getState().loadProject({ ...project, projectId: 'q', root: '/q' })
+  useStore.setState({ rootTerminals: [shell] })
+  expect(useStore.getState().project?.id).toBe('q')
+  await closeRow(railRecord(TASK_ROOT_SCOPE, 'sh'))
+  expect(useStore.getState().projects.p.state?.rootTerminals).toEqual([])
+  expect(useStore.getState().rootTerminals).toEqual([shell])
+  expect(ipc.sessionForget).toHaveBeenCalledOnce()
+})
+
+test('closing a Build still being reserved cancels its request', async () => {
+  const { preparingBuilds } = await import('./buildTransition')
+  const record = railRecord(TASK_ROOT_SCOPE, 'builder', { kind: 'agent' })
+  preparingBuilds.set(record.id, { projectId: 'p', task: null, requestId: 'request' })
+  try {
+    await closeRow(record)
+  } finally {
+    preparingBuilds.delete(record.id)
+  }
+  const cancel = { kind: 'cancel', requestId: 'request' }
+  expect(ipc.buildControl).toHaveBeenCalledWith('p', null, cancel)
+})
+
+test('closing the Chat lead from the rail stops it, closes its tile and keeps its record', async () => {
+  const record = railRecord(TASK_ROOT_SCOPE, 'lead', { kind: 'agent' })
+  useChatTeams.setState({
+    teams: { p: [{ task: null, lead: { sessionId: record.id } } as never] },
+  })
+  useStore.setState({ sessions: { [record.id]: { running: true, generation: 4 } as SessionState } })
+  await closeRow(record)
+  expect(ipc.terminalStop).toHaveBeenCalledWith(record.id)
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+  expect(useStore.getState().simple?.closedLeads).toEqual([{ sessionId: record.id, generation: 4 }])
+})
+
+test('closing an agent an unfinished Auto run owns keeps its record and terminal', async () => {
+  const record = railRecord(TASK_ROOT_SCOPE, 'auto', { kind: 'agent' })
+  const terminal = { id: 'auto', name: 'Auto', command: 'claude', kind: 'agent' as const }
+  useStore.setState({
+    rootTerminals: [terminal],
+    auto: { status: 'running', sessionId: record.id } as never,
+  })
+  await closeRow(record)
+  expect(ipc.terminalStop).toHaveBeenCalledWith(record.id)
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+  expect(useStore.getState().rootTerminals).toEqual([terminal])
+})
+
+test.each([
+  ['detection', railRecord(MAP_SCOPE, MAP_AGENT_TERMINAL, { kind: 'agent' }), false],
+  ['review', railRecord(REVIEW_SCOPE, 'r', { kind: 'agent' }), false],
+  ['a closed project’s agent', railRecord('api', 'a', { projectId: 'x', kind: 'agent' }), false],
+  ['a closed project’s shell', railRecord('api', 's', { projectId: 'x' }), true],
+  ['a planner', railRecord(PLAN_SCOPE, 'claude', { kind: 'agent' }), true],
+])('closing %s stops it and forgets it only when nothing reads it', async (_n, record, forgets) => {
+  await closeRow(record)
+  expect(ipc.terminalStop).toHaveBeenCalledWith(record.id)
+  expect(vi.mocked(ipc.sessionForget).mock.calls.length).toBe(forgets ? 1 : 0)
+})
+
+test('a failed close rejects and leaves the terminal in place', async () => {
+  const shell = { id: 'sh', name: 'Shell', command: '', kind: 'shell' as const }
+  useStore.setState({ rootTerminals: [shell] })
+  vi.mocked(ipc.terminalStop).mockRejectedValueOnce(new Error('Disconnected'))
+  await expect(closeRow(railRecord(TASK_ROOT_SCOPE, 'sh'))).rejects.toThrow('Disconnected')
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+  expect(useStore.getState().rootTerminals).toEqual([shell])
+})
+
+test('closing during a restart stops the new run from launching', async () => {
+  vi.mocked(ipc.taskRootStart).mockResolvedValue('')
+  useStore.setState({
+    rootTerminals: [{ id: 'sh', name: 'Shell', command: '', kind: 'shell' }],
+  })
+  const record = railRecord(TASK_ROOT_SCOPE, 'sh')
+  const stopping = deferred()
+  // The restart is held in its own stop when the row is closed.
+  vi.mocked(ipc.terminalStop).mockReturnValueOnce(stopping.promise)
+  const restart = restartTerminal(TASK_ROOT_SCOPE, 'sh', null)
+  await vi.waitFor(() => expect(ipc.terminalStop).toHaveBeenCalledOnce())
+  const close = closeRow(record)
+  stopping.resolve()
+  await Promise.all([restart, close])
+  expect(ipc.taskRootStart).not.toHaveBeenCalled()
+  expect(ipc.sessionForget).toHaveBeenCalledWith(record.id)
+})
+
+test('closing during a launch stops the run it started before forgetting it', async () => {
+  const launched = deferred()
+  vi.mocked(ipc.taskRootStart).mockImplementationOnce(async () => {
+    await launched.promise
+    return ''
+  })
+  useStore.setState({
+    rootTerminals: [{ id: 'sh', name: 'Shell', command: '', kind: 'shell' }],
+  })
+  const start = startTerminal(TASK_ROOT_SCOPE, 'sh', null, 'p')
+  await vi.waitFor(() => expect(ipc.taskRootStart).toHaveBeenCalledOnce())
+  const close = closeRow(railRecord(TASK_ROOT_SCOPE, 'sh'))
+  await new Promise((done) => setTimeout(done))
+  expect(ipc.terminalStop).not.toHaveBeenCalled()
+  launched.resolve()
+  await Promise.all([start, close])
+  expect(ipc.terminalStop).toHaveBeenCalledOnce()
+  expect(ipc.sessionForget).toHaveBeenCalledOnce()
+})
+
+test.each([
+  ['a running lead stage', 'running', false],
+  ['a settled lead stage', 'completed', true],
+])(
+  'closing a planner tracked by %s decides whether its record stays',
+  async (_n, state, forgets) => {
+    const record = railRecord(PLAN_SCOPE, 'claude', { kind: 'agent' })
+    const result = JSON.stringify({ sessionId: record.id, startedMs: 1 })
+    const requests = [{ action: 'startPlan', state, result }]
+    useChatTeams.setState({
+      teams: { p: [{ task: null, lead: { sessionId: 'lead' }, requests } as never] },
+    })
+    await closeRow(record)
+    expect(ipc.terminalStop).toHaveBeenCalledWith(record.id)
+    expect(vi.mocked(ipc.sessionForget).mock.calls.length).toBe(forgets ? 1 : 0)
+  },
+)
+
+test('closing the agent queued to become the Chat lead keeps its record', async () => {
+  const record = railRecord(TASK_ROOT_SCOPE, 'next', { kind: 'agent' })
+  const team = { task: null, lead: { sessionId: 'old' }, reset: { nextSession: record.id } }
+  useChatTeams.setState({ teams: { p: [team as never] } })
+  await closeRow(record)
+  expect(ipc.terminalStop).toHaveBeenCalledWith(record.id)
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test('a closed session does not return from a list read before it closed', async () => {
+  const record = railRecord(TASK_ROOT_SCOPE, 'sh')
+  useStore.setState({ serviceInstance: 'test' })
+  const listed = deferred()
+  vi.mocked(ipc.sessionsList).mockImplementationOnce(async () => {
+    await listed.promise
+    return [record]
+  })
+  const { reconcileSessions } = await import('./sessions')
+  const stale = reconcileSessions()
+  const close = closeRow(record)
+  await vi.waitFor(() => expect(ipc.sessionForget).toHaveBeenCalledOnce())
+  listed.resolve()
+  await Promise.all([stale, close])
+  expect(useStore.getState().sessionRecords).toEqual([])
+  expect(useStore.getState().runtimeTerminals[record.id]).toBeUndefined()
 })
 
 test('a stale snapshot cannot confirm a lost Build reply', async () => {

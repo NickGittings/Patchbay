@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+pub(crate) const AUTO_APPROVED_ENV: &str = "PATCHBAY_AUTO_APPROVED";
+
 mod antigravity;
 pub(crate) mod muse;
 
@@ -1130,7 +1132,10 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
         let mut input = match provider {
             Adapter::Antigravity => {
                 subagent = antigravity::subagent(&input);
-                confirmation = antigravity::confirmation(&input);
+                confirmation = antigravity::confirmation(
+                    &input,
+                    std::env::var(AUTO_APPROVED_ENV).as_deref() == Ok("1"),
+                );
                 match antigravity::canonical(&input) {
                     Some(input) => input,
                     None => return Ok(()),

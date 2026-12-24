@@ -12,7 +12,12 @@ import type { ChatTeam } from './chatTeams'
 import { leadAutoControl } from './chatWork'
 import { savedAutoRun, savedFollow } from './leadAuto'
 import { autonomousRedirect, controlOptions } from './leadAutoCatalog'
-import { REDIRECT_STAGES, STAGE_LABELS } from './autoSettings'
+import {
+  canOverrideValidation,
+  overrideMessage,
+  REDIRECT_STAGES,
+  STAGE_LABELS,
+} from './autoSettings'
 import {
   autoRun,
   redirectAuto,
@@ -110,8 +115,10 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
     case SKIP_AUTO_STAGE:
       requireInstruction(team, settings.instruction)
       if (!options.skipAutoStage) throw unavailable()
-      await skipStage(projectId, task, 'lead')
-      text = 'Skipped ' + STAGE_LABELS[run.stage]
+      await skipStage(projectId, task, 'lead', run)
+      text = canOverrideValidation(run)
+        ? overrideMessage(run)
+        : 'Skipped ' + STAGE_LABELS[run.stage]
       break
     case RETRY_AUTO:
       if (!options.retryAuto) throw unavailable()

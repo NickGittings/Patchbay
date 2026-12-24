@@ -10,7 +10,7 @@ See your application one component at a time. Patchbay maps a repo's main parts 
 ## Workspace views
 
 The current desktop app, shown with the Northstar demo project. The icon rail on the left
-switches views and opens the Project, Worktree, Git, Auto mode, Activity, Stack, Sessions and
+switches views and opens the Project, Worktree, Git, Auto mode, Stack, Sessions and
 Usage panels.
 
 ### Chat
@@ -61,8 +61,9 @@ save a shared implementation plan. The saved plan is shown as a formatted docume
 
 ### Build
 
-Keep each task's worktree and terminals together, with development servers and validation output
-in one view.
+Keep each task's worktree and terminals together. Tabs sort them into Agents, Stack, Tests and
+Shell, with a dot when one needs you, and All shows everything in one grid. Start and stop stacks
+from the Stack tab, and validate from Tests.
 
 ![Build view for the Add product search worktree, with a shell, live Web and API servers, and passing Catalog tests](docs/screenshots/build.png)
 
@@ -178,7 +179,7 @@ cargo test --workspace                 # or: cargo nextest run --workspace
 
 The top bar searches files and commands. The icon rail switches between Navigation, Plan,
 Build and Review, and opens one resizable utility panel at a time: Project, Worktree, Git, Auto
-mode, Activity, Stack, Sessions or Usage. The Git panel fetches, pulls and pushes, and lists recent
+mode, Stack, Sessions or Usage. The Git panel fetches, pulls and pushes, and lists recent
 commits. Click a selected utility icon again to close its panel. Panel width is
 remembered locally, and panels stay open while switching workspace views.
 
@@ -189,7 +190,8 @@ Toggling Chat off (the same button or Cmd/Ctrl+5) restores the last full workspa
 
 On macOS, Project and Settings commands are in the native menu bar. On Windows and Linux,
 Project commands are in its panel and Settings is at the rail's foot. Project contains map-save
-status and recovery actions; Activity contains agents needing attention. Project and Sessions
+status and recovery actions; Stack contains recent runs and
+validation setup. Project and Sessions
 remain available without an active project.
 
 ## Chat mode
@@ -269,6 +271,13 @@ Use **Settings → Agent roles…** to choose global presets for plan, implement
 merge across all projects. Individual runs can override these defaults. For optional compaction
 overrides and commands for POSIX shells and Windows, see
 [agent preset compaction](docs/architecture/views-and-auto.md#agent-preset-compaction).
+
+**Dangerously auto-approve permissions** in Agent roles lets all agents run commands and change
+files anywhere your account can, without asking, and disables supported provider sandboxes.
+It defaults to on for Windows and off for macOS and Linux, and takes effect at start or resume.
+Before running Claude unattended, start it interactively with the switch on and review its
+one-time bypass warning. Claude waits for your choice. Patchbay omits the Claude bypass flag
+for `--restricted` presets and when running as root on macOS or Linux.
 
 ## Task workspaces
 
@@ -499,8 +508,11 @@ leaves them running. Quitting Patchbay stops them and the helper, as does Patchb
 without quitting (killed, crashed, or an interrupted development build), which the helper
 notices within about a second. Turn off **Stop all sessions when Patchbay quits** in
 **Sessions** to keep them running after Patchbay quits and reconnect on the next launch.
-**Stop** terminates a session and cancels coordinated
-startup only when its plan includes that session; stopping one validator lets validation
+Click a row in **Sessions** to go to its terminal; the panel stays open. **×** stops a terminal
+and removes it with its saved output, without asking. The Chat lead, agents Patchbay runs
+for reviews, merges, builds, detection or Auto, and agents of closed projects keep their record
+under **Closed**. **Stop** in the row's **⋯** menu terminates a session, keeps its output
+and cancels coordinated startup only when its plan includes that session; stopping one validator lets validation
 continue. **Stop all work** asks for confirmation, then cancels coordinated actions and stops
 sessions across every project, including those hidden by filters, while keeping Patchbay
 open. From the CLI, `patchbay-cli sessions shutdown --stop-running` stops all work and shuts down
@@ -551,9 +563,8 @@ Some things aren't included:
 
 Agent terminals/devices accept `"adapter": "claude"`, `"adapter": "codex"`,
 `"adapter": "antigravity"` or `"adapter": "muse"`. Recognized direct
-provider commands get defaults; select an adapter for a custom command. **Reconnect**
-attaches to a live process. **Resume** explicitly resumes an ended conversation by its stored
-provider ID, separately from its PTY ID and process generation. Recognized resume instructions
+provider commands get defaults; select an adapter for a custom command. **Resume**
+explicitly resumes an ended conversation by its stored provider ID, separately from its PTY ID and process generation. Recognized resume instructions
 capture an exact ID; otherwise use **Set conversation ID…** in the row's **⋯** menu, which also
 holds **Start new** and **Forget** for ended sessions. Patchbay
 never selects the newest conversation in a directory. Resume preserves launch options and

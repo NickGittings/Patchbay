@@ -15,7 +15,7 @@ import {
 import { usePlanningSelection } from './planningScope'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { refreshSession } from './sessions'
-import { reconnectSession, sessionDestinationAvailable } from './sessionNavigation'
+import { openSession, sessionDestinationAvailable } from './sessionNavigation'
 import { taskTerminals } from './taskTerminals'
 
 vi.mock('./ipc', () => ({ quitPatchbay: vi.fn(), workspaceLoad: vi.fn(), workspaceSave: vi.fn() }))
@@ -120,8 +120,10 @@ beforeEach(() => {
 test('reconnect reveals the exact component session without changing its run', async () => {
   const r = record()
   useStore.getState().setMaximizedTerminal('other')
-  expect(await reconnectSession(r)).toBe('revealed')
+  useStore.getState().setBuildTab('tests')
+  expect(await openSession(r)).toBe('revealed')
   const s = useStore.getState()
+  expect(s.buildTab).not.toBe('tests')
   expect(s).toMatchObject({
     activeTask: null,
     selectedId: 'web',
@@ -141,7 +143,7 @@ test('reconnect activates the saved project and worktree before revealing', asyn
   const r = record('web', 'dev', 'one')
   useStore.getState().setActiveTask('two')
   useStore.getState().loadProject(project('q'))
-  expect(await reconnectSession(r)).toBe('revealed')
+  expect(await openSession(r)).toBe('revealed')
   expect(useStore.getState()).toMatchObject({
     project: { id: 'p' },
     activeTask: 'one',
@@ -154,13 +156,13 @@ test('reconnect can return to main even when the checkout is assigned to a task'
   const r = record()
   useStore.getState().setTasks([{ ...task('current'), current: true }])
   expect(useStore.getState().activeTask).toBe('current')
-  expect(await reconnectSession(r)).toBe('revealed')
+  expect(await openSession(r)).toBe('revealed')
   expect(useStore.getState().activeTask).toBeNull()
 })
 
 test('root shell reconnect selects its worktree terminal', async () => {
   const r = record(TASK_ROOT_SCOPE, 'shell', 'one')
-  expect(await reconnectSession(r)).toBe('revealed')
+  expect(await openSession(r)).toBe('revealed')
   const s = useStore.getState()
   expect(s).toMatchObject({ activeTask: 'one', activeSession: r.id, view: 'implementation' })
   expect(
@@ -171,7 +173,7 @@ test('root shell reconnect selects its worktree terminal', async () => {
 test.each([REVIEW_SCOPE, MERGE_SCOPE])('%s reveals its job in Review', async (scope) => {
   const r = record(scope, 'job')
   useStore.getState().setActiveTask('two')
-  expect(await reconnectSession(r)).toBe('revealed')
+  expect(await openSession(r)).toBe('revealed')
   expect(useStore.getState()).toMatchObject({
     activeTask: 'two',
     activeSession: r.id,
@@ -186,7 +188,7 @@ test.each([null, 'one', PROJECT_DRAFT])(
     const r = record(PLAN_SCOPE, 'claude', task)
     // An earlier draft selection must not hide a worktree planner in the same worktree.
     usePlanningSelection.getState().selectDraft(true)
-    expect(await reconnectSession(r)).toBe('revealed')
+    expect(await openSession(r)).toBe('revealed')
     const s = useStore.getState()
     expect(s.activeSession).toBe(r.id)
     expect(s.view).toBe('plan')
@@ -205,7 +207,7 @@ test('Chat reconnect uses the existing reveal path and keeps an unlisted planner
   const r = record(PLAN_SCOPE, 'removed-preset', 'one')
   r.metadata.kind = 'agent'
   useStore.getState().setChatMode(true)
-  expect(await reconnectSession(r)).toBe('revealed')
+  expect(await openSession(r)).toBe('revealed')
   expect(useStore.getState()).toMatchObject({
     chatMode: true,
     activeTask: 'one',
@@ -226,7 +228,7 @@ test.each([MAP_SCOPE, 'web'])('%s runtime reconnect shows its Build tile', async
     terminal: { ...terminal, id: 'runtime' },
     ...(scope === 'web' ? { extensionId: 'test' } : {}),
   })
-  expect(await reconnectSession(r)).toBe('revealed')
+  expect(await openSession(r)).toBe('revealed')
   const s = useStore.getState()
   expect(s).toMatchObject({ activeSession: r.id, view: 'implementation' })
   expect(
@@ -247,10 +249,10 @@ test.each([MAP_SCOPE, 'extension', 'command'])(
       ...(source === 'command' ? { commandId: 'test' } : {}),
     })
     useStore.getState().setActiveSession(r.id)
-    expect(await reconnectSession(r)).toBe('revealed')
+    expect(await openSession(r)).toBe('revealed')
     const first = useStore.getState().revealed
     expect(first).toEqual({ componentId, sid: r.id })
-    expect(await reconnectSession(r)).toBe('revealed')
+    expect(await openSession(r)).toBe('revealed')
     const s = useStore.getState()
     expect(s.revealed).toEqual(first)
     expect(s.revealed).not.toBe(first)
@@ -268,7 +270,7 @@ test('a retained terminal still has an Implementation destination without its ma
     componentId: 'removed-component',
     terminal: { ...terminal, id: 'retained' },
   })
-  expect(await reconnectSession(r)).toBe('revealed')
+  expect(await openSession(r)).toBe('revealed')
   const s = useStore.getState()
   expect(
     taskTerminals(s, s.nodes, s.runtimeTerminals, 'p', 'one', s.sessions).map((t) => t.sid),
@@ -294,7 +296,7 @@ test.each([
   if (missing === 'closed-project') s.closeProject('p')
   const before = useStore.getState()
   expect(sessionDestinationAvailable(r)).toBe(false)
-  expect(await reconnectSession(r)).toBe('unavailable')
+  expect(await openSession(r)).toBe('unavailable')
   expect(useStore.getState()).toBe(before)
   expect(useStore.getState().utilityPanel).toBe('sessions')
 })
@@ -308,7 +310,7 @@ test('an extension hidden by the selected worktree keeps its preview', async () 
     terminal: { ...terminal, id: 'extension' },
   })
   useStore.getState().setActiveTask('two')
-  expect(await reconnectSession(r)).toBe('unavailable')
+  expect(await openSession(r)).toBe('unavailable')
 })
 
 test.each(['snapshot', 'live-event', 'missing'])(
@@ -321,7 +323,7 @@ test.each(['snapshot', 'live-event', 'missing'])(
       useStore.getState().setSession(r.id, { running: false, generation: 7, exitCode: 0 })
       return source === 'snapshot' ? ended : r.snapshot
     })
-    expect(await reconnectSession(r)).toBe('ended')
+    expect(await openSession(r)).toBe('ended')
     expect(useStore.getState()).toMatchObject({
       activeSession: null,
       utilityPanel: 'sessions',
@@ -333,7 +335,7 @@ test('hydration failures propagate to the panel message handler without navigati
   const r = record()
   vi.mocked(refreshSession).mockRejectedValueOnce(new Error('Disconnected'))
   const before = useStore.getState()
-  await expect(reconnectSession(r)).rejects.toThrow('Disconnected')
+  await expect(openSession(r)).rejects.toThrow('Disconnected')
   expect(useStore.getState()).toBe(before)
 })
 
@@ -343,7 +345,7 @@ test('availability is checked after hydration if a project closes during the req
     useStore.getState().closeProject('p')
     return r.snapshot
   })
-  expect(await reconnectSession(r)).toBe('unavailable')
+  expect(await openSession(r)).toBe('unavailable')
   expect(useStore.getState().project).toBeNull()
 })
 
@@ -354,6 +356,6 @@ test('navigation failures propagate without closing the sessions rail', async ()
       throw new Error('Navigation failed')
     },
   })
-  await expect(reconnectSession(r)).rejects.toThrow('Navigation failed')
+  await expect(openSession(r)).rejects.toThrow('Navigation failed')
   expect(useStore.getState().utilityPanel).toBe('sessions')
 })

@@ -255,7 +255,7 @@ export default function ChatStatusTray({
         ) : canRestart ? (
           <button
             disabled={pending || !!ui.unconfirmed}
-            title="Stops this agent’s process and starts it again; its conversation resumes"
+            title="Stops this agent’s process and starts it again; its conversation resumes when possible"
             onClick={() => {
               patch({ composerError: undefined })
               void restartTerminal(
@@ -375,7 +375,7 @@ export default function ChatStatusTray({
         <>
           <button
             disabled={pending || !!ui.unconfirmed}
-            title="Stops this agent’s process and starts it again; its conversation resumes"
+            title="Stops this agent’s process and starts it again; its conversation resumes when possible"
             onClick={() => {
               patch({ composerError: undefined })
               void restartTerminal(

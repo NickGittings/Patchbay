@@ -1944,6 +1944,27 @@ test('standalone worktree creation avoids branch collisions and starts no Auto r
   expect(saved.requests![0].state).toBe('completed')
   expect(startAuto).not.toHaveBeenCalled()
 })
+test.each([
+  ['main over the open branch', ['feat/login', 'main'], {}, 'main'],
+  ['master without main', ['feat/login', 'master'], {}, 'master'],
+  ['the current commit without either', ['feat/login'], {}, 'HEAD'],
+  ['the base asked for', ['feat/login', 'main'], { base: 'feat/login' }, 'feat/login'],
+  ['no base for a named branch', ['feat/login', 'main'], { branch: 'theirs' }, undefined],
+])('a standalone worktree starts from %s', async (_name, branches, settings, base) => {
+  const { gitBranches } = await import('./ipc')
+  // Read for the base and for free branch names.
+  vi.mocked(gitBranches).mockResolvedValue(branches)
+  try {
+    const tasks = await import('./tasks')
+    const saved = mockRequestDriver('createWorktree', { title: 'Typo', ...settings })
+    await refreshChatTeams('p')
+    expect(vi.mocked(tasks.createBackgroundTask).mock.lastCall?.[1].base).toBe(base)
+    expect(saved.requests![0].state).toBe('completed')
+    expect(JSON.parse(saved.requests![0].result!).base).toBe(base)
+  } finally {
+    vi.mocked(gitBranches).mockResolvedValue(['main', 'import'])
+  }
+})
 test.each(['merge', 'done', 'nonsense'])('lead cannot start Auto at %s', async (stage) => {
   const saved = mockRequestDriver('startAuto', { stage })
   await refreshChatTeams('p')

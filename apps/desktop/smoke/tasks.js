@@ -140,7 +140,8 @@
     const taskSetup = await until('worktree setup in Stack', () =>
       document.querySelector('.component-groups [aria-label="Worktree setup"]'),
     )
-    assert(taskSetup.textContent.includes('Stopped'), 'stopped status missing in Stack')
+    // Stack reads the setup's status itself, so it can still show the earlier one at first.
+    await until('stopped status in Stack', () => taskSetup.textContent.includes('Stopped'))
     button(taskSetup, 'Skip').click()
     await until(
       'worktree setup notice cleared',
@@ -440,7 +441,8 @@
       ),
     )
     click(save)
-    await until('plan saved', () => save.disabled)
+    // Save also disables while writing. Agents can't start until the draft is gone, as its badge is.
+    await until('plan saved', () => !document.querySelector('.plan-file .plan-doc-badge'))
     const briefTask = state().activeTask
     const briefSid = smoke.sessionId('web', 'brief', briefTask)
     await smoke.startTerminal('web', 'brief', briefTask)
@@ -692,7 +694,7 @@
         validationResults.some((result) => result.sessionId === state().activeSession),
     )
     state().setActiveTask(task.id)
-    smoke.selectPanel('activity')
+    smoke.selectPanel('stack')
     await until('initiating task activity visible', () =>
       document.querySelector('.task-activity')?.textContent.includes('Smoke worker'),
     )

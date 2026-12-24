@@ -12,6 +12,7 @@ import {
   taskList,
 } from '../lib/ipc'
 import {
+  closeSession,
   forgetSessionRecord,
   hydrateSession,
   reconcileSessions,
@@ -34,8 +35,7 @@ import {
 } from '../lib/sessionList'
 import { sessionView, type SessionRecord, type Task } from '../types'
 import { revealTerminal } from '../lib/attention'
-import { reconnectSession } from '../lib/sessionNavigation'
-import { closePanel } from '../lib/rail'
+import { openSession } from '../lib/sessionNavigation'
 import Menu, { MenuItem, MenuSeparator } from './Menu'
 import TerminalPane from './TerminalPane'
 import TerminalControl from './TerminalControl'
@@ -82,7 +82,9 @@ interface SessionListProps {
   connected: boolean
   busy: boolean
   perform: (action: () => Promise<unknown>) => Promise<void>
-  onSelect: (record: SessionRecord, reconnect: boolean) => Promise<void>
+  onSelect: (record: SessionRecord, live: boolean) => Promise<void>
+  closing: ReadonlySet<string>
+  onClose: (record: SessionRecord) => void
   onReveal: (record: SessionRecord) => void
   onConversation: (conversation: { id: string; value: string }) => void
 }
@@ -95,9 +97,12 @@ function SessionList({
   busy,
   perform,
   onSelect,
+  closing,
+  onClose,
   onReveal,
   onConversation,
 }: SessionListProps) {
+  const activeSession = useStore((s) => s.activeSession)
   const records = useStore((s) => s.sessionRecords)
   const groups = useMemo(() => groupByProject(records), [records])
   const projectTasks: Record<string, Task[] | undefined> = useStore(
@@ -217,10 +222,10 @@ function SessionList({
                   <div className="session-worktree-rows">
                     {worktree.rows.map(({ record: r, time }) => {
                       const live = sessionLive(r)
-                      // Recorded but not spawned yet: output is not available to reconnect to.
+                      // Recorded but not spawned yet: there is no terminal to open.
                       const starting = live && !r.snapshot
                       const review = sessionView(r.metadata.componentId) === 'review'
-                      const unavailable = !connected || busy
+                      const unavailable = !connected || busy || closing.has(r.id)
                       // Review sessions are reopened in Review rather than started again.
                       const reopen = {
                         label: review ? 'Show in Review' : 'Start new',
@@ -241,34 +246,50 @@ function SessionList({
                             )
                           }),
                       }
-                      // Two inline actions at most; a finished review without Resume shows its way
-                      // back inline, since that is the row's main action.
+                      // The row itself opens the terminal; × ends it, and the menu holds the rest.
                       return (
-                        <div className="session-row panel-list-row" key={r.id} title={r.spec.cwd}>
-                          <div>
-                            <SessionTitle metadata={r.metadata} />
-                          </div>
-                          <span
-                            className={`status-dot health-${live ? 'running' : 'idle'}`}
-                            title={
-                              !connected
-                                ? 'Disconnected'
-                                : starting
-                                  ? 'Starting'
-                                  : live
-                                    ? 'Running'
-                                    : r.interrupted
-                                      ? 'Interrupted'
-                                      : 'Ended'
-                            }
-                          />
-                          <small>{time !== undefined && <Ago ms={time} />}</small>
+                        <div
+                          className="session-row panel-list-row"
+                          data-closing={closing.has(r.id) || undefined}
+                          key={r.id}
+                          title={r.spec.cwd}
+                        >
                           <button
+                            className="session-open"
+                            aria-current={activeSession === r.id || undefined}
+                            title={`${live ? 'Go to terminal' : 'View output'} · ${r.spec.cwd}`}
                             disabled={unavailable || starting}
                             onClick={() => void perform(() => onSelect(r, live))}
                           >
-                            {live ? 'Reconnect' : 'View output'}
+                            <span
+                              className={`status-dot health-${live ? 'running' : 'idle'}`}
+                              title={
+                                !connected
+                                  ? 'Disconnected'
+                                  : starting
+                                    ? 'Starting'
+                                    : live
+                                      ? 'Running'
+                                      : r.interrupted
+                                        ? 'Interrupted'
+                                        : 'Ended'
+                              }
+                            />
+                            <SessionTitle metadata={r.metadata} />
+                            <small>{time !== undefined && <Ago ms={time} />}</small>
                           </button>
+                          {live && (
+                            <button
+                              className="session-close"
+                              aria-label={`Close ${r.metadata.name}`}
+                              title="Stop and remove this terminal"
+                              // Not `busy`: several can be closed in a row while others stop.
+                              disabled={!connected || closing.has(r.id)}
+                              onClick={() => onClose(r)}
+                            >
+                              ×
+                            </button>
+                          )}
                           <Menu
                             label="⋯"
                             title="More session actions"
@@ -392,6 +413,7 @@ export default function SessionsPanel({
   // Bumped per choice, so a slower earlier fetch can't replace a later choice's output.
   const historyRequest = useRef(0)
   const [busy, setBusy] = useState(false)
+  const [closing, setClosing] = useState<ReadonlySet<string>>(new Set())
   const [confirmStopAll, setConfirmStopAll] = useState(false)
   const stopOnQuit = useStore((s) => stopSessionsOnQuitEnabled(s.workspaceSettings))
   useEffect(
@@ -413,9 +435,20 @@ export default function SessionsPanel({
       setBusy(false)
     }
   }
-  const close = () => {
-    setConfirmStopAll(false)
-    closePanel('sessions')
+  // An xterm has one host: a preview left open would take it from the terminal just revealed.
+  const hidePreview = (sid: string) =>
+    setSelected((current) => (current?.id === sid ? undefined : current))
+  const closeRow = async (record: SessionRecord) => {
+    setClosing((current) => new Set(current).add(record.id))
+    try {
+      await closeSession(record)
+      hidePreview(record.id)
+      setConversation((current) => (current?.id === record.id ? undefined : current))
+    } catch (e) {
+      useStore.getState().setMessage(String(e), undefined, undefined, 'error')
+    } finally {
+      setClosing((current) => new Set([...current].filter((id) => id !== record.id)))
+    }
   }
   if (!open || !host) return null
   return createPortal(
@@ -484,12 +517,14 @@ export default function SessionsPanel({
           connected={connected}
           busy={busy}
           perform={perform}
-          onSelect={async (record, reconnect) => {
+          closing={closing}
+          onClose={(record) => void closeRow(record)}
+          onSelect={async (record, live) => {
             let unavailable = false
-            if (reconnect) {
-              const result = await reconnectSession(record)
+            if (live) {
+              const result = await openSession(record)
               if (result === 'revealed') {
-                close()
+                hidePreview(record.id)
                 return
               }
               unavailable = result === 'unavailable'
@@ -502,7 +537,7 @@ export default function SessionsPanel({
           }}
           onReveal={(r) => {
             revealTerminal({ sid: r.id, componentId: r.metadata.componentId })
-            close()
+            hidePreview(r.id)
           }}
           onConversation={setConversation}
         />
@@ -537,7 +572,7 @@ export default function SessionsPanel({
         {selected && (
           <section className="session-preview" ref={preview}>
             {locationUnavailable && (
-              <p className="hint">Original workspace location unavailable; connected here.</p>
+              <p className="hint">Its project or worktree isn’t open, so it’s shown here.</p>
             )}
             <div className="row">
               <SessionTitle metadata={selected.metadata} />

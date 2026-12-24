@@ -311,7 +311,7 @@
       )
       if (
         labels.join(',') !==
-        'Navigation,Plan,Build,Review,Chat mode,Git,Auto mode,Activity,Stack,Sessions,Usage'
+        'Navigation,Plan,Build,Review,Chat mode,Git,Auto mode,Stack,Sessions,Usage'
       )
         throw new Error('Rail order changed')
       for (const width of [1440, 1200, 900]) {
@@ -360,7 +360,7 @@
           throw new Error('Panel width not persisted')
       }
       // Every utility fits the narrow dock, including expanded configuration.
-      for (const id of ['project', 'worktree', 'auto', 'activity', 'stack', 'usage']) {
+      for (const id of ['project', 'worktree', 'auto', 'stack', 'usage']) {
         smoke.selectPanel(id)
         const panel = await until(`${id} panel`, () =>
           document.querySelector(`:is(.utility-panel, .workspace-popover)[data-panel="${id}"]`),

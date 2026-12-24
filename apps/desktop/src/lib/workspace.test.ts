@@ -1,9 +1,15 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
+import { approvePermissionsEnabled } from './agentPermissions'
+import { workspaceLoad } from './ipc'
 import { setModel } from './agentModels'
 import { DEFAULT_USAGE } from '../types'
 import { SIMPLE_VERSION } from './simple'
 vi.mock('./ipc', () => ({ quitPatchbay: vi.fn(), workspaceLoad: vi.fn(), workspaceSave: vi.fn() }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({ onCloseRequested: vi.fn() }),
+}))
 vi.mock('./windows', () => ({ openComponentWindow: vi.fn() }))
 vi.mock('./sessions', () => ({ reconcileSessions: vi.fn() }))
 const { workspaceDocument, restoredLayout } = await import('./workspace')
@@ -60,6 +66,16 @@ test('workspace round-trip preserves hidden entries, removal, order and visibili
   expect(restoredLayout(workspaceDocument().projects[0].layout).implementationComponents).toEqual(
     [],
   )
+})
+test('the Build tab is saved, and an unknown one is ignored', () => {
+  useStore.getState().setBuildTab('tests')
+  const layout = workspaceDocument().projects[0].layout
+  expect(restoredLayout(layout)).toMatchObject({
+    buildTab: 'tests',
+    taskWorkspaces: { '': { buildTab: 'tests' } },
+  })
+  expect(restoredLayout({ buildTab: 'gone' }).buildTab).toBeUndefined()
+  expect(restoredLayout({}).taskWorkspaces?.[''].buildTab).toBe('agents')
 })
 test('legacy layouts retain fallback and malformed entries are ignored', () => {
   expect(restoredLayout({ highlighted: ['a'] }).implementationComponents).toBeUndefined()
@@ -434,4 +450,12 @@ test('explicit settings saves roll back a failed write and can be retried', asyn
   expect(useStore.getState().notifications).toEqual(before)
   await saveWorkspaceSettings(apply)
   expect(workspaceDocument().settings?.notifications).toEqual(draft)
+})
+
+test('workspace recovery shows auto-approval off even on Windows', async () => {
+  const { initializeWorkspace, workspaceSaveBlocked } = await import('./workspace')
+  vi.mocked(workspaceLoad).mockRejectedValueOnce(new Error('Invalid workspace'))
+  await initializeWorkspace()
+  expect(workspaceSaveBlocked()).toBeTruthy()
+  expect(approvePermissionsEnabled(useStore.getState().workspaceSettings, true)).toBe(false)
 })

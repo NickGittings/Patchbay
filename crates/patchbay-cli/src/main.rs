@@ -136,205 +136,6 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plan_ids_are_positional_and_directory_is_a_flag() {
-        let Cli {
-            cmd: Cmd::Plan { dir, component_ids },
-        } = Cli::try_parse_from(["patchbay-cli", "plan", "api", "web"]).unwrap()
-        else {
-            panic!("expected plan command")
-        };
-        assert_eq!(dir, PathBuf::from("."));
-        assert_eq!(component_ids, ["api", "web"]);
-
-        let Cli {
-            cmd: Cmd::Plan { dir, component_ids },
-        } = Cli::try_parse_from(["patchbay-cli", "plan", "api", "--dir", "../shop"]).unwrap()
-        else {
-            panic!("expected plan command")
-        };
-        assert_eq!(dir, PathBuf::from("../shop"));
-        assert_eq!(component_ids, ["api"]);
-    }
-
-    #[test]
-    fn json_files_are_read_in_every_encoding_powershell_writes() {
-        let text = r#"{"goal":"café 🦀"}"#;
-        let utf16 = |unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
-            format!("\u{feff}{text}")
-                .encode_utf16()
-                .flat_map(unit)
-                .collect()
-        };
-        let file = std::env::temp_dir().join(format!("patchbay-cli-json-{}", std::process::id()));
-        for bytes in [
-            text.as_bytes().to_vec(),
-            format!("\u{feff}{text}").into_bytes(),
-            utf16(u16::to_le_bytes),
-            utf16(u16::to_be_bytes),
-        ] {
-            std::fs::write(&file, bytes).unwrap();
-            let value: serde_json::Value = read_proposal(&file).unwrap();
-            assert_eq!(value["goal"], "café 🦀");
-        }
-        for broken in [b"{oops".as_slice(), b"\xff\xfe{", b"\xc3"] {
-            std::fs::write(&file, broken).unwrap();
-            let error = read_proposal::<serde_json::Value>(&file).unwrap_err();
-            assert!(format!("{error:#}").contains(&file.display().to_string()));
-        }
-        std::fs::remove_file(&file).unwrap();
-    }
-
-    #[test]
-    fn agent_commands_accept_configured_ids_and_require_proposal_files() {
-        for args in [
-            vec!["patchbay-cli", "agent", "context"],
-            vec!["patchbay-cli", "agent", "status"],
-            vec!["patchbay-cli", "agent", "validate", "web"],
-            vec!["patchbay-cli", "agent", "environment", "start", "dev"],
-            vec!["patchbay-cli", "agent", "environment", "stop", "dev"],
-            vec!["patchbay-cli", "agent", "logs", "s-1"],
-            vec![
-                "patchbay-cli",
-                "agent",
-                "propose",
-                "--file",
-                "proposal.json",
-            ],
-            vec![
-                "patchbay-cli",
-                "agent",
-                "propose-links",
-                "--file",
-                "links.json",
-            ],
-            vec!["patchbay-cli", "agent", "propose-stack", "--file", "-"],
-        ] {
-            assert!(Cli::try_parse_from(args).is_ok());
-        }
-        assert!(Cli::try_parse_from(["patchbay-cli", "agent", "validate"]).is_err());
-        assert!(Cli::try_parse_from(["patchbay-cli", "agent", "propose"]).is_err());
-        assert!(Cli::try_parse_from(["patchbay-cli", "agent", "propose-links"]).is_err());
-        assert!(Cli::try_parse_from(["patchbay-cli", "agent", "propose-stack"]).is_err());
-        assert!(
-            Cli::try_parse_from([
-                "patchbay-cli",
-                "agent",
-                "environment",
-                "start",
-                "dev",
-                "--command",
-                "echo hi"
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn control_keys_map_to_terminal_bytes() {
-        // crossterm 0.29 parses raw 0x1D (Ctrl+]) as Ctrl+5.
-        assert_eq!(control_byte('5'), Some(DETACH));
-        assert_eq!(control_byte(']'), Some(DETACH));
-        assert_eq!(control_byte('4'), Some(0x1c));
-        assert_eq!(control_byte('c'), Some(0x03));
-        assert_eq!(control_byte(' '), Some(0));
-        assert_eq!(control_byte('é'), None);
-    }
-
-    #[test]
-    fn story_commands_parse_repeatable_fields_and_exclusive_status_options() {
-        let parse = |args: &[&str]| {
-            Cli::try_parse_from(
-                ["patchbay-cli", "agent"]
-                    .into_iter()
-                    .chain(args.iter().copied()),
-            )
-        };
-        let created = parse(&[
-            "story-create",
-            "--kind",
-            "story",
-            "--title",
-            "Add filters",
-            "--parent",
-            "f1",
-            "--acceptance",
-            "Filter epics",
-            "--acceptance",
-            "Filter stories",
-            "--component",
-            "ui",
-        ])
-        .unwrap();
-        assert!(matches!(created.cmd, Cmd::Agent {
-            command: AgentCmd::StoryCreate { kind: StoryKind::Story, acceptance, components, .. },
-        } if acceptance == ["Filter epics", "Filter stories"] && components == ["ui"]));
-        let patched = parse(&[
-            "story-update",
-            "s1",
-            "--add-component",
-            "web",
-            "--remove-component",
-            "api",
-        ])
-        .unwrap();
-        assert!(
-            matches!(patched.cmd,Cmd::Agent{command:AgentCmd::StoryUpdate{add_components,remove_components,..}} if add_components==["web"] && remove_components==["api"])
-        );
-        assert!(parse(&["story-update", "s1", "--clear-components"]).is_ok());
-        assert!(
-            parse(&[
-                "story-update",
-                "s1",
-                "--clear-components",
-                "--component",
-                "web"
-            ])
-            .is_err()
-        );
-        let added = parse(&["worktree-add", "--path", "/repo-side"]).unwrap();
-        assert!(matches!(added.cmd, Cmd::Agent {
-            command: AgentCmd::WorktreeAdd { path, title: None },
-        } if path == "/repo-side"));
-        let updated = parse(&[
-            "story-update",
-            "s1",
-            "--status",
-            "merging",
-            "--acceptance",
-            "",
-        ])
-        .unwrap();
-        assert!(matches!(updated.cmd, Cmd::Agent {
-            command: AgentCmd::StoryUpdate { status: Some(StoryStatus::Merging), acceptance: Some(criteria), .. },
-        } if criteria == [""]));
-        for args in [
-            vec!["story-create", "--kind", "unknown", "--title", "Invalid"],
-            vec!["story-update", "s1", "--status", "active"],
-            vec!["story-update", "s1", "--close", "--reopen"],
-            vec!["story-update", "s1", "--reopen", "--status", "done"],
-        ] {
-            assert!(parse(&args).is_err());
-        }
-    }
-
-    #[test]
-    fn plan_without_ids_uses_the_current_project() {
-        let Cli {
-            cmd: Cmd::Plan { dir, component_ids },
-        } = Cli::try_parse_from(["patchbay-cli", "plan"]).unwrap()
-        else {
-            panic!("expected plan command")
-        };
-        assert_eq!(dir, PathBuf::from("."));
-        assert!(component_ids.is_empty());
-    }
-}
-
 #[derive(Subcommand)]
 enum SessionsCmd {
     List,
@@ -1020,4 +821,203 @@ fn agent(command: AgentCmd) -> Result<bool> {
     })());
     println!("{}", serde_json::to_string_pretty(&response)?);
     Ok(response.ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_ids_are_positional_and_directory_is_a_flag() {
+        let Cli {
+            cmd: Cmd::Plan { dir, component_ids },
+        } = Cli::try_parse_from(["patchbay-cli", "plan", "api", "web"]).unwrap()
+        else {
+            panic!("expected plan command")
+        };
+        assert_eq!(dir, PathBuf::from("."));
+        assert_eq!(component_ids, ["api", "web"]);
+
+        let Cli {
+            cmd: Cmd::Plan { dir, component_ids },
+        } = Cli::try_parse_from(["patchbay-cli", "plan", "api", "--dir", "../shop"]).unwrap()
+        else {
+            panic!("expected plan command")
+        };
+        assert_eq!(dir, PathBuf::from("../shop"));
+        assert_eq!(component_ids, ["api"]);
+    }
+
+    #[test]
+    fn json_files_are_read_in_every_encoding_powershell_writes() {
+        let text = r#"{"goal":"café 🦀"}"#;
+        let utf16 = |unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            format!("\u{feff}{text}")
+                .encode_utf16()
+                .flat_map(unit)
+                .collect()
+        };
+        let file = std::env::temp_dir().join(format!("patchbay-cli-json-{}", std::process::id()));
+        for bytes in [
+            text.as_bytes().to_vec(),
+            format!("\u{feff}{text}").into_bytes(),
+            utf16(u16::to_le_bytes),
+            utf16(u16::to_be_bytes),
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            let value: serde_json::Value = read_proposal(&file).unwrap();
+            assert_eq!(value["goal"], "café 🦀");
+        }
+        for broken in [b"{oops".as_slice(), b"\xff\xfe{", b"\xc3"] {
+            std::fs::write(&file, broken).unwrap();
+            let error = read_proposal::<serde_json::Value>(&file).unwrap_err();
+            assert!(format!("{error:#}").contains(&file.display().to_string()));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn agent_commands_accept_configured_ids_and_require_proposal_files() {
+        for args in [
+            vec!["patchbay-cli", "agent", "context"],
+            vec!["patchbay-cli", "agent", "status"],
+            vec!["patchbay-cli", "agent", "validate", "web"],
+            vec!["patchbay-cli", "agent", "environment", "start", "dev"],
+            vec!["patchbay-cli", "agent", "environment", "stop", "dev"],
+            vec!["patchbay-cli", "agent", "logs", "s-1"],
+            vec![
+                "patchbay-cli",
+                "agent",
+                "propose",
+                "--file",
+                "proposal.json",
+            ],
+            vec![
+                "patchbay-cli",
+                "agent",
+                "propose-links",
+                "--file",
+                "links.json",
+            ],
+            vec!["patchbay-cli", "agent", "propose-stack", "--file", "-"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+        assert!(Cli::try_parse_from(["patchbay-cli", "agent", "validate"]).is_err());
+        assert!(Cli::try_parse_from(["patchbay-cli", "agent", "propose"]).is_err());
+        assert!(Cli::try_parse_from(["patchbay-cli", "agent", "propose-links"]).is_err());
+        assert!(Cli::try_parse_from(["patchbay-cli", "agent", "propose-stack"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "patchbay-cli",
+                "agent",
+                "environment",
+                "start",
+                "dev",
+                "--command",
+                "echo hi"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn control_keys_map_to_terminal_bytes() {
+        // crossterm 0.29 parses raw 0x1D (Ctrl+]) as Ctrl+5.
+        assert_eq!(control_byte('5'), Some(DETACH));
+        assert_eq!(control_byte(']'), Some(DETACH));
+        assert_eq!(control_byte('4'), Some(0x1c));
+        assert_eq!(control_byte('c'), Some(0x03));
+        assert_eq!(control_byte(' '), Some(0));
+        assert_eq!(control_byte('é'), None);
+    }
+
+    #[test]
+    fn story_commands_parse_repeatable_fields_and_exclusive_status_options() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["patchbay-cli", "agent"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        let created = parse(&[
+            "story-create",
+            "--kind",
+            "story",
+            "--title",
+            "Add filters",
+            "--parent",
+            "f1",
+            "--acceptance",
+            "Filter epics",
+            "--acceptance",
+            "Filter stories",
+            "--component",
+            "ui",
+        ])
+        .unwrap();
+        assert!(matches!(created.cmd, Cmd::Agent {
+            command: AgentCmd::StoryCreate { kind: StoryKind::Story, acceptance, components, .. },
+        } if acceptance == ["Filter epics", "Filter stories"] && components == ["ui"]));
+        let patched = parse(&[
+            "story-update",
+            "s1",
+            "--add-component",
+            "web",
+            "--remove-component",
+            "api",
+        ])
+        .unwrap();
+        assert!(
+            matches!(patched.cmd,Cmd::Agent{command:AgentCmd::StoryUpdate{add_components,remove_components,..}} if add_components==["web"] && remove_components==["api"])
+        );
+        assert!(parse(&["story-update", "s1", "--clear-components"]).is_ok());
+        assert!(
+            parse(&[
+                "story-update",
+                "s1",
+                "--clear-components",
+                "--component",
+                "web"
+            ])
+            .is_err()
+        );
+        let added = parse(&["worktree-add", "--path", "/repo-side"]).unwrap();
+        assert!(matches!(added.cmd, Cmd::Agent {
+            command: AgentCmd::WorktreeAdd { path, title: None },
+        } if path == "/repo-side"));
+        let updated = parse(&[
+            "story-update",
+            "s1",
+            "--status",
+            "merging",
+            "--acceptance",
+            "",
+        ])
+        .unwrap();
+        assert!(matches!(updated.cmd, Cmd::Agent {
+            command: AgentCmd::StoryUpdate { status: Some(StoryStatus::Merging), acceptance: Some(criteria), .. },
+        } if criteria == [""]));
+        for args in [
+            vec!["story-create", "--kind", "unknown", "--title", "Invalid"],
+            vec!["story-update", "s1", "--status", "active"],
+            vec!["story-update", "s1", "--close", "--reopen"],
+            vec!["story-update", "s1", "--reopen", "--status", "done"],
+        ] {
+            assert!(parse(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn plan_without_ids_uses_the_current_project() {
+        let Cli {
+            cmd: Cmd::Plan { dir, component_ids },
+        } = Cli::try_parse_from(["patchbay-cli", "plan"]).unwrap()
+        else {
+            panic!("expected plan command")
+        };
+        assert_eq!(dir, PathBuf::from("."));
+        assert!(component_ids.is_empty());
+    }
 }

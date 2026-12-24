@@ -385,6 +385,16 @@
         !document.querySelector('.simple-jump') &&
         el.scrollHeight - el.scrollTop - el.clientHeight < 5
       )
+    }).catch((error) => {
+      const el = document.querySelector('.simple-thread')
+      throw new Error(
+        `${error.message}: ${JSON.stringify({
+          jump: !!document.querySelector('.simple-jump'),
+          top: el?.scrollTop,
+          height: el?.scrollHeight,
+          client: el?.clientHeight,
+        })}`,
+      )
     })
     const remountedThread = document.querySelector('.simple-thread')
     remountedThread.scrollTop = 0

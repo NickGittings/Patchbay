@@ -2549,6 +2549,7 @@ mod tests {
             interrupted: false,
             request_ids: vec![],
             handed_to: None,
+            conversation_briefing: None,
         };
         let mut historic = record.snapshot.clone().unwrap();
         historic.data = b"http://localhost:9999".to_vec();

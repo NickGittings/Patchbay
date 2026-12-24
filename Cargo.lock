@@ -2954,6 +2954,7 @@ dependencies = [
  "notify",
  "portable-pty",
  "regex",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
@@ -2985,6 +2986,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tempfile",
  "windows",
  "zbus",
 ]

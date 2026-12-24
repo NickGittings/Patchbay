@@ -27,7 +27,7 @@ export type ReviewRequest =
       descriptions: string[]
     }
 
-export type PendingReview = ReviewRequest & { id: number }
+export type PendingReview = ReviewRequest & { id: number; accepting: boolean; cancelled?: boolean }
 
 export interface ReviewOptions {
   /** Identifies the extension host so stopping it closes all of its open/queued reviews. */
@@ -39,14 +39,11 @@ export interface ReviewOptions {
 type QueueEntry = {
   review: PendingReview
   ownerKey?: string
-  cancelledWhileAccepting?: boolean
   resolve: (accepted: boolean) => void
   cleanup: () => void
 }
 
 const queue: QueueEntry[] = []
-/** The review whose Accept IPC is in flight; never replaced or cancelled mid-write. */
-let acceptingId: number | null = null
 let nextId = 1
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((listener) => listener())
@@ -54,7 +51,6 @@ const emit = () => listeners.forEach((listener) => listener())
 function removeEntry(index: number, accepted: boolean) {
   const [entry] = queue.splice(index, 1)
   if (!entry) return
-  if (acceptingId === entry.review.id) acceptingId = null
   entry.cleanup()
   if (index === 0) emit()
   entry.resolve(accepted)
@@ -71,7 +67,7 @@ export function requestReview(
     const onAbort = () => cancelReview(id)
     options.signal?.addEventListener('abort', onAbort, { once: true })
     const entry: QueueEntry = {
-      review: { ...request, id },
+      review: { ...request, id, accepting: false },
       ownerKey: options.ownerKey,
       resolve,
       cleanup: () => options.signal?.removeEventListener('abort', onAbort),
@@ -82,32 +78,32 @@ export function requestReview(
   })
 }
 
-/** Mark whether `id`'s Accept IPC is currently in flight so it can't be dismissed mid-write. */
+/** Claim the write before starting IPC, even if the dialog remounts. */
 export function setReviewAccepting(id: number, accepting: boolean) {
-  if (accepting) {
-    if (queue[0]?.review.id === id) acceptingId = id
-  } else if (acceptingId === id) {
-    acceptingId = null
-    const index = queue.findIndex((entry) => entry.review.id === id)
-    if (index >= 0 && queue[index].cancelledWhileAccepting) removeEntry(index, false)
+  const entry = queue[0]
+  if (entry?.review.id !== id || entry.review.accepting === accepting) return false
+  if (!accepting && entry.review.cancelled) removeEntry(0, false)
+  else {
+    entry.review = { ...entry.review, accepting }
+    emit()
   }
+  return true
 }
 
 export function settleReview(id: number, accepted: boolean) {
   const index = queue.findIndex((entry) => entry.review.id === id)
   if (index < 0) return
+  const entry = queue[index]
+  if (!accepted && entry.review.accepting) {
+    entry.review = { ...entry.review, cancelled: true }
+    emit()
+    return
+  }
   removeEntry(index, accepted)
 }
 
-/** Cancel one pending review unless its Accept IPC is already running. */
 export function cancelReview(id: number) {
-  const index = queue.findIndex((entry) => entry.review.id === id)
-  if (index < 0) return
-  if (acceptingId === id) {
-    queue[index].cancelledWhileAccepting = true
-    return
-  }
-  removeEntry(index, false)
+  settleReview(id, false)
 }
 
 /** Close all unaccepted reviews owned by `ownerKey` (for example, when its host stops). */
@@ -115,8 +111,7 @@ export function cancelReviewsFor(ownerKey: string) {
   for (let i = queue.length - 1; i >= 0; i--) {
     const entry = queue[i]
     if (entry.ownerKey !== ownerKey) continue
-    if (acceptingId === entry.review.id) entry.cancelledWhileAccepting = true
-    else removeEntry(i, false)
+    cancelReview(entry.review.id)
   }
 }
 

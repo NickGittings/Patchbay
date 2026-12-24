@@ -64,6 +64,9 @@ export const readChatTeams = (projectId: string) => invoke<ChatTeam[]>('chat_tea
 
 /** Mirrors core `orchestration::RESTART_NOTICE`, set when a restart pauses a team. */
 export const RESTART_NOTICE = 'Paused after restart'
+/** Mirrors core `orchestration::RECOVERY_NOTICE`; only the user resumes a team paused with it. */
+export const RECOVERY_NOTICE =
+  'Paused after restoring a previous copy. Check for finished work before continuing.'
 
 // Mirrors the core delegation failure in orchestration/chat.rs.
 const SUB_BUILDERS_OFF =

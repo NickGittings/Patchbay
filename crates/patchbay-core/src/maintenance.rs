@@ -163,10 +163,7 @@ fn responsible_scan(
     }
     // Declarative extension detectors report component markers, not dependency snapshots.
     // They cannot authoritatively prove their old relationships absent.
-    if origin.detector != BUILTIN_SOURCE {
-        return false;
-    }
-    true
+    origin.detector == BUILTIN_SOURCE
 }
 
 /// Build proposals using only canonical allowed roots. Existing records are never rewritten.

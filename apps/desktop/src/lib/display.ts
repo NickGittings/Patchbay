@@ -23,9 +23,13 @@ export function serviceBlock(state: {
   serviceRetirement: 'idle' | 'stopping' | 'reconnecting'
   serviceRetirementError?: string
   serviceOutdated?: boolean
-}): 'older' | 'newer' | 'updated' | undefined {
+}): 'older' | 'newer' | 'updated' | 'startup' | undefined {
   // A previous build serves until the person restarts it, and stays named while it stops.
   if (state.serviceConnected) return state.serviceOutdated ? 'updated' : undefined
+  // Only a service started after the older one is gone can fail to start, and until the user
+  // resolves that nothing reconnects.
+  if (state.serviceIssue === 'startupFailed' && state.serviceRetirement !== 'stopping')
+    return 'startup'
   if (
     state.serviceIssue === 'olderServiceBusy' ||
     state.serviceRetirement !== 'idle' ||

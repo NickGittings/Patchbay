@@ -1,3 +1,4 @@
+import ErrorBoundary from './ErrorBoundary'
 import AutoSettings from './auto/AutoSettings'
 import RailIcon from './RailIcon'
 import RailTooltip, { focusQuietly } from './RailTooltip'
@@ -5,9 +6,7 @@ import UsagePanel from './UsagePanel'
 import { useUsage, usageWarnings } from '../lib/usage'
 import { useClockTick } from '../lib/clock'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
-import { worktreeAttention } from '../lib/attention'
 import { STAGE_LABELS, STATUS_LABELS } from '../lib/autoSettings'
 import {
   panelWidth,
@@ -27,10 +26,8 @@ import {
 import { SHORTCUT_IDS, VIEW_SHORTCUT_IDS, shortcutKeys } from '../lib/shortcuts'
 import SessionsPanel from './SessionsPanel'
 import StackPanel from './StackPanel'
-import TaskActivityPanel from './tasks/TaskActivityPanel'
 import { useTaskActivities } from '../lib/useTaskActivities'
 import AutoPanel from './auto/AutoPanel'
-import AttentionMenu from './status/AttentionMenu'
 import AgentIntegrationsPanel from './AgentIntegrationsPanel'
 import { integrationsProvider, integrationsSetting } from '../lib/agentHooks'
 import AgentProfilesPanel from './AgentProfilesPanel'
@@ -51,7 +48,6 @@ const utilities: Record<BuiltInPanel, { label: string }> = {
   worktree: { label: 'Worktree' },
   git: { label: 'Git' },
   auto: { label: 'Auto mode' },
-  activity: { label: 'Activity' },
   stack: { label: 'Stack' },
   sessions: { label: 'Sessions' },
   usage: { label: 'Usage' },
@@ -110,8 +106,6 @@ export default function WorkspaceRail() {
   const auto = useStore((s) => s.auto)
   const busy = useStore((s) => s.graphActionBusy)
   const action = useStore((s) => s.graphAction)
-  const counts = useStore(useShallow(worktreeAttention))
-  const count = Object.values(counts).reduce((sum, n) => sum + n, 0)
   const selected = selectedRailView()
   const extensionViews = useExtensionViews('rail').views
   const openView = extensionPanelView(panel)
@@ -180,7 +174,7 @@ export default function WorkspaceRail() {
           ? `${STAGE_LABELS[auto.stage]} · ${STATUS_LABELS[auto.status]}`
           : id === 'git' && sync.busy
             ? `${sync.busy === 'fetch' ? 'Fetching' : sync.busy === 'pull' ? 'Pulling' : 'Pushing'}…`
-            : busy && id === (action?.kind === 'startGroup' ? 'stack' : 'activity')
+            : busy && id === 'stack'
               ? action?.kind === 'startGroup'
                 ? 'Starting stack…'
                 : 'Validating…'
@@ -199,7 +193,7 @@ export default function WorkspaceRail() {
         aria-label={label}
         aria-description={status}
         aria-pressed={panel === id}
-        tooltip={`${label}: ${name}${status ? ` · ${status}` : ''}${id === 'activity' && count ? ` · ${count} need attention` : ''}${id === 'usage' && usageWarning ? ' · Usage limit warning' : ''}${id === 'git' && syncCounts ? ` · ${syncCounts}` : ''}${id === 'git' && syncError ? ` · ${syncError}` : ''}`}
+        tooltip={`${label}: ${name}${status ? ` · ${status}` : ''}${id === 'usage' && usageWarning ? ' · Usage limit warning' : ''}${id === 'git' && syncCounts ? ` · ${syncCounts}` : ''}${id === 'git' && syncError ? ` · ${syncError}` : ''}`}
         disabled={!project && id !== 'project' && id !== 'sessions' && id !== 'usage'}
         onClick={() => togglePanel(id)}
       >
@@ -222,9 +216,6 @@ export default function WorkspaceRail() {
           >
             !
           </sup>
-        )}
-        {id === 'activity' && count > 0 && (
-          <sup aria-label={`${count} need attention`}>{count}</sup>
         )}
         {id === 'git' &&
           (syncError ? (
@@ -278,7 +269,6 @@ export default function WorkspaceRail() {
         <span className="rail-group-label">Tools</span>
         {utility('git')}
         {utility('auto')}
-        {utility('activity')}
         {utility('stack')}
         {utility('sessions')}
         {utility('usage')}
@@ -357,30 +347,29 @@ export default function WorkspaceRail() {
               ref={panel === 'sessions' ? setSessionsHost : undefined}
             >
               <PanelContent>
-                {panel === 'auto' && project && (
-                  <AutoPanel
-                    key={JSON.stringify([project.id, activeTask])}
-                    simple={simple}
-                    onIntegrations={(provider) =>
-                      useRail.setState({ settings: integrationsSetting(provider) })
-                    }
-                  />
-                )}
-                {panel === 'activity' && project && (
-                  <>
-                    <AttentionMenu />
-                    <TaskActivityPanel />
-                  </>
-                )}
-                {panel === 'git' && project && <GitPanel />}
-                {panel === 'stack' && project && <StackPanel key={project.id} />}
-                {panel === 'usage' && <UsagePanel />}
-                {openView !== null && project && (
-                  <ExtensionView key={`${project.id}/${activeTask}/${openView}`} id={openView} />
-                )}
-                {!project && !['project', 'sessions', 'usage'].includes(panel) && (
-                  <p>Open a project to use {panelLabel(panel, extensionViews)}.</p>
-                )}
+                <ErrorBoundary
+                  name="Panel"
+                  resetKey={JSON.stringify([panel, project?.id, activeTask])}
+                >
+                  {panel === 'auto' && project && (
+                    <AutoPanel
+                      key={JSON.stringify([project.id, activeTask])}
+                      simple={simple}
+                      onIntegrations={(provider) =>
+                        useRail.setState({ settings: integrationsSetting(provider) })
+                      }
+                    />
+                  )}
+                  {panel === 'git' && project && <GitPanel />}
+                  {panel === 'stack' && project && <StackPanel key={project.id} />}
+                  {panel === 'usage' && <UsagePanel />}
+                  {openView !== null && project && (
+                    <ExtensionView key={`${project.id}/${activeTask}/${openView}`} id={openView} />
+                  )}
+                  {!project && !['project', 'sessions', 'usage'].includes(panel) && (
+                    <p>Open a project to use {panelLabel(panel, extensionViews)}.</p>
+                  )}
+                </ErrorBoundary>
               </PanelContent>
             </div>
           </aside>
@@ -422,30 +411,45 @@ export default function WorkspaceRail() {
           />
         </>
       )}
-      <SessionsPanel headerHost={sessionsActions} host={sessionsHost} onKeyDown={closeOnEscape} />
-      {integrationsProvider(settings) !== undefined && (
-        <AgentIntegrationsPanel
-          key={settings}
-          initialProvider={integrationsProvider(settings) ?? undefined}
-          onClose={() => useRail.setState({ settings: null })}
-        />
-      )}
-      {settings === 'profiles' && (
-        <AgentProfilesPanel onClose={() => useRail.setState({ settings: null })} />
-      )}
-      {settings === 'local-models' && (
-        <LocalModelsPanel onClose={() => useRail.setState({ settings: null })} />
-      )}
-      {settings === 'roles' && (
-        <AgentRolesPanel onClose={() => useRail.setState({ settings: null })} />
-      )}
-      {settings === 'auto' && <AutoSettings onClose={() => useRail.setState({ settings: null })} />}
-      {settings === 'notifications' && (
-        <NotificationsPanel onClose={() => useRail.setState({ settings: null })} />
-      )}
-      {settings === 'appearance' && (
-        <AppearancePanel onClose={() => useRail.setState({ settings: null })} />
-      )}
+      <ErrorBoundary
+        name="Sessions"
+        fallbackHost={panel === 'sessions' ? sessionsHost : null}
+        resetKey={JSON.stringify([panel, project?.id, activeTask])}
+      >
+        <SessionsPanel headerHost={sessionsActions} host={sessionsHost} onKeyDown={closeOnEscape} />
+      </ErrorBoundary>
+      <ErrorBoundary
+        name="Settings"
+        variant="floating"
+        resetKey={settings}
+        onClose={() => useRail.setState({ settings: null })}
+      >
+        {integrationsProvider(settings) !== undefined && (
+          <AgentIntegrationsPanel
+            key={settings}
+            initialProvider={integrationsProvider(settings) ?? undefined}
+            onClose={() => useRail.setState({ settings: null })}
+          />
+        )}
+        {settings === 'profiles' && (
+          <AgentProfilesPanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'local-models' && (
+          <LocalModelsPanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'roles' && (
+          <AgentRolesPanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'auto' && (
+          <AutoSettings onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'notifications' && (
+          <NotificationsPanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'appearance' && (
+          <AppearancePanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+      </ErrorBoundary>
     </>
   )
 }

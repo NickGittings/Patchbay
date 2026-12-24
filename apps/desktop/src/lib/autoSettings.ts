@@ -109,7 +109,8 @@ export function redirectBlocker(run: AutoRun, stage: RedirectStage) {
   if (stage === 'plan' && !run.goal?.trim()) return 'Describe the goal first'
   if (stage === 'fix' && run.round >= effortSettings(run).maxRounds) return 'Fix budget exhausted'
   if (stage === 'mergeGate' && run.baseCommit) return 'Runs in place have no merge'
-  if (stage === 'mergeGate' && run.validationFindings) return 'Resolve validation failures first'
+  if (stage === 'mergeGate' && hasValidationFailures(run))
+    return 'Resolve validation failures first'
 }
 
 export const STAGES: AutoStage[] = [
@@ -141,3 +142,48 @@ export function validOverrides(overrides: Partial<EffortSettings>) {
 /** A validation task that passed, mirroring the outcomes `ActionReport::failed` accepts. */
 export const taskPassed = (result: ActionReport['results'][number]) =>
   ['passed', 'started', 'reused'].includes(result.outcome)
+
+export const hasActionFailures = (run: AutoRun) =>
+  !!run.validation?.some((report) => report.results.some((result) => !taskPassed(result)))
+
+export const hasValidationFailures = (run: AutoRun) =>
+  !!run.validationFindings ||
+  hasActionFailures(run) ||
+  !!run.validationChecks?.some((check) => check.status === 'failed')
+
+export function incompleteChecks(run: AutoRun) {
+  return (run.reviewChecks ?? []).filter((id) => {
+    const result = run.validationChecks?.find((check) => check.id === id)
+    return !result || result.status === 'notRun'
+  })
+}
+
+export function mergeApprovalPrompt(run: AutoRun, prompt = MERGE_APPROVAL_REASON) {
+  const missing = incompleteChecks(run)
+  if (!missing.length) return prompt
+  const unrecorded = missing.filter((id) => !run.validationChecks?.some((check) => check.id === id))
+  const skipped = missing.filter((id) => !unrecorded.includes(id))
+  const details = [
+    skipped.length ? `${skipped.join(', ')} did not run.` : '',
+    unrecorded.length ? `No recorded result for ${unrecorded.join(', ')}.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  return `${prompt}${/[.!?…]$/.test(prompt) ? '' : '.'} Validation incomplete: ${details}`
+}
+
+export function overrideMessage(run: AutoRun) {
+  return `Continued without ${incompleteChecks(run).join(', ')}`
+}
+
+export function canOverrideValidation(run: AutoRun) {
+  return (
+    run.status === 'paused' &&
+    run.pauseKind === 'needsUser' &&
+    run.stage === 'validate' &&
+    !!run.validationChecks?.length &&
+    !hasValidationFailures(run) &&
+    !run.validationOverridden &&
+    incompleteChecks(run).length > 0
+  )
+}

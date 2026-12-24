@@ -341,6 +341,9 @@ export interface AutoRun {
   gateError?: string
   waitingFor?: 'agentInput' | 'fixBudget'
   validation?: ActionReport[]
+  validationChecks?: ReviewCheckResult[]
+  /** Accepted missing checks for validationHead and validationMark only. */
+  validationOverridden?: boolean
   reviewedHead?: string
   validationFindings?: string
   validationMark?: string
@@ -643,6 +646,13 @@ export interface ActionPlan {
   task: string | null
 }
 
+export interface ReviewCheckResult {
+  id: string
+  status: 'passed' | 'failed' | 'notRun'
+  title?: string
+  detail?: string
+}
+
 export interface ActionReport {
   plan: ActionPlan
   results: {
@@ -917,8 +927,19 @@ export interface PlanText {
   cut: boolean
 }
 
+export interface Damage {
+  file: string
+  reason: string
+  previousMs: number | null
+}
+export type Choice = 'restore' | 'setAside'
+export interface StartupFailure {
+  message: string
+  damage: Damage | null
+}
+
 /** Mirrors `session::ServiceIssue`: a connection failure the user has to resolve. */
-export type ServiceIssue = 'olderServiceBusy' | 'newerService'
+export type ServiceIssue = 'olderServiceBusy' | 'newerService' | 'startupFailed'
 
 export interface TerminalSnapshot {
   chatStartup?: 'pending' | 'ready' | null
@@ -1084,6 +1105,12 @@ export interface SessionRecord {
   requestIds?: string[]
   /** The fix session that continued this reviewer's conversation, which it can't resume. */
   handedTo?: string | null
+  /** Set on a resumed planner; `outdated` when it doesn't follow its latest launch's briefing. */
+  conversationBriefing?: {
+    original: string
+    conversation?: string | null
+    outdated: boolean
+  } | null
   metadata: {
     projectId: string
     projectRoot: string

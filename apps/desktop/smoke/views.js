@@ -87,6 +87,14 @@
     state().setPaletteOpen(true)
     click(await until('Agent roles command', () => query('[data-command-id="roles"]')))
     const rolesPanel = await until('Agent roles panel', () => query('[aria-label="Agent roles"]'))
+    const permissions = [...rolesPanel.querySelectorAll('label')]
+      .find((label) => label.textContent.includes('Dangerously auto-approve permissions'))
+      ?.querySelector('input[role="switch"]')
+    assert(permissions, 'missing automatic permission approval switch')
+    assert(
+      permissions.checked === /Windows NT/i.test(navigator.userAgent),
+      'unexpected automatic permission approval default',
+    )
     // Check label association rather than focus: WebKit on macOS doesn't focus a select
     // through its label, and smoke windows never have focus anyway.
     for (const role of ['Plan', 'Builder', 'Fix', 'Merge']) {
@@ -340,6 +348,8 @@
     await until('native plan captured', async () =>
       (await smoke.planRead(project.projectId)).text.includes('# Smoke handoff'),
     )
+    // Without provider hooks, Build only retires a planner once its output goes quiet.
+    await until('planner quiet', () => state().sessions[sid]?.status?.active === false)
     // The main worktree builds its own plan directly.
     click(
       Array.from(document.querySelectorAll('.plan-implement button')).find((b) =>
@@ -347,6 +357,21 @@
       ),
     )
     await until('implementation grid', () => query('.implementation-view .terminal-tile'))
+    // A handoff opens the Builder's tab; the shell stays mounted behind it.
+    const tab = (id) => query(`.build-tab[data-tab="${id}"]`)
+    const shownTiles = () => [...document.querySelectorAll('.terminal-tile:not([hidden])')]
+    const shellTile = () => query('.terminal-tile[data-component="@task"]')
+    await until(
+      'handoff opens Agents',
+      () =>
+        tab('agents').ariaSelected === 'true' && shownTiles().length === 1 && shellTile().hidden,
+    )
+    click(tab('shell'))
+    await until('Shell tab', () => shownTiles().length === 1 && !shellTile().hidden)
+    click(tab('tests'))
+    await until('empty Tests tab', () => !shownTiles().length && query('.empty-state'))
+    click(tab('all'))
+    await until('All tab', () => shownTiles().length === 2)
     assert(
       query('.implementation-view .terminal-area').getBoundingClientRect().height > 100,
       'implementation terminal has no height',
@@ -699,8 +724,13 @@
     await until('beta scope before attention reveal', () => tiles('beta').length)
     click(query('.implementation-view button[aria-label^="Maximize"]'))
     await until('maximized before attention reveal', () => query('.terminal-tile.maximized'))
-    smoke.selectPanel('activity')
-    click(await until('attention item', () => query('.attention-item')))
+    smoke.revealTerminal(
+      await until('attention item', () =>
+        smoke
+          .attentionItems(state())
+          .find((item) => item.sid === smoke.sessionId('unrelated', 'agent')),
+      ),
+    )
     await until(
       'attention item reveals the agent',
       () =>
@@ -721,7 +751,9 @@
     // Background sessions are tiled only while they run; one still shown must read Stopped.
     const serverTile = tiles('unrelated').find((tile) => tile.textContent.includes('Server'))
     assert(
-      !document.querySelector('.utility-panel .health-fail') &&
+      !smoke
+        .attentionItems(state())
+        .some((item) => item.sid === smoke.sessionId('unrelated', 'server')) &&
         (!serverTile ||
           (serverTile.classList.contains('health-idle') &&
             serverTile.querySelector('.status-dot')?.title.startsWith('Stopped'))),
@@ -781,12 +813,9 @@
       exitCode: 1,
       exitedMs: Date.now(),
     })
-    smoke.selectPanel('activity')
-    click(
+    smoke.revealTerminal(
       await until('second planner attention item', () =>
-        [...document.querySelectorAll('.attention-item')].find((b) =>
-          b.textContent.includes('Other planner'),
-        ),
+        smoke.attentionItems(state()).find((item) => item.terminal.name === 'Other planner'),
       ),
     )
     await until(

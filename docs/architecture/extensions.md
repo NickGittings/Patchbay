@@ -60,8 +60,15 @@
   `validates(run)` then routes through the validate stage (including `needsValidation` and
   stale-source recovery), keeping `controller.validating` active while running project actions
   (when the effort, previous project action failures or `revalidate` call for them) and
-  `runReviewChecks` (host `runChecks`, 60-second deadline, failures and non-array responses logged
-  and skipped; disposing a check removes it from `runtime.checks`). Their findings, wrapped by
+  `runReviewChecks` (host `runChecks`, 60-second deadline). Each recorded ID gets one result in
+  order, including after resume. Checks wait for registry loading and host teardown. If a reload
+  interrupts validation, only checks without a completed pass or failure retry. Failed refreshes leave
+  the previous registry available for those retries. A quarantined
+  extension stays stopped and the pause tells the user to reload extensions before retrying.
+  Missing checks, exceptions and malformed responses count as
+  `notRun` unless a valid blocking finding establishes failure. Only the panel displays error
+  details. Automatic merge runs pause for retry or a revision-specific override when validation
+  is incomplete with no failures. Blocking findings, wrapped by
   `lib/untrusted.ts`, join `validationFindings`, which already block `reviewDecision` and reach the
   fix agent's brief.
 - Write-back: `notifyStories` sends `{ stories, changes }` (`storyChanges`, saved status only,

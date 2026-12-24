@@ -16,6 +16,7 @@ import {
 import {
   attentionItems,
   componentTerminals,
+  pickerWorktrees,
   revealTerminal,
   type AttentionItem,
 } from '../../lib/attention'
@@ -26,7 +27,9 @@ import { useShallow } from 'zustand/react/shallow'
 import { planTerminals } from '../../lib/plan'
 import { selectPanel } from '../../lib/rail'
 import { activityLabel, unseenFinished } from '../../lib/taskActions'
+import { shownInBuild } from '../../lib/launchNotice'
 import { useClockTick } from '../../lib/clock'
+import { focusTerminal } from '../../lib/terminals'
 import { refreshTasks, removeTask, seedNewTask } from '../../lib/tasks'
 import { useStore } from '../../store'
 import {
@@ -97,6 +100,9 @@ function WorktreeOverview({
   const snapshot = useWorktreeSnapshot()
   const { tasks } = snapshot
   const attention = attentionItems(snapshot)
+  const listed = pickerWorktrees(tasks)
+  // Such as the project draft's planners, or agents of a missing worktree.
+  const elsewhere = attention.filter((item) => !listed.has(item.task))
   const close = useContext(CloseMenu)
   useEffect(() => {
     void refreshTasks()
@@ -117,7 +123,7 @@ function WorktreeOverview({
       </button>
       <PanelSection title="Worktrees">
         <div className="worktree-list">
-          {!tasks.some((t) => t.current && !t.missing) && (
+          {listed.has(null) && (
             <WorktreeRow task={null} branch={branch} snapshot={snapshot} attention={attention} />
           )}
           {tasks.map((task) => (
@@ -125,7 +131,34 @@ function WorktreeOverview({
           ))}
         </div>
       </PanelSection>
+      {!!elsewhere.length && (
+        <PanelSection title="Other issues">
+          <div className="scope-chips">
+            {elsewhere.map((item) => (
+              <IssueChip key={item.sid} item={item} />
+            ))}
+          </div>
+        </PanelSection>
+      )}
     </>
+  )
+}
+
+/** Opens an agent or run that wants the user, ready to type an answer. */
+function IssueChip({ item }: { item: AttentionItem }) {
+  const close = useContext(CloseMenu)
+  return (
+    <button
+      className="chip"
+      title={item.status.detail}
+      onClick={() => {
+        close()
+        revealTerminal(item)
+        if (!item.auto) focusTerminal(item.sid)
+      }}
+    >
+      {item.owner}: {item.terminal.name} · {item.status.label}
+    </button>
   )
 }
 
@@ -285,6 +318,24 @@ function WorktreeRow({
           s.setActiveTask(id)
           s.select(cid)
           s.setView('implementation')
+          const current = useStore.getState()
+          const sids = [
+            ...running.filter((r) => r.componentId === cid).map((r) => r.sid),
+            ...current.componentTerminals
+              .filter((t) => t.componentId === cid)
+              .map((t) => sessionId(t.componentId, t.terminalId, current.activeTask)),
+            ...current.keptTerminals.filter((sid) => {
+              const meta = parseSessionId(sid)
+              return (
+                meta.componentId === cid &&
+                meta.task === current.activeTask &&
+                !!current.sessions[sid]
+              )
+            }),
+          ]
+          // The open tab stays when it already shows one of the component's terminals.
+          if (sids.length && !sids.some((sid) => shownInBuild(current, sid)))
+            current.showBuildTab(sids[0])
         }}
       >
         <span className="kind-dot" style={{ background: KIND_COLOR[node.data.kind] }} />
@@ -426,17 +477,7 @@ function WorktreeRow({
             <>
               {!issues.length && !finished.length && <p>Nothing needs attention.</p>}
               {issues.map((item) => (
-                <button
-                  key={item.sid}
-                  className="chip"
-                  title={item.status.detail}
-                  onClick={() => {
-                    close()
-                    revealTerminal(item)
-                  }}
-                >
-                  {item.owner}: {item.terminal.name} · {item.status.label}
-                </button>
+                <IssueChip key={item.sid} item={item} />
               ))}
               {finished.map((activity) => (
                 <div key={activity.id} className="worktree-action-result">
@@ -457,10 +498,10 @@ function WorktreeRow({
                     <button
                       onClick={() => {
                         useStore.getState().setActiveTask(id)
-                        selectPanel('activity')
+                        selectPanel('stack')
                       }}
                     >
-                      View activity
+                      View runs
                     </button>
                   )}
                 </div>

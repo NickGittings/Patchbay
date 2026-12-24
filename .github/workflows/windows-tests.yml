@@ -3,6 +3,8 @@ name: Windows tests
 # Starting agents on Windows depends on ConPTY and cmd.exe, and worktrees on how Git for Windows
 # reads canonical paths. No other platform can test either.
 on:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - crates/**
@@ -10,16 +12,30 @@ on:
       - Cargo.lock
       - .github/workflows/windows-tests.yml
   workflow_dispatch:
+  # The Windows release runs these on the tag before building it.
+  workflow_call:
+    outputs:
+      sha:
+        description: Commit tested on Windows
+        value: ${{ jobs.test.outputs.sha }}
+    inputs:
+      ref:
+        description: Git ref to test
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+# A new push replaces a pull request's run, while every push to main gets its own.
 concurrency:
-  group: windows-tests-${{ github.ref }}
+  group: windows-tests-${{ inputs.ref || github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
   test:
+    outputs:
+      sha: ${{ steps.checkout.outputs.commit }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -27,9 +43,12 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+        id: rustup
       # Compiles every core test for Windows, then runs those that cover launching and worktrees.
       - run: >-
           cargo test -p patchbay-core --lib --
@@ -37,8 +56,8 @@ jobs:
           codex_briefing_and_large_file_pointer_reach_argv_through_the_pty
           startup_cursor
           launch_folders
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && steps.rustup.outcome == 'success' }}
         run: cargo test -p patchbay-cli
       # The status line Claude runs, from both shells it uses.
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && steps.rustup.outcome == 'success' }}
         run: cargo test -p patchbay-sessiond --test usage

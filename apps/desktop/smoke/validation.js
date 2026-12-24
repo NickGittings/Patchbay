@@ -1,4 +1,4 @@
-// Run → Configure checks starts run & test detection for chosen components; its version 2
+// Build → Tests tab → Set up validation → Configure checks starts run & test detection for chosen components; its version 2
 // proposal carries the checks, and the Stack review applies and runs them.
 ;(async () => {
   const until = async (what, check) => {
@@ -70,7 +70,7 @@
         command: `printf '%s' '${JSON.stringify(proposal)}' | "$PATCHBAY_CLI" agent propose-stack --file -; exec cat`,
       },
     ])
-    smoke.selectPanel('activity')
+    smoke.selectPanel('stack')
     ;(
       await until('setup available without terminals', () =>
         button('Configure checks with an agent…'),

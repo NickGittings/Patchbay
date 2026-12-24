@@ -1,8 +1,10 @@
 name: Windows release
 
-# Builds the Windows installer and attaches it to the tag's GitHub release, creating a draft if
-# there is none. Push the tag, add the other installers to the draft, then publish it once this
-# has finished. Can also be run by hand for an existing tag.
+# Runs the Windows tests on the tag, then builds the installer and attaches it to the tag's GitHub
+# release, creating a draft if there is none. Push the tag, add the other installers to the draft,
+# then publish it once this has finished. Can also be run by hand for an existing tag.
+# Manual runs use Windows test commands from the selected workflow ref. Select the matching
+# tag as the workflow ref when rerunning an older release with its original checks.
 on:
   push:
     tags: ["v*"]
@@ -15,19 +17,32 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-windows-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  test:
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
   build:
+    needs: test
     runs-on: windows-latest
     defaults:
       run:
         shell: bash
     steps:
+      # An empty checkout ref would fall back to the dispatch branch.
+      - if: ${{ needs.test.outputs.sha == '' }}
+        run: echo "Windows tests returned no commit SHA" && exit 1
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ needs.test.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -54,7 +69,7 @@ jobs:
           if-no-files-found: error
 
   upload:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -66,7 +81,14 @@ jobs:
         with:
           name: windows-installer
       - name: Attach to the release
+        env:
+          TESTED_SHA: ${{ needs.test.outputs.sha }}
         run: |
+          current=$(gh api "repos/{owner}/{repo}/commits/refs%2Ftags%2F$TAG" --jq .sha)
+          if [[ "$current" != "$TESTED_SHA" ]]; then
+            echo "Tag $TAG moved since testing. Skipping upload."
+            exit 1
+          fi
           gh release view "$TAG" >/dev/null 2>&1 ||
             gh release create "$TAG" --draft --verify-tag --title "Patchbay $TAG" --generate-notes
           gh release upload "$TAG" ./*.msi --clobber

@@ -1005,3 +1005,13 @@ describe('a followed run', () => {
     expect(again).toEqual(first)
   })
 })
+
+test('the completed merge approval outcome names incomplete checks', () => {
+  const gate = run({
+    status: 'waitingOnYou',
+    stage: 'mergeGate',
+    reviewChecks: ['a:x'],
+    validationChecks: [{ id: 'a:x', status: 'notRun' }],
+  })
+  expect(autoOutcome(gate, saved, 'req')?.text).toContain('a:x did not run')
+})

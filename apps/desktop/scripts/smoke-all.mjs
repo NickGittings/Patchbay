@@ -29,6 +29,7 @@ const smoke = (script, env = {}, fixture) => ({
   env: { PATCHBAY_SMOKE_SCRIPT: at('smoke', script), PATCHBAY_SMOKE_ROOT: defaultFixture, ...env },
 })
 const SCRIPTS = {
+  crash: smoke('crash.js'),
   design: smoke('design.js'),
   auth: smoke(
     'auth.js',

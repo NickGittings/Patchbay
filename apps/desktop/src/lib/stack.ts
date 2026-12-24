@@ -13,7 +13,7 @@ export interface DevelopmentSuggestion {
 }
 
 /** Terminal ids detection gives long-running tasks. */
-const SERVE_IDS = new Set(['dev', 'serve', 'start', 'watch'])
+export const SERVE_IDS = new Set(['dev', 'serve', 'start', 'watch'])
 
 /**
  * What known servers print when they are ready (matched case-insensitively), by program, or by

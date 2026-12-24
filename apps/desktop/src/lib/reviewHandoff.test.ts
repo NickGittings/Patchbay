@@ -73,6 +73,7 @@ const state = {
   addRootTerminal: vi.fn(() => 'fix-agent'),
   removeTaskTerminal: vi.fn(),
   setView: vi.fn(),
+  showBuildTab: vi.fn(),
 }
 
 beforeEach(() => {
@@ -104,6 +105,7 @@ test('switches to the task the backend resolves before creating a fresh root age
   )
   expect(startTerminal).toHaveBeenCalledWith(TASK_ROOT_SCOPE, 'fix-agent', 'feature', 'p', fix)
   expect(state.setView).toHaveBeenCalledWith('implementation')
+  expect(state.showBuildTab).toHaveBeenCalledWith(expect.any(String), 'agents')
 })
 
 test('the project folder is selected exactly, without following an attached task', async () => {

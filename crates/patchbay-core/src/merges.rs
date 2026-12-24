@@ -1123,6 +1123,7 @@ mod tests {
             interrupted: false,
             request_ids: vec![],
             handed_to: None,
+            conversation_briefing: None,
         };
         let used = |records: &[Record], spare: &[String]| {
             preview.agent_running(&request, &[], records, spare)

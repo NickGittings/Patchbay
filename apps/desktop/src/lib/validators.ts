@@ -16,7 +16,7 @@ export interface ValidatorSuggestion {
 }
 
 /** Terminal ids that name check tasks (detection gives `test`). */
-const CHECK_IDS = new Set(['test', 'tests', 'check', 'typecheck', 'lint'])
+export const CHECK_IDS = new Set(['test', 'tests', 'check', 'typecheck', 'lint'])
 /** Package script and make target names (their first `:._-` segment) that name checks. */
 const CHECK_SCRIPTS = new Set(['test', 'tests', 'unit', 'check', 'typecheck', 'types', 'lint'])
 /** Script names and subcommands that keep running: `cargo watch`, `vite dev`, `npm start`. */
@@ -72,24 +72,8 @@ export const program = (word: string) => word.replace(/^.*[\\/]/, '').toLowerCas
  * --watch`, `vitest`, `npm run test:watch`) reads as the check it runs.
  */
 function readSimple(command: string, watch = true): 'check' | 'serves' | 'other' {
-  let words = command
-    .trim()
-    .split(/\s+/)
-    .map((w) => w.replace(/^['"]|['"]$/g, ''))
-  if (watch && words.some(watches)) return 'serves'
-  for (;;) {
-    while (/^[A-Za-z_]\w*=/.test(words[0] ?? '')) words = words.slice(1)
-    const [first = '', sub = ''] = words
-    const name = program(first)
-    let skip = 0
-    if (['env', 'npx', 'pnpx', 'bunx'].includes(name)) skip = 1
-    else if (PACKAGE_MANAGERS.has(name) && ['exec', 'dlx', 'x'].includes(sub)) skip = 2
-    else if (['uv', 'poetry', 'pipenv', 'pdm'].includes(name) && sub === 'run') skip = 2
-    else if (/^python[0-9.]*$/.test(name) && sub === '-m') skip = 2
-    if (!skip) break
-    words = words.slice(skip)
-    while (words[0]?.startsWith('-')) words = words.slice(1)
-  }
+  if (watch && splitWords(command).some(watches)) return 'serves'
+  const words = commandWords(command)
   const [first = '', sub = '', third = ''] = words
   const name = program(first)
   if (SERVES.has(sub.toLowerCase())) return 'serves'
@@ -109,7 +93,32 @@ function readSimple(command: string, watch = true): 'check' | 'serves' | 'other'
   return subs && (!subs.length || subs.includes(sub)) ? 'check' : 'other'
 }
 
-const simpleCommands = (command: string) =>
+const splitWords = (command: string) =>
+  command
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/^['"]|['"]$/g, ''))
+
+/** A simple command's words from its program on, past assignments and common wrappers. */
+export function commandWords(command: string): string[] {
+  let words = splitWords(command)
+  for (;;) {
+    while (/^[A-Za-z_]\w*=/.test(words[0] ?? '')) words = words.slice(1)
+    const [first = '', sub = ''] = words
+    const name = program(first)
+    let skip = 0
+    if (['env', 'npx', 'pnpx', 'bunx'].includes(name)) skip = 1
+    else if (PACKAGE_MANAGERS.has(name) && ['exec', 'dlx', 'x'].includes(sub)) skip = 2
+    else if (['uv', 'poetry', 'pipenv', 'pdm'].includes(name) && sub === 'run') skip = 2
+    else if (/^python[0-9.]*$/.test(name) && sub === '-m') skip = 2
+    if (!skip) break
+    words = words.slice(skip)
+    while (words[0]?.startsWith('-')) words = words.slice(1)
+  }
+  return words
+}
+
+export const simpleCommands = (command: string) =>
   command.split(/&&|\|\||[;|\n]/).filter((part) => part.trim())
 
 /**
@@ -123,6 +132,10 @@ export function readCommand(command: string) {
     reads: parts.map((part) => readSimple(part)),
   }
 }
+
+/** How one simple command reads, a test watcher being the check it runs. */
+export const readPart = (part: string) =>
+  readSimple(part, false) === 'check' ? 'check' : readSimple(part)
 
 /** Whether a terminal runs checks, watching or not: a check id, or a command that reads as one. */
 export const checkLike = (t: TerminalSpec) =>
@@ -166,7 +179,7 @@ export const hasValidator = (c: ComponentLike) =>
 export const validatorKey = (componentId: string, terminalId: string) =>
   JSON.stringify([componentId, terminalId])
 
-/** What the Activity panel offers for setting up validation. */
+/** What the Stack panel offers for setting up validation. */
 export interface ValidatorSetup {
   /** Suggestions not declined. */
   suggestions: ValidatorSuggestion[]

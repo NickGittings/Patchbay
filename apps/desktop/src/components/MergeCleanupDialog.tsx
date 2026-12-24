@@ -1,3 +1,4 @@
+import ErrorBoundary from './ErrorBoundary'
 import { useEffect, useState } from 'react'
 import Dialog from './Dialog'
 import { projectOf, useStore } from '../store'
@@ -14,12 +15,12 @@ import {
 } from '../lib/mergeCleanup'
 
 /** Mounted once in the main window, independent of the selected project or view. */
-export default function MergeCleanupDialog() {
+export function MergeCleanupDriver() {
   const [job, setJob] = useState<CleanupJob>()
   const [preview, setPreview] = useState<MergeCleanupPreview>()
+  const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [checkingPreview, setCheckingPreview] = useState(false)
-  const [error, setError] = useState<string>()
   useEffect(() => {
     let disposed = false
     let checking = false
@@ -92,13 +93,13 @@ export default function MergeCleanupDialog() {
       clearInterval(timer)
     }
   }, [job])
+  if (!job) return null
   const keep = () => {
-    if (busy || checkingPreview || !job) return
+    if (busy || checkingPreview) return
     void finishCleanup(job)
     setJob(undefined)
   }
   const retryPreview = async () => {
-    if (!job) return
     setCheckingPreview(true)
     setError(undefined)
     try {
@@ -111,7 +112,53 @@ export default function MergeCleanupDialog() {
       setCheckingPreview(false)
     }
   }
-  if (!job) return null
+  const remove = () => {
+    if (busy || checkingPreview || !preview) return
+    setBusy(true)
+    setError(undefined)
+    void deleteMergedWork(job)
+      .then(() => {
+        void finishCleanup(job)
+        setJob(undefined)
+      })
+      .catch((e) => setError(String(e)))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <ErrorBoundary name="Merge cleanup" variant="floating" resetKey={job.id} onClose={keep}>
+      <MergeCleanupDialog
+        job={job}
+        preview={preview}
+        error={error}
+        busy={busy}
+        checkingPreview={checkingPreview}
+        keep={keep}
+        remove={remove}
+        retryPreview={retryPreview}
+      />
+    </ErrorBoundary>
+  )
+}
+
+function MergeCleanupDialog({
+  job,
+  preview,
+  error,
+  busy,
+  checkingPreview,
+  keep,
+  remove,
+  retryPreview,
+}: {
+  job: CleanupJob
+  preview?: MergeCleanupPreview
+  error?: string
+  busy: boolean
+  checkingPreview: boolean
+  keep: () => void
+  remove: () => void
+  retryPreview: () => Promise<void>
+}) {
   return (
     <Dialog
       title="Merge complete"
@@ -126,21 +173,7 @@ export default function MergeCleanupDialog() {
               {checkingPreview ? 'Validating…' : 'Retry validation'}
             </button>
           )}
-          <button
-            className="danger"
-            disabled={busy || !preview}
-            onClick={() => {
-              setBusy(true)
-              setError(undefined)
-              void deleteMergedWork(job)
-                .then(() => {
-                  void finishCleanup(job)
-                  setJob(undefined)
-                })
-                .catch((e) => setError(String(e)))
-                .finally(() => setBusy(false))
-            }}
-          >
+          <button className="danger" disabled={busy || !preview} onClick={remove}>
             {busy
               ? 'Cleaning up…'
               : preview?.restore

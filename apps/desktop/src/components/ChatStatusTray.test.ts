@@ -49,6 +49,7 @@ vi.mock('../store', () => {
 
 vi.mock('../lib/chatTeams', () => ({
   RESTART_NOTICE: 'Paused after restart',
+  RECOVERY_NOTICE: 'Paused after restoring',
   controlTeam: vi.fn(),
   retryOnAgent: vi.fn(),
   useChatTeams: (select: (s: unknown) => unknown) =>

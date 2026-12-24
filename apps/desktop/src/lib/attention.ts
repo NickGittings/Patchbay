@@ -261,9 +261,15 @@ function countAttention(s: Snapshot): Record<string, number> {
   return counts
 }
 
+/** The worktrees the picker shows an open row for; `null` is the project folder's own row. */
+export function pickerWorktrees(tasks: Snapshot['tasks']): Set<string | null> {
+  const present = tasks.filter((t) => !t.missing)
+  return new Set([...(present.some((t) => t.current) ? [] : [null]), ...present.map((t) => t.id)])
+}
+
 /**
  * `attentionCounts` plus each other worktree's finished graph actions (validation, environments)
- * the user hasn't seen there, for the worktree picker. The worktree on screen counts none: its
+ * the user hasn't seen there, for the footer's Worktree button. The worktree on screen counts none: its
  * actions are marked seen when it is left (the store's `leaveWorktree`). Returns a fresh object of numbers,
  * for `useShallow`.
  */
@@ -275,9 +281,15 @@ export function worktreeAttention(
   const activities = Object.values(s.taskActivities)
   if (!activities.length) return counts
   const seen = new Set(s.seenActivities)
+  // An action elsewhere could never be opened, so its count would never clear.
+  const listed = pickerWorktrees(s.tasks)
   for (const activity of activities) {
     const task = activity.task ?? null
-    if (task !== (s.activeTask ?? null) && unseenFinished(activity, s.project?.id, task, seen))
+    if (
+      task !== (s.activeTask ?? null) &&
+      listed.has(task) &&
+      unseenFinished(activity, s.project?.id, task, seen)
+    )
       counts[task ?? ''] = (counts[task ?? ''] ?? 0) + 1
   }
   return counts
@@ -418,6 +430,7 @@ export function revealTerminal(
     s.setActiveSession(item.sid)
     s.setRevealed({ componentId: item.componentId, sid: item.sid })
     s.setMaximizedTerminal(null)
+    s.showBuildTab(item.sid)
     return
   }
   const runtime = s.runtimeTerminals[item.sid]
@@ -448,6 +461,7 @@ export function revealTerminal(
     s.setActiveSession(item.sid)
     s.setRevealed(item)
     s.setMaximizedTerminal(null)
+    s.showBuildTab(item.sid)
     return
   }
   s.setView('implementation')
@@ -456,4 +470,5 @@ export function revealTerminal(
   s.setActiveSession(item.sid)
   // Highlights are the planner's scope and agents' peers, so revealing never changes them.
   s.setRevealed({ componentId: item.componentId, sid: item.sid })
+  s.showBuildTab(item.sid)
 }

@@ -5,7 +5,6 @@ import { presetLabel, useAgentModels } from '../lib/agentModels'
 import { roleTerminal } from '../lib/agentRoles'
 import { mapEditsBlocked } from '../lib/mapSave'
 import { revealTerminal } from '../lib/attention'
-import { selectPanel } from '../lib/rail'
 import { useGraphActionRunning } from '../lib/graphActivity'
 import { stackAgentSession, startStackAgent, useStackProposals } from '../lib/stackAgent'
 import {
@@ -104,8 +103,8 @@ function LegacyReview({ pending, projectId }: { pending: PendingValidation; proj
 }
 
 /**
- * Run → Set up validation: run & test detection for chosen components, whose proposed checks are
- * reviewed with the rest of its proposal in the Stack panel.
+ * Set up validation (Build's Tests tab): run & test detection for chosen components, whose
+ * proposed checks are reviewed with the rest of its proposal in the Stack panel.
  */
 export default function ValidationAgentSetup({ projectId }: { projectId: string }) {
   const nodes = useStore((s) => s.nodes)
@@ -126,9 +125,7 @@ export default function ValidationAgentSetup({ projectId }: { projectId: string 
     <div className="task-action-result">
       <button
         disabled={blocked || (!running && !!pending)}
-        title={
-          !running && pending ? 'Review the waiting run & test proposal in the Stack panel' : ''
-        }
+        title={!running && pending ? 'Review the waiting proposal in Run & test detection' : ''}
         onClick={() => {
           if (running) {
             revealTerminal({ sid: stackAgentSession(projectId), componentId: MAP_SCOPE })
@@ -141,19 +138,16 @@ export default function ValidationAgentSetup({ projectId }: { projectId: string 
       >
         {running ? 'Show run & test detection' : 'Configure checks with an agent…'}
       </button>
-      {!running && pending && (
+      {pending && (
         <p className="hint">
-          Run & test detection proposed a setup.{' '}
-          <button className="link" onClick={() => selectPanel('stack')}>
-            Review it in the Stack panel
-          </button>
+          A proposed setup is waiting for review in Run & test detection above.
         </p>
       )}
       {picking && (
         <div>
           <p className="hint">
             Choose components. The agent reads existing tooling and proposes checks, with the rest
-            of the run & test setup, for review in the Stack panel.
+            of the run & test setup, for review in Run & test detection above.
           </p>
           {nodes.map((n) => (
             <label className="validator-suggestion" key={n.id}>
