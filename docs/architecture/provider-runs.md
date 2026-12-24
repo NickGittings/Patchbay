@@ -59,6 +59,23 @@ and verdicts. The desktop exposes typed run creation, inspection, control and la
 bridge fixes project, run membership and role from the authenticated session; agents cannot select
 another run in command arguments.
 
+Slow orchestration operations (merges, job launches, lead continuation, lead replacement, delivery,
+and destructive controls such as Stop/Cancel/Discard/Retry) serialize per project under a cross-process
+work lock (`work-<key>.lock`) while releasing `orchestration.lock` around Git mutations, hooks,
+cleanliness/revision checks, and session service calls. Integration saves `JobState::Integrating` and
+`integration_base` before writing the integration journal and running `git merge`, then settles on
+freshly loaded state; `load` skips adopting a matching `Integrating` journal while `work_busy` is true
+so concurrent polls do not pause an active merge, and non-restoring reconciles leave `Launching` jobs
+and resets alone while `work_busy` is true. Polled `replace_lead` and `deliver` try the work lock and
+defer when busy.
+
+Only one Patchbay process drives a project's orchestration at a time, enforced by a per-project driver
+lock (`driver-<key>.lock`) holding the last driver's per-process token. The desktop acquires and retains
+the `Driver` handle in `Restored` for orchestration and Chat commands (returning `DRIVEN_ELSEWHERE` to
+any second process) and releases it on `project_close`. Reopening in the same process keeps its restore
+state; another process taking over sets `taken_over` so the next drive forgets prior restore state and
+pauses interrupted work like a restart.
+
 Run `npm run smoke:providers` from `apps/desktop` for the fake-provider scan, plan, sub-builder,
 integration, validation and review flow. `npm run smoke:auto` retains coverage of the single-agent
 Auto path. Unit coverage includes ownership, staleness, dependencies, worktree isolation, clean
