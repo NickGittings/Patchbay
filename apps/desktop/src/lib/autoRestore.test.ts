@@ -367,3 +367,28 @@ test('a restored Build keeps its request and the planner it accepted', () => {
   expect(damaged?.buildRequest).toBeUndefined()
   expect(damaged?.handoffPlanner).toBeUndefined()
 })
+
+test('restore keeps the validation override and only well-formed check results', () => {
+  const check = { id: 'a:x', status: 'notRun', title: 'A: X', detail: 'offline' }
+  expect(
+    restoredAuto({
+      ...saved,
+      validationChecks: [
+        null,
+        check,
+        { id: 2, status: 'passed' },
+        { id: 'b:y', status: 'unknown' },
+      ],
+      validationOverridden: true,
+    }),
+  ).toMatchObject({ validationChecks: [check], validationOverridden: true })
+})
+
+test('restore drops an override without usable check results', () => {
+  for (const validationChecks of [undefined, {}, [], [null]]) {
+    expect(
+      restoredAuto({ ...saved, validationChecks, validationOverridden: true })
+        ?.validationOverridden,
+    ).toBeUndefined()
+  }
+})

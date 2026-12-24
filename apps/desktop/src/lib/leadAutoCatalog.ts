@@ -2,6 +2,7 @@ import { projectStateOf, useStore } from '../store'
 import { autoRuns } from './autoState'
 import {
   effortSettings,
+  incompleteChecks,
   LEAD_REDIRECT,
   REDIRECT_STAGES,
   redirectBlocker,
@@ -94,6 +95,9 @@ export async function leadAutoCatalog(
           round: run.round,
           maxRounds,
           remaining: Math.max(0, maxRounds - (run.round ?? 0)),
+          validationChecks: run.validationChecks?.map(({ id, status }) => ({ id, status })),
+          incompleteChecks: incompleteChecks(run),
+          validationOverridden: !!run.validationOverridden,
           validationFailures: run.validationFindings?.slice(0, 1500),
           review: findings
             ? {

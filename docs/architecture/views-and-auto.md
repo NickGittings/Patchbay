@@ -58,7 +58,20 @@ the agent and asks the user to inspect it before resuming.
 Recovery cannot increase the configured fix-round limit: autonomous runs fail when blocking
 findings or validation failures remain at that limit. Automatic merge requires a current, covered
 review at the severity threshold and required validation for the current HEAD and file modification
-fingerprint (`validationHead`/`validationMark`). Changes after review return autonomous execution to
+fingerprint (`validationHead`/`validationMark`). Auto retries the same extension checks recorded
+at run start. Failures go to review and fix first. If checks did not run and nothing failed,
+automatic merge runs pause at Validate, including autonomous runs. Retry validation reruns the
+checks. Light retries retain same-revision project results and rerun failed actions even after
+waiting for another action or redirecting the run. On resume, discarded changes and current
+blocking review findings take precedence over retrying incomplete checks. Recorded failures block acceptance and automatic merge even if the
+findings text is missing. Continue without these checks verifies the displayed pause and reads
+the current HEAD and fingerprint again before accepting the gap.
+Resuming review keeps that acceptance until the revision changes. An interrupted retry
+does not offer acceptance of the previous attempt. The panel distinguishes checks without a
+recorded result from checks that explicitly did not run.
+Ask-to-merge and in-place runs report incomplete validation and continue to review.
+Merge approval prompts name any outstanding checks.
+Changes after review return autonomous execution to
 validation/review. Merge preparation in core also checks `MergeRequest.expectedSourceHead`,
 so a commit made during asynchronous frontend preflight cannot bypass the reviewed HEAD.
 With automatic merge disabled, execution waits at Ready to merge for approval.

@@ -333,6 +333,9 @@ export interface AutoRun {
   gateError?: string
   waitingFor?: 'agentInput' | 'fixBudget'
   validation?: ActionReport[]
+  validationChecks?: ReviewCheckResult[]
+  /** Accepted missing checks for validationHead and validationMark only. */
+  validationOverridden?: boolean
   reviewedHead?: string
   validationFindings?: string
   validationMark?: string
@@ -618,6 +621,13 @@ export interface ActionPlan {
   sessions: string[]
   /** The task whose worktree the terminals run in (`ActionPlan::task`). */
   task: string | null
+}
+
+export interface ReviewCheckResult {
+  id: string
+  status: 'passed' | 'failed' | 'notRun'
+  title?: string
+  detail?: string
 }
 
 export interface ActionReport {
