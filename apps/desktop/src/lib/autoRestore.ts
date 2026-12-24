@@ -260,6 +260,24 @@ export function restoredAuto(value: unknown): AutoRun | null {
           r.waitingFor === 'agentInput' && r.status === 'paused' && restoredPause === 'needsUser'
           ? 'agentInput'
           : undefined,
+    validationChecks: Array.isArray(r.validationChecks)
+      ? r.validationChecks.flatMap((check) => {
+          if (
+            typeof check?.id !== 'string' ||
+            !['passed', 'failed', 'notRun'].includes(check.status)
+          )
+            return []
+          return [
+            {
+              id: check.id,
+              status: check.status,
+              title: typeof check.title === 'string' ? check.title : undefined,
+              detail: typeof check.detail === 'string' ? check.detail : undefined,
+            },
+          ]
+        })
+      : undefined,
+    validationOverridden: r.validationOverridden === true || undefined,
     validationMark: typeof r.validationMark === 'string' ? r.validationMark : undefined,
     validationHead: typeof r.validationHead === 'string' ? r.validationHead : undefined,
     reviewedHead: typeof r.reviewedHead === 'string' ? r.reviewedHead : undefined,

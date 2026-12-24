@@ -234,3 +234,34 @@ test('a finished run that later work superseded shows that work’s stages', () 
   expect(html).toContain('Work continued after this run')
   expect(html).toMatch(/data-state="current"[^>]*><span>Review/)
 })
+
+test.each([true, false])(
+  'shows incomplete validation and explicit choices (simple=%s)',
+  (simple) => {
+    mock.state.auto = {
+      ...mock.state.auto!,
+      status: 'paused',
+      stage: 'validate',
+      pauseKind: 'needsUser',
+      reviewChecks: ['a:x', 'b:y', 'c:z'],
+      validationChecks: [
+        { id: 'a:x', status: 'passed' },
+        { id: 'b:y', status: 'failed' },
+        { id: 'c:z', status: 'notRun', detail: '<offline>' },
+      ],
+    }
+    const html = renderToStaticMarkup(
+      createElement(AutoPanel, { simple, onIntegrations: () => {} }),
+    )
+    for (const text of [
+      'a:x — Passed',
+      'b:y — Failed',
+      'c:z — Did not run',
+      '&lt;offline&gt;',
+      'Retry validation',
+      'Continue without these checks',
+      'Incomplete',
+    ])
+      expect(html).toContain(text)
+  },
+)

@@ -19,10 +19,11 @@ import { promptSecret } from './secretPrompt'
 import { cancelReviewsFor, requestReview } from './reviewPrompt'
 import {
   onAutoChange,
-  checkFindingsText,
+  checkOutcome,
+  notRun,
   setCheckRunner,
   type AutoChange,
-  type CheckFindings,
+  type CheckOutcome,
   type CheckRequest,
 } from './autoEvents'
 import { announceLaunch } from '../lib/launchNotice'
@@ -1133,26 +1134,48 @@ function projectFor(projectId: string) {
   const entry = useStore.getState().captureProjects()[projectId]
   return entry?.state?.project ? projectFromState(entry.state) : null
 }
-/** Run every registered review check for an Auto run's validation. A failing check is logged
- * and skipped: it never blocks the run on its own. */
-async function runChecks(req: CheckRequest): Promise<CheckFindings[]> {
+async function runChecks(req: CheckRequest): Promise<CheckOutcome[]> {
   const project = projectFor(req.projectId)
-  if (!project) return []
+  if (!project) return req.checks.map((id) => notRun(id, 'Project unavailable'))
   return holding(req.projectId, req.taskId, async () => {
-    const owners = active().filter(
-      (e) => e.manifest.contributes.reviewChecks?.length && !quarantined.has(e.id),
-    )
+    const groups = new Map<string, string[]>()
+    for (const id of req.checks) {
+      const [owner] = id.split(':')
+      if (!groups.has(owner)) groups.set(owner, [])
+      groups.get(owner)!.push(id)
+    }
     const results = await Promise.all(
-      owners.map(async (extension) => {
-        const runtime = await activateExtension(extension, project, req.taskId).catch((e) => {
+      Array.from(groups, async ([extensionId, ids]) => {
+        const unavailable = (detail: string) => ids.map((id) => notRun(id, detail))
+        const extension = active().find((e) => e.id === extensionId)
+        if (!extension) return unavailable('Extension is not enabled')
+        if (quarantined.has(extensionId))
+          return unavailable('Extension stopped; reload extensions to retry')
+        const declared = extension.manifest.contributes.reviewChecks ?? []
+        const lookup = (id: string) => declared.find((c) => id === `${extensionId}:${c.id}`)
+        const removed = 'Extension no longer provides this check'
+        if (!ids.some(lookup)) return unavailable(removed)
+        let runtime
+        try {
+          runtime = await activateExtension(extension, project, req.taskId)
+        } catch (e) {
           error(e)
-          return undefined
-        })
-        if (!runtime) return []
-        const name = extension.manifest.displayName ?? extension.id
+          return unavailable(String(e))
+        }
+        if (!runtime) return unavailable('Extension could not activate')
+        const extensionName = extension.manifest.displayName ?? extensionId
         return Promise.all(
-          (extension.manifest.contributes.reviewChecks ?? []).map(async (check) => {
-            if (!runtime.checks.has(check.id)) return null
+          ids.map(async (id) => {
+            const check = lookup(id)
+            if (!check) return notRun(id, removed)
+            const info = {
+              id,
+              extensionId,
+              extensionName,
+              title: `${extensionName}: ${check.title}`,
+            }
+            if (!runtime.checks.has(check.id))
+              return { ...notRun(id, 'Extension did not register this check'), ...info }
             try {
               const raw = await request(
                 runtime,
@@ -1162,25 +1185,18 @@ async function runChecks(req: CheckRequest): Promise<CheckFindings[]> {
                 CHECK_TIMEOUT,
                 false,
               )
-              const text = checkFindingsText(raw, req.severityFloor)
-              if (text === null) {
-                error(
-                  `${extension.id}: review check ${check.id} returned something other than a list of findings`,
-                )
-                return null
-              }
-              return text
-                ? { extensionId: extension.id, extensionName: name, title: check.title, text }
-                : null
+              const outcome = checkOutcome(raw, req.severityFloor)
+              if (outcome.detail) error(`${id}: ${outcome.detail}`)
+              return { ...info, ...outcome }
             } catch (e) {
-              error(`${extension.id}: review check ${check.id} failed: ${String(e)}`)
-              return null
+              error(`${id}: review check failed: ${String(e)}`)
+              return { ...notRun(id, String(e)), ...info }
             }
           }),
         )
       }),
     )
-    return results.flat().filter((r): r is CheckFindings => !!r)
+    return results.flat()
   })
 }
 /** Tell hosts with `auto:read` in the run's project and worktree that it moved, starting

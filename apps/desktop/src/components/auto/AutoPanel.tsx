@@ -5,7 +5,7 @@ import { isAutoControl, recordAutoControl } from '../../lib/stageRecord'
 import { simpleStageOf, type SimpleAction } from '../../lib/simple'
 import { useEffect, useState } from 'react'
 import { useStore } from '../../store'
-import { SET_AUTO_STAGE, parseSessionId, type ActionReport, type AutoRun } from '../../types'
+import { SET_AUTO_STAGE, parseSessionId, type AutoRun } from '../../types'
 import {
   autoRun,
   cancelAutoResume,
@@ -38,6 +38,8 @@ import Dialog from '../Dialog'
 import { autoDraftKey, autoDrafts, replacementAutoDraft } from '../../lib/autoDrafts'
 import {
   canContinueAuto,
+  canOverrideValidation,
+  incompleteChecks,
   REDIRECT_STAGES,
   STAGE_LABELS,
   redirectBlocker,
@@ -58,12 +60,24 @@ import { useStageModel } from '../../lib/useStageModel'
 import StageStrip from '../StageStrip'
 import './auto.css'
 
-function validationSummary(reports: ActionReport[]) {
-  const checks = reports.flatMap((report) => report.results)
-  if (!checks.length) return 'No checks ran'
-  const failed = checks.filter((check) => !taskPassed(check)).length
-  if (failed) return `${failed} of ${checks.length} checks did not pass`
-  return `${checks.length} ${checks.length === 1 ? 'check' : 'checks'} passed`
+function validationSummary(run: AutoRun) {
+  const missing = incompleteChecks(run).length
+  const checks = run.validation?.flatMap((report) => report.results) ?? []
+  const total = checks.length + (run.reviewChecks?.length ?? 0)
+  if (!total) return 'No checks ran'
+  const failed =
+    checks.filter((check) => !taskPassed(check)).length +
+    (run.validationChecks?.filter((check) => check.status === 'failed').length ?? 0)
+  if (missing)
+    return [
+      'Incomplete',
+      failed ? `${failed} failed` : '',
+      `${missing} did not run${run.validationOverridden ? ' (accepted)' : ''}`,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  if (failed) return `${failed} of ${total} checks did not pass`
+  return `${total} ${total === 1 ? 'check' : 'checks'} passed`
 }
 
 const POWER_PROBLEMS: Partial<Record<string, string>> = {
@@ -151,6 +165,7 @@ export default function AutoPanel({
   const [resumeTime, setResumeTime] = useState('')
   // The finished run New run was pressed for; another run or worktree shows its own state.
   const [newRunFor, setNewRunFor] = useState<string | null>(null)
+  const retryValidation = run?.status === 'paused' && canOverrideValidation(run)
   const finished = !!run && ended(run.status)
   const newRun =
     finished &&
@@ -465,7 +480,7 @@ export default function AutoPanel({
               disabled={blocked('resumeAuto') || stopping}
               onClick={() => act('resumeAuto', (id, task) => resumeAuto(id, task))}
             >
-              {run.resumeTrigger ? 'Resume now' : 'Resume'}
+              {retryValidation ? 'Retry validation' : run.resumeTrigger ? 'Resume now' : 'Resume'}
             </button>
           )}
           {finished && (
@@ -482,7 +497,11 @@ export default function AutoPanel({
               disabled={blocked('skipStage') || stopping}
               onClick={() => act('skipStage', skipStage)}
             >
-              {run.stage === 'scan' ? 'Continue with available findings' : 'Skip stage'}
+              {retryValidation
+                ? 'Continue without these checks'
+                : run.stage === 'scan'
+                  ? 'Continue with available findings'
+                  : 'Skip stage'}
             </button>
           )}
           {run.status === 'paused' && (
@@ -630,10 +649,25 @@ export default function AutoPanel({
                 <dd>{run.round}</dd>
               </>
             )}
-            {run.validation?.some((r) => r.results.length) && (
+            {(run.validation?.some((r) => r.results.length) ||
+              (!!run.reviewChecks?.length && (run.validation || run.validationChecks))) && (
               <>
                 <dt>Validation</dt>
-                <dd>{validationSummary(run.validation)}</dd>
+                <dd>{validationSummary(run)}</dd>
+                {run.reviewChecks?.map((id) => {
+                  const check = run.validationChecks?.find((c) => c.id === id)
+                  return (
+                    <dd key={id}>
+                      {check?.title ?? id} —{' '}
+                      {check?.status === 'passed'
+                        ? 'Passed'
+                        : check?.status === 'failed'
+                          ? 'Failed'
+                          : 'Did not run'}
+                      {check?.detail && <div>{check.detail}</div>}
+                    </dd>
+                  )
+                })}
               </>
             )}
             <dt>{run.baseCommit ? 'In place' : 'Merge into'}</dt>

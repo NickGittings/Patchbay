@@ -294,10 +294,11 @@ export interface Patchbay {
    * stage or status changes. With the `onAutoRun` activation event, a run starts the host. */
   auto: { onDidChange(fn: (change: AutoChange) => void): Disposable };
   /**
-   * Requires auto:read and a `contributes.reviewChecks` entry with this id. Auto runs every
-   * registered check in its validate stage, before each review. Findings at or above the run's
-   * severity floor block the run and go to the fix agent as untrusted text; a check that throws
-   * or takes over 60 seconds is skipped.
+   * Requires auto:read and a `contributes.reviewChecks` entry with this id. Auto validates the
+   * checks recorded at run start before each review. Blocking findings go to the fix agent
+   * as untrusted text. Unavailable checks, exceptions, malformed answers and 60-second timeouts
+   * leave validation incomplete. Once failures are resolved, automatic merge runs pause for
+   * retry or explicit acceptance of missing checks for the current revision.
    */
   reviews: {
     registerCheck(

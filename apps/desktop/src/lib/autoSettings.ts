@@ -141,3 +141,20 @@ export function validOverrides(overrides: Partial<EffortSettings>) {
 /** A validation task that passed, mirroring the outcomes `ActionReport::failed` accepts. */
 export const taskPassed = (result: ActionReport['results'][number]) =>
   ['passed', 'started', 'reused'].includes(result.outcome)
+
+export function incompleteChecks(run: AutoRun) {
+  return (run.reviewChecks ?? []).filter((id) => {
+    const result = run.validationChecks?.find((check) => check.id === id)
+    return !result || result.status === 'notRun'
+  })
+}
+
+export function canOverrideValidation(run: AutoRun) {
+  return (
+    run.stage === 'validate' &&
+    !!run.validationChecks &&
+    !run.validationFindings &&
+    !run.validationOverridden &&
+    incompleteChecks(run).length > 0
+  )
+}

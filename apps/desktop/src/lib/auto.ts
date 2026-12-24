@@ -2,7 +2,7 @@ import { LEAD_BUSY_ELSEWHERE, autoOwnership, completeAutoTask } from './chatTeam
 import { requireDeviceAuth, ProviderSetupRequired } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
 import { agentGoal, untrusted } from './untrusted'
-import { emitAutoChange, runReviewChecks, type CheckFindings } from '../extensions/autoEvents'
+import { emitAutoChange, runReviewChecks, type CheckOutcome } from '../extensions/autoEvents'
 import {
   createProviderRun,
   controlProviderRun,
@@ -106,6 +106,8 @@ import { reconcileFreshSessions, startTerminal } from './sessions'
 
 import {
   EFFORT,
+  incompleteChecks,
+  canOverrideValidation,
   effortSettings,
   integrated,
   STAGE_LABELS,
@@ -293,6 +295,13 @@ export function inferStage(snapshot: AutoSnapshot, run: AutoRun, fresh = false):
       return { stage: 'implement', status: 'running', reason: 'Saved plan is ready' }
     return { stage: 'plan', status: 'running', reason: 'Earlier work is merged; plan the new goal' }
   }
+  if (
+    !fresh &&
+    run.stage === 'validate' &&
+    !run.validationOverridden &&
+    incompleteChecks(run).length
+  )
+    return { stage: 'validate', status: 'running', reason: 'Retry validation' }
   if (snapshot.freshness === 'current') {
     const decision = reviewDecision(run, snapshot.findings)
     // In place, clean findings of an unchanged HEAD are the last run's; a new goal starts over.
@@ -397,6 +406,7 @@ function needsValidation(snapshot: AutoSnapshot, run: AutoRun) {
     validates(run) &&
     (run.validationHead !== snapshot.source.head ||
       !run.validation ||
+      (!run.validationOverridden && incompleteChecks(run).length > 0) ||
       !!run.validationFindings ||
       run.validation.some((report) => report.results.some((result) => !taskPassed(result))) ||
       (!!snapshot.workMark && run.validationMark !== snapshot.workMark))
@@ -2260,6 +2270,8 @@ async function stopConfirmedAuto(
           recovery: undefined,
           restartPending: false,
           validation: undefined,
+          validationChecks: undefined,
+          validationOverridden: undefined,
           validationHead: undefined,
           validationMark: undefined,
         },
@@ -2310,10 +2322,14 @@ export function skipStage(projectId: string, task: string | null, by: AutoActor 
 }
 
 async function skip(projectId: string, task: string | null, by: AutoActor) {
-  const reason = by === 'lead' ? 'Stage skipped by the lead' : 'Stage skipped by you'
   cancelAutoResume(projectId, task)
   const run = autoRun(projectId, task)
   if (!run || run.status === 'running') return
+  const override = canOverrideValidation(run)
+  const actor = by === 'lead' ? 'the lead' : 'you'
+  const reason = override
+    ? `Continued without ${incompleteChecks(run).join(', ')} by ${actor}`
+    : `Stage skipped by ${actor}`
   if (run.stage === 'scan') {
     if (!run.scanRound) throw new Error('Start scanning before continuing with findings')
     await controlProviderRun(projectId, run.scanRound, { kind: 'continueScan' })
@@ -2378,7 +2394,16 @@ async function skip(projectId: string, task: string | null, by: AutoActor) {
       inputSessionId: undefined,
       reviewedHead: stage === finish ? undefined : run.reviewedHead,
       // Skipped validation leaves no failures for review and fix to act on.
-      ...(run.stage === 'validate' ? { validation: undefined, validationFindings: undefined } : {}),
+      ...(override
+        ? { validationOverridden: true }
+        : run.stage === 'validate'
+          ? {
+              validation: undefined,
+              validationFindings: undefined,
+              validationChecks: undefined,
+              validationOverridden: undefined,
+            }
+          : {}),
       stage,
       status: stage !== finish ? 'running' : finish === 'done' ? 'done' : 'waitingOnYou',
       reason,
@@ -3394,6 +3419,8 @@ async function drive(projectId: string, task: string | null) {
             ...(run.stage === 'fix' && decision.stage === 'validate'
               ? {
                   validationFindings: undefined,
+                  validationChecks: undefined,
+                  validationOverridden: undefined,
                   // Only re-run the project's own actions when they failed previously.
                   ...(hasActionFailures(run) ? { revalidate: true } : {}),
                 }
@@ -3555,7 +3582,7 @@ async function drive(projectId: string, task: string | null) {
         return
       }
       const reports: ActionReport[] = []
-      let checks: CheckFindings[] = []
+      let checks: CheckOutcome[] = []
       controller.validating = true
       try {
         try {
@@ -3586,11 +3613,12 @@ async function drive(projectId: string, task: string | null) {
         if (!live()) return
         checks = run.reviewChecks?.length
           ? await runReviewChecks({
+              checks: run.reviewChecks,
               projectId,
               taskId: task,
               componentIds: snapshot.changedComponents,
               severityFloor: effortSettings(run).severityFloor,
-            }).catch(() => [])
+            })
           : []
       } finally {
         controller.validating = false
@@ -3600,26 +3628,43 @@ async function drive(projectId: string, task: string | null) {
       // An extension wrote these findings, so the fix agent reads them as data.
       const failures = [
         validationFailures(reports, (id) => records.find((r) => r.id === id)?.metadata.name ?? id),
-        ...checks.map((c) =>
-          untrusted(`extension:${c.extensionId}`, `${c.extensionName}: ${c.title}\n${c.text}`),
-        ),
+        ...checks
+          .filter((c) => c.status === 'failed')
+          .map((c) => untrusted(`extension:${c.extensionId}`, `${c.title ?? c.id}\n${c.text}`)),
       ]
         .filter(Boolean)
         .join('\n\n')
+      const validation = {
+        validation: reports,
+        validationHead: snapshot.source.head,
+        validationMark: snapshot.workMark,
+        validationFindings: failures || undefined,
+        validationChecks: checks.map(({ id, status, title, detail }) => ({
+          id,
+          status,
+          title,
+          detail,
+        })),
+        validationOverridden: undefined,
+        revalidate: undefined,
+      }
+      const missing = checks.filter((c) => c.status === 'notRun').map((c) => c.id)
+      const incomplete = missing.length
+        ? `Validation incomplete: ${missing.join(', ')} did not run`
+        : ''
+      if (incomplete && !failures && run.merge.mode === 'auto' && !inPlace(run)) {
+        patch(projectId, task, validation)
+        pause(`${incomplete}. Resume to retry, or skip the stage to continue without them.`)
+        return
+      }
+      const attention = failures
+        ? 'Validation needs attention; passing results to review and fix'
+        : ''
       patch(
         projectId,
         task,
-        {
-          ...nextStep(run),
-          validation: reports,
-          validationHead: snapshot.source.head,
-          validationMark: snapshot.workMark,
-          validationFindings: failures || undefined,
-          revalidate: undefined,
-        },
-        failures
-          ? 'Validation needs attention; passing results to review and fix'
-          : 'Validation passed',
+        { ...nextStep(run), ...validation },
+        [attention, incomplete].filter(Boolean).join('. ') || 'Validation passed',
       )
       return
     }
