@@ -129,6 +129,7 @@ const hasTerminal = () => useStore.getState().nodes[0].data.terminals.length ===
 test('startup failure details survive until session reconciliation succeeds', async () => {
   vi.useFakeTimers()
   const { listen } = await import('@tauri-apps/api/event')
+  const { invoke } = await import('@tauri-apps/api/core')
   const { listenForTerminals, reconcileSessions } = await import('./sessions')
   await listenForTerminals()
   const handler = vi.mocked(listen).mock.calls.find(([event]) => event === 'patchbay://service')![1]
@@ -141,6 +142,17 @@ test('startup failure details survive until session reconciliation succeeds', as
     id: 0,
     payload: { connected: false, issue: 'startupFailed', startup },
   })
+  expect(useStore.getState().serviceStartup).toEqual(startup)
+  // A window that missed the event reads it from the status.
+  useStore.setState({ serviceIssue: undefined, serviceStartup: undefined })
+  vi.mocked(invoke).mockResolvedValueOnce({
+    connected: false,
+    instanceId: '',
+    issue: 'startupFailed',
+    startup,
+  })
+  await reconcileSessions()
+  expect(useStore.getState().serviceIssue).toBe('startupFailed')
   expect(useStore.getState().serviceStartup).toEqual(startup)
   vi.stubGlobal('window', { dispatchEvent: vi.fn() })
   try {

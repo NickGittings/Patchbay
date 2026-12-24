@@ -163,7 +163,7 @@ impl std::fmt::Display for HistoryDamaged {
 }
 impl std::error::Error for HistoryDamaged {}
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartupFailure {
     pub message: String,
     pub damage: Option<Damage>,
@@ -1371,13 +1371,13 @@ struct MaintenanceLease {
 const SAVE_DIRTY: Duration = Duration::from_millis(500);
 const SAVE_DEFERRED: Duration = Duration::from_secs(30);
 fn read_records(path: &Path) -> Result<BTreeMap<String, Record>> {
+    let damaged = |reason| HistoryDamaged(Damage::new::<BTreeMap<String, Record>>(path, reason));
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(HistoryDamaged(Damage::new(path, e.to_string())).into()),
+        Err(e) => return Err(damaged(e.to_string()).into()),
     };
-    Ok(serde_json::from_slice(&bytes)
-        .map_err(|e| HistoryDamaged(Damage::new(path, e.to_string())))?)
+    Ok(serde_json::from_slice(&bytes).map_err(|e| damaged(e.to_string()))?)
 }
 
 /// Repair session history while no service can write it.

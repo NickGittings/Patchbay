@@ -338,7 +338,8 @@ fn load(root: &Path) -> Result<Store> {
                         (JobState::Failed, "retry the job")
                     };
                     j.state = state;
-                    let kept = recovery::damaged_path(&journal).unwrap_or_else(|_| journal.clone());
+                    let kept =
+                        recovery::stable_damaged_path(&journal).unwrap_or_else(|_| journal.clone());
                     j.error = Some(format!(
                         "Invalid integration journal ({e}). Kept at {}. Check the target branch, then {next}.",
                         kept.display()
@@ -349,7 +350,14 @@ fn load(root: &Path) -> Result<Store> {
             }
         }
     }
-    if !damaged.is_empty() && save(root, &store).is_ok() {
+    // A journal that could not be moved is found again by every load; saving it once is enough.
+    let kept = |store: &Store| -> Result<()> {
+        if serde_json::to_vec(&read_store(&path)?)? == serde_json::to_vec(store)? {
+            return Ok(());
+        }
+        save(root, store)
+    };
+    if !damaged.is_empty() && kept(&store).is_ok() {
         for (journal, kept) in damaged {
             let _ = fs::rename(journal, kept);
         }
@@ -357,6 +365,7 @@ fn load(root: &Path) -> Result<Store> {
     Ok(store)
 }
 
+/// Remove the journals of settled work in a saved `store`.
 fn sweep(root: &Path, store: &Store) {
     let Ok(dir) = tasks::store_dir(root) else {
         return;
@@ -409,7 +418,7 @@ pub fn damage(root: &Path) -> Result<Option<Damage>> {
     };
     Ok(load(root)
         .err()
-        .map(|e| Damage::new(&path, format!("{e:#}"))))
+        .map(|e| Damage::new::<Store>(&path, format!("{e:#}"))))
 }
 
 /// Preserve broken state and optionally restore the previous snapshot.
@@ -798,6 +807,8 @@ pub fn reconcile_at(
     modify(root, |store| {
         // Teams a restart left running keep their rounds running too.
         let kept = if restoring {
+            // Patchbay may have exited after saving an integration but before removing its journal.
+            sweep(root, store);
             chat::restore(store, project_id)
         } else {
             HashSet::new()
@@ -1404,7 +1415,11 @@ fn integrate(r: &mut Run, id: &str) -> Result<()> {
     let integrated = head(&tree)?;
     r.jobs[index].state = JobState::Integrated;
     r.jobs[index].integrated_head = Some(integrated.clone());
-    r.jobs[index].error = None;
+    // The run repeats its job's error; another job's stays.
+    let error = r.jobs[index].error.take();
+    if error.is_some() && r.error == error {
+        r.error = None;
+    }
     r.integrated_head = integrated;
     finished(r);
     Ok(())
@@ -2541,6 +2556,8 @@ mod tests {
         assert_eq!(restored.error.as_deref(), Some(RECOVERY_NOTICE));
         fs::write(&path, b"broken").unwrap();
         fs::write(&previous, b"invalid").unwrap();
+        // A copy that can't be restored is not offered.
+        assert_eq!(damage(&f.root).unwrap().unwrap().previous_ms, None);
         assert!(recover(&f.root, Choice::Restore).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"broken");
         recover(&f.root, Choice::SetAside).unwrap();
@@ -2609,11 +2626,73 @@ mod tests {
         )
         .unwrap();
         assert_eq!(done.jobs[0].state, JobState::Integrated);
+        // Job b still holds the run with its own error; a's must not outlive its integration.
+        assert_ne!(done.error, held.jobs[0].error);
         let journal = dir.join(journal_name(&r.id, "a"));
         assert!(!journal.exists());
         fs::write(&journal, serde_json::to_vec(&done.jobs[0]).unwrap()).unwrap();
         control(&f.root, "p", &other.id, Control::Pause).unwrap();
         assert!(!journal.exists());
+        // Left by an exit between the save and the sweep: the next start removes it.
+        fs::write(&journal, serde_json::to_vec(&done.jobs[0]).unwrap()).unwrap();
+        reconcile(&f.root, "p", &[], true).unwrap();
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn integrating_a_held_job_clears_its_error_from_the_run() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Implementation);
+        let (r, coordinator) = f.coordinator(&r);
+        let r = f.assignments(&r, &coordinator, vec![]);
+        let r = f.complete_worker(&r, "a", "a.txt", "a");
+        let dir = tasks::store_dir(&f.root).unwrap();
+        fs::write(dir.join(journal_name(&r.id, "a")), b"{").unwrap();
+        let held = read(&f.root, "p", &r.id).unwrap();
+        assert!(held.error.is_some());
+        assert_eq!(held.error, held.jobs[0].error);
+        let done = command(
+            &f.root,
+            &coordinator,
+            Command::Integrate {
+                assignment: "a".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(done.error, None);
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_moved_is_saved_only_once() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Implementation);
+        let (r, coordinator) = f.coordinator(&r);
+        let r = f.assignments(&r, &coordinator, vec![]);
+        let path = file(&f.root).unwrap();
+        let previous = recovery::previous(&path);
+        let dir = tasks::store_dir(&f.root).unwrap();
+        let journal = dir.join(journal_name(&r.id, "a"));
+        fs::write(&journal, b"{").unwrap();
+        let stamp = fs::metadata(&journal).unwrap().modified().unwrap();
+        let first = read(&f.root, "p", &r.id).unwrap();
+        assert!(!journal.exists());
+        let kept = fs::read(&previous).unwrap();
+        // Put it back as a failed move would have left it.
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            if entry.file_name().to_string_lossy().contains(".damaged-") {
+                fs::remove_file(entry.path()).unwrap();
+            }
+        }
+        fs::write(&journal, b"{").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&journal)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let again = read(&f.root, "p", &r.id).unwrap();
+        assert_eq!(again.jobs[0].error, first.jobs[0].error);
+        assert_eq!(fs::read(&previous).unwrap(), kept);
     }
 
     #[test]

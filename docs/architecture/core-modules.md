@@ -38,7 +38,7 @@ A Claude `Stop` with a non-empty `background_tasks` sets `AgentReport.background
 
 `recovery.rs` keeps one best-effort `<stem>.previous.json` snapshot before atomic
 replacement of orchestration and session state. It uses a hard link when available
-and copies otherwise. Restore parses the previous snapshot before preserving the
+and copies otherwise. Restore is offered only while that snapshot parses. It parses the previous snapshot before preserving the
 damaged bytes and atomically replacing the live file. Starting fresh renames the
 file so the next load sees an empty store. Both actions keep
 `<stem>.damaged-<unix ms>.json` beside the original indefinitely.

@@ -82,5 +82,6 @@ Core `recovery::Damage` (`file`, `reason`, nullable `previousMs`) and `Choice`
 (`restore` or `setAside`) mirror the desktop types used by `orchestration_damage`,
 `orchestration_recover` and `session_history_recover`. The disconnected
 `patchbay://service` event carries nullable `startup` matching `session::StartupFailure`
-(`message`, nullable `damage`). The `startupFailed` issue follows version mismatch
+(`message`, nullable `damage`), and `service_status` carries the same `issue` and `startup`.
+`RECOVERY_NOTICE` in `lib/chatTeams.ts` mirrors `orchestration::RECOVERY_NOTICE`. The `startupFailed` issue follows version mismatch
 issues in priority. The session wire protocol is unchanged.

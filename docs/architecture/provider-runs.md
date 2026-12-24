@@ -74,13 +74,15 @@ When Chat or provider polling fails, the main window checks the repository's
 `orchestration.json` and keeps the reason and recovery actions visible across views.
 Restoring pauses every running team and run in the snapshot, including idle leads, with
 `RECOVERY_NOTICE`. Chat's auto-resume matches only `RESTART_NOTICE`, so restored work and
-queued lead replacements wait for the user to resume.
+queued lead replacements wait for the user to resume. Chat and the Agents canvas show the
+notice with Continue and Stop.
 Pending active messages become uncertain. Before either recovery action the desktop
-pauses affected Auto runs, including scheduled resumes. Reconciliation adopts sessions
+pauses affected Auto runs, including scheduled resumes, in every open project that shares the
+file. Setting the file aside also drops the builds those runs tracked, as they no longer exist. Reconciliation adopts sessions
 by request ID even for pending jobs. Integration can adopt commits already on the target.
 
 A pending integration journal can supply a missing submission after restore. An invalid
 journal pauses only its owning run. Patchbay saves the job's error before setting the
 journal aside. Inspect the target branch before integrating again, or retry the job if
 its commit is missing. After a changed store is saved, exact journal names for integrated
-jobs and stopped or complete runs are swept. Invalid journals are preserved.
+jobs and stopped or complete runs are swept, and again on the first reconcile after a restart. Invalid journals are preserved.

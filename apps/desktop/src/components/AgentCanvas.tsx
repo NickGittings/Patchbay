@@ -53,7 +53,7 @@ import {
 } from '../lib/chatAgents'
 import { DISCARD_JOB_HINT, failedJob, stoppedJob } from '../lib/chatProgress'
 import { discardJob } from '../lib/discardJob'
-import { LEAD_HOME_TASK, type ChatTeam } from '../lib/chatTeams'
+import { LEAD_HOME_TASK, RECOVERY_NOTICE, type ChatTeam } from '../lib/chatTeams'
 import { controlWork } from '../lib/chatWork'
 import type { Health } from '../lib/display'
 import type { ProviderJob } from '../lib/orchestration'
@@ -491,6 +491,11 @@ export function TeamStatus({
       {team && notice?.kind === 'refused' && team.state === 'paused' && notice.reason && (
         <p role="alert" className="agent-team-notice" data-tone="alert">
           {notice.reason}
+        </p>
+      )}
+      {team?.state === 'paused' && team.error === RECOVERY_NOTICE && (
+        <p role="alert" className="agent-team-notice" data-tone="alert">
+          {RECOVERY_NOTICE}
         </p>
       )}
       {workError && (

@@ -96,6 +96,8 @@ const serviceStatus = () =>
     retirement?: ServiceRetirement
     /** A previous build kept running work through an update. */
     outdated?: boolean
+    issue?: ServiceIssue | null
+    startup?: StartupFailure | null
   }>('service_status')
 
 /** Window event fired after the service connection comes back. */
@@ -1603,6 +1605,13 @@ export function reconcileSessions(force = true): Promise<void> {
         // An outdated service that is gone no longer needs a restart, unless one is under way.
         useStore.setState((s) => ({
           serviceConnected: false,
+          // A window opened since the failure missed its event.
+          ...(status.issue !== undefined
+            ? {
+                serviceIssue: status.issue ?? undefined,
+                serviceStartup: status.startup ?? undefined,
+              }
+            : {}),
           ...(s.serviceRetirement === 'idle' ? { serviceOutdated: false } : {}),
         }))
         return

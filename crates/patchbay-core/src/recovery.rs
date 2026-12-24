@@ -1,6 +1,6 @@
 //! Previous snapshots and non-destructive state recovery.
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -19,22 +19,29 @@ pub enum Choice {
 pub struct Damage {
     pub file: String,
     pub reason: String,
+    /// When the previous copy was saved; `None` unless it can be restored.
     pub previous_ms: Option<u64>,
 }
 
 impl Damage {
-    pub(crate) fn new(path: &Path, reason: String) -> Self {
-        let previous_ms = fs::metadata(previous(path))
+    /// `T` is what the file holds, so a previous copy that is damaged too is not offered.
+    pub(crate) fn new<T: DeserializeOwned>(path: &Path, reason: String) -> Self {
+        let copy = previous(path);
+        let previous_ms = fs::read(&copy)
             .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .and_then(|d| u64::try_from(d.as_millis()).ok());
+            .filter(|bytes| serde_json::from_slice::<T>(bytes).is_ok())
+            .and_then(|_| modified_ms(&copy));
         Self {
             file: path.display().to_string(),
             reason,
             previous_ms,
         }
     }
+}
+
+fn modified_ms(path: &Path) -> Option<u64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    u64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
 pub(crate) fn previous(path: &Path) -> PathBuf {
@@ -62,7 +69,16 @@ pub(crate) fn keep_previous(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn damaged_path(path: &Path) -> Result<PathBuf> {
-    let mut stamp = crate::pty::now_ms();
+    unused_damaged(path, crate::pty::now_ms())
+}
+
+/// Like [`damaged_path`], but the same on every call until the file is moved there, so a move
+/// that keeps failing doesn't change what was already reported.
+pub(crate) fn stable_damaged_path(path: &Path) -> Result<PathBuf> {
+    unused_damaged(path, modified_ms(path).unwrap_or_default())
+}
+
+fn unused_damaged(path: &Path, mut stamp: u64) -> Result<PathBuf> {
     loop {
         let name = path.with_extension(format!("damaged-{stamp}.json"));
         if !name.is_symlink() && !name.try_exists()? {

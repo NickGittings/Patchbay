@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useStore } from '../store'
-import { retryOnAgent, type ChatTeam } from '../lib/chatTeams'
+import { RECOVERY_NOTICE, retryOnAgent, type ChatTeam } from '../lib/chatTeams'
 import { useClockNow } from '../lib/clock'
 import { planTerminals } from '../lib/plan'
 import { presetExhausted, useUsage } from '../lib/usage'
@@ -120,26 +120,25 @@ export function useCoordinationTrayRows(
   const records = useStore((s) => s.sessionRecords)
   const work = useTeamWork(team)
   const { act, run, busy, error } = useTeamAction(team, conversationScope)
-  const { teamError, requests, messages } = work.issues
+  const { teamError, integrations, requests, messages } = work.issues
   const terminal = (job: ProviderJob) =>
     team ? workerSession(job, records, team.projectId) : undefined
 
   const rows: CoordinationTrayRow[] = []
   if (!team) return { rows, busy }
 
-  for (const job of work.jobs) {
-    if (job.state === 'integrating' && job.error)
-      rows.push({
-        id: `coord-integration:${job.id}`,
-        priority: 20,
-        tone: 'error',
-        role: 'alert',
-        content: (
-          <>
-            {job.terminal.name} · {job.error}
-          </>
-        ),
-      })
+  for (const job of integrations) {
+    rows.push({
+      id: `coord-integration:${job.id}`,
+      priority: 20,
+      tone: 'error',
+      role: 'alert',
+      content: (
+        <>
+          {job.terminal.name} · {job.error}
+        </>
+      ),
+    })
   }
   for (const job of work.failures) {
     rows.push({
@@ -194,7 +193,7 @@ export function useCoordinationTrayRows(
       ),
     })
   }
-  if (team.reset?.error) {
+  if (team.reset?.error && team.reset.error !== team.error) {
     rows.push({
       id: 'coord-reset-error',
       priority: 22,
@@ -203,7 +202,8 @@ export function useCoordinationTrayRows(
       content: team.reset.error,
     })
   }
-  if (teamError) {
+  // Chat shows the recovery notice itself, with Continue and Stop.
+  if (teamError && team.error !== RECOVERY_NOTICE) {
     rows.push({
       id: 'coord-team-error',
       priority: 24,

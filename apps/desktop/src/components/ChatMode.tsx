@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
 import type { SessionRecord } from '../types'
-import { LEAD_HOME_TASK, useChatTeams, type ChatTeam } from '../lib/chatTeams'
+import { LEAD_HOME_TASK, RECOVERY_NOTICE, useChatTeams, type ChatTeam } from '../lib/chatTeams'
 import { mergeApprovalPrompt } from '../lib/autoSettings'
 import { autoOf, simpleOf } from '../lib/chatHome'
 import { leadThread } from '../lib/leadThread'
@@ -594,6 +594,32 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
             ]
           : []
       : []
+  const recoveredRows: TrayRow[] =
+    chatTeam?.state === 'paused' && chatTeam.error === RECOVERY_NOTICE
+      ? [
+          {
+            id: 'team-recovered',
+            priority: 24,
+            tone: 'warning',
+            role: 'alert',
+            content: RECOVERY_NOTICE,
+            actions: (
+              <>
+                <button
+                  type="button"
+                  disabled={workBlocked}
+                  onClick={() => void workflow.work('continue', chatTeam)}
+                >
+                  Continue
+                </button>
+                <button type="button" disabled={workBlocked} onClick={() => askStop(chatTeam)}>
+                  Stop team…
+                </button>
+              </>
+            ),
+          },
+        ]
+      : []
   // A stopped team holds new work (WORK_HELD) until it continues; the Agents canvas offers the same.
   const stoppedTeamRows: TrayRow[] =
     chatTeam?.state === 'stopped'
@@ -828,7 +854,13 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
         dismissWorkOutcomes={workflow.clearWorkOutcomes}
         mergeGateError={mergeGateError}
         readerError={error}
-        extraRows={[...restartRows, ...stoppedTeamRows, ...undoRows, ...earlierTeamRows]}
+        extraRows={[
+          ...restartRows,
+          ...recoveredRows,
+          ...stoppedTeamRows,
+          ...undoRows,
+          ...earlierTeamRows,
+        ]}
         hidden={!!history || (terminalShown && !!chatUi.terminalMaximized)}
         openTerminal={openWorkerTerminal}
         composerActionsRef={composerActionsRef}
