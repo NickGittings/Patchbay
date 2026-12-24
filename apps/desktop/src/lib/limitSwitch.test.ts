@@ -60,7 +60,7 @@ import { useStore } from '../store'
 import { PLAN_SCOPE, type DeviceManifest, type SessionRecord, type SessionState } from '../types'
 import { controlTeam, projectTeam, retryOnAgent, useChatTeams, type ChatTeam } from './chatTeams'
 import { mergeOutcome, reviewRead, terminalPrompt } from './ipc'
-import { setLimitsFollowed, useLimits } from './limitState'
+import { limitPending, setLimitsFollowed, useLimits } from './limitState'
 import {
   continueStage,
   followLimits,
@@ -361,6 +361,118 @@ test('a near reset is waited out in the same conversation', async () => {
   expect(implementPlannerPlan).not.toHaveBeenCalled()
   expect(useLimits.getState().waits).toEqual({})
 })
+
+const nearReset = (atMs: number) =>
+  useUsage.setState({
+    usage: {
+      claude: {
+        fiveHour: { usedPercent: 100, resetsAtMs: atMs, windowMinutes: 300 },
+        weekly: null,
+        observedMs: START,
+      },
+      errors: {},
+    } as never,
+  })
+const session = (change: (s: SessionState) => SessionState) =>
+  useStore.setState((s) => ({ sessions: { ...s.sessions, s: change(s.sessions.s) } }))
+const userStops = () =>
+  session((s) => ({ ...s, running: false, status: { ...s.status!, stopped: true } }))
+
+test.each([
+  ['a stage agent', false],
+  ['the lead', true],
+])('%s the user stops while it waits is not replaced or prompted', async (_, lead) => {
+  if (lead) vi.mocked(projectTeam).mockReturnValue(leadTeam())
+  mode('auto')
+  stop = followLimits()
+  nearReset(START + 60_000)
+  stopped(lead ? null : 'implement')
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(Object.values(useLimits.getState().waits)).toEqual([START + 60_000])
+  userStops()
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(useLimits.getState()).toMatchObject({ busy: {}, waits: {} })
+  expect(terminalPrompt).not.toHaveBeenCalled()
+  expect(implementPlannerPlan).not.toHaveBeenCalled()
+  expect(changeChatAgent).not.toHaveBeenCalled()
+  // The user can still hand it over.
+  if (!lead) expect(limitedWork('p')).toHaveLength(1)
+  vi.mocked(projectTeam).mockReturnValue(undefined)
+})
+
+test('an agent the user stops while a backup is chosen is not replaced', async () => {
+  mode('auto')
+  stop = followLimits()
+  const release = holdUsage()
+  stopped('implement')
+  await flush()
+  userStops()
+  release()
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(implementPlannerPlan).not.toHaveBeenCalled()
+})
+
+test('a stop stays pending after the reset prompt until the agent’s next turn', async () => {
+  mode('auto')
+  stop = followLimits()
+  nearReset(START + 60_000)
+  stopped('review', { base: 'main' }, { componentId: '__review__' })
+  await vi.advanceTimersByTimeAsync(75_000)
+  expect(terminalPrompt).toHaveBeenCalledTimes(1)
+  expect(await reviewerBackup('p', 's')).toBe('pending')
+  expect(limitPending('s', useStore.getState().sessions.s)).toBe(true)
+  session((s) => ({
+    ...s,
+    status: { ...s.status!, agent: { ...s.status!.agent!, limitStoppedMs: undefined } },
+  }))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(useLimits.getState()).toMatchObject({ busy: {}, waits: {}, failed: {} })
+  expect(startReviewAgents).not.toHaveBeenCalled()
+})
+
+test('an agent that ignores the reset prompt is left to the user', async () => {
+  mode('auto')
+  stop = followLimits()
+  nearReset(START + 60_000)
+  stopped('implement')
+  await vi.advanceTimersByTimeAsync(150_000)
+  expect(terminalPrompt).toHaveBeenCalledTimes(1)
+  expect(Object.values(useLimits.getState().failed)).toEqual([
+    expect.stringContaining('did not start again'),
+  ])
+  expect(limitPending('s', useStore.getState().sessions.s)).toBe(false)
+})
+
+test.each(['stopped', 'discarded'])(
+  'a %s job is not switched or offered, but a retry still hands it over',
+  async (dismissed) => {
+    const team = { id: 'team', projectId: 'p', lead: { sessionId: 'lead' } } as never
+    vi.mocked(projectTeam).mockReturnValue(team)
+    mode('auto')
+    stop = followLimits()
+    const job = { id: 'job', sessionId: 's', state: 'failed', terminal: { id: 'claude' } }
+    useChatTeams.setState({
+      runs: {
+        p: [
+          {
+            id: 'run',
+            kind: 'implementation',
+            state: 'paused',
+            chatTeam: 'team',
+            jobs: [{ ...job, [dismissed]: true }],
+          },
+        ],
+      } as never,
+    })
+    stopped(null)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(limitedWork('p')).toEqual([])
+    expect(retryOnAgent).not.toHaveBeenCalled()
+    await retryJobOnAgent(team, 'job', codex)
+    expect(vi.mocked(retryOnAgent).mock.calls[0][2].continuation).toMatchObject({ agent: 'claude' })
+    vi.mocked(projectTeam).mockReturnValue(undefined)
+  },
+)
 
 test('with no backup left the user is told why nothing switched', async () => {
   useStore.setState({ devices: [preset('claude')] })

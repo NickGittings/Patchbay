@@ -7098,6 +7098,40 @@ test.each<[string, Partial<AutoRun>]>([
   },
 )
 
+test('a preset sharing only this stage’s stand-in keeps its role in later stages', async () => {
+  loadLimitPresets()
+  setRun({
+    ...usagePause,
+    limitedProviders: ['claude'],
+    agents: {},
+    reviewers: ['codex', 'claude'],
+    workers: ['codex', 'claude'],
+    backup: { agents: { codex: { device: 'claude' } }, tried: ['codex'] },
+  })
+  await resumeAutoWithAgent('p', 't', 'custom').catch(() => {})
+  const next = autoRun('p', 't')!
+  expect(next.reviewers).toEqual(['codex', 'custom'])
+  expect(next.workers).toEqual(['codex', 'custom'])
+})
+
+test('two reviewers standing on one agent launch it once', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({
+    stage: 'review',
+    sessionId: undefined,
+    sessionOwned: undefined,
+    effort: 'light',
+    reviewers: ['codex', 'claude'],
+    backup: { agents: { codex: { device: 'claude' } }, tried: ['codex'] },
+  })
+  vi.mocked(jobs.startReviewAgents).mockClear()
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(jobs.startReviewAgents).toHaveBeenCalled())
+  })
+  expect(vi.mocked(jobs.startReviewAgents).mock.calls[0][2].map((d) => d.id)).toEqual(['claude'])
+})
+
 test('an agent without status hooks is refused before the run changes', async () => {
   loadLimitPresets()
   const trigger = { kind: 'usage' as const, atMs: 9000 }

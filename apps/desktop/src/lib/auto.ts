@@ -1869,15 +1869,13 @@ export async function resumeAutoWithAgent(
   const { own, preset, role, record, model, onLimited } = stoppedPreset(run, jobs)
   // An agent outside any known subscription, such as OpenRouter, is replaced where it stopped.
   const limited = runAgents(run).some(onLimited) ? onLimited : (id: string) => id === own
-  const standing = (id: string) => (limited(id) ? deviceId : (run.backup?.agents[id]?.device ?? id))
   // A stand-in is only this stage's: the preset it stood for keeps its roles in later stages.
   const stoodIn = (id: string) => (run.backup?.agents[id]?.device ?? id) !== id
   const replaced = (id: string) => limited(id) && !stoodIn(id)
-  // Two of the run's own presets can come to run the same agent, which is needed once.
+  // Two of the run's own presets can come to be the same agent, which is needed once. One sharing
+  // only this stage's stand-in stays: later stages use it.
   const swap = (ids?: string[]) =>
-    ids
-      ?.filter((id, i) => ids.findIndex((other) => standing(other) === standing(id)) === i)
-      .map((id) => (replaced(id) ? deviceId : id))
+    ids && [...new Set(ids.map((id) => (replaced(id) ? deviceId : id)))]
   const backupModel =
     preset && matchedPreset({ stopped: preset, model, role }, device, backupContext()).backupModel
   const takeover = {
@@ -4321,12 +4319,15 @@ async function drive(projectId: string, task: string | null) {
     if (!device) throw new AutoConfigurationError('The selected agent preset is unavailable')
     const reviewers =
       run.stage === 'review'
-        ? reviewAgents(run).map((id) => {
-            const reviewer = standIn(run, presets, id)
-            if (!reviewer)
-              throw new AutoConfigurationError('The selected agent preset is unavailable')
-            return reviewer
-          })
+        ? reviewAgents(run)
+            .map((id) => {
+              const reviewer = standIn(run, presets, id)
+              if (!reviewer)
+                throw new AutoConfigurationError('The selected agent preset is unavailable')
+              return reviewer
+            })
+            // One agent standing in for two reviews once: each reviewer's lane is its preset.
+            .filter((d, i, all) => all.findIndex((other) => other.id === d.id) === i)
         : [device]
     // Usage is read beside the hook checks; refreshUsage never rejects.
     const switches = savedBackups().mode === 'auto'

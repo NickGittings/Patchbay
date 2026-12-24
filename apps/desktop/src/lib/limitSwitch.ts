@@ -31,7 +31,14 @@ import { changeChatAgent } from './chatAgent'
 import { controlTeam, projectTeam, retryOnAgent, useChatTeams, type ChatTeam } from './chatTeams'
 import { agentProvider, gitWorktrees, mergeOutcome, reviewRead, terminalPrompt } from './ipc'
 import { planningAgent } from './launchStage'
-import { CONTINUE_PROMPT, limitKey, limitPending, setLimitsFollowed, useLimits } from './limitState'
+import {
+  CONTINUE_PROMPT,
+  limitClosed,
+  limitKey,
+  limitPending,
+  setLimitsFollowed,
+  useLimits,
+} from './limitState'
 import {
   controlProviderRun,
   providerRuns,
@@ -125,9 +132,10 @@ const superseded = (log: SimpleEntry[], entry: ActionEntry) =>
 
 /**
  * The work stopped at a usage limit that no Auto run owns. Auto handles its own, and an agent the
- * user added by hand has no stage in the log: Patchbay can't say what it was asked for.
+ * user added by hand has no stage in the log: Patchbay can't say what it was asked for. A job the
+ * user stopped or discarded counts only with `dismissed`, for a retry they ask for.
  */
-export function limitedWork(projectId: string): LimitedWork[] {
+export function limitedWork(projectId: string, { dismissed = false } = {}): LimitedWork[] {
   const state = projectStateOf(projectId)
   if (!state) return []
   const { sessions, sessionRecords } = useStore.getState()
@@ -140,7 +148,11 @@ export function limitedWork(projectId: string): LimitedWork[] {
       .filter((run) => !['stopped', 'complete'].includes(run.state))
       .flatMap((run) =>
         [run.coordinator, ...run.jobs].flatMap((job) =>
-          job?.sessionId && job.state === 'failed' ? [[job.sessionId, { run, job }] as const] : [],
+          job?.sessionId &&
+          job.state === 'failed' &&
+          (dismissed || (!job.stopped && !job.discarded))
+            ? [[job.sessionId, { run, job }] as const]
+            : [],
         ),
       ),
   )
@@ -265,7 +277,8 @@ export async function continueStage(
  * limited work, so its replacement knows whose changes it continues; another starts afresh.
  */
 export async function retryJobOnAgent(team: ChatTeam, job: string, device: DeviceManifest) {
-  const limited = () => limitedWork(team.projectId).find((w) => w.job?.job.id === job)
+  const limited = () =>
+    limitedWork(team.projectId, { dismissed: true }).find((w) => w.job?.job.id === job)
   if (limited()) await loadBackupModels([device])
   const work = limited()
   if (!work) return retryOnAgent(team, job, agentTerminal(device))
@@ -481,7 +494,9 @@ function wait(key: string, atMs: number | undefined) {
 /** Whether automatic mode still has `work`'s stop to answer, after waiting on something else. */
 const stillAutomatic = (work: LimitedWork) =>
   savedBackups().mode === 'auto' &&
-  limitedWork(work.projectId).some((w) => w.key === work.key && limitPending(w.sid, w.session))
+  limitedWork(work.projectId).some(
+    (w) => w.key === work.key && !limitClosed(w.session) && limitPending(w.sid, w.session),
+  )
 
 const NO_BACKUP = 'No backup agent has usage left.'
 /** Automatic mode's answer to one stop. Whatever it can't do is left for the user, with why. */
@@ -518,19 +533,33 @@ async function handle(work: LimitedWork) {
     )
 }
 
-/** Prompt an agent on once the reset it waited for has come. */
+const CLOSED = 'It was stopped while waiting for its reset.'
+const RESUME_MS = 30_000
+/**
+ * Prompt an agent on once the reset it waited for has come. The stop stays busy until the agent's
+ * next turn clears its mark, so nobody following the agent takes the old stop for a new failure.
+ */
 async function finishWait(sid: string, key: string) {
   setBusy(key, true)
   try {
     const session = useStore.getState().sessions[sid]
-    if (!session?.running || limitKey(sid, session) !== key || session.generation === undefined)
-      return
+    if (!session || limitKey(sid, session) !== key) return
+    if (!session.running || session.generation === undefined) return fail(key, CLOSED)
     await withTerminalAuthority(
       sid,
       () => terminalPrompt(sid, session.generation!, CONTINUE_PROMPT),
       { take: false },
     )
-    finish(key)
+    wait(key, undefined)
+    const deadline = Date.now() + RESUME_MS
+    for (;;) {
+      const now = useStore.getState().sessions[sid]
+      if (!now || limitKey(sid, now) !== key) return
+      if (!now.running) return fail(key, CLOSED)
+      if (Date.now() >= deadline)
+        return fail(key, 'It did not start again after its reset. Continue in its terminal.')
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
   } catch (error) {
     fail(key, `Could not continue after the reset: ${String(error)}`)
   } finally {
@@ -557,6 +586,7 @@ async function handleLead(projectId: string, session: SessionState) {
       !latest.reset &&
       !!now &&
       limitKey(record.id, now) === key &&
+      !limitClosed(now) &&
       limitPending(record.id, now)
     )
   }
@@ -620,6 +650,11 @@ export function followLimits() {
         // The user prompted or closed it meanwhile.
         waiting.delete(key)
         wait(key, undefined)
+      } else if (!session.running && !busy[key]) {
+        // Closing it cancels the wait: the work is the user's to hand over, or to leave.
+        waiting.delete(key)
+        wait(key, undefined)
+        if (!useLimits.getState().done[key]) fail(key, CLOSED)
       } else if (atMs <= now && !busy[key]) {
         waiting.delete(key)
         void finishWait(sid, key)
