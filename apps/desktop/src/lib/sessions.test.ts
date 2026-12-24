@@ -518,7 +518,43 @@ test('restarting a non-agent requests a fresh launch without conversation lookup
   expect(ipc.sessionsList).not.toHaveBeenCalled()
 })
 
+test('restarting a stopped planner from Sessions resumes in its owning project', async () => {
+  const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
+  useStore.setState({ sessions: { [sid]: { running: false } } })
+  useStore.getState().loadProject({ ...project, projectId: 'other', root: '/other' })
+  await restartTerminal(PLAN_SCOPE, 'claude', null, 'p')
+  const call = vi.mocked(ipc.planStart).mock.lastCall
+  expect(call?.[0].projectId).toBe('p')
+  expect(call?.[4]).toBe(true)
+  expect(call?.[9]).toBeNull()
+})
+
+/** List each planner launch's record, as the service does once it started. */
+function recordPlannerLaunches() {
+  let records: unknown[] = []
+  vi.mocked(ipc.planStart).mockImplementation(async (...args) => {
+    const [owner, , terminal, requestId] = args
+    const task = args[9]
+    records = [
+      {
+        id: sessionId(PLAN_SCOPE, terminal.id, task, owner.projectId),
+        requestIds: [requestId],
+        metadata: {
+          projectId: owner.projectId,
+          componentId: PLAN_SCOPE,
+          terminalId: terminal.id,
+        },
+        snapshot: { generation: 1, running: true },
+        history: [],
+      },
+    ]
+    return ''
+  })
+  vi.mocked(ipc.sessionsList).mockImplementation(async () => records as never)
+}
+
 test('planner restart applies the current highlights and clears the scope warning', async () => {
+  recordPlannerLaunches()
   useStore.setState({ highlighted: ['web'] })
   await restartTerminal(PLAN_SCOPE, 'claude')
   expect(ipc.planStart).toHaveBeenCalledWith(
@@ -538,6 +574,61 @@ test('planner restart applies the current highlights and clears the scope warnin
   )
   const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
   expect(useStore.getState().planStartedWith[sid]).toBe('web')
+})
+
+test('a resumed planner that keeps its earlier briefing keeps the highlights warning', async () => {
+  const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
+  useStore.setState({ highlighted: ['web'], planStartedWith: { [sid]: '' } })
+  let requestIds: string[] = []
+  let outdated = true
+  vi.mocked(ipc.planStart).mockImplementation(async (_project, _ids, _terminal, requestId) => {
+    requestIds = [requestId!]
+    return ''
+  })
+  vi.mocked(ipc.sessionsList).mockImplementation(
+    async () =>
+      [
+        {
+          id: sid,
+          requestIds,
+          metadata: { projectId: 'p', componentId: PLAN_SCOPE, terminalId: 'claude' },
+          snapshot: { generation: 1, running: true },
+          history: [],
+          conversationBriefing: { original: 'digest', outdated },
+        },
+      ] as never,
+  )
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(useStore.getState().planStartedWith[sid]).toBe('')
+  outdated = false
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(useStore.getState().planStartedWith[sid]).toBe('web')
+  // A new conversation is briefed with the current highlights.
+  useStore.setState({ highlighted: [] })
+  const { newConversation } = await import('./sessions')
+  await newConversation(PLAN_SCOPE, 'claude', null, 'p')
+  expect(useStore.getState().planStartedWith[sid]).toBe('')
+})
+
+test('a planner restart whose record cannot be read keeps the highlights warning', async () => {
+  const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
+  useStore.setState({ highlighted: ['web'], planStartedWith: { [sid]: '' } })
+  vi.mocked(ipc.planStart).mockResolvedValue('')
+  vi.mocked(ipc.sessionsList).mockRejectedValue(new Error('Temporary lookup failure'))
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(useStore.getState().planStartedWith[sid]).toBe('')
+  // A first start is always briefed with the current highlights.
+  await startTerminal(PLAN_SCOPE, 'claude', null, 'p')
+  expect(useStore.getState().planStartedWith[sid]).toBe('web')
+})
+
+test('restarting a story planner is the person’s launch, unlike starting it for the story', async () => {
+  useStore.setState({ planStory: 'story-1', planStoryTerminal: 'claude' })
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[7]).toBe('story-1')
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[12]).toBe(true)
+  await startTerminal(PLAN_SCOPE, 'claude', null, 'p', { story: 'story-1' })
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[12]).toBe(false)
 })
 
 test('root agent restart prepares the current scope through taskRootStart', async () => {
@@ -1419,7 +1510,8 @@ test('a story planner keeps its kickoff on Restart and forgets it after a plain 
     null,
     false,
     undefined,
-    false,
+    // The person's own launch.
+    true,
   )
   await startTerminal(PLAN_SCOPE, 'claude', null, 'p')
   expect(useStore.getState()).toMatchObject({ planStory: null, planStoryTerminal: null })
@@ -1453,7 +1545,8 @@ test('a lost story planner reply still keeps the story for Restart', async () =>
     null,
     false,
     undefined,
-    false,
+    // The person's own launch.
+    true,
   ])
 })
 
@@ -1498,7 +1591,8 @@ test('another planner preset leaves the story planner linked for Restart and Imp
     null,
     false,
     undefined,
-    false,
+    // The person's own launch.
+    true,
   ])
 })
 test('a direct story launch cannot take an Auto planner even when its session is running', async () => {
@@ -1810,6 +1904,7 @@ test('an Auto planner uses its background worktree highlights with its own sessi
 test.each(['start', 'restart'] as const)(
   'Plan dock %s keeps a tracked Auto planner’s worktree highlights and briefing',
   async (action) => {
+    recordPlannerLaunches()
     useStore.setState({ highlighted: [] })
     const sid = sessionId(PLAN_SCOPE, 'claude', 'background', 'p')
     const auto = { goal: 'Background goal', fixFloor: null, effortNote: '', commit: false }

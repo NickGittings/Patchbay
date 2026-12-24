@@ -576,6 +576,12 @@ function handoffArgs({
 /** A handoff or Auto launch, whose caller reports every failure itself. */
 const reports = (launch: Launch) => !!(launch.kickoff || launch.auto || launch.story)
 
+/**
+ * The person's own launch, which a merge agent's reservation never refuses. Only they restart a
+ * terminal, also one whose story it keeps.
+ */
+const manual = (launch: Launch) => !!launch.restart || !reports(launch)
+
 /** A manual launch beside a running merge agent: see `warnReservedFolder`. */
 function warnReservedWorktree(launch: Launch) {
   const worktree = launch.task
@@ -730,7 +736,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           !!launch.freshConversation,
           purpose,
           launch.chatTeam,
-          !reports(launch),
+          manual(launch),
           ...handoffArgs(launch),
         )
         if (fix) fixSessions.add(sid)
@@ -744,7 +750,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           runtime.run ?? { command: runtime.terminal.command },
           runtime.key,
           task,
-          !reports(launch),
+          manual(launch),
         )
       else if (componentId === MAP_SCOPE && terminalId === STACK_AGENT_TERMINAL)
         await stackAgentStart(
@@ -753,10 +759,10 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           requestId,
           !!launch.restart,
           launch.stackDetection,
-          !reports(launch),
+          manual(launch),
         )
       else if (componentId === MAP_SCOPE)
-        await mapAgentStart(project, mapPreset(sid), requestId, !!launch.restart, !reports(launch))
+        await mapAgentStart(project, mapPreset(sid), requestId, !!launch.restart, manual(launch))
       else if (componentId === PLAN_SCOPE) {
         const terminal = planTerminals(useStore.getState().devices).find((t) => t.id === terminalId)
         if (!terminal) throw new Error(`Unknown planner terminal ${terminalId}`)
@@ -774,7 +780,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           launch.task,
           !!launch.freshConversation,
           launch.planRequest,
-          !reports(launch),
+          manual(launch),
         )
       } else {
         await terminalStart(
@@ -787,7 +793,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           peersFor(componentId, launch.highlighted),
           resume,
           !!launch.freshConversation,
-          !reports(launch),
+          manual(launch),
         )
       }
       launchRequests.delete(sid)
@@ -823,7 +829,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           useStore.getState().setMessage(launchFailureText(e), undefined, undefined, 'error')
       }
     }
-    if (launch.started && !reports(launch)) warnReservedWorktree(launch)
+    if (launch.started && manual(launch)) warnReservedWorktree(launch)
     if (launch.started && sharedChat) {
       const run = await launchedRun(sid, requestId)
       if (requestedEpoch === epoch) claimPendingChat(sid, requestId, run)
@@ -843,8 +849,16 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         { atRunStart: true },
       )
     }
+    if (launch.started && componentId === PLAN_SCOPE) {
+      // A resumed planner may keep its earlier briefing, whose highlights stay the ones it knows.
+      // Without its record that isn't known, so the warning stays too.
+      const record = useStore
+        .getState()
+        .sessionRecords.find((r) => r.id === sid && r.requestIds?.at(-1) === requestId)
+      if (record ? !record.conversationBriefing?.outdated : !launch.restart)
+        markPlanStarted(launch.projectId, sid, launch.highlighted)
+    }
     if (launch.started && !launch.freshConversation && componentId === PLAN_SCOPE) {
-      markPlanStarted(launch.projectId, sid, launch.highlighted)
       if (
         launch.story ||
         workspaceOf(projectStateOf(launch.projectId)!, launch.task)?.planStoryTerminal ===
@@ -1171,11 +1185,12 @@ export function restartTerminal(
   componentId: string,
   terminalId: string,
   task?: string | null,
+  projectId?: string,
 ): Promise<string | undefined> {
   const requestedEpoch = epoch
   let launch: Launch
   try {
-    launch = captureLaunch(componentId, terminalId, task)
+    launch = captureLaunch(componentId, terminalId, task, projectId)
   } catch (e) {
     useStore.getState().setMessage(String(e), undefined, undefined, 'error')
     return Promise.resolve(undefined)

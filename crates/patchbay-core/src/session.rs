@@ -56,7 +56,9 @@ pub use briefing::with_pending_briefing;
 // 44/45 adds `Fix`, which continues a reviewer's conversation.
 // 46/47 drops the unused Build conversation preference from `Transition`.
 // 48 applies the permission switch at spawn on every platform.
-pub const PROTOCOL: u32 = 48;
+// 49 resumes planners across briefing changes and keeps their plan request out of the process
+// environment; an older service would pass it on and start them fresh.
+pub const PROTOCOL: u32 = 49;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Estimated wire size of the retained event ring (output travels as a JSON number array).
 const EVENT_CAP: usize = 8 * 1024 * 1024;
@@ -510,11 +512,28 @@ pub struct Record {
     /// Recovery copy of the original briefing, persisted only in private session history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub briefing_backup: Option<String>,
+    /// The briefing a resumed planner's conversation began with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_briefing: Option<ConversationBriefing>,
     pub interrupted: bool,
     pub request_ids: Vec<String>,
     /// The fix session that continued this reviewer's conversation, which it can't resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handed_to: Option<String>,
+}
+/// Most providers repeat a conversation's first briefing on every resume, so comparing only
+/// with the previous launch would miss a change made before it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationBriefing {
+    /// Digest of the briefing the conversation started with; empty when it isn't known, which
+    /// matches no briefing.
+    pub original: String,
+    /// The conversation `original` belongs to. `/clear` moves a planner to another one.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// The latest launch had a different briefing, which the conversation doesn't follow.
+    pub outdated: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -545,6 +564,41 @@ pub struct PreviewScan {
 pub struct PlannerScanOptions {
     pub scan_round: Option<String>,
     pub brief: Option<crate::context::AutoBrief>,
+    /// The request a chat lead's planner was started for.
+    #[serde(default)]
+    pub plan_request: Option<String>,
+}
+const SCAN_ROUND_ENV: &str = "PATCHBAY_SCAN_ROUND";
+const PLAN_BRIEF_ENV: &str = "PATCHBAY_SCAN_BRIEF";
+const PLAN_REQUEST_ENV: &str = "PATCHBAY_PLAN_REQUEST";
+impl PlannerScanOptions {
+    /// Retain these options with the launch, so a restart can brief the planner the same.
+    ///
+    /// # Errors
+    /// Fails if an option can't be encoded.
+    pub fn store(&self, env: &mut BTreeMap<String, String>) -> Result<()> {
+        if let Some(round) = &self.scan_round {
+            env.insert(SCAN_ROUND_ENV.into(), round.clone());
+        }
+        if let Some(brief) = &self.brief {
+            env.insert(PLAN_BRIEF_ENV.into(), serde_json::to_string(brief)?);
+        }
+        if let Some(request) = &self.plan_request {
+            env.insert(PLAN_REQUEST_ENV.into(), serde_json::to_string(request)?);
+        }
+        Ok(())
+    }
+    fn from_env(env: &BTreeMap<String, String>) -> Self {
+        Self {
+            scan_round: env.get(SCAN_ROUND_ENV).cloned(),
+            brief: env
+                .get(PLAN_BRIEF_ENV)
+                .and_then(|s| serde_json::from_str(s).ok()),
+            plan_request: env
+                .get(PLAN_REQUEST_ENV)
+                .and_then(|s| serde_json::from_str(s).ok()),
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartMode<'a> {
@@ -555,6 +609,7 @@ enum StartMode<'a> {
         continues: bool,
     },
     Normal,
+    RestartNotice(&'a str),
     Managed,
     NewConversation {
         generation: Option<u64>,
@@ -651,7 +706,7 @@ pub enum Request {
         #[serde(default)]
         purpose: Option<crate::pty::LaunchPurpose>,
     },
-    /// A restart may continue only when the newly prepared settings and briefing match.
+    /// Planner restarts match provider and folder. Other agents also check their launch context.
     Restart {
         request_id: String,
         metadata: Box<Metadata>,
@@ -1636,6 +1691,7 @@ impl Service {
                 launch_command: r.launch_command.clone(),
                 restart_context: r.restart_context.clone(),
                 briefing_backup: r.briefing_backup.clone(),
+                conversation_briefing: r.conversation_briefing.clone(),
                 interrupted: r.interrupted,
                 request_ids: r.request_ids.clone(),
                 handed_to: r.handed_to.clone(),
@@ -1697,6 +1753,7 @@ impl Service {
                     launch_command: String::new(),
                     restart_context: None,
                     briefing_backup: None,
+                    conversation_briefing: r.conversation_briefing.clone(),
                     interrupted: r.interrupted,
                     request_ids,
                     handed_to: r.handed_to.clone(),
@@ -1841,7 +1898,7 @@ impl Service {
         metadata: Metadata,
         spec: SessionSpec,
     ) -> Result<String> {
-        // An unreadable fingerprint disables automatic resume without blocking launch.
+        // Planners can resume even without a readable fingerprint.
         let restart_context = restart_context(&metadata, &spec).ok().flatten();
         self.start_fresh(request, metadata, spec, restart_context, StartMode::Normal)
     }
@@ -1957,7 +2014,7 @@ impl Service {
         request: String,
         mut metadata: Metadata,
         mut spec: SessionSpec,
-        original_command: Option<String>,
+        resumed: Option<Resumed>,
         mode: StartMode<'_>,
         restart_context: Option<String>,
     ) -> Result<String> {
@@ -2103,7 +2160,7 @@ impl Service {
                     request,
                     metadata,
                     spec,
-                    original_command,
+                    resumed,
                     mode,
                     restart_context,
                 );
@@ -2186,9 +2243,14 @@ impl Service {
         requests.push(request);
         // Only recent launches can be retried; older request ids are useless.
         requests.drain(..requests.len().saturating_sub(16));
-        let briefing_backup = original_command
+        // Only a Resume reuses the recorded briefing. A restart or fix wrote its own, often to the
+        // same path.
+        let reuses_briefing = resumed.as_ref().is_some_and(|r| !r.relaunch);
+        let (original_command, conversation_briefing) =
+            resumed.map_or((None, None), |r| (Some(r.command), r.briefing));
+        let briefing_backup = previous
             .as_ref()
-            .and(previous.as_ref())
+            .filter(|_| reuses_briefing)
             .filter(|r| {
                 r.spec.env.get(crate::context::CONTEXT_ENV)
                     == spec.env.get(crate::context::CONTEXT_ENV)
@@ -2202,6 +2264,7 @@ impl Service {
                 metadata,
                 spec: spec.clone(),
                 briefing_backup,
+                conversation_briefing,
                 snapshot: None,
                 history,
                 launch_command: original_command.unwrap_or_else(|| spec.command.clone()),
@@ -2216,6 +2279,13 @@ impl Service {
             spec.env
                 .insert(crate::agent_hooks::AUTO_APPROVED_ENV.into(), "1".into());
             spec.command = command;
+        }
+        // The record keeps these for a restart; long text must not reach the process environment.
+        spec.env.remove(PLAN_BRIEF_ENV);
+        spec.env.remove(PLAN_REQUEST_ENV);
+        // Only this launch should report the restart outcome. Keep later Resume notices intact.
+        if let StartMode::RestartNotice(message) = mode {
+            prepend_notice(&mut spec, message.into());
         }
         let mut delivering = false;
         let spawned = self
@@ -2334,10 +2404,7 @@ impl Service {
             &spec,
         )?;
         let outcome = route.outcome();
-        spec.notice = Some(match spec.notice.take() {
-            Some(notice) => format!("{outcome} · {notice}"),
-            None => outcome,
-        });
+        prepend_notice(&mut spec, outcome);
         let crate::fix::Route::Continue {
             conversation,
             command,
@@ -2356,7 +2423,11 @@ impl Service {
             request,
             metadata,
             spec,
-            Some(original),
+            Some(Resumed {
+                command: original,
+                briefing: None,
+                relaunch: true,
+            }),
             StartMode::Fix {
                 handoff,
                 continues: true,
@@ -2419,7 +2490,7 @@ impl Service {
             crate::adapters::valid_id(&conversation),
             "Invalid conversation ID"
         );
-        let (mut metadata, mut spec, launch_command, restart_context, backup) = {
+        let (mut metadata, mut spec, launch_command, restart_context, backup, briefing) = {
             let records = self.records.lock().unwrap();
             let r = records.get(id).context("Unknown session")?;
             if r.request_ids.contains(&request) {
@@ -2431,6 +2502,11 @@ impl Service {
                 r.launch_command.clone(),
                 r.restart_context.clone(),
                 r.briefing_backup.clone(),
+                // Another conversation began with a briefing this record doesn't know.
+                r.conversation_briefing
+                    .as_ref()
+                    .filter(|_| r.metadata.conversation_id.as_ref() == Some(&conversation))
+                    .map(|_| original_briefing(r)),
             )
         };
         anyhow::ensure!(
@@ -2455,13 +2531,14 @@ impl Service {
         crate::context::restore_briefing(&spec, backup.as_deref())?;
         let restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
         let launch_command = crate::opencode::current_launch(&launch_command);
-        let original = prepare_resume(&metadata, &mut spec, &launch_command)?;
+        let prepared = prepare_resume(&metadata, &mut spec, &launch_command)?;
+        let resumed = prepared.resumed(briefing, &metadata, &spec);
         let _ = crate::profiles::launch_token(&spec.command)?;
         self.start_with_command(
             request,
             metadata,
             spec,
-            Some(original),
+            Some(resumed),
             StartMode::NewConversation {
                 generation: Some(generation),
             },
@@ -2527,6 +2604,8 @@ impl Service {
             &metadata.terminal_id,
             metadata.task.as_deref(),
         );
+        let planner = metadata.kind == TerminalKind::Agent
+            && metadata.component_id == crate::model::PLAN_SCOPE;
         // Read only what Restart needs; records also carry earlier runs' output.
         let known = self.records.lock().unwrap().get(&id).map(|r| {
             (
@@ -2534,9 +2613,13 @@ impl Service {
                 r.restart_context.clone(),
                 r.metadata.command.clone(),
                 r.spec.resume_command.clone(),
+                r.metadata.adapter,
+                r.spec.cwd.clone(),
             )
         });
-        let Some((retried, recorded_context, recorded_command, recorded_resume)) = known else {
+        let Some((retried, recorded_context, recorded_command, recorded_resume, adapter, cwd)) =
+            known
+        else {
             return self.start(request_id, metadata, spec);
         };
         if retried {
@@ -2545,12 +2628,16 @@ impl Service {
         if let Some(r) = self.records.lock().unwrap().get(&id) {
             check_handed(r)?;
         }
-        // An unreadable fingerprint disables automatic resume without blocking launch.
+        // Planners can resume even without a readable fingerprint.
         let context = restart_context(&metadata, &spec).ok().flatten();
-        if metadata.kind == TerminalKind::Agent
-            && metadata.adapter.is_some()
-            && context.is_some()
-            && (context == recorded_context
+        let mismatch = planner_restart_mismatch(&metadata, &spec, adapter, &cwd);
+        let matches = if planner {
+            mismatch.is_none()
+        } else {
+            metadata.kind == TerminalKind::Agent
+                && metadata.adapter.is_some()
+                && context.is_some()
+                && (context == recorded_context
                 // A native review reruns afresh: its resume can't fall back, and a refused
                 // model may have left no conversation.
                 || !native_codex_review(&metadata, &spec)
@@ -2561,10 +2648,14 @@ impl Service {
                         recorded_resume.as_deref(),
                         recorded_context.as_deref(),
                     ))
-        {
+        };
+        let mut notice = mismatch
+            .filter(|_| planner)
+            .map(|reason| format!("Started a new conversation · {reason}"));
+        if matches {
             // Read the final native hooks and output only for a matching restart.
             self.refresh_restart_conversation(&id);
-            let (conversation_id, conversation_pinned) = self
+            let (conversation_id, conversation_pinned, original) = self
                 .records
                 .lock()
                 .unwrap()
@@ -2573,11 +2664,20 @@ impl Service {
                     (
                         r.metadata.conversation_id.clone(),
                         r.metadata.conversation_pinned,
+                        planner.then(|| original_briefing(r)),
                     )
                 })
                 .context("Unknown session")?;
             // Resume the conversation with this launch's credentials, briefing and names.
             let mut resume_metadata = metadata.clone();
+            // A newly pinned conversation began with a briefing this record doesn't know.
+            let original = original.map(|digest| {
+                if metadata.conversation_pinned && metadata.conversation_id != conversation_id {
+                    String::new()
+                } else {
+                    digest
+                }
+            });
             if !resume_metadata.conversation_pinned {
                 resume_metadata.conversation_id = conversation_id;
                 resume_metadata.conversation_pinned = conversation_pinned;
@@ -2587,14 +2687,25 @@ impl Service {
             let candidate = crate::context::owned_briefing(&resumed);
             let launch_command = resumed.command.clone();
             match prepare_resume(&resume_metadata, &mut resumed, &launch_command) {
-                Ok(original_command) => {
+                Ok(prepared) => {
+                    let mut launch = prepared.resumed(original, &resume_metadata, &resumed);
+                    launch.relaunch = true;
+                    let earlier = launch.briefing.as_ref().is_some_and(|b| b.outdated).then(|| {
+                        format!(
+                            "Resumed with its earlier briefing · ask the planner to read {} for current highlights and plan",
+                            crate::context::context_file_var()
+                        )
+                    });
+                    let mode = earlier
+                        .as_deref()
+                        .map_or(StartMode::Normal, StartMode::RestartNotice);
                     // Return launch errors: a lost reply must never cause a fresh launch.
                     let result = self.start_with_command(
                         request_id,
                         resume_metadata,
                         resumed,
-                        Some(original_command),
-                        StartMode::Normal,
+                        Some(launch),
+                        mode,
                         context,
                     );
                     if let Some(file) = candidate {
@@ -2612,10 +2723,16 @@ impl Service {
                     if unanswered || native_codex_review(&resume_metadata, &resumed) {
                         return Err(error);
                     }
+                    if planner {
+                        notice = Some(format!("Started a new conversation · {error}"));
+                    }
                 }
             }
         }
-        self.start_fresh(request_id, metadata, spec, context, StartMode::Normal)
+        let mode = notice
+            .as_deref()
+            .map_or(StartMode::Normal, StartMode::RestartNotice);
+        self.start_fresh(request_id, metadata, spec, context, mode)
     }
 
     fn refresh_restart_conversation(&self, id: &str) {
@@ -2653,7 +2770,7 @@ impl Service {
         purpose: Option<crate::pty::LaunchPurpose>,
         manual: bool,
     ) -> Result<String> {
-        let (mut metadata, mut spec, launch_command, restart_context, briefing_backup) = {
+        let (mut metadata, mut spec, launch_command, restart_context, briefing_backup, briefing) = {
             let records = self.records.lock().unwrap();
             let r = records.get(id).context("Unknown session")?;
             if r.request_ids.contains(&request_id) {
@@ -2666,6 +2783,9 @@ impl Service {
                 r.launch_command.clone(),
                 r.restart_context.clone(),
                 r.briefing_backup.clone(),
+                r.conversation_briefing
+                    .as_ref()
+                    .map(|_| original_briefing(r)),
             )
         };
         if let Some(purpose) = purpose {
@@ -2675,13 +2795,14 @@ impl Service {
         crate::context::restore_briefing(&spec, briefing_backup.as_deref())?;
         let restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
         let launch_command = crate::opencode::current_launch(&launch_command);
-        let original = prepare_resume(&metadata, &mut spec, &launch_command)?;
+        let prepared = prepare_resume(&metadata, &mut spec, &launch_command)?;
+        let resumed = prepared.resumed(briefing, &metadata, &spec);
         // Keep the original launch command for later resumes; context environment persists.
         self.start_with_command(
             request_id,
             metadata,
             spec,
-            Some(original),
+            Some(resumed),
             StartMode::Normal,
             restart_context,
         )
@@ -2805,14 +2926,7 @@ impl Service {
                 let options = records
                     .get(&id)
                     .filter(|r| r.metadata.component_id == crate::model::PLAN_SCOPE)
-                    .map(|r| PlannerScanOptions {
-                        scan_round: r.spec.env.get("PATCHBAY_SCAN_ROUND").cloned(),
-                        brief: r
-                            .spec
-                            .env
-                            .get("PATCHBAY_SCAN_BRIEF")
-                            .and_then(|s| serde_json::from_str(s).ok()),
-                    })
+                    .map(|r| PlannerScanOptions::from_env(&r.spec.env))
                     .unwrap_or_default();
                 serde_json::to_value(options)?
             }
@@ -3612,6 +3726,98 @@ fn validate_fresh_command(command: &str) -> Result<()> {
     Ok(())
 }
 
+// Saving a plan changes the briefing. Only the provider and its history folder must match.
+fn planner_restart_mismatch(
+    metadata: &Metadata,
+    spec: &SessionSpec,
+    adapter: Option<Adapter>,
+    cwd: &Path,
+) -> Option<&'static str> {
+    if metadata.adapter != adapter {
+        Some("Provider changed")
+    } else if !same_folder(&spec.cwd, cwd) {
+        Some("Working folder changed")
+    } else if adapter.is_none() {
+        Some("No provider adapter is configured")
+    } else {
+        None
+    }
+}
+
+/// Whether two paths name one folder, such as `/var` and `/private/var` on macOS.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn digest(briefing: &str) -> String {
+    crate::workspace::session_id("briefing", briefing, "")
+}
+
+/// The digest of the briefing a launch is about to use, or `None` if its file can't be read.
+fn current_briefing(spec: &SessionSpec) -> Option<String> {
+    match spec.env.get(crate::context::CONTEXT_ENV) {
+        Some(file) => std::fs::read_to_string(file).ok().map(|text| digest(&text)),
+        None => Some(digest("")),
+    }
+}
+
+/// [`ConversationBriefing::original`] for a record's current conversation. One begun inside the
+/// terminal, as by `/clear`, started with its latest launch's briefing. That is read only from
+/// the recovery copy: a restart has already written its new briefing to the same file.
+fn original_briefing(record: &Record) -> String {
+    match &record.conversation_briefing {
+        Some(b)
+            if b.conversation.is_none() || b.conversation == record.metadata.conversation_id =>
+        {
+            b.original.clone()
+        }
+        _ if !record.spec.env.contains_key(crate::context::CONTEXT_ENV) => digest(""),
+        _ => record
+            .briefing_backup
+            .as_deref()
+            .map(digest)
+            .unwrap_or_default(),
+    }
+}
+
+/// How a launch continues its provider conversation.
+struct Resumed {
+    /// The launch's command before it was made to resume.
+    command: String,
+    briefing: Option<ConversationBriefing>,
+    /// The launch was prepared again with its own briefing, unlike a Resume of the recorded one.
+    relaunch: bool,
+}
+
+/// A checked resume from [`prepare_resume`].
+#[derive(Debug)]
+struct Prepared {
+    command: String,
+    /// The conversation follows this launch's briefing, not the one it started with.
+    rebriefed: bool,
+}
+impl Prepared {
+    /// `original` is the digest of the briefing a planner's conversation started with.
+    fn resumed(self, original: Option<String>, metadata: &Metadata, spec: &SessionSpec) -> Resumed {
+        Resumed {
+            command: self.command,
+            briefing: original.map(|original| ConversationBriefing {
+                outdated: !self.rebriefed && current_briefing(spec).as_ref() != Some(&original),
+                original,
+                conversation: metadata.conversation_id.clone(),
+            }),
+            relaunch: false,
+        }
+    }
+}
+
+fn prepend_notice(spec: &mut SessionSpec, message: String) {
+    spec.notice = Some(match spec.notice.take() {
+        Some(notice) => format!("{message} · {notice}"),
+        None => message,
+    });
+}
+
 /// Prefer the final native conversation, then the provider's exit hint, so new evidence
 /// after `/clear` replaces the stored ID. Without a hint, callers retain the known ID.
 fn restart_conversation(adapter: Adapter, snapshot: &Snapshot) -> Option<String> {
@@ -3693,7 +3899,7 @@ fn prepare_resume(
     metadata: &Metadata,
     spec: &mut SessionSpec,
     launch_command: &str,
-) -> Result<String> {
+) -> Result<Prepared> {
     let original = if launch_command.is_empty() {
         spec.command.clone()
     } else {
@@ -3711,7 +3917,10 @@ fn prepare_resume(
     if spec.rerun_on_resume && !codex_review {
         spec.command.clone_from(&original);
         crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
-        return Ok(original);
+        return Ok(Prepared {
+            command: original,
+            rebriefed: false,
+        });
     }
     // Legacy review records stored the exec command as their resume command.
     let followup = codex_review
@@ -3733,14 +3942,30 @@ fn prepare_resume(
     })?;
     spec.command = adapter.resume_with_env(resume_command, conversation, &spec.cwd, &spec.env)?;
     // A fix may hold a former reviewer's conversation, whose read-only briefing must stay gone.
-    if metadata.component_id == crate::model::TASK_ROOT_SCOPE && metadata.branch.is_some() {
-        let option =
-            crate::adapters::fresh_prompt_option(adapter, resume_command, &spec.cwd, &spec.env)?;
-        spec.command.push_str(&option);
+    let mut rebriefed = false;
+    let planner = metadata.component_id == crate::model::PLAN_SCOPE;
+    if (planner && adapter == Adapter::Claude)
+        || (metadata.component_id == crate::model::TASK_ROOT_SCOPE && metadata.branch.is_some())
+    {
+        match crate::adapters::fresh_prompt_option(adapter, resume_command, &spec.cwd, &spec.env) {
+            // Without the option, an older Claude never repeats an earlier briefing.
+            Ok(option) => {
+                spec.command.push_str(&option);
+                rebriefed = adapter == Adapter::Claude;
+            }
+            // A failed --help probe should not cost a planner its conversation.
+            Err(_) if planner => {
+                crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
     }
-    Ok(original)
+    Ok(Prepared {
+        command: original,
+        rebriefed,
+    })
 }
 
 /// Whether only the model differs from the recorded launch, or any setting of an `OpenCode` local
@@ -8342,6 +8567,374 @@ mod tests {
         }
     }
 
+    #[test]
+    fn planner_restart_accepts_every_provider_in_the_same_folder() {
+        let cwd = Path::new("worktree");
+        let (mut metadata, spec) = restart_fixture(cwd, "agent");
+        metadata.component_id = crate::model::PLAN_SCOPE.into();
+        for adapter in [
+            Adapter::Claude,
+            Adapter::Codex,
+            Adapter::Antigravity,
+            Adapter::Muse,
+            Adapter::OpenCode,
+        ] {
+            metadata.adapter = Some(adapter);
+            assert_eq!(
+                planner_restart_mismatch(&metadata, &spec, Some(adapter), cwd),
+                None
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_restart_matches_its_folder_through_a_symlink() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let (real, link) = (dir.join("real"), dir.join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (metadata, spec) = restart_fixture(&link, "agent");
+        let mismatch =
+            |cwd: &Path| planner_restart_mismatch(&metadata, &spec, metadata.adapter, cwd);
+        assert_eq!(mismatch(&real), None);
+        assert_eq!(mismatch(&dir), Some("Working folder changed"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_options_are_retained_without_reaching_the_process() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let (mut metadata, mut spec) = restart_fixture(
+            &dir,
+            "echo \"[$PATCHBAY_PLAN_REQUEST$PATCHBAY_SCAN_BRIEF]\"",
+        );
+        metadata.component_id = crate::model::PLAN_SCOPE.into();
+        let brief = serde_json::json!({
+            "goal": "Auto goal", "fixFloor": null, "effortNote": "", "commit": false
+        });
+        PlannerScanOptions {
+            scan_round: None,
+            brief: Some(serde_json::from_value(brief).unwrap()),
+            plan_request: Some("Plan\nthe \"importer\"\0".into()),
+        }
+        .store(&mut spec.env)
+        .unwrap();
+        let id = service.start("launch".into(), metadata, spec).unwrap();
+        let output = wait_for_exit(&service, &id).data;
+        assert!(String::from_utf8_lossy(&output).contains("[]"));
+        let value = service
+            .handle("1", Request::PlannerScanOptions { id })
+            .unwrap();
+        let options: PlannerScanOptions = serde_json::from_value(value).unwrap();
+        assert_eq!(options.brief.unwrap().goal, "Auto goal");
+        assert_eq!(
+            options.plan_request.as_deref(),
+            Some("Plan\nthe \"importer\"\0")
+        );
+        // An older service doesn't report the request.
+        let older: PlannerScanOptions =
+            serde_json::from_str(r#"{"scanRound":null,"brief":null}"#).unwrap();
+        assert!(older.plan_request.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_restart_keeps_history_across_new_briefings_and_drops_kickoff() {
+        for (adapter, help) in [
+            (Adapter::Claude, "echo --system-prompt-snapshot"),
+            (Adapter::Claude, "exit 1"),
+            (Adapter::Codex, "exit 1"),
+            (Adapter::Muse, "exit 1"),
+        ] {
+            let f = ReviewFixture::new(&format!(
+                "if [ \"$1\" = --help ]; then {help}; fi\necho \"$*\""
+            ));
+            let (mut metadata, mut spec) = f.reviewer.clone();
+            metadata.component_id = crate::model::PLAN_SCOPE.into();
+            metadata.branch = None;
+            metadata.task = Some("feature".into());
+            metadata.adapter = Some(adapter);
+            if adapter == Adapter::Codex {
+                std::fs::copy(f.dir.join("claude"), f.dir.join("codex")).unwrap();
+                metadata.command =
+                    crate::context::quote_argument(f.dir.join("codex").to_str().unwrap());
+                spec.command.clone_from(&metadata.command);
+                spec.env
+                    .insert("CODEX_HOME".into(), f.dir.display().to_string());
+                std::fs::create_dir_all(f.dir.join("sessions")).unwrap();
+                std::fs::write(f.dir.join(format!("sessions/{REVIEWED}.jsonl")), "{}").unwrap();
+            }
+            if adapter == Adapter::Muse {
+                std::fs::copy(f.dir.join("claude"), f.dir.join("muse")).unwrap();
+                metadata.command =
+                    crate::context::quote_argument(f.dir.join("muse").to_str().unwrap());
+                spec.command.clone_from(&metadata.command);
+                let history = f.dir.join("muse-data/muse/sessions/project").join(REVIEWED);
+                spec.env.insert(
+                    "XDG_DATA_HOME".into(),
+                    f.dir.join("muse-data").display().to_string(),
+                );
+                std::fs::create_dir_all(&history).unwrap();
+                std::fs::write(history.join("session.jsonl"), "{}").unwrap();
+            }
+            let mut initial = spec.clone();
+            initial.command.push_str(" kickoff");
+            initial.resume_command = Some(spec.command.clone());
+            let id = f
+                .service
+                .start("first".into(), metadata.clone(), initial)
+                .unwrap();
+            wait_for_exit(&f.service, &id);
+            metadata.conversation_id = None;
+            let briefing = f.dir.join("briefing");
+            std::fs::write(&briefing, "updated plan").unwrap();
+            spec.env.insert(
+                crate::context::CONTEXT_ENV.into(),
+                briefing.display().to_string(),
+            );
+            spec.env.insert(
+                crate::plans::PLAN_FILE_ENV.into(),
+                f.dir.join("feature.md").display().to_string(),
+            );
+            spec.env
+                .insert("PATCHBAY_PLANNING_SCOPE".into(), "feature".into());
+            // A restarted Auto or story planner passes its kickoff again.
+            spec.resume_command = Some(spec.command.clone());
+            spec.command.push_str(" kickoff");
+            let expected = restart_context(&metadata, &spec).unwrap();
+            assert_eq!(
+                f.service
+                    .restart("again".into(), metadata.clone(), spec.clone())
+                    .unwrap(),
+                id
+            );
+            let rebriefed = help.starts_with("echo");
+            for request in [None, Some("later")] {
+                if let Some(request) = request {
+                    f.service.resume(&id, request.into()).unwrap();
+                }
+                let run = wait_for_exit(&f.service, &id);
+                let args = String::from_utf8_lossy(&run.data);
+                assert!(args.contains(&format!("resume {REVIEWED}")), "{args}");
+                assert!(!args.contains("kickoff"));
+                assert_eq!(args.contains("--system-prompt-snapshot off"), rebriefed);
+                let record = f.record(&id);
+                assert_eq!(record.metadata.task.as_deref(), Some("feature"));
+                assert_eq!(record.restart_context, expected);
+                for (key, value) in &spec.env {
+                    assert_eq!(&record.spec.env[key], value);
+                }
+                assert_eq!(record.conversation_briefing.unwrap().outdated, !rebriefed);
+                if !rebriefed && request.is_none() {
+                    assert!(run.notice.unwrap().contains("$PATCHBAY_CONTEXT_FILE"));
+                } else {
+                    assert!(run.notice.is_none());
+                }
+            }
+            // The conversation still has its first briefing, so an unchanged restart says so too.
+            f.service
+                .restart("unchanged".into(), metadata.clone(), spec.clone())
+                .unwrap();
+            let run = wait_for_exit(&f.service, &id);
+            assert_eq!(run.notice.is_some(), !rebriefed);
+            // Back at the first briefing, nothing is out of date.
+            std::fs::write(&briefing, "").unwrap();
+            f.service
+                .restart("reverted".into(), metadata.clone(), spec.clone())
+                .unwrap();
+            assert!(wait_for_exit(&f.service, &id).notice.is_none());
+            // A new conversation starts with the current briefing.
+            std::fs::write(&briefing, "updated plan").unwrap();
+            f.service
+                .new_conversation("fresh".into(), metadata, spec)
+                .unwrap();
+            wait_for_exit(&f.service, &id);
+            assert!(f.record(&id).conversation_briefing.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_planner_resumes_reports_a_lost_conversation_and_refuses_without_an_answer() {
+        let fixture = crate::opencode::tests::Fixture::new();
+        let program = |answer: &str| {
+            fixture.program(&format!(
+                "[ \"$1\" = db ] && {{ {answer}; exit; }}\n\
+                 echo \"args:$*\"; echo 'opencode -s {OPENCODE_SESSION}'"
+            ))
+        };
+        let found = format!("echo '[{{\"id\":\"{OPENCODE_SESSION}\"}}]'");
+        let executable = program(&found);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let service = Service::load(&fixture.0).unwrap();
+        let command = crate::opencode::tests::model(&url, &executable).command();
+        let briefing = fixture.0.join("briefing");
+        let launch = |text: &str| {
+            std::fs::write(&briefing, text).unwrap();
+            let (mut metadata, mut spec) = opencode_fixture(&fixture.0, &command);
+            metadata.component_id = crate::model::PLAN_SCOPE.into();
+            spec.env.insert(
+                crate::context::CONTEXT_ENV.into(),
+                briefing.display().to_string(),
+            );
+            (metadata, spec)
+        };
+        let (metadata, spec) = launch("first plan");
+        let id = service.start("first".into(), metadata, spec).unwrap();
+        wait_for_exit(&service, &id);
+        let (metadata, spec) = launch("second plan");
+        service.restart("resumed".into(), metadata, spec).unwrap();
+        let run = wait_for_exit(&service, &id);
+        let output = String::from_utf8_lossy(&run.data).into_owned();
+        assert!(
+            output.contains(&format!("--session {OPENCODE_SESSION}")),
+            "{output}"
+        );
+        assert!(
+            run.notice
+                .unwrap()
+                .starts_with("Resumed with its earlier briefing")
+        );
+        program("echo 'database is locked' >&2; exit 1");
+        let (metadata, spec) = launch("second plan");
+        let error = service
+            .restart("locked".into(), metadata, spec)
+            .unwrap_err();
+        assert!(error.to_string().contains("database is locked"), "{error}");
+        assert_eq!(service.snapshot(&id).unwrap().generation, run.generation);
+        program("echo '[]'");
+        let (metadata, spec) = launch("second plan");
+        service.restart("gone".into(), metadata, spec).unwrap();
+        let run = wait_for_exit(&service, &id);
+        assert!(!String::from_utf8_lossy(&run.data).contains("--session"));
+        assert!(
+            run.notice
+                .unwrap()
+                .starts_with("Started a new conversation")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planner_conversation_begun_in_the_terminal_has_its_latest_launchs_briefing() {
+        const CLEARED: &str = "87654321-aaaa-1234-bbbb-123456789abc";
+        let f = ReviewFixture::new("echo \"$*\"");
+        std::fs::copy(f.dir.join("claude"), f.dir.join("codex")).unwrap();
+        let (mut metadata, mut spec) = f.reviewer.clone();
+        metadata.component_id = crate::model::PLAN_SCOPE.into();
+        metadata.branch = None;
+        metadata.adapter = Some(Adapter::Codex);
+        metadata.command = crate::context::quote_argument(f.dir.join("codex").to_str().unwrap());
+        spec.command.clone_from(&metadata.command);
+        spec.env
+            .insert("CODEX_HOME".into(), f.dir.display().to_string());
+        std::fs::create_dir_all(f.dir.join("sessions")).unwrap();
+        for id in [REVIEWED, CLEARED] {
+            std::fs::write(f.dir.join(format!("sessions/{id}.jsonl")), "{}").unwrap();
+        }
+        // A planner's briefing keeps one path, in the recoverable folder.
+        let briefing = std::env::temp_dir().join(format!(
+            "patchbay/p-{}-@plan-agent.md",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        std::fs::create_dir_all(briefing.parent().unwrap()).unwrap();
+        spec.env.insert(
+            crate::context::CONTEXT_ENV.into(),
+            briefing.display().to_string(),
+        );
+        std::fs::write(&briefing, "first").unwrap();
+        let id = f
+            .service
+            .start("first".into(), metadata.clone(), spec.clone())
+            .unwrap();
+        wait_for_exit(&f.service, &id);
+        metadata.conversation_id = None;
+        let restart = |request: &str, text: &str| {
+            std::fs::write(&briefing, text).unwrap();
+            f.service
+                .restart(request.into(), metadata.clone(), spec.clone())
+                .unwrap();
+            wait_for_exit(&f.service, &id).notice.is_some()
+        };
+        assert!(restart("changed", "second"));
+        // The recovery copy follows the restart, so a cleaned folder can't bring back the first.
+        assert_eq!(f.record(&id).briefing_backup.as_deref(), Some("second"));
+        std::fs::remove_file(&briefing).unwrap();
+        f.service.resume(&id, "resumed".into()).unwrap();
+        wait_for_exit(&f.service, &id);
+        assert_eq!(std::fs::read_to_string(&briefing).unwrap(), "second");
+        assert!(f.record(&id).conversation_briefing.unwrap().outdated);
+        let switch = |conversation: &str| {
+            let mut records = f.service.records.lock().unwrap();
+            let record = records.get_mut(&id).unwrap();
+            record.metadata.conversation_id = Some(conversation.into());
+        };
+        // `/new` began a conversation under the second briefing.
+        switch(CLEARED);
+        assert!(!restart("unchanged", "second"));
+        assert!(restart("back", "first"));
+        // Without a copy of the briefing it began with, assume it is out of date.
+        switch(REVIEWED);
+        f.service
+            .records
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .briefing_backup = None;
+        assert!(restart("unknown", "first"));
+        std::fs::remove_file(&briefing).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_reports_why_restart_started_fresh() {
+        for reason in [
+            "Provider changed",
+            "Working folder changed",
+            "ID is unavailable",
+            "is missing",
+            "Custom commands",
+        ] {
+            let f = ReviewFixture::new("echo fresh");
+            let (mut metadata, mut spec) = f.reviewer.clone();
+            metadata.component_id = crate::model::PLAN_SCOPE.into();
+            metadata.branch = None;
+            if reason == "ID is unavailable" {
+                metadata.conversation_id = None;
+            }
+            let id = f
+                .service
+                .start("first".into(), metadata.clone(), spec.clone())
+                .unwrap();
+            wait_for_exit(&f.service, &id);
+            metadata.conversation_id = None;
+            match reason {
+                "Provider changed" => metadata.adapter = Some(Adapter::Codex),
+                "Working folder changed" => spec.cwd = f.dir.join("config"),
+                "is missing" => {
+                    spec.env
+                        .insert("CLAUDE_CONFIG_DIR".into(), f.dir.display().to_string());
+                }
+                "Custom commands" => spec.command = "echo fresh".into(),
+                _ => {}
+            }
+            spec.notice = Some("existing".into());
+            f.service.restart("again".into(), metadata, spec).unwrap();
+            let notice = wait_for_exit(&f.service, &id).notice.unwrap();
+            assert!(notice.starts_with("Started a new conversation · "));
+            assert!(notice.contains(reason), "{notice}");
+            assert!(notice.ends_with(" · existing"));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_fix_continues_the_reviewer_once_and_the_next_review_starts_over() {
@@ -8855,7 +9448,9 @@ mod tests {
                 spec.rerun_on_resume = legacy;
                 let original = spec.command.clone();
                 assert_eq!(
-                    prepare_resume(&metadata, &mut spec, &original).unwrap(),
+                    prepare_resume(&metadata, &mut spec, &original)
+                        .unwrap()
+                        .command,
                     original
                 );
                 assert!(
@@ -9967,6 +10562,7 @@ for line in sys.stdin:
             interrupted: false,
             request_ids: vec![],
             handed_to: None,
+            conversation_briefing: None,
         };
         assert!(check_resume(&record, std::slice::from_ref(&project)).is_err());
         assert!(check_resume(&record, &[project, external]).is_ok());

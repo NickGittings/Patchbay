@@ -999,8 +999,8 @@ async fn plan_start(
                 "Finish the pending project draft transfer before starting its planner".into(),
             );
         }
-        // A manual scan handoff has no Auto controller to retain its startup options.
-        // Recover its scan round and goal when that same planner is restarted.
+        // A restarted planner keeps its conversation but gets a new briefing. Recover what the
+        // earlier launch was asked to do, which its caller no longer knows.
         let previous = if resume.unwrap_or(false) {
             let sid =
                 model::task_session_id(&project_id, model::PLAN_SCOPE, &terminal.id, artifact_task);
@@ -1010,9 +1010,13 @@ async fn plan_start(
         } else {
             session::PlannerScanOptions::default()
         };
-        let scan_round = scan_round.or(previous.scan_round);
-        let auto = auto.or(previous.brief);
         let story_section = stories::planner_section(&story_root, story.as_deref()).map_err(err)?;
+        let explicit_round = scan_round.is_some();
+        let scan_round = scan_round.or(previous.scan_round);
+        // An unfinished Auto run sends its own brief. A recovered one only keeps the goal, since
+        // the person now directs the planner.
+        let recovered_goal = auto.is_none();
+        let auto = auto.or(previous.brief.filter(|_| story_section.is_none()));
         if story_section.is_some() && auto.is_some() {
             return Err("Stop the Auto run before using its planner for a story".into());
         }
@@ -1022,7 +1026,9 @@ async fn plan_start(
         {
             return Err("Choose a story to plan".into());
         }
-        let plan_request = plan_request.filter(|request| !request.trim().is_empty());
+        let plan_request = plan_request
+            .filter(|request| !request.trim().is_empty())
+            .or(previous.plan_request);
         if kickoff == Some(context::Kickoff::PlanRequest)
             && plan_request.is_none()
             && !resume.unwrap_or(false)
@@ -1039,19 +1045,28 @@ async fn plan_start(
             kickoff
         };
         let scan_goal = auto.as_ref().map(context::AutoBrief::agent_goal);
-        let scan_section = scan_round
-            .as_deref()
-            .map(|id| {
-                patchbay_core::orchestration::planner_section(
+        let scan_goal = scan_goal.as_deref().unwrap_or("");
+        let (scan_section, scan_notice) = match scan_round.as_deref() {
+            Some(id) if explicit_round => {
+                let section = patchbay_core::orchestration::planner_section(
                     &story_root,
                     &project_id,
                     id,
-                    scan_goal.as_deref().unwrap_or(""),
+                    scan_goal,
                     &component_ids,
                 )
-            })
-            .transpose()
-            .map_err(err)?;
+                .map_err(err)?;
+                (Some(section), None)
+            }
+            Some(id) => patchbay_core::orchestration::recovered_planner_section(
+                &story_root,
+                &project_id,
+                id,
+                scan_goal,
+                &component_ids,
+            ),
+            None => (None, None),
+        };
         let sections = briefing_sections(
             &extensions.get(),
             &project,
@@ -1061,12 +1076,18 @@ async fn plan_start(
                 .into_iter()
                 .chain(scan_section)
                 .chain(story_section)
-                .chain(plan_request.map(|body| ContextSection {
+                .chain(plan_request.clone().map(|body| ContextSection {
                     source: None,
                     title: context::PLAN_REQUEST_TITLE.into(),
                     body,
                 }))
-                .chain(auto.as_ref().map(context::AutoBrief::plan_section))
+                .chain(auto.as_ref().map(|brief| {
+                    if recovered_goal {
+                        brief.goal_section()
+                    } else {
+                        brief.plan_section()
+                    }
+                }))
                 .chain(
                     transferred_plan
                         .filter(|text| !text.trim().is_empty())
@@ -1091,15 +1112,19 @@ async fn plan_start(
         )
         .map_err(err)?;
         spec.manual = manual.unwrap_or(false);
-        if let Some(round) = scan_round {
-            spec.env.insert("PATCHBAY_SCAN_ROUND".into(), round);
-            if let Some(brief) = auto {
-                spec.env.insert(
-                    "PATCHBAY_SCAN_BRIEF".into(),
-                    serde_json::to_string(&brief).map_err(err)?,
-                );
-            }
+        if let Some(notice) = scan_notice {
+            spec.notice = Some(match spec.notice.take() {
+                Some(existing) => format!("{notice} · {existing}"),
+                None => notice,
+            });
         }
+        session::PlannerScanOptions {
+            scan_round,
+            brief: auto,
+            plan_request,
+        }
+        .store(&mut spec.env)
+        .map_err(err)?;
         if terminal.kind == model::TerminalKind::Agent {
             agent_commands::inject(agent_server, &project_id, artifact_task, &mut spec);
         }
