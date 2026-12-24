@@ -167,7 +167,7 @@ export default function ComponentWindow({ id }: { id: string }) {
           {revealLabel}
         </button>
       </header>
-      <ServiceBanner />
+      <ServiceBanner componentWindow />
       {message && (
         <div className="window-message" role="status">
           {message}

@@ -3094,7 +3094,7 @@ pub fn control(
                             j.terminal.name
                         );
                     }
-                    if r.error.as_deref() == Some(RESTART_NOTICE)
+                    if restart_notice(r.error.as_deref())
                         || r.jobs
                             .iter()
                             .any(|j| j.launched_ms > 0 || j.session_id.is_some())
@@ -4505,6 +4505,15 @@ fn interrupted(s: &Store, t: &Team) -> bool {
 fn restart_pauses(s: &Store, t: &Team) -> bool {
     t.state == State::Running && interrupted(s, t)
 }
+/// A request claimed before the restart may or may not have started its work.
+fn interrupt_requests(t: &mut Team) {
+    for request in &mut t.requests {
+        if request.state == WorkflowState::Starting {
+            request.state = WorkflowState::Uncertain;
+            request.result = Some("Control interrupted after its durable claim. Inspect active agents and Auto before issuing another request.".into());
+        }
+    }
+}
 /// Pauses the teams a restart interrupted and returns the ids of those left running.
 pub(super) fn restore(s: &mut Store, project: &str) -> HashSet<String> {
     let pausing: HashSet<_> = s
@@ -4521,6 +4530,8 @@ pub(super) fn restore(s: &mut Store, project: &str) -> HashSet<String> {
         } else if t.state == State::Running {
             kept.insert(t.id.clone());
         }
+        // Here rather than only in `reconcile`: provider runs may restore the project first.
+        interrupt_requests(t);
         hold_requests(t);
         for m in &mut t.messages {
             if m.state == DeliveryState::Sending {
@@ -4556,12 +4567,7 @@ pub fn reconcile(
             }
             if restoring {
                 let pause = restart_pauses(s, &t);
-                for request in &mut t.requests {
-                    if request.state == WorkflowState::Starting {
-                        request.state = WorkflowState::Uncertain;
-                        request.result = Some("Control interrupted after its durable claim. Inspect active agents and Auto before issuing another request.".into());
-                    }
-                }
+                interrupt_requests(&mut t);
                 if pause {
                     t.state = State::Paused;
                     t.error = Some(RESTART_NOTICE.into());
@@ -7297,7 +7303,9 @@ mod tests {
             )
             .is_err()
         );
-        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        // Restoring provider runs is enough, whichever poll reaches the project first.
+        super::super::reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
         assert_eq!(f.state().requests[0].state, WorkflowState::Uncertain);
     }
     #[test]
@@ -7564,6 +7572,12 @@ mod tests {
         })
         .unwrap();
         assert!(f.dir.join("feature").exists());
+        assert!(
+            !tasks::store_dir(&f.dir)
+                .unwrap()
+                .join(super::super::journal_name(&r.id, "a"))
+                .exists()
+        );
         assert!(
             f.cmd(Command::Finish {
                 validation: "pass".into()
@@ -7895,6 +7909,64 @@ mod tests {
             |_| panic!("paused"),
         )
         .unwrap();
+    }
+    #[test]
+    fn a_recovered_snapshot_stays_paused_until_the_user_resumes() {
+        let f = Fixture::new();
+        f.cmd(Command::DelegateShared {
+            id: "round1".into(),
+            assignments: vec![assignment("a", ResultKind::Code, &[])],
+            worktree: None,
+        })
+        .unwrap();
+        // The copy may itself have been saved while paused after a restart.
+        super::super::reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), true).unwrap();
+        assert_eq!(f.state().error.as_deref(), Some(RESTART_NOTICE));
+        modify(&f.dir, |s| {
+            s.teams[0].reset = Some(Reset {
+                launch: None,
+                id: "reset".into(),
+                next_session: f.lead.id.clone(),
+                phase: ResetPhase::Queued,
+                clear_history: false,
+                interrupt_current: false,
+                complete_task: false,
+                error: None,
+                conversation: None,
+                chat: None,
+                resumed: false,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let path = super::super::file(&f.dir).unwrap();
+        crate::recovery::keep_previous(&path).unwrap();
+        crate::workspace::atomic_write(&path, b"{").unwrap();
+        super::super::recover(&f.dir, crate::recovery::Choice::Restore).unwrap();
+        let records = std::slice::from_ref(&f.lead);
+        super::super::reconcile(&f.dir, "p", records, true).unwrap();
+        reconcile(&f.dir, "p", records, false).unwrap();
+        replace_lead(&f.dir, "p", &f.team.id, records, |_| panic!("launched")).unwrap();
+        // The desktop resumes `RESTART_NOTICE` by itself, so recovery must not use it.
+        assert_eq!(f.state().state, State::Paused);
+        assert_eq!(f.state().error.as_deref(), Some(RECOVERY_NOTICE));
+        let round = || super::super::list(&f.dir, "p").unwrap().remove(0);
+        assert_eq!(round().state, State::Paused);
+        assert_eq!(round().error.as_deref(), Some(RECOVERY_NOTICE));
+        control(&f.dir, "p", &f.team.id, Control::Resume, records).unwrap();
+        assert_eq!(f.state().state, State::Running);
+        assert_eq!(round().state, State::Running);
+        assert_eq!(round().error, None);
+    }
+    #[test]
+    fn recovering_a_snapshot_pauses_even_idle_teams() {
+        let f = Fixture::new();
+        let path = super::super::file(&f.dir).unwrap();
+        crate::recovery::keep_previous(&path).unwrap();
+        crate::workspace::atomic_write(&path, b"{").unwrap();
+        super::super::recover(&f.dir, crate::recovery::Choice::Restore).unwrap();
+        assert_eq!(f.state().state, State::Paused);
+        assert_eq!(f.state().error.as_deref(), Some(RECOVERY_NOTICE));
     }
     #[test]
     fn a_restart_keeps_an_idle_team_running() {

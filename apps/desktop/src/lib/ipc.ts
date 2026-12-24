@@ -5,7 +5,14 @@ import type { FileRequest } from './fileEditor'
 import type { ExtensionRegistry, ExtensionRunCommand } from '../types'
 import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core'
 import { projectStateOf, useStore, workspaceOf } from '../store'
-import type { OpenedProject, PlanText, SessionRecord, WorkspaceDocument } from '../types'
+import type {
+  Choice,
+  Damage,
+  OpenedProject,
+  PlanText,
+  SessionRecord,
+  WorkspaceDocument,
+} from '../types'
 function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = useStore.getState().project?.id
   return authenticateInvocation(command, args).then(() =>
@@ -1169,3 +1176,10 @@ export const gitBranchAction = (
     worktree,
     stopSessions,
   })
+
+export const orchestrationDamage = (projectId: string) =>
+  invoke<Damage | null>('orchestration_damage', { projectId })
+export const orchestrationRecover = (projectId: string, choice: Choice) =>
+  invoke<void>('orchestration_recover', { projectId, choice })
+export const sessionHistoryRecover = (choice: Choice) =>
+  invoke<void>('session_history_recover', { choice })

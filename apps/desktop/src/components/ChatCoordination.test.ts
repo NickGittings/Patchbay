@@ -22,6 +22,7 @@ vi.mock('../store', () => {
 })
 vi.mock('../lib/chatTeams', () => ({
   RESTART_NOTICE: 'Paused after restart',
+  RECOVERY_NOTICE: 'Paused after restoring',
   controlTeam: vi.fn(),
   useChatTeams: (select: (s: unknown) => unknown) =>
     select({ runs: { p: [{ chatTeam: 'team', state: state.runState, jobs: state.jobs }] } }),
@@ -122,6 +123,47 @@ test('the tab flags team errors and treats the restart notice as informational',
   expect(render('launch failed', Alerts)).toContain(
     '<p class="chat-tray-text" role="alert">launch failed</p>',
   )
+})
+
+test('a held integration is flagged once, unless the team already reports it', () => {
+  state.jobs = [
+    {
+      id: 'a',
+      state: 'integrating',
+      error: 'Invalid integration journal',
+      terminal: { name: 'Codex' },
+    } as ProviderJob,
+  ]
+  const render = (component: typeof Alerts, error: string | null) =>
+    renderToStaticMarkup(
+      createElement(component, {
+        openTerminal: vi.fn(),
+        team: {
+          id: 'team',
+          projectId: 'p',
+          state: 'running',
+          error,
+          messages: [],
+        } as unknown as ChatTeam,
+      }),
+    )
+  for (const error of [null, 'Invalid integration journal']) {
+    expect(render(Flags, error)).toContain('1 coordination issue')
+    expect(render(Alerts, error).match(/Invalid integration journal/g)).toHaveLength(1)
+  }
+})
+
+test('Chat’s own recovery row replaces the bare team error', () => {
+  state.jobs = []
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    state: 'paused',
+    error: 'Paused after restoring',
+    messages: [],
+  } as unknown as ChatTeam
+  expect(renderToStaticMarkup(createElement(Flags, { team }))).toContain('1 coordination issue')
+  expect(renderToStaticMarkup(createElement(Alerts, { team, openTerminal: vi.fn() }))).toBe('')
 })
 
 test('failed lead requests stay with the lead; an unconfirmed one asks the user to check', () => {

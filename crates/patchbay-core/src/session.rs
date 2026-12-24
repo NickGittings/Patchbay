@@ -147,6 +147,47 @@ impl std::fmt::Display for ProtocolMismatch {
 }
 impl std::error::Error for ProtocolMismatch {}
 
+use crate::recovery::{self, Choice, Damage};
+const STARTUP_ERROR: &str = "startup-error.json";
+
+#[derive(Debug)]
+struct HistoryDamaged(Damage);
+impl std::fmt::Display for HistoryDamaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Session history is invalid; retained for recovery. {}",
+            self.0.reason
+        )
+    }
+}
+impl std::error::Error for HistoryDamaged {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartupFailure {
+    pub message: String,
+    pub damage: Option<Damage>,
+}
+impl StartupFailure {
+    fn from_error(e: &anyhow::Error) -> Self {
+        Self {
+            message: format!("Session service unavailable. {e:#}"),
+            damage: e.downcast_ref::<HistoryDamaged>().map(|d| d.0.clone()),
+        }
+    }
+}
+impl std::fmt::Display for StartupFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for StartupFailure {}
+
+#[must_use]
+pub fn startup_failure(error: &anyhow::Error) -> Option<&StartupFailure> {
+    error.downcast_ref()
+}
+
 /// A connection failure the user has to resolve; reconnecting alone won't clear it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +196,7 @@ pub enum ServiceIssue {
     OlderServiceBusy,
     /// A newer version's service is running; it is never replaced.
     NewerService,
+    StartupFailed,
 }
 
 /// Classifies an error from connecting to the session service.
@@ -167,6 +209,7 @@ pub fn service_issue(error: &anyhow::Error) -> Option<ServiceIssue> {
         .downcast_ref::<ProtocolMismatch>()
         .is_some_and(|mismatch| mismatch.protocol > PROTOCOL)
         .then_some(ServiceIssue::NewerService)
+        .or_else(|| startup_failure(error).map(|_| ServiceIssue::StartupFailed))
 }
 
 /// Only cache confirmed refusals, keyed by runtime directory and service instance.
@@ -913,13 +956,27 @@ impl Client {
                 Ok(client) => return Ok(client),
                 Err(e) => e,
             };
+            if spawned.is_some()
+                && let Ok(bytes) = std::fs::read(dir.join(STARTUP_ERROR))
+                && let Ok(failure) = serde_json::from_slice::<StartupFailure>(&bytes)
+            {
+                return Err(failure.into());
+            }
             if Instant::now() >= until {
+                if spawned.is_some() {
+                    let failure = StartupFailure::from_error(&error);
+                    return Err(error.context(failure));
+                }
                 return Err(error.context("Session service unavailable; no work was restarted"));
             }
             if service_stopped(dir)?
                 && spawned.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
             {
-                spawn_helper(dir, helper)?;
+                let _ = std::fs::remove_file(dir.join(STARTUP_ERROR));
+                spawn_helper(dir, helper).map_err(|e| {
+                    let failure = StartupFailure::from_error(&e);
+                    e.context(failure)
+                })?;
                 spawned = Some(Instant::now());
             } else if spawned.is_none() && !retired {
                 // Transport failures may mean shutdown succeeded but its reply was lost.
@@ -1313,15 +1370,67 @@ struct MaintenanceLease {
 }
 const SAVE_DIRTY: Duration = Duration::from_millis(500);
 const SAVE_DEFERRED: Duration = Duration::from_secs(30);
+fn read_records(path: &Path) -> Result<BTreeMap<String, Record>> {
+    let damaged = |reason| HistoryDamaged(Damage::new::<BTreeMap<String, Record>>(path, reason));
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(damaged(e.to_string()).into()),
+    };
+    Ok(serde_json::from_slice(&bytes).map_err(|e| damaged(e.to_string()))?)
+}
+
+/// Repair session history while no service can write it.
+/// # Errors
+/// Fails for a running service, invalid previous history or a filesystem error.
+pub fn recover_history(dir: &Path, choice: Choice) -> Result<()> {
+    let startup = lock(&dir.join("startup.lock"))?;
+    startup.lock()?;
+    let lifetime = lock(&dir.join("service.lock"))?;
+    let until = Instant::now() + Duration::from_secs(2);
+    while lifetime.try_lock().is_err() {
+        anyhow::ensure!(Instant::now() < until, "Session service is still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let path = dir.join("sessions.json");
+    if read_records(&path).is_ok() {
+        return Ok(());
+    }
+    match choice {
+        Choice::SetAside => recovery::set_aside(&path),
+        Choice::Restore => {
+            let bytes = std::fs::read(recovery::previous(&path))?;
+            serde_json::from_slice::<BTreeMap<String, Record>>(&bytes)
+                .context("Invalid previous session history")?;
+            recovery::replace_damaged(&path, &bytes)
+        }
+    }
+}
+
+fn damaged_floor(dir: &Path) -> Result<u64> {
+    let mut floor = 0;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(floor),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(stamp) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("sessions.damaged-"))
+            .and_then(|n| n.strip_suffix(".json"))
+            .and_then(|n| n.parse::<u64>().ok())
+        {
+            floor = floor.max(stamp);
+        }
+    }
+    Ok(floor)
+}
+
 impl Service {
     fn load(dir: &Path) -> Result<Arc<Self>> {
-        let path = dir.join("sessions.json");
-        let mut records: BTreeMap<String, Record> = if path.exists() {
-            serde_json::from_slice(&std::fs::read(path)?)
-                .context("Session history is invalid; retained for recovery")?
-        } else {
-            BTreeMap::new()
-        };
+        let mut records = read_records(&dir.join("sessions.json"))?;
         for record in records.values_mut() {
             if record.briefing_backup.is_none() {
                 record.briefing_backup = crate::context::briefing_backup(&record.spec);
@@ -1352,7 +1461,8 @@ impl Service {
             .flat_map(|r| r.snapshot.iter().chain(r.history.iter()))
             .map(|s| s.generation)
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(damaged_floor(dir)?);
         anyhow::ensure!(
             generation < u64::MAX,
             "Invalid persisted process generation"
@@ -1606,10 +1716,10 @@ impl Service {
                 (r.id.clone(), r)
             })
             .collect();
-        atomic_write(
-            &self.dir.join("sessions.json"),
-            &serde_json::to_vec(&records)?,
-        )
+        let path = self.dir.join("sessions.json");
+        let bytes = serde_json::to_vec(&records)?;
+        let _ = recovery::keep_previous(&path);
+        atomic_write(&path, &bytes)
     }
     /// Consume dirty flags before writing so concurrent updates survive the save.
     fn save_if_due(
@@ -3853,20 +3963,30 @@ fn serve_with(
     if lifetime.try_lock().is_err() {
         return Ok(());
     }
-    let service = Service::load(dir)?;
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    listener.set_nonblocking(true)?;
-    let binary = std::env::current_exe().unwrap_or_default();
-    let built = built_ms(&binary);
-    let endpoint = Endpoint {
-        protocol: PROTOCOL,
-        port: listener.local_addr()?.port(),
-        token: uuid::Uuid::new_v4().to_string(),
-        instance: service.instance.clone(),
-        built_ms: built,
-        binary: binary.clone(),
-    };
-    atomic_write(&dir.join("endpoint.json"), &serde_json::to_vec(&endpoint)?)?;
+    let error_path = dir.join(STARTUP_ERROR);
+    let _ = std::fs::remove_file(&error_path);
+    let (service, listener, endpoint, binary, built) = (|| -> Result<_> {
+        let service = Service::load(dir)?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let binary = std::env::current_exe().unwrap_or_default();
+        let built = built_ms(&binary);
+        let endpoint = Endpoint {
+            protocol: PROTOCOL,
+            port: listener.local_addr()?.port(),
+            token: uuid::Uuid::new_v4().to_string(),
+            instance: service.instance.clone(),
+            built_ms: built,
+            binary: binary.clone(),
+        };
+        atomic_write(&dir.join("endpoint.json"), &serde_json::to_vec(&endpoint)?)?;
+        Ok((service, listener, endpoint, binary, built))
+    })()
+    .inspect_err(|e| {
+        if let Ok(bytes) = serde_json::to_vec(&StartupFailure::from_error(e)) {
+            let _ = atomic_write(&error_path, &bytes);
+        }
+    })?;
     let token = Arc::new(endpoint.token);
     let mut idle = Instant::now();
     let mut saved = Instant::now();
@@ -5839,6 +5959,55 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn damaged_history_can_be_restored_or_retired_without_reusing_generations() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        let service = Service::load(&dir).unwrap();
+        service.persist().unwrap();
+        service.persist().unwrap();
+        for choice in [Choice::Restore, Choice::SetAside] {
+            let before = damaged_floor(&dir).unwrap();
+            atomic_write(&path, b"{").unwrap();
+            let error = Service::load(&dir).err().unwrap();
+            assert!(error.is::<HistoryDamaged>());
+            recover_history(&dir, choice).unwrap();
+            Service::load(&dir).unwrap();
+            assert_eq!(path.exists(), matches!(choice, Choice::Restore));
+            assert!(damaged_floor(&dir).unwrap() > before);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn protocol_issues_take_precedence_over_startup_failures() {
+        let failure = |e: anyhow::Error| {
+            let startup = StartupFailure::from_error(&e);
+            e.context(startup)
+        };
+        assert_eq!(
+            service_issue(&failure(anyhow::anyhow!("missing"))),
+            Some(ServiceIssue::StartupFailed)
+        );
+        assert_eq!(
+            service_issue(&failure(
+                ProtocolMismatch {
+                    protocol: PROTOCOL + 1
+                }
+                .into()
+            )),
+            Some(ServiceIssue::NewerService)
+        );
+        assert_eq!(
+            service_issue(&failure(
+                RetirementRefused {
+                    protocol: PROTOCOL - 1
+                }
+                .into()
+            )),
+            Some(ServiceIssue::OlderServiceBusy)
+        );
+    }
     #[test]
     fn load_marks_snapshotless_records_interrupted() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

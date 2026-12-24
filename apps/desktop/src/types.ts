@@ -901,8 +901,19 @@ export interface PlanText {
   cut: boolean
 }
 
+export interface Damage {
+  file: string
+  reason: string
+  previousMs: number | null
+}
+export type Choice = 'restore' | 'setAside'
+export interface StartupFailure {
+  message: string
+  damage: Damage | null
+}
+
 /** Mirrors `session::ServiceIssue`: a connection failure the user has to resolve. */
-export type ServiceIssue = 'olderServiceBusy' | 'newerService'
+export type ServiceIssue = 'olderServiceBusy' | 'newerService' | 'startupFailed'
 
 export interface TerminalSnapshot {
   chatStartup?: 'pending' | 'ready' | null

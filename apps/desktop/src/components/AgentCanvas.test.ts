@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { teamStatusIndicator } from '../lib/chatAgents'
 import type { ChatTeam } from '../lib/chatTeams'
-import { RESTART_NOTICE } from '../lib/chatTeams'
+import { RECOVERY_NOTICE, RESTART_NOTICE } from '../lib/chatTeams'
 import { resumedSummary, type TeamRestartNotice } from '../lib/teamAutoResume'
 import { TeamStatus } from './AgentCanvas'
 
@@ -128,6 +128,12 @@ test('TeamStatus shows inline status and Continue when paused or stopped', () =>
   expect(stopped).toContain('aria-label="Continue"')
   expect(stopped).not.toContain('aria-label="Stop team…"')
   expect(stopped).toContain('aria-label="Agent settings"')
+})
+
+test('TeamStatus explains a team paused by recovery', () => {
+  expect(renderStatus({ team: team('paused', { error: RECOVERY_NOTICE }) })).toContain(
+    RECOVERY_NOTICE,
+  )
 })
 
 test('TeamStatus renders transient restart notices and work errors', () => {

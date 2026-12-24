@@ -2,6 +2,7 @@
 use crate::{AppState, CmdResult, Project, blocking, err, service, task_repo};
 use patchbay_core::orchestration::{self, Control, Draft, Restoring, Run};
 use patchbay_core::session::Request;
+use patchbay_core::tasks;
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 use tauri::{State, WebviewWindow};
@@ -206,6 +207,50 @@ pub async fn provider_job_start(
                 .map_err(anyhow::Error::msg)
         })
         .map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn orchestration_damage(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> CmdResult<Option<patchbay_core::recovery::Damage>> {
+    let (root, _) = task_repo(&state, &project_id)?;
+    blocking(move || orchestration::damage(&root).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn orchestration_recover(
+    window: WebviewWindow,
+    project_id: String,
+    choice: patchbay_core::recovery::Choice,
+    state: State<'_, AppState>,
+) -> CmdResult<()> {
+    crate::main_only(&window)?;
+    let (root, _) = task_repo(&state, &project_id)?;
+    let open: Vec<_> = state
+        .projects
+        .read()
+        .unwrap()
+        .iter()
+        .filter_map(|(id, p)| Some((id.clone(), p.access.snapshot().root()?)))
+        .collect();
+    blocking(move || {
+        // Every project in the repository reads the same file, so each one restores again.
+        let store = tasks::store_dir(&root).map_err(err)?;
+        let sharing: Vec<_> = open
+            .into_iter()
+            .filter(|(_, root)| tasks::store_dir(root).is_ok_and(|dir| dir == store))
+            .map(|(id, _)| id)
+            .collect();
+        let mut restored = RESTORED.lock().unwrap();
+        orchestration::recover(&root, choice).map_err(err)?;
+        restored.remove(&project_id);
+        for id in &sharing {
+            restored.remove(id);
+        }
+        Ok(())
     })
     .await
 }

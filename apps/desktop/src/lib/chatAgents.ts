@@ -262,6 +262,7 @@ export function agentSnippet(
     ]
   if (job && stoppedJob(job)) return [firstLine(job.error) ?? 'Stopped by you']
   if (job && failedJob(job)) return [firstLine(job.error) ?? 'Failed']
+  if (job?.state === 'integrating' && job.error) return [firstLine(job.error) ?? 'Failed']
   if (stopped && !session?.running) return ['Stopped by you']
   if (agent?.state === 'working') {
     // As in Chat: the plan's progress on one line, then the newest grouped actions.

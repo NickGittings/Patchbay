@@ -61,6 +61,8 @@ import type {
   Instances,
   Project,
   ServiceIssue,
+  Damage,
+  StartupFailure,
   SessionState,
   Task,
   TerminalSpec,
@@ -340,6 +342,8 @@ interface State {
   serviceConnected: boolean
   /** What the user must resolve before the session service can connect, if anything. */
   serviceIssue?: ServiceIssue
+  serviceStartup?: StartupFailure
+  orchestrationDamage: Record<string, Damage>
   serviceRetirement: 'idle' | 'stopping' | 'reconnecting'
   serviceRetirementError?: string
   /** Connected, but to a previous build's session service that kept running work through an update. */
@@ -760,6 +764,7 @@ const createState: StateCreator<State> = (set, get) => ({
   sessionRecords: [],
   serviceInstance: '',
   serviceConnected: false,
+  orchestrationDamage: {},
   serviceRetirement: 'idle',
   utilityPanel: null,
   autoDraftVersion: 0,
