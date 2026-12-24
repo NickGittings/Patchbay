@@ -116,11 +116,12 @@ function renderAndFlush() {
   hooks.refCursor = 0
   hooks.effectCursor = 0
   hooks.pendingEffects = []
-  renderToStaticMarkup(createElement(PlanView))
+  const markup = renderToStaticMarkup(createElement(PlanView))
   for (const { index, effect } of hooks.pendingEffects) {
     hooks.cleanups[index]?.()
     hooks.cleanups[index] = effect()
   }
+  return markup
 }
 
 async function flushMicrotasks() {
@@ -269,3 +270,25 @@ test('a failed background read does not hide the unsaved changes hint', async ()
   renderAndFlush()
   expect(hooks.docProps?.hint).toBe('Unsaved changes · saving clears applied assignments')
 })
+
+test.each([
+  ['claude', undefined, true],
+  ['claude', { original: 'digest', outdated: true }, false],
+  ['codex', undefined, false],
+] as const)(
+  'changed highlights offer %s a restart only when it applies them (briefing %o)',
+  (adapter, conversationBriefing, restarts) => {
+    vi.mocked(planRead).mockResolvedValue({ text: '', cut: false })
+    const sid = plannerSessionId('claude', 'p', null)
+    useStore.setState({
+      highlighted: ['web'],
+      planStartedWith: { [sid]: '' },
+      sessions: { [sid]: { running: true } as never },
+      sessionRecords: [{ id: sid, metadata: { adapter }, conversationBriefing } as never],
+    })
+    const markup = renderAndFlush()
+    expect(markup.includes('Highlights changed — restart to apply')).toBe(restarts)
+    expect(markup.includes('start a new conversation to apply')).toBe(!restarts)
+    expect(markup.includes('planner-stale-action')).toBe(restarts)
+  },
+)

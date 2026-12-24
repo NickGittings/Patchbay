@@ -19,6 +19,7 @@ import { nearbyIds, plannersElsewhere, planTerminals } from '../lib/plan'
 import { planDrafts } from '../lib/planDrafts'
 import { usePlanningSelection, usePlanningTask } from '../lib/planningScope'
 import { restartTerminal } from '../lib/sessions'
+import { commandProvider } from '../lib/providers'
 import { recordPlannerStart } from '../lib/stageRecord'
 import { linkStory } from '../lib/stories'
 import { activeTaskOf, refreshTasks, seedNewTask, transferProjectDraft } from '../lib/tasks'
@@ -236,6 +237,12 @@ export default function PlanView() {
     session?.running &&
     startedWith[sid] !== [...highlighted].sort().join(',')
   )
+  // Only Claude follows a new briefing when it resumes, and only if its options could be checked.
+  const record = records.find((r) => r.id === sid)
+  const provider =
+    record?.metadata.adapter ?? (active && (active.adapter ?? commandProvider(active.command)))
+  const keepsBriefing =
+    (!!provider && provider !== 'claude') || !!record?.conversationBriefing?.outdated
 
   useEffect(() => {
     if (!contextOpen || !project) return
@@ -826,16 +833,20 @@ export default function PlanView() {
                     <div className="planner-stale" role="status">
                       <span className="planner-stale-dot" aria-hidden="true" />
                       <span className="planner-stale-text">
-                        Highlights changed — restart to apply
+                        {keepsBriefing
+                          ? 'Highlights changed — start a new conversation to apply; a restart keeps the earlier briefing'
+                          : 'Highlights changed — restart to apply'}
                       </span>
-                      <button
-                        type="button"
-                        className="planner-stale-action"
-                        disabled={restarting}
-                        onClick={() => void restart()}
-                      >
-                        {restarting ? 'Restarting…' : 'Restart'}
-                      </button>
+                      {!keepsBriefing && (
+                        <button
+                          type="button"
+                          className="planner-stale-action"
+                          disabled={restarting}
+                          onClick={() => void restart()}
+                        >
+                          {restarting ? 'Restarting…' : 'Restart'}
+                        </button>
+                      )}
                     </div>
                   )}
                   <TerminalPane key={sid} componentId={PLAN_SCOPE} terminal={active} task={task} />

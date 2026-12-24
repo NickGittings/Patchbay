@@ -1068,6 +1068,8 @@ export interface SessionRecord {
   requestIds?: string[]
   /** The fix session that continued this reviewer's conversation, which it can't resume. */
   handedTo?: string | null
+  /** Set on a resumed planner; `outdated` when it doesn't follow its latest launch's briefing. */
+  conversationBriefing?: { original: string; outdated: boolean } | null
   metadata: {
     projectId: string
     projectRoot: string

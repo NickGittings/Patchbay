@@ -300,6 +300,11 @@ enum Shell {
     Windows,
 }
 
+/// How this platform's shell spells the context file variable, for notices.
+pub(crate) fn context_file_var() -> &'static str {
+    Shell::current().context_var()
+}
+
 impl Shell {
     fn current() -> Self {
         if cfg!(windows) {

@@ -955,6 +955,21 @@ pub fn planner_section(
         ),
     })
 }
+/// [`planner_section`] for a round recovered from a planner's earlier launch. A restart must still
+/// work once that round is out of date, so its findings are left out and the notice says why.
+#[must_use]
+pub fn recovered_planner_section(
+    root: &Path,
+    project_id: &str,
+    id: &str,
+    goal: &str,
+    components: &[String],
+) -> (Option<ContextSection>, Option<String>) {
+    match planner_section(root, project_id, id, goal, components) {
+        Ok(section) => (Some(section), None),
+        Err(error) => (None, Some(format!("Scan findings left out · {error}"))),
+    }
+}
 fn authorize(run: &Run, launch: &LaunchContext) -> Result<()> {
     ensure!(
         run.project_id == launch.project_id && run.state != State::Stopped,
@@ -1821,6 +1836,11 @@ mod tests {
         let section = planner_section(&f.root, "p", &r.id, "goal", &[]).unwrap();
         assert!(section.body.contains("claude") && section.body.contains("codex"));
         assert!(planner_section(&f.root, "p", &r.id, "different goal", &[]).is_err());
+        let (section, notice) = recovered_planner_section(&f.root, "p", &r.id, "goal", &[]);
+        assert!(section.is_some() && notice.is_none());
+        let (section, notice) =
+            recovered_planner_section(&f.root, "p", &r.id, "goal", &["other".into()]);
+        assert!(section.is_none() && notice.unwrap().contains("stale"));
         assert!(planner_section(&f.root, "p", &r.id, "goal", &["other".into()]).is_err());
     }
     #[test]
@@ -2323,7 +2343,7 @@ mod tests {
             let id = crate::model::task_session_id("p", l.scope, &l.terminal.id, l.task.as_deref());
             let metadata = serde_json::from_value(serde_json::json!({"projectId":"p", "projectName":"p", "projectRoot":f.root, "componentId":l.scope, "terminalId":l.terminal.id, "task":l.task, "name":"fake", "kind":"agent"})).unwrap();
             if let Some(file) = context::owned_briefing(&l.spec) { context::remove_owned_briefing_file(&file); }
-            record = Some(Record { id, metadata, spec:l.spec, snapshot:None, history:vec![], launch_command:String::new(), restart_context:None, briefing_backup:None, interrupted:false, request_ids:vec![l.request_id], handed_to:None });
+            record = Some(Record { id, metadata, spec:l.spec, snapshot:None, history:vec![], launch_command:String::new(), restart_context:None, briefing_backup:None, interrupted:false, request_ids:vec![l.request_id], handed_to:None, conversation_briefing:None });
             Err(anyhow!("lost reply"))
         }).unwrap();
         let request = r.jobs[0].request_id.clone();

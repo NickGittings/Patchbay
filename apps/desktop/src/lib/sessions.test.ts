@@ -514,6 +514,49 @@ test('planner restart applies the current highlights and clears the scope warnin
   expect(useStore.getState().planStartedWith[sid]).toBe('web')
 })
 
+test('a resumed planner that keeps its earlier briefing keeps the highlights warning', async () => {
+  const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
+  useStore.setState({ highlighted: ['web'], planStartedWith: { [sid]: '' } })
+  let requestIds: string[] = []
+  let outdated = true
+  vi.mocked(ipc.planStart).mockImplementation(async (_project, _ids, _terminal, requestId) => {
+    requestIds = [requestId!]
+    return ''
+  })
+  vi.mocked(ipc.sessionsList).mockImplementation(
+    async () =>
+      [
+        {
+          id: sid,
+          requestIds,
+          metadata: { projectId: 'p', componentId: PLAN_SCOPE, terminalId: 'claude' },
+          snapshot: { generation: 1, running: true },
+          history: [],
+          conversationBriefing: { original: 'digest', outdated },
+        },
+      ] as never,
+  )
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(useStore.getState().planStartedWith[sid]).toBe('')
+  outdated = false
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(useStore.getState().planStartedWith[sid]).toBe('web')
+  // A new conversation is briefed with the current highlights.
+  useStore.setState({ highlighted: [] })
+  const { newConversation } = await import('./sessions')
+  await newConversation(PLAN_SCOPE, 'claude', null, 'p')
+  expect(useStore.getState().planStartedWith[sid]).toBe('')
+})
+
+test('restarting a story planner is the person’s launch, unlike starting it for the story', async () => {
+  useStore.setState({ planStory: 'story-1', planStoryTerminal: 'claude' })
+  await restartTerminal(PLAN_SCOPE, 'claude', null)
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[7]).toBe('story-1')
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[12]).toBe(true)
+  await startTerminal(PLAN_SCOPE, 'claude', null, 'p', { story: 'story-1' })
+  expect(vi.mocked(ipc.planStart).mock.lastCall?.[12]).toBe(false)
+})
+
 test('root agent restart prepares the current scope through taskRootStart', async () => {
   const terminalId = useStore.getState().addRootTerminal({
     id: 'agent',
@@ -1393,7 +1436,8 @@ test('a story planner keeps its kickoff on Restart and forgets it after a plain 
     null,
     false,
     undefined,
-    false,
+    // The person's own launch.
+    true,
   )
   await startTerminal(PLAN_SCOPE, 'claude', null, 'p')
   expect(useStore.getState()).toMatchObject({ planStory: null, planStoryTerminal: null })
@@ -1427,7 +1471,8 @@ test('a lost story planner reply still keeps the story for Restart', async () =>
     null,
     false,
     undefined,
-    false,
+    // The person's own launch.
+    true,
   ])
 })
 
@@ -1472,7 +1517,8 @@ test('another planner preset leaves the story planner linked for Restart and Imp
     null,
     false,
     undefined,
-    false,
+    // The person's own launch.
+    true,
   ])
 })
 test('a direct story launch cannot take an Auto planner even when its session is running', async () => {

@@ -21,11 +21,15 @@ Claude’s opt-in status integration also captures native plans from `ExitPlanMo
 
 #### Restarting a planner
 
-Both ↻ Restart and ▶ Restart after Stop ask the session service to resume the recorded planner conversation when the provider and working folder match. Saving a plan, changing highlights or finishing an Auto, story or plan request can change the briefing without breaking that match. The new launch keeps the worktree's planning scope and plan file. Resume omits the kickoff, so an interrupted Auto planner waits for input. New conversation, Start new and new planning jobs still start fresh.
+Both ↻ Restart and ▶ Restart after Stop ask the session service to resume the recorded planner conversation when the provider and working folder match. Saving a plan, changing highlights or finishing an Auto, story or plan request can change the briefing without breaking that match. The new launch keeps the worktree's planning scope and plan file. Resume omits the kickoff, so an interrupted Auto planner waits for input. New conversation, Start new and new planning jobs still start fresh. A restart from a button is the person's own launch, so a merge agent's reservation of the worktree doesn't refuse it, even for a story planner.
+
+The service keeps what the planner was asked to do with its record (`PlannerScanOptions`: scan round, Auto brief, plan request), and `plan_start` recovers these on a restart, so the rebuilt briefing still holds them. A recovered scan round whose goal, scope or source changed is left out with a terminal notice; a round named explicitly must still match. The brief and request are removed from the process environment.
 
 If the provider or folder changed, history or its ID is missing, or the command cannot resume, the terminal explains why a new conversation started. If OpenCode cannot answer a history query, the restart fails without launching a replacement.
 
-Claude gets `--system-prompt-snapshot off` on each resume when supported. If the option check fails, Patchbay still tries to resume. Codex and Antigravity keep their earlier briefing (see [Why Build starts fresh](#why-build-starts-fresh)). Muse and OpenCode briefing updates are unverified. For these four providers a changed restart fingerprint triggers a notice suggesting the planner read `$PATCHBAY_CONTEXT_FILE` for current highlights and the plan.
+Claude gets `--system-prompt-snapshot off` on each resume when supported. If the option check fails, Patchbay still tries to resume, and treats Claude like the providers below. Codex and Antigravity keep their earlier briefing (see [Why Build starts fresh](#why-build-starts-fresh)). Muse and OpenCode briefing updates are unverified. For these four providers a restart whose briefing differs from the one the conversation started with triggers a notice suggesting the planner read `$PATCHBAY_CONTEXT_FILE` for current highlights and the plan. `Record.conversation_briefing` keeps a digest of that first briefing, so later restarts repeat the notice, and restoring the first briefing ends it.
+
+After highlights change, Plan offers Restart only when the planner would follow them. Otherwise it suggests a new conversation, and the warning stays after a restart that kept the earlier briefing (`conversationBriefing.outdated`).
 
 #### Build dispatch and recovery
 
