@@ -65,7 +65,7 @@ pub const POLL_LIMIT: usize = 512;
 /// Earlier incarnations kept per session, oldest dropped first.
 const MAX_HISTORY: usize = 3;
 /// Output kept for earlier incarnations and in `sessions.json`. Live backlogs hold more for
-/// replay, but persisting them in full would rewrite several MiB per session every few seconds.
+/// replay, but persisting them in full would rewrite several MiB per session on every save.
 const PERSISTED_OUTPUT: usize = 512 * 1024;
 /// How much of a finished run's output is searched for a provider's resume hint.
 const CAPTURE_TAIL: usize = 4096;
@@ -1257,10 +1257,10 @@ pub struct Service {
     persistence: Mutex<()>,
     instance: String,
     dir: PathBuf,
-    /// Records or lifecycle changed: persisted within `SAVE_DIRTY`.
+    /// Records, lifecycle or replies changed: persisted within `SAVE_DIRTY`.
     dirty: AtomicBool,
-    /// Only output arrived: persisted within `SAVE_OUTPUT`.
-    output_dirty: AtomicBool,
+    /// Output, status, activity or progress changed: persisted within `SAVE_DEFERRED`.
+    deferred_dirty: AtomicBool,
     shutdown: AtomicBool,
     stopping: AtomicBool,
     clients: AtomicUsize,
@@ -1310,7 +1310,7 @@ struct MaintenanceLease {
     expires: Instant,
 }
 const SAVE_DIRTY: Duration = Duration::from_millis(500);
-const SAVE_OUTPUT: Duration = Duration::from_secs(5);
+const SAVE_DEFERRED: Duration = Duration::from_secs(30);
 impl Service {
     fn load(dir: &Path) -> Result<Arc<Self>> {
         let path = dir.join("sessions.json");
@@ -1374,7 +1374,7 @@ impl Service {
             instance: uuid::Uuid::new_v4().to_string(),
             dir: dir.into(),
             dirty: AtomicBool::new(true),
-            output_dirty: AtomicBool::new(false),
+            deferred_dirty: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             clients: AtomicUsize::new(0),
@@ -1612,20 +1612,21 @@ impl Service {
     /// Consume dirty flags before writing so concurrent updates survive the save.
     fn save_if_due(
         &self,
-        metadata_due: bool,
-        output_due: bool,
+        prompt_due: bool,
+        deferred_due: bool,
         write: impl FnOnce() -> Result<()>,
     ) -> Result<bool> {
-        let metadata = metadata_due && self.dirty.swap(false, Ordering::AcqRel);
-        let output = (metadata || output_due) && self.output_dirty.swap(false, Ordering::AcqRel);
-        if !metadata && !output {
+        let prompt = prompt_due && self.dirty.swap(false, Ordering::AcqRel);
+        let deferred =
+            (prompt || deferred_due) && self.deferred_dirty.swap(false, Ordering::AcqRel);
+        if !prompt && !deferred {
             return Ok(false);
         }
         if let Err(error) = write() {
-            // Retry the entire snapshot, including any output consumed above.
+            // Retry the entire snapshot, including any deferred updates consumed above.
             self.dirty.store(true, Ordering::Release);
-            if output {
-                self.output_dirty.store(true, Ordering::Release);
+            if deferred {
+                self.deferred_dirty.store(true, Ordering::Release);
             }
             return Err(error);
         }
@@ -3728,6 +3729,19 @@ fn event_size(event: &TerminalEvent) -> usize {
         _ => 1024,
     }
 }
+// A changed conversation ID in a status report is promoted by capture_conversations.
+fn saves_promptly(event: &TerminalEvent) -> bool {
+    match event {
+        TerminalEvent::Started { .. }
+        | TerminalEvent::Exited { .. }
+        | TerminalEvent::Reply { .. } => true,
+        TerminalEvent::Status { .. }
+        | TerminalEvent::Activity { .. }
+        | TerminalEvent::Progress { .. }
+        | TerminalEvent::Output { .. } => false,
+    }
+}
+
 impl EventSink for Service {
     fn emit(&self, event: TerminalEvent) {
         // Called by the PTY threads, sometimes under a backlog lock: never read
@@ -3749,7 +3763,7 @@ impl EventSink for Service {
                 conversation.clone(),
             ));
         }
-        let output = matches!(event, TerminalEvent::Output { .. });
+        let prompt = saves_promptly(&event);
         if let TerminalEvent::Exited { session_id, .. } = &event {
             self.exited.lock().unwrap().push(session_id.clone());
         }
@@ -3768,10 +3782,10 @@ impl EventSink for Service {
                 events.bytes -= size;
             }
         }
-        if output {
-            self.output_dirty.store(true, Ordering::Release);
-        } else {
+        if prompt {
             self.dirty.store(true, Ordering::Release);
+        } else {
+            self.deferred_dirty.store(true, Ordering::Release);
         }
     }
 }
@@ -3804,7 +3818,7 @@ pub fn serve(dir: &Path) -> Result<()> {
     let token = Arc::new(endpoint.token);
     let mut idle = Instant::now();
     let mut saved = Instant::now();
-    let mut saved_output = Instant::now();
+    let mut saved_deferred = Instant::now();
     let mut owner_checked = Instant::now();
     let next = AtomicUsize::new(1);
     while !service.shutdown.load(Ordering::Acquire) {
@@ -3827,18 +3841,18 @@ pub fn serve(dir: &Path) -> Result<()> {
         service.capture_conversations();
         match service.save_if_due(
             saved.elapsed() >= SAVE_DIRTY,
-            saved_output.elapsed() >= SAVE_OUTPUT,
+            saved_deferred.elapsed() >= SAVE_DEFERRED,
             || service.persist(),
         ) {
             Ok(true) => {
                 saved = Instant::now();
-                saved_output = Instant::now();
+                saved_deferred = Instant::now();
             }
             Ok(false) => {}
             Err(e) => {
                 eprintln!("Session persistence failed: {e}");
                 saved = Instant::now();
-                saved_output = saved;
+                saved_deferred = saved;
             }
         }
         if owner_checked.elapsed() >= OWNER_CHECK {
@@ -3952,6 +3966,110 @@ mod tests {
             30 * 400 * 4 + 1024
         );
     }
+    fn seed_history(service: &Service, dir: &Path, count: usize) {
+        let snapshot = serde_json::json!({
+            "data": "", "end": 524288, "generation": 1, "running": false,
+            "exitCode": 0, "startedMs": 1, "exitedMs": 2, "truncated": false,
+            "status": crate::status::SessionStatus::default(), "notice": null,
+        });
+        let mut record: Record = serde_json::from_value(serde_json::json!({
+            "id":"bench", "metadata":{"projectId":"p", "projectName":"P",
+                "projectRoot":dir, "componentId":"web", "terminalId":"shell", "name":"Shell", "kind":"shell"},
+            "spec":{"id":"bench", "command":"cat", "cwd":dir, "env":{},
+                "ready_when":"", "service":false, "notice":null, "dirs":[]},
+            "snapshot":snapshot, "history":[], "interrupted":false, "requestIds":[],
+        })).unwrap();
+        record.snapshot.as_mut().unwrap().data = vec![b'x'; 512 * 1024];
+        record.history = vec![record.snapshot.clone().unwrap(); 3];
+        for i in 0..count {
+            let mut record = record.clone();
+            record.id = i.to_string();
+            service
+                .records
+                .lock()
+                .unwrap()
+                .insert(record.id.clone(), record);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "manual 60-second release-mode write measurement"]
+    fn session_write_volume() {
+        use std::os::unix::fs::MetadataExt;
+        use std::thread;
+
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        seed_history(&service, &dir, 6);
+        service.persist().unwrap();
+        drop(service);
+
+        let root = dir.clone();
+        let server = thread::spawn(move || serve(&root).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dir.join("endpoint.json").exists() {
+            assert!(Instant::now() < deadline && !server.is_finished());
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut client = Client::connect(&dir).unwrap();
+        for i in 0..4 {
+            let (mut metadata, spec) = restart_fixture(
+                &dir,
+                r#"while :; do
+                for state in working needs-input; do
+                    echo "$state"
+                    echo "$state" > "$PATCHBAY_STATUS_FILE"
+                    sleep 0.5
+                done
+            done"#,
+            );
+            metadata.conversation_id = None;
+            metadata.terminal_id = format!("agent-{i}");
+            client
+                .call::<String>(Request::Start {
+                    request_id: format!("start-{i}"),
+                    metadata: Box::new(metadata),
+                    spec,
+                })
+                .unwrap();
+        }
+
+        thread::sleep(Duration::from_secs(3));
+        let path = dir.join("sessions.json");
+        let mut inode = std::fs::metadata(&path).unwrap().ino();
+        let mut replacements = 0;
+        let mut bytes = 0;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
+            thread::sleep(Duration::from_millis(25));
+            let file = std::fs::metadata(&path).unwrap();
+            if file.ino() != inode {
+                inode = file.ino();
+                replacements += 1;
+                bytes += file.len();
+            }
+        }
+        eprintln!(
+            "{replacements} replacements, {bytes} bytes in {:?}",
+            start.elapsed()
+        );
+        let sessions: Vec<Record> = client.call(Request::List).unwrap();
+        client
+            .call::<()>(Request::Shutdown { stop_running: true })
+            .unwrap();
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            sessions
+                .iter()
+                .filter_map(|record| record.snapshot.as_ref())
+                .filter(|s| s.running && s.end > 0 && s.status.agent.is_some())
+                .count(),
+            4
+        );
+    }
+
     #[test]
     #[ignore = "manual release-mode performance measurement"]
     fn backend_performance_measurements() {
@@ -3997,29 +4115,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let service = Service::load(&dir).unwrap();
-        let snapshot = serde_json::json!({
-            "data": "", "end": 524288, "generation": 1, "running": false,
-            "exitCode": 0, "startedMs": 1, "exitedMs": 2, "truncated": false,
-            "status": crate::status::SessionStatus::default(), "notice": null,
-        });
-        let mut record: Record = serde_json::from_value(serde_json::json!({
-            "id":"bench", "metadata":{"projectId":"p", "projectName":"P",
-                "projectRoot":dir, "componentId":"web", "terminalId":"shell", "name":"Shell", "kind":"shell"},
-            "spec":{"id":"bench", "command":"cat", "cwd":dir, "env":{},
-                "ready_when":"", "service":false, "notice":null, "dirs":[]},
-            "snapshot":snapshot, "history":[], "interrupted":false, "requestIds":[],
-        })).unwrap();
-        record.snapshot.as_mut().unwrap().data = vec![b'x'; 512 * 1024];
-        record.history = vec![record.snapshot.clone().unwrap(); 3];
-        for i in 0..16 {
-            let mut record = record.clone();
-            record.id = i.to_string();
-            service
-                .records
-                .lock()
-                .unwrap()
-                .insert(record.id.clone(), record);
-        }
+        seed_history(&service, &dir, 16);
         let start = Instant::now();
         let records: BTreeMap<_, _> = service
             .list()
@@ -4136,26 +4232,177 @@ mod tests {
     }
 
     #[test]
-    fn save_preserves_concurrent_output_and_retries_failed_writes() {
+    fn routine_events_wait_for_a_deferred_save() {
+        use crate::status::{Activity, ActivityKind};
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let service = Service::load(&dir).unwrap();
-        service.output_dirty.store(true, Ordering::Release);
+        service.dirty.store(false, Ordering::Release);
+        for event in [
+            TerminalEvent::Status {
+                session_id: "s".into(),
+                generation: 1,
+                status: Default::default(),
+                chat_startup: None,
+            },
+            TerminalEvent::Activity {
+                session_id: "s".into(),
+                generation: 1,
+                activity: Activity {
+                    sequence: 1,
+                    at_ms: 1,
+                    tool: "Read".into(),
+                    kind: ActivityKind::Explore,
+                    file_target: false,
+                    target: None,
+                    turn: None,
+                },
+            },
+            TerminalEvent::Progress {
+                session_id: "s".into(),
+                generation: 1,
+                progress: Default::default(),
+            },
+            TerminalEvent::Output {
+                session_id: "s".into(),
+                generation: 1,
+                seq: 0,
+                data: vec![1],
+            },
+        ] {
+            service.emit(event);
+            assert!(service.deferred_dirty.load(Ordering::Acquire));
+            assert!(
+                !service
+                    .save_if_due(true, false, || panic!("premature save"))
+                    .unwrap()
+            );
+            assert!(
+                service
+                    .save_if_due(true, true, || service.persist())
+                    .unwrap()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lifecycle_and_replies_flush_deferred_updates_promptly() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        service.dirty.store(false, Ordering::Release);
+        for event in [
+            TerminalEvent::Started {
+                session_id: "s".into(),
+                generation: 1,
+                started_ms: 1,
+                notice: None,
+                chat_startup: None,
+            },
+            TerminalEvent::Reply {
+                session_id: "s".into(),
+                generation: 1,
+                previous: None,
+                reply: crate::status::Reply {
+                    sequence: 1,
+                    at_ms: 2,
+                    text: "done".into(),
+                    turn: None,
+                    failed: false,
+                },
+            },
+            TerminalEvent::Exited {
+                session_id: "s".into(),
+                generation: 1,
+                exited_ms: 3,
+                exit_code: 0,
+            },
+        ] {
+            service.deferred_dirty.store(true, Ordering::Release);
+            service.emit(event);
+            assert!(
+                service
+                    .save_if_due(true, false, || service.persist())
+                    .unwrap()
+            );
+            assert!(!service.deferred_dirty.load(Ordering::Acquire));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_changed_confirmed_conversation_triggers_a_prompt_save() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let (mut metadata, spec) = restart_fixture(&dir, "cat");
+        metadata.conversation_id = None;
+        let id = service.start("start".into(), metadata, spec).unwrap();
+        let generation = service.snapshot(&id).unwrap().generation;
+        service
+            .save_if_due(true, true, || service.persist())
+            .unwrap();
+        let conversation = "12345678-aaaa-1234-bbbb-123456789abc";
+        let confirm = || {
+            service.emit(TerminalEvent::Status {
+                session_id: id.clone(),
+                generation,
+                chat_startup: None,
+                status: crate::status::SessionStatus {
+                    agent: Some(
+                        serde_json::from_value(serde_json::json!({
+                            "state":"working", "sinceMs":1, "provider":"claude",
+                            "authoritative":true, "conversationId":conversation
+                        }))
+                        .unwrap(),
+                    ),
+                    ..Default::default()
+                },
+            });
+            assert!(!service.dirty.load(Ordering::Acquire));
+            service.capture_conversations();
+        };
+        confirm();
+        assert!(
+            service
+                .save_if_due(true, false, || service.persist())
+                .unwrap()
+        );
+        confirm();
+        assert!(!service.dirty.load(Ordering::Acquire));
+        service.pty.reset();
+        let restored = Service::load(&dir).unwrap();
+        assert_eq!(
+            restored.records.lock().unwrap()[&id]
+                .metadata
+                .conversation_id
+                .as_deref(),
+            Some(conversation)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_preserves_concurrent_deferred_updates_and_retries_failed_writes() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        service.deferred_dirty.store(true, Ordering::Release);
         assert!(
             service
                 .save_if_due(true, true, || {
-                    service.output_dirty.store(true, Ordering::Release);
+                    service.deferred_dirty.store(true, Ordering::Release);
                     Ok(())
                 })
                 .unwrap()
         );
-        assert!(service.output_dirty.load(Ordering::Acquire));
+        assert!(service.deferred_dirty.load(Ordering::Acquire));
         assert!(
             service
                 .save_if_due(true, true, || bail!("injected failure"))
                 .is_err()
         );
         assert!(service.dirty.load(Ordering::Acquire));
-        assert!(service.output_dirty.load(Ordering::Acquire));
+        assert!(service.deferred_dirty.load(Ordering::Acquire));
         assert!(
             service
                 .save_if_due(true, true, || service.persist())
