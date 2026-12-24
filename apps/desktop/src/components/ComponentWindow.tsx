@@ -1,3 +1,5 @@
+import ErrorBoundary from './ErrorBoundary'
+import UnifiedSearch from './UnifiedSearch'
 import NavigationDialogs from './NavigationDialogs'
 import { openInEditor, revealLabel } from '../lib/navigation'
 import PersistedGroup from './PersistedGroup'
@@ -131,7 +133,18 @@ export default function ComponentWindow({ id }: { id: string }) {
   const path = absolutePath(project.root, data.path)
   return (
     <div className="component-window" style={{ '--kind': KIND_COLOR[data.kind] } as CSSProperties}>
-      <NavigationDialogs />
+      <div
+        className={`top-bar${isMac ? ' mac-titlebar' : ''}`}
+        data-tauri-drag-region
+        onMouseDown={titleBarMouseDown}
+      >
+        <ErrorBoundary name="Search" variant="floating">
+          <UnifiedSearch filesOnly />
+        </ErrorBoundary>
+      </div>
+      <ErrorBoundary name="Navigation dialogs" variant="floating">
+        <NavigationDialogs />
+      </ErrorBoundary>
       <header className="window-header">
         <span className="kind-badge">{data.kind}</span>
         <strong>{data.name}</strong>
@@ -160,52 +173,62 @@ export default function ComponentWindow({ id }: { id: string }) {
           {message}
         </div>
       )}
-      <FileEditor>
-        <PersistedGroup layoutId="ComponentWindow-1" orientation="horizontal" className="workspace">
-          <Panel id="ComponentWindow-pane-1" defaultSize="28" minSize="15">
-            <div className="side-tabs-panel">
-              <div className="side-tabs" role="tablist">
-                <button
-                  role="tab"
-                  aria-selected={tab === 'files'}
-                  className={tab === 'files' ? 'active' : ''}
-                  onClick={() => changeTab('files')}
-                >
-                  Files
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={tab === 'changes'}
-                  className={tab === 'changes' ? 'active' : ''}
-                  onClick={() => changeTab('changes')}
-                >
-                  Changes{changes > 0 && <span className="git-badge">±{changes}</span>}
-                </button>
+      <ErrorBoundary name="File editor" resetKey={project.id}>
+        <FileEditor>
+          <PersistedGroup
+            layoutId="ComponentWindow-1"
+            orientation="horizontal"
+            className="workspace"
+          >
+            <Panel id="ComponentWindow-pane-1" defaultSize="28" minSize="15">
+              <div className="side-tabs-panel">
+                <div className="side-tabs" role="tablist">
+                  <button
+                    role="tab"
+                    aria-selected={tab === 'files'}
+                    className={tab === 'files' ? 'active' : ''}
+                    onClick={() => changeTab('files')}
+                  >
+                    Files
+                  </button>
+                  <button
+                    role="tab"
+                    aria-selected={tab === 'changes'}
+                    className={tab === 'changes' ? 'active' : ''}
+                    onClick={() => changeTab('changes')}
+                  >
+                    Changes{changes > 0 && <span className="git-badge">±{changes}</span>}
+                  </button>
+                </div>
+                <div className="side-tab-content">
+                  <ErrorBoundary name="Files and changes" resetKey={tab}>
+                    {tab === 'files' ? (
+                      <FileTree
+                        key={`${project.root}/${data.path}`}
+                        path={data.path}
+                        componentId={id}
+                        agentMarks={false}
+                      />
+                    ) : (
+                      <ChangesPanel componentId={id} />
+                    )}
+                  </ErrorBoundary>
+                </div>
               </div>
-              <div className="side-tab-content">
-                {tab === 'files' ? (
-                  <FileTree
-                    key={`${project.root}/${data.path}`}
-                    path={data.path}
-                    componentId={id}
-                    agentMarks={false}
-                  />
-                ) : (
-                  <ChangesPanel componentId={id} />
-                )}
-              </div>
-            </div>
-          </Panel>
-          <Separator className="separator" />
-          <Panel id="ComponentWindow-pane-2" defaultSize="72" minSize="30">
-            <TerminalGrid
-              componentId={id}
-              terminals={data.terminals}
-              emptyMessage="Add a dev server, test runner or agent in the main window’s Inspector for this component."
-            />
-          </Panel>
-        </PersistedGroup>
-      </FileEditor>
+            </Panel>
+            <Separator className="separator" />
+            <Panel id="ComponentWindow-pane-2" defaultSize="72" minSize="30">
+              <ErrorBoundary name="Terminals">
+                <TerminalGrid
+                  componentId={id}
+                  terminals={data.terminals}
+                  emptyMessage="Add a dev server, test runner or agent in the main window’s Inspector for this component."
+                />
+              </ErrorBoundary>
+            </Panel>
+          </PersistedGroup>
+        </FileEditor>
+      </ErrorBoundary>
     </div>
   )
 }

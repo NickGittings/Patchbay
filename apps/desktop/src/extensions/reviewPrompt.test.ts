@@ -20,7 +20,7 @@ const fileReq = (path: string, extensionId = 'acme.ext'): ReviewRequest => ({
 })
 
 afterEach(() => {
-  while (pendingReview()) settleReview(pendingReview()!.id, false)
+  while (pendingReview()) settleReview(pendingReview()!.id, true)
 })
 
 describe('reviewPrompt', () => {
@@ -71,6 +71,10 @@ describe('reviewPrompt', () => {
     const active = pendingReview()!
     setReviewAccepting(active.id, true)
 
+    expect(pendingReview()?.accepting).toBe(true)
+    expect(setReviewAccepting(active.id, true)).toBe(false)
+    settleReview(active.id, false)
+    expect(pendingReview()?.cancelled).toBe(true)
     controller.abort()
     cancelReviewsFor('k1')
     expect(pendingReview()?.id).toBe(active.id)

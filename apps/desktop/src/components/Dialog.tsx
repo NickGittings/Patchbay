@@ -1,3 +1,4 @@
+import ErrorBoundary from './ErrorBoundary'
 import {
   useEffect,
   useId,
@@ -18,6 +19,7 @@ export default function Dialog({
   title,
   subtitle,
   onClose,
+  onBodyError,
   children,
   className = '',
   footer,
@@ -30,6 +32,7 @@ export default function Dialog({
   title: string
   subtitle?: string
   onClose: () => void
+  onBodyError?: () => void
   children: ReactNode
   footer?: ReactNode
   className?: string
@@ -181,8 +184,10 @@ export default function Dialog({
             ×
           </button>
         </header>
-        <div className="dialog-body">{children}</div>
-        {footer && <footer className="settings-footer">{footer}</footer>}
+        <ErrorBoundary name="Dialog" resetKey={title} onError={onBodyError}>
+          <div className="dialog-body">{children}</div>
+          {footer && <footer className="settings-footer">{footer}</footer>}
+        </ErrorBoundary>
       </div>
     </div>
   )

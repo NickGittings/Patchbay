@@ -235,3 +235,13 @@ Preflight checks the checkout, running agents, provider integration, goal, plan,
 Auto also captures the Fix conversation choice on start; older runs default to Continue reviewer. Each review round is a new conversation, whose reviewer may own the next fix (see [Plan handoff](plan-handoff.md#continuing-a-reviewer-into-fix)).
 
 On the transition to implementation, `handoffPlanner` retains the source generation and ownership for Stop while the shared [handoff](plan-handoff.md) prepares Build. A controller resume retains the direct Build request. Stop, Skip and a deliberate stage redirect cancel an unclaimed direct Build by request ID (stopping an owned `handoffPlanner` too), and all but the immediate Stop wait for a cancelled running Builder to exit. A redirect issues a new request only after this check. Unknown delivery pauses the change for inspection. Background runs use their own project and task. Provider-run IDs continue to identify coordinated work. An unresolved dispatch or planner interaction pauses Auto for inspection.
+
+### Interface errors
+
+Keep main-window drivers in `AppDrivers`, a sibling of the visual root boundary. Auto, provider runs and queued prompts must stay mounted across view failures and retries. A failure during driver startup keeps Reload visible because a partially started effect may lack cleanup.
+
+Place view boundaries inside `FileEditor` to preserve unsaved tabs and inside resizable panels to preserve layout. Reset failed views on project or worktree changes. Dialog bodies have their own boundary so the shell stays usable. Prompt hosts also catch failures in the dialog itself and close the failed prompt. An in-flight extension review or credential save still reports its write result, and the failed form cannot retry the write. When a prompt closes or is replaced before a write fails, the main window reports the failure without including credential values.
+
+A dialog failure removes the footer actions with the body. Sessions failures appear inside the open Sessions panel. Floating errors share a scrollable stack. Close clears the associated dialog state, while Dismiss leaves a failed feature unmounted until its scope changes or the window reloads.
+
+Crash recovery waits for the window's editor guard. After approval the main window gives map saves and then the workspace snapshot a shared three seconds, so the snapshot sees updated map fingerprints. If either save fails or the deadline expires, the user must confirm before reloading. Long recovery details scroll independently of the title bar.

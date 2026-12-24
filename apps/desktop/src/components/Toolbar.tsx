@@ -1,3 +1,4 @@
+import ErrorBoundary from './ErrorBoundary'
 import { isMac, titleBarMouseDown } from '../lib/platform'
 import { useEffect } from 'react'
 import UnifiedSearch from './UnifiedSearch'
@@ -33,29 +34,35 @@ export default function Toolbar({ actions }: { actions: WorkspaceAction[] }) {
       onMouseDown={titleBarMouseDown}
     >
       {!isMac && (
-        <div className="toolbar-menus">
-          {(['project', 'settings'] as const).map((group) => {
-            const label = group === 'project' ? 'Project' : 'Settings'
-            return (
-              <Menu key={group} label={label} title={label} triggerLabel={label} portal>
-                {actions
-                  .filter((action) => action.group === group)
-                  .map((action) => (
-                    <MenuItem
-                      key={action.id}
-                      disabled={!action.enabled}
-                      onClick={() => runWorkspaceAction(action)}
-                    >
-                      {action.title}
-                    </MenuItem>
-                  ))}
-              </Menu>
-            )
-          })}
-        </div>
+        <ErrorBoundary name="Menus" variant="floating">
+          <div className="toolbar-menus">
+            {(['project', 'settings'] as const).map((group) => {
+              const label = group === 'project' ? 'Project' : 'Settings'
+              return (
+                <Menu key={group} label={label} title={label} triggerLabel={label} portal>
+                  {actions
+                    .filter((action) => action.group === group)
+                    .map((action) => (
+                      <MenuItem
+                        key={action.id}
+                        disabled={!action.enabled}
+                        onClick={() => runWorkspaceAction(action)}
+                      >
+                        {action.title}
+                      </MenuItem>
+                    ))}
+                </Menu>
+              )
+            })}
+          </div>
+        </ErrorBoundary>
       )}
-      <UnifiedSearch actions={actions} />
-      <PlaceSwitcher />
+      <ErrorBoundary name="Search" variant="floating">
+        <UnifiedSearch actions={actions} />
+      </ErrorBoundary>
+      <ErrorBoundary name="Place switcher" variant="floating">
+        <PlaceSwitcher />
+      </ErrorBoundary>
       {!isMac && <WindowControls />}
     </div>
   )

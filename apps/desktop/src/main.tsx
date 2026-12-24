@@ -1,3 +1,9 @@
+import { listenForEditorClose } from './lib/fileEditor'
+import { prepareCrashReload } from './lib/crashReload'
+import ErrorBoundary from './components/ErrorBoundary'
+import AppDrivers from './components/AppDrivers'
+import { useProviderSetup } from './lib/providerAuth'
+import { installErrorLog } from './lib/errorLog'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '@xyflow/react/dist/style.css'
@@ -21,18 +27,37 @@ for (const type of ['dragover', 'drop'])
 
 const component = new URLSearchParams(window.location.search).get('component')
 
+async function reload() {
+  if (await prepareCrashReload(component === null)) window.location.reload()
+}
+
+installErrorLog()
 installTheme()
 trackActiveWindow()
+if (component !== null) void listenForEditorClose()
 
 // Hooks for `npm run smoke`; the dead branch keeps them out of production bundles.
 if (import.meta.env.DEV) void import('./lib/smoke').then((m) => m.installSmokeHooks())
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {component !== null ? <ComponentWindow id={component} /> : <App />}
-    <ProviderSetupDialog />
+    <ErrorBoundary name="Patchbay" variant="root" popout={component !== null} onReload={reload}>
+      {component !== null ? <ComponentWindow id={component} /> : <App />}
+    </ErrorBoundary>
+    <ErrorBoundary
+      name="Provider setup"
+      variant="floating"
+      onClose={() => useProviderSetup.setState({ pending: null })}
+    >
+      <ProviderSetupDialog />
+    </ErrorBoundary>
     <ConfirmHost />
     {component === null && <SecretPromptHost />}
     {component === null && <ExtensionReviewHost />}
+    {component === null && (
+      <ErrorBoundary name="Background services" variant="floating" onReload={reload}>
+        <AppDrivers />
+      </ErrorBoundary>
+    )}
   </StrictMode>,
 )

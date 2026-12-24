@@ -1,5 +1,3 @@
-import { isMac, titleBarMouseDown } from '../lib/platform'
-import UnifiedSearch from './UnifiedSearch'
 import SettingsDialog, { SettingsFeedback } from './SettingsDialog'
 import { useEffect, useState } from 'react'
 import { editorDiscover, editorPreferences, editorSavePreferences } from '../lib/ipc'
@@ -13,7 +11,7 @@ const labels: Record<EditorKind, string> = {
   zed: 'Zed',
   custom: 'Custom executable',
 }
-function PreferredEditorDialog() {
+export default function PreferredEditorDialog() {
   const [open, setOpen] = useState(false)
   const [explanation, setExplanation] = useState('')
   const [preferences, setPreferences] = useState<EditorPreferences>()
@@ -143,22 +141,5 @@ function PreferredEditorDialog() {
       )}
       {error && <SettingsFeedback error>{error}</SettingsFeedback>}
     </SettingsDialog>
-  )
-}
-/** Also mounted in pop-outs for editor settings. */
-export default function NavigationDialogs({ settingsOnly = false }: { settingsOnly?: boolean }) {
-  return (
-    <>
-      {!settingsOnly && (
-        <div
-          className={`top-bar${isMac ? ' mac-titlebar' : ''}`}
-          data-tauri-drag-region
-          onMouseDown={titleBarMouseDown}
-        >
-          <UnifiedSearch filesOnly />
-        </div>
-      )}
-      <PreferredEditorDialog />
-    </>
   )
 }
