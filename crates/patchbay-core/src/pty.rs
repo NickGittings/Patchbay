@@ -390,6 +390,7 @@ pub struct Snapshot {
 }
 
 /// The last non-empty line of terminal output, without escape sequences.
+/// Skips the `logout` bash prints when a login shell's command calls `exit`.
 pub(crate) fn last_line(data: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(data);
     let mut plain = String::with_capacity(text.len());
@@ -428,7 +429,7 @@ pub(crate) fn last_line(data: &[u8]) -> Option<String> {
                 .unwrap_or("")
         })
         .map(str::trim)
-        .rfind(|line| !line.is_empty())
+        .rfind(|line| !line.is_empty() && *line != "logout")
         .map(|line| line.chars().take(300).collect())
 }
 
@@ -2273,6 +2274,15 @@ impl PtyManager {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_line_skips_bashs_logout() {
+        assert_eq!(
+            last_line(b"lookup failed\r\nlogout\r\n").as_deref(),
+            Some("lookup failed")
+        );
+        assert_eq!(last_line(b"logout\r\n"), None);
+    }
 
     #[derive(Default)]
     struct Collect(Mutex<Vec<TerminalEvent>>);

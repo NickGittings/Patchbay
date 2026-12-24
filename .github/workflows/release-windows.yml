@@ -1,8 +1,8 @@
 name: Windows release
 
-# Builds the Windows installer and attaches it to the tag's GitHub release, creating a draft if
-# there is none. Push the tag, add the other installers to the draft, then publish it once this
-# has finished. Can also be run by hand for an existing tag.
+# Runs the Windows tests on the tag, then builds the installer and attaches it to the tag's GitHub
+# release, creating a draft if there is none. Push the tag, add the other installers to the draft,
+# then publish it once this has finished. Can also be run by hand for an existing tag.
 on:
   push:
     tags: ["v*"]
@@ -19,7 +19,13 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  test:
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
   build:
+    needs: test
     runs-on: windows-latest
     defaults:
       run:

@@ -3,6 +3,8 @@ name: Windows tests
 # Starting agents on Windows depends on ConPTY and cmd.exe, and worktrees on how Git for Windows
 # reads canonical paths. No other platform can test either.
 on:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - crates/**
@@ -10,12 +12,20 @@ on:
       - Cargo.lock
       - .github/workflows/windows-tests.yml
   workflow_dispatch:
+  # The Windows release runs these on the tag before building it.
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to test
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+# A new push replaces a pull request's run, while every push to main gets its own.
 concurrency:
-  group: windows-tests-${{ github.ref }}
+  group: windows-tests-${{ inputs.ref || github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -28,6 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # Compiles every core test for Windows, then runs those that cover launching and worktrees.
