@@ -21,25 +21,33 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
+        id: node
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
-      - run: npm ci
+      - id: rustup
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - id: install
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: npm ci
         working-directory: apps/desktop
-      - run: npm run check
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run check
         working-directory: apps/desktop
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && steps.rustup.outcome == 'success' }}
         run: cargo fmt --all -- --check
       # The desktop crate does not compile without its bundled session service and CLI.
-      - if: ${{ !cancelled() }}
+      - id: prepare
+        if: ${{ !cancelled() && steps.node.outcome == 'success' && steps.rustup.outcome == 'success' }}
         run: npm run prepare:sessiond
         working-directory: apps/desktop
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: cargo test --workspace
