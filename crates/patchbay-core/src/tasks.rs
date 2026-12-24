@@ -135,6 +135,10 @@ fn store_file(root: &Path) -> Result<PathBuf> {
     Ok(store_dir(root)?.join("tasks.json"))
 }
 
+fn store_lock(root: &Path) -> Result<crate::workspace::StoreGuard> {
+    crate::workspace::store_lock(&LOCK, &store_dir(root)?.join("tasks.lock"))
+}
+
 fn load(file: &Path) -> Result<Store> {
     match std::fs::read_to_string(file) {
         Ok(text) => {
@@ -189,7 +193,7 @@ pub(crate) fn modify<T>(
     change: impl FnOnce(&mut Vec<Task>) -> Result<T>,
 ) -> Result<T> {
     let file = store_file(root)?;
-    let _guard = lock();
+    let _guard = store_lock(root)?;
     let mut store = load(&file)?;
     let out = change(&mut store.tasks)?;
     assign_instances(&mut store.tasks);
@@ -270,7 +274,7 @@ pub fn prune_components(root: &Path, removed: &[String]) -> Result<()> {
         return Ok(());
     }
     let file = store_file(root)?;
-    let _guard = lock();
+    let _guard = store_lock(root)?;
     let mut store = load(&file)?;
     let mut changed = false;
     for task in &mut store.tasks {
@@ -1699,5 +1703,53 @@ mod tests {
         let unknown = instance_env(&root, Some("gone"));
         assert_eq!(unknown[INSTANCE_ID_ENV], "gone");
         assert!(!unknown.contains_key(INSTANCE_ENV));
+    }
+
+    #[test]
+    fn concurrent_writers_do_not_lose_task_updates() {
+        let mut fixture = None;
+        crate::workspace::run_concurrent_writers(
+            "tasks::tests::concurrent_writers_do_not_lose_task_updates",
+            4,
+            || {
+                let f = Fixture::new();
+                let root = f.repo().unwrap();
+                fixture = Some(f);
+                root
+            },
+            |root, writer| {
+                for i in 0..25 {
+                    let id = format!("w{writer}t{i}");
+                    modify(root, |tasks| {
+                        tasks.push(Task {
+                            setup: None,
+                            id: id.clone(),
+                            title: format!("Task {writer}-{i}"),
+                            worktree: root.display().to_string(),
+                            branch: Some("main".into()),
+                            base: None,
+                            components: vec![],
+                            notes: String::new(),
+                            created_ms: 1,
+                            missing: false,
+                            current: false,
+                            instance: 0,
+                        });
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            },
+            |root| {
+                let tasks = load(&store_file(root).unwrap()).unwrap().tasks;
+                assert_eq!(tasks.len(), 100);
+                for writer in 0..4 {
+                    for i in 0..25 {
+                        let id = format!("w{writer}t{i}");
+                        assert!(tasks.iter().any(|t| t.id == id), "missing task {id}");
+                    }
+                }
+            },
+        );
     }
 }

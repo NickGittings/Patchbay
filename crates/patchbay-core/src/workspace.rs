@@ -157,6 +157,49 @@ pub fn lock(path: &Path) -> Result<File> {
     Ok(options.open(path)?)
 }
 
+/// Holds a cross-process file lock and an in-process mutex for a shared store.
+/// The file lock is released before the in-process mutex on drop.
+pub struct StoreGuard {
+    file: Option<File>,
+    _process: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for StoreGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
+/// Acquire an in-process mutex and a cross-process file lock at `path`.
+///
+/// Falls back to in-process locking when the filesystem reports
+/// [`std::io::ErrorKind::Unsupported`].
+///
+/// # Errors
+/// Fails if the parent directory cannot be prepared, the lock file cannot be opened, or
+/// locking fails for a reason other than [`std::io::ErrorKind::Unsupported`].
+pub fn store_lock(process: &'static std::sync::Mutex<()>, path: &Path) -> Result<StoreGuard> {
+    let guard = process
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let parent = path.parent().context("Missing parent directory")?;
+    private_dir(parent)?;
+    let file = lock(path)?;
+    match file.lock() {
+        Ok(()) => Ok(StoreGuard {
+            file: Some(file),
+            _process: guard,
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(StoreGuard {
+            file: None,
+            _process: guard,
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Write then rename, owner-only, synced to disk.
 ///
 /// # Errors
@@ -410,6 +453,85 @@ pub fn relink_project(workspace: &Workspace, id: &str, chosen: &Loaded) -> Resul
         "That folder is already another open project. Select its tab instead."
     );
     relink(&home()?.join("workspaces"), id, &chosen.root)
+}
+
+/// Re-run `test_name` across `writers` child processes released together via a start file.
+///
+/// In a child process, waits for the start file, executes `child`, and returns without running
+/// `setup` or `verify`. In the parent process, runs `setup`, spawns all children, releases them
+/// together once ready, waits for success, and runs `verify`.
+#[cfg(test)]
+pub(crate) fn run_concurrent_writers(
+    test_name: &str,
+    writers: usize,
+    setup: impl FnOnce() -> PathBuf,
+    child: impl FnOnce(&Path, usize),
+    verify: impl FnOnce(&Path),
+) {
+    const ROOT_ENV: &str = "PATCHBAY_CONCURRENT_WRITER_ROOT";
+    const ID_ENV: &str = "PATCHBAY_CONCURRENT_WRITER_ID";
+    const START_ENV: &str = "PATCHBAY_CONCURRENT_WRITER_START";
+    const READY_ENV: &str = "PATCHBAY_CONCURRENT_WRITER_READY";
+    if let (Some(child_root), Some(id), Some(start), Some(ready)) = (
+        std::env::var_os(ROOT_ENV),
+        std::env::var_os(ID_ENV),
+        std::env::var_os(START_ENV),
+        std::env::var_os(READY_ENV),
+    ) {
+        let id: usize = id.to_string_lossy().parse().unwrap();
+        std::fs::write(PathBuf::from(ready).join(format!("ready-{id}")), b"1").unwrap();
+        let start = PathBuf::from(start);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !start.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            start.exists(),
+            "Timed out waiting for concurrent writer start"
+        );
+        child(Path::new(&child_root), id);
+        return;
+    }
+    let root = setup();
+    let sync_dir = std::env::temp_dir().join(format!("patchbay-sync-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&sync_dir).unwrap();
+    let start = sync_dir.join("start");
+    let exe = std::env::current_exe().unwrap();
+    let mut children = Vec::with_capacity(writers);
+    for id in 0..writers {
+        children.push(
+            std::process::Command::new(&exe)
+                .args(["--exact", test_name, "--nocapture"])
+                .env(ROOT_ENV, &root)
+                .env(ID_ENV, id.to_string())
+                .env(START_ENV, &start)
+                .env(READY_ENV, &sync_dir)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if (0..writers).all(|id| sync_dir.join(format!("ready-{id}")).exists()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::fs::write(&start, b"go").unwrap();
+    for (id, child) in children.into_iter().enumerate() {
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "concurrent writer {id} failed ({:?}):\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+    let _ = std::fs::remove_dir_all(&sync_dir);
+    verify(&root);
 }
 
 #[cfg(test)]

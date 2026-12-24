@@ -67,6 +67,183 @@ use std::sync::Mutex;
 pub mod chat;
 
 static LOCK: Mutex<()> = Mutex::new(());
+static WORK_FALLBACK: Mutex<()> = Mutex::new(());
+static PROCESS_DRIVER_TOKEN: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+
+/// Shown when another Patchbay process already drives this project's orchestration.
+pub const DRIVEN_ELSEWHERE: &str = "Another Patchbay is coordinating this project. Continue there, or close the project there first.";
+
+fn store_lock(root: &Path) -> Result<crate::workspace::StoreGuard> {
+    crate::workspace::store_lock(&LOCK, &tasks::store_dir(root)?.join("orchestration.lock"))
+}
+
+struct WorkGuard {
+    file: Option<fs::File>,
+    _fallback: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
+fn work_lock_path(root: &Path, project_id: &str) -> Result<PathBuf> {
+    let key = crate::workspace::session_id(project_id, "@work", "");
+    Ok(tasks::store_dir(root)?.join(format!("work-{key}.lock")))
+}
+
+fn work_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
+    let path = work_lock_path(root, project_id)?;
+    let parent = path.parent().context("Missing parent directory")?;
+    crate::workspace::private_dir(parent)?;
+    let file = crate::workspace::lock(&path)?;
+    match file.lock() {
+        Ok(()) => Ok(WorkGuard {
+            file: Some(file),
+            _fallback: None,
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(WorkGuard {
+            file: None,
+            _fallback: Some(
+                WORK_FALLBACK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ),
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn try_work_lock(root: &Path, project_id: &str) -> Result<Option<WorkGuard>> {
+    let path = work_lock_path(root, project_id)?;
+    let parent = path.parent().context("Missing parent directory")?;
+    crate::workspace::private_dir(parent)?;
+    let file = crate::workspace::lock(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(WorkGuard {
+            file: Some(file),
+            _fallback: None,
+        })),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported => {
+            Ok(WORK_FALLBACK.try_lock().ok().map(|guard| WorkGuard {
+                file: None,
+                _fallback: Some(guard),
+            }))
+        }
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn work_busy(root: &Path, project_id: &str) -> bool {
+    let Ok(path) = work_lock_path(root, project_id) else {
+        return false;
+    };
+    let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&path) else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(fs::TryLockError::WouldBlock) => true,
+        Err(fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported => {
+            WORK_FALLBACK.try_lock().is_err()
+        }
+        Err(fs::TryLockError::Error(_)) => false,
+    }
+}
+
+/// Exclusive process-level ownership of driving a project's orchestration.
+#[derive(Debug)]
+pub struct Driver {
+    file: Option<fs::File>,
+    path: PathBuf,
+    taken_over: bool,
+}
+
+impl Driver {
+    /// Lock file path, used to detect when a project relinks to another repository.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether another process drove this project since this process last did.
+    #[must_use]
+    pub fn taken_over(&self) -> bool {
+        self.taken_over
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
+/// Path of the per-project driver lock file.
+///
+/// # Errors
+/// Fails when `root` is not inside a Git repository.
+pub fn driver_path(root: &Path, project_id: &str) -> Result<PathBuf> {
+    let key = crate::workspace::session_id(project_id, "@driver", "");
+    Ok(tasks::store_dir(root)?.join(format!("driver-{key}.lock")))
+}
+
+/// Try to claim driver ownership for `project_id` using `token`.
+///
+/// Returns `Ok(None)` when another process currently holds the driver lock.
+///
+/// # Errors
+/// Fails if the lock file cannot be opened, locked, read, or updated.
+pub fn drive_as(root: &Path, project_id: &str, token: &str) -> Result<Option<Driver>> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let path = driver_path(root, project_id)?;
+    let parent = path.parent().context("Missing parent directory")?;
+    crate::workspace::private_dir(parent)?;
+    let mut file = crate::workspace::lock(&path)?;
+    let locked = match file.try_lock() {
+        Ok(()) => true,
+        Err(fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported => {
+            false
+        }
+        Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+    };
+    let mut previous = String::new();
+    file.seek(SeekFrom::Start(0))?;
+    file.read_to_string(&mut previous)?;
+    let taken_over = previous.trim() != token;
+    if taken_over {
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(token.as_bytes())?;
+        file.sync_all()?;
+    }
+    Ok(Some(Driver {
+        file: locked.then_some(file),
+        path,
+        taken_over,
+    }))
+}
+
+/// Try to claim driver ownership for `project_id` for the current process.
+///
+/// Returns `Ok(None)` when another process currently holds the driver lock.
+///
+/// # Errors
+/// Fails if the lock file cannot be opened, locked, read, or updated.
+pub fn drive(root: &Path, project_id: &str) -> Result<Option<Driver>> {
+    drive_as(root, project_id, &PROCESS_DRIVER_TOKEN)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -319,9 +496,16 @@ fn load(root: &Path) -> Result<Store> {
             let Ok(bytes) = fs::read(&journal) else {
                 continue;
             };
-            r.state = State::Paused;
             match serde_json::from_slice::<Job>(&bytes) {
                 Ok(intent) => {
+                    if j.state == JobState::Integrating
+                        && j.commit == intent.commit
+                        && j.integration_base == intent.integration_base
+                        && work_busy(root, &r.project_id)
+                    {
+                        continue;
+                    }
+                    r.state = State::Paused;
                     if j.commit.is_none() {
                         j.commit = intent.commit;
                         j.summary = intent.summary;
@@ -332,6 +516,7 @@ fn load(root: &Path) -> Result<Store> {
                     j.integration_base = intent.integration_base;
                 }
                 Err(e) => {
+                    r.state = State::Paused;
                     let (state, next) = if j.commit.is_some() {
                         (JobState::Integrating, "integrate again")
                     } else {
@@ -410,12 +595,13 @@ fn save(root: &Path, store: &Store) -> Result<()> {
 /// # Errors
 /// Fails if the store path cannot be resolved inside Git.
 pub fn damage(root: &Path) -> Result<Option<Damage>> {
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Ok(path) = file(root) else {
         return Ok(None);
     };
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(None);
+    }
+    let _guard = store_lock(root)?;
     Ok(load(root)
         .err()
         .map(|e| Damage::new::<Store>(&path, format!("{e:#}"))))
@@ -425,9 +611,7 @@ pub fn damage(root: &Path) -> Result<Option<Damage>> {
 /// # Errors
 /// Fails if the snapshot is invalid or the files cannot be preserved or replaced.
 pub fn recover(root: &Path, choice: Choice) -> Result<()> {
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = store_lock(root)?;
     if load(root).is_ok() {
         return Ok(());
     }
@@ -482,9 +666,7 @@ pub fn recover(root: &Path, choice: Choice) -> Result<()> {
     recovery::replace_damaged(&path, &serde_json::to_vec_pretty(&store)?)
 }
 fn modify<T>(root: &Path, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = store_lock(root)?;
     let mut store = load(root)?;
     let before = serde_json::to_vec(&store)?;
     let result = f(&mut store);
@@ -555,16 +737,19 @@ fn revision(root: &Path) -> Result<String> {
     }
     Ok(format!("{:016x}", hash.finish()))
 }
-fn source_revision(r: &Run) -> Result<String> {
-    if r.source_roots.is_empty() {
-        return revision(target(r)?);
+fn revision_of_roots(target: &Path, source_roots: &[String]) -> Result<String> {
+    if source_roots.is_empty() {
+        return revision(target);
     }
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    for root in &r.source_roots {
+    for root in source_roots {
         root.hash(&mut hash);
         revision(Path::new(root))?.hash(&mut hash);
     }
     Ok(format!("{:016x}", hash.finish()))
+}
+fn source_revision(r: &Run) -> Result<String> {
+    revision_of_roots(target(r)?, &r.source_roots)
 }
 fn target_project(project: &Project, task: Option<&str>, components: &[String]) -> Result<Project> {
     task.map_or_else(
@@ -628,6 +813,25 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
     // A project rooted in a subfolder still uses the complete worktree for Git checks.
     let root = crate::git::repo_root(root)
         .ok_or_else(|| anyhow!("Provider runs need a Git repository"))?;
+    let clean_result = (draft.kind == Kind::Implementation).then(|| clean(&root));
+    let mut source_roots = vec![root.display().to_string()];
+    let mut outside_target = false;
+    for c in mapped
+        .components
+        .iter()
+        .filter(|c| components.is_empty() || components.contains(&c.id))
+    {
+        if let Some(repo) = crate::git::repo_root(&mapped.component_dir(c)) {
+            if draft.kind == Kind::Implementation && repo != root {
+                outside_target = true;
+            }
+            let repo = repo.display().to_string();
+            if !source_roots.contains(&repo) {
+                source_roots.push(repo);
+            }
+        }
+    }
+    let rev_result = revision_of_roots(&root, &source_roots);
     modify(Path::new(&project.root), |store| {
         if let Some(existing) = store.runs.iter().find(|r| r.id == draft.id) {
             ensure!(
@@ -646,31 +850,18 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
             "An unfinished provider run already exists in this task"
         );
         chat::ensure_available(store, project_id, &root, draft.auto.is_some())?;
-        if draft.kind == Kind::Implementation {
-            clean(&root)?;
+        if let Some(clean_result) = clean_result {
+            clean_result?;
             ensure!(
                 draft.coordinator.is_some(),
                 "Choose an implementation coordinator"
             );
         }
-        let mut source_roots = vec![root.display().to_string()];
-        for c in mapped
-            .components
-            .iter()
-            .filter(|c| components.is_empty() || components.contains(&c.id))
-        {
-            if let Some(repo) = crate::git::repo_root(&mapped.component_dir(c)) {
-                ensure!(
-                    draft.kind != Kind::Implementation || repo == root,
-                    "Coordinated implementation requires components in the target repository"
-                );
-                let repo = repo.display().to_string();
-                if !source_roots.contains(&repo) {
-                    source_roots.push(repo);
-                }
-            }
-        }
-        let mut run = Run {
+        ensure!(
+            !outside_target,
+            "Coordinated implementation requires components in the target repository"
+        );
+        let run = Run {
             chat_team: None,
             auto: draft.auto,
             id: draft.id,
@@ -682,7 +873,7 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
             components,
             target: root.display().to_string(),
             branch: branch(&root)?,
-            source_revision: String::new(),
+            source_revision: rev_result?,
             source_roots,
             integrated_head: head(&root)?,
             jobs: if draft.kind == Kind::Scan {
@@ -701,16 +892,17 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
             created_ms: Some(crate::pty::now_ms()),
             error: None,
         };
-        run.source_revision = source_revision(&run)?;
         store.runs.push(run.clone());
         Ok(run)
     })
 }
 /// All records are retained, including stopped runs and worker worktrees.
 pub fn list(root: &Path, project_id: &str) -> Result<Vec<Run>> {
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = file(root)?;
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(vec![]);
+    }
+    let _guard = store_lock(root)?;
     Ok(load(root)?
         .runs
         .into_iter()
@@ -805,6 +997,8 @@ pub fn reconcile_at(
     let mode = restoring.into();
     let restoring = mode != Restoring::No;
     modify(root, |store| {
+        let mut busy: Option<bool> = None;
+        let mut is_busy = || *busy.get_or_insert_with(|| work_busy(root, project_id));
         // Teams a restart left running keep their rounds running too.
         let kept = if restoring {
             // Patchbay may have exited after saving an integration but before removing its journal.
@@ -836,6 +1030,9 @@ pub fn reconcile_at(
                     JobState::Launching | JobState::Running | JobState::Pending
                 ) || j.launched_ms > sampled_ms
                 {
+                    continue;
+                }
+                if !restoring && j.state == JobState::Launching && is_busy() {
                     continue;
                 }
                 let record = records.iter().find(|record| {
@@ -952,6 +1149,22 @@ fn share_model(r: &mut Run, terminal: &TerminalSpec) {
 }
 /// Manual controls do not delete artifacts or reset a worker's preserved checkout.
 pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Result<Run> {
+    let _work = work_lock(root, project_id)?;
+    let scan_rev = if matches!(control, Control::ContinueScan | Control::Retry { .. }) {
+        let snap = {
+            let _guard = store_lock(root)?;
+            load(root)?
+                .runs
+                .into_iter()
+                .find(|r| r.id == id && r.kind == Kind::Scan)
+        };
+        snap.map(|r| {
+            let rev = source_revision(&r);
+            (r.target, r.branch, r.source_roots, rev)
+        })
+    } else {
+        None
+    };
     modify(root, |store| {
         let r = get(store, id)?;
         ensure!(r.project_id == project_id, "Run belongs to another project");
@@ -996,8 +1209,18 @@ pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Res
                     r.kind == Kind::Scan && r.jobs.iter().any(|j| j.report.is_some()),
                     "No completed scan reports are available"
                 );
+                let current_rev = match scan_rev {
+                    Some((target, branch_name, source_roots, rev))
+                        if r.target == target
+                            && r.branch == branch_name
+                            && r.source_roots == source_roots =>
+                    {
+                        rev?
+                    }
+                    _ => anyhow::bail!("Run target changed while checking scan reports"),
+                };
                 ensure!(
-                    source_revision(r)? == r.source_revision,
+                    current_rev == r.source_revision,
                     "Scan reports are stale; start a new round"
                 );
                 r.accepted_partial = true;
@@ -1039,8 +1262,18 @@ pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Res
                     "Choose a supported agent preset"
                 );
                 if r.kind == Kind::Scan {
+                    let current_rev = match scan_rev {
+                        Some((target, branch_name, source_roots, rev))
+                            if r.target == target
+                                && r.branch == branch_name
+                                && r.source_roots == source_roots =>
+                        {
+                            rev?
+                        }
+                        _ => anyhow::bail!("Run target changed while checking scan reports"),
+                    };
                     ensure!(
-                        source_revision(r)? == r.source_revision,
+                        current_rev == r.source_revision,
                         "Scan reports are stale; start a new round"
                     );
                 }
@@ -1155,8 +1388,53 @@ fn authorize(run: &Run, launch: &LaunchContext) -> Result<()> {
     );
     Ok(())
 }
+fn session_run<'a>(runs: &'a [Run], session: &str) -> Option<&'a Run> {
+    runs.iter().find(|r| {
+        r.coordinator
+            .iter()
+            .chain(r.jobs.iter())
+            .any(|j| j.session_id.as_deref() == Some(session))
+    })
+}
+
 /// Agent commands derive the owning run from the authenticated session, never caller input.
 pub fn command(root: &Path, launch: &LaunchContext, command: Command) -> Result<Run> {
+    if let Command::Integrate { assignment } = command {
+        return integrate_command(root, launch, &assignment);
+    }
+    let scan_rev = if matches!(command, Command::SubmitScan { .. }) {
+        let snap = {
+            let _guard = store_lock(root)?;
+            session_run(&load(root)?.runs, &launch.agent_session)
+                .filter(|r| r.kind == Kind::Scan)
+                .cloned()
+        };
+        snap.map(|r| {
+            let rev = source_revision(&r);
+            (r.id, r.target, r.branch, r.source_roots, rev)
+        })
+    } else {
+        None
+    };
+    let worker_check = if matches!(command, Command::SubmitWorker { .. }) {
+        let snap = {
+            let _guard = store_lock(root)?;
+            session_run(&load(root)?.runs, &launch.agent_session).and_then(|r| {
+                r.jobs
+                    .iter()
+                    .find(|j| j.session_id.as_deref() == Some(&launch.agent_session))
+                    .map(|j| (j.request_id.clone(), j.task.clone(), j.base.clone()))
+            })
+        };
+        snap.and_then(|(request_id, task_id, base)| {
+            let id = task_id.as_deref()?;
+            let task = tasks::find(root, id);
+            let clean_res = task.as_ref().ok().map(|t| clean(Path::new(&t.worktree)));
+            Some((request_id, task_id, base, task, clean_res))
+        })
+    } else {
+        None
+    };
     modify(root, |store| {
         let r = store
             .runs
@@ -1188,8 +1466,19 @@ pub fn command(root: &Path, launch: &LaunchContext, command: Command) -> Result<
                     !report.findings.trim().is_empty(),
                     "Report findings are empty"
                 );
+                let current_rev = match scan_rev {
+                    Some((run_id, target, branch_name, source_roots, rev))
+                        if r.id == run_id
+                            && r.target == target
+                            && r.branch == branch_name
+                            && r.source_roots == source_roots =>
+                    {
+                        rev?
+                    }
+                    _ => anyhow::bail!("Run target changed while checking scan report"),
+                };
                 ensure!(
-                    source_revision(r)? == r.source_revision,
+                    current_rev == r.source_revision,
                     "Source changed; scan report is stale"
                 );
                 let completed = r.state == State::Complete;
@@ -1240,14 +1529,20 @@ pub fn command(root: &Path, launch: &LaunchContext, command: Command) -> Result<
                     .iter_mut()
                     .find(|j| j.session_id.as_deref() == Some(&launch.agent_session))
                     .ok_or_else(|| anyhow!("Sub-builder does not own this assignment"))?;
-                let task = tasks::find(
-                    root,
-                    j.task
-                        .as_deref()
-                        .ok_or_else(|| anyhow!("Sub-builder has no checkout"))?,
-                )?;
+                let _task_id = j
+                    .task
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("Sub-builder has no checkout"))?;
+                let (task, clean_res) = match worker_check {
+                    Some((request_id, task_id, base, task_res, clean_res))
+                        if j.request_id == request_id && j.task == task_id && j.base == base =>
+                    {
+                        (task_res?, clean_res)
+                    }
+                    _ => anyhow::bail!("Sub-builder assignment changed while checking worktree"),
+                };
                 let tree = Path::new(&task.worktree);
-                clean(tree)?;
+                clean_res.unwrap_or_else(|| clean(tree))?;
                 ensure!(
                     commit == head(tree)? && commit.chars().all(|c| c.is_ascii_hexdigit()),
                     "Submit the worker checkout's committed HEAD"
@@ -1272,15 +1567,111 @@ pub fn command(root: &Path, launch: &LaunchContext, command: Command) -> Result<
                 j.state = JobState::Complete;
                 j.error = None;
             }
-            Command::Integrate { assignment } => {
-                ensure!(
-                    coordinator,
-                    "Only the owning coordinator can integrate assignments"
-                );
-                integrate(r, &assignment)?;
-            }
+            Command::Integrate { .. } => unreachable!(),
         }
         Ok(r.clone())
+    })
+}
+
+fn integrate_command(root: &Path, launch: &LaunchContext, assignment: &str) -> Result<Run> {
+    let _work = work_lock(root, &launch.project_id)?;
+    let inspected = {
+        let tree = {
+            let _guard = store_lock(root)?;
+            session_run(&load(root)?.runs, &launch.agent_session).map(|r| PathBuf::from(&r.target))
+        };
+        tree.map(|tree| {
+            let res = clean(&tree);
+            (tree, res)
+        })
+    };
+    enum Step {
+        Done(Box<Run>),
+        Merge {
+            run_id: String,
+            tree: PathBuf,
+            commit: String,
+            intent: Box<Job>,
+        },
+    }
+    let step = modify(root, |store| {
+        let r = store
+            .runs
+            .iter_mut()
+            .find(|r| {
+                r.coordinator
+                    .iter()
+                    .chain(r.jobs.iter())
+                    .any(|j| j.session_id.as_deref() == Some(&launch.agent_session))
+            })
+            .ok_or_else(|| anyhow!("Session does not own a provider run"))?;
+        authorize(r, launch)?;
+        ensure!(
+            r.chat_team.is_none(),
+            "Use chat-team commands for chat-owned rounds"
+        );
+        let coordinator = launch.role == Role::Coordinator
+            && r.coordinator
+                .as_ref()
+                .is_some_and(|j| j.session_id.as_deref() == Some(&launch.agent_session));
+        ensure!(
+            coordinator,
+            "Only the owning coordinator can integrate assignments"
+        );
+        match prepare_integrate(
+            r,
+            assignment,
+            inspected.as_ref().map(|(tree, res)| (tree.as_path(), res)),
+        )? {
+            IntegratePlan::AlreadyDone => Ok(Step::Done(Box::new(r.clone()))),
+            IntegratePlan::Adopted => {
+                finished(r);
+                Ok(Step::Done(Box::new(r.clone())))
+            }
+            IntegratePlan::Merge {
+                run_id,
+                tree,
+                commit,
+                intent,
+            } => Ok(Step::Merge {
+                run_id,
+                tree,
+                commit,
+                intent,
+            }),
+        }
+    })?;
+    let Step::Merge {
+        run_id,
+        tree,
+        commit,
+        intent,
+    } = step
+    else {
+        let Step::Done(run) = step else {
+            unreachable!()
+        };
+        return Ok(*run);
+    };
+    let merge_result = write_journal_and_merge(&tree, &run_id, assignment, &commit, &intent)?;
+    modify(root, |store| {
+        let r = get(store, &run_id)?;
+        let index = r
+            .jobs
+            .iter()
+            .position(|j| j.id == assignment)
+            .ok_or_else(|| anyhow!("Unknown assignment"))?;
+        match merge_result {
+            Ok(()) => {
+                finish_integrate(r, index, &tree)?;
+                finished(r);
+                Ok(r.clone())
+            }
+            Err(error) => {
+                fail_integrate(r, index, assignment, &error);
+                Err(error)
+            }
+        }
     })
 }
 fn add_assignments(r: &mut Run, drafts: Vec<AssignmentDraft>) -> Result<()> {
@@ -1367,7 +1758,30 @@ fn job_done(j: &Job) -> bool {
             && j.state == JobState::Complete
             && j.summary.is_some())
 }
-fn integrate(r: &mut Run, id: &str) -> Result<()> {
+enum IntegratePlan {
+    AlreadyDone,
+    Adopted,
+    Merge {
+        run_id: String,
+        tree: PathBuf,
+        commit: String,
+        intent: Box<Job>,
+    },
+}
+
+fn check_inspected_clean(tree: &Path, inspected: Option<(&Path, &Result<()>)>) -> Result<()> {
+    match inspected {
+        Some((path, Ok(()))) if path == tree => Ok(()),
+        Some((path, Err(e))) if path == tree => Err(anyhow!("{e:#}")),
+        _ => anyhow::bail!("Run target changed while checking worktree cleanliness"),
+    }
+}
+
+fn prepare_integrate(
+    r: &mut Run,
+    id: &str,
+    inspected: Option<(&Path, &Result<()>)>,
+) -> Result<IntegratePlan> {
     let tree = target(r)?.to_path_buf();
     let index = r
         .jobs
@@ -1380,7 +1794,7 @@ fn integrate(r: &mut Run, id: &str) -> Result<()> {
         "Reports do not require integration"
     );
     if j.state == JobState::Integrated {
-        return Ok(());
+        return Ok(IntegratePlan::AlreadyDone);
     }
     ensure!(
         matches!(j.state, JobState::Complete | JobState::Integrating),
@@ -1398,36 +1812,48 @@ fn integrate(r: &mut Run, id: &str) -> Result<()> {
         .ok_or_else(|| anyhow!("Sub-builder has no committed result"))?;
     // The intent was saved before merge: adopt a merge completed before a lost reply or crash.
     if j.state == JobState::Integrating && ancestor(&tree, &commit, "HEAD")? {
-        clean(&tree)?;
-    } else {
-        clean(&tree)?;
-        ensure!(
-            head(&tree)? == r.integrated_head,
-            "Target changed outside this run; inspect it before continuing"
-        );
-        ensure!(
-            !r.jobs
-                .iter()
-                .enumerate()
-                .any(|(i, j)| i != index && j.state == JobState::Integrating),
-            "Resolve the current integration first"
-        );
-        r.jobs[index].state = JobState::Integrating;
-        r.jobs[index].integration_base = Some(r.integrated_head.clone());
-        // Persisting the whole store happens in command before this function is called again;
-        // an independent journal makes the Git operation recoverable even on process termination.
-        let journal = tasks::store_dir(&tree)?.join(journal_name(&r.id, id));
-        crate::workspace::atomic_write(&journal, &serde_json::to_vec(&r.jobs[index])?)?;
-        if let Err(error) = run(git(&tree).args(["merge", "--no-ff", "--no-edit", &commit])) {
-            r.state = State::Paused;
-            r.error = Some(format!(
-                "Integration conflict in {id}: {error}. Resolve and commit in the target, then integrate again."
-            ));
-            r.jobs[index].error.clone_from(&r.error);
-            return Err(error);
-        }
+        check_inspected_clean(&tree, inspected)?;
+        finish_integrate(r, index, &tree)?;
+        return Ok(IntegratePlan::Adopted);
     }
-    let integrated = head(&tree)?;
+    check_inspected_clean(&tree, inspected)?;
+    ensure!(
+        head(&tree)? == r.integrated_head,
+        "Target changed outside this run; inspect it before continuing"
+    );
+    ensure!(
+        !r.jobs
+            .iter()
+            .enumerate()
+            .any(|(i, j)| i != index && j.state == JobState::Integrating),
+        "Resolve the current integration first"
+    );
+    r.jobs[index].state = JobState::Integrating;
+    r.jobs[index].integration_base = Some(r.integrated_head.clone());
+    Ok(IntegratePlan::Merge {
+        run_id: r.id.clone(),
+        tree,
+        commit,
+        intent: Box::new(r.jobs[index].clone()),
+    })
+}
+
+/// Write the integration journal (after `Integrating` is saved) and execute `git merge`.
+/// Returns `Err` if writing the journal failed, or `Ok(merge_result)` for the Git merge outcome.
+fn write_journal_and_merge(
+    tree: &Path,
+    run_id: &str,
+    assignment: &str,
+    commit: &str,
+    intent: &Job,
+) -> Result<Result<()>> {
+    let journal = tasks::store_dir(tree)?.join(journal_name(run_id, assignment));
+    crate::workspace::atomic_write(&journal, &serde_json::to_vec(intent)?)?;
+    Ok(run(git(tree).args(["merge", "--no-ff", "--no-edit", commit])).map(|_| ()))
+}
+
+fn finish_integrate(r: &mut Run, index: usize, tree: &Path) -> Result<()> {
+    let integrated = head(tree)?;
     r.jobs[index].state = JobState::Integrated;
     r.jobs[index].integrated_head = Some(integrated.clone());
     // The run repeats its job's error; another job's stays.
@@ -1436,8 +1862,15 @@ fn integrate(r: &mut Run, id: &str) -> Result<()> {
         r.error = None;
     }
     r.integrated_head = integrated;
-    finished(r);
     Ok(())
+}
+
+fn fail_integrate(r: &mut Run, index: usize, id: &str, error: &anyhow::Error) {
+    r.state = State::Paused;
+    r.error = Some(format!(
+        "Integration conflict in {id}: {error}. Resolve and commit in the target, then integrate again."
+    ));
+    r.jobs[index].error.clone_from(&r.error);
 }
 /// A launch prepared in core, with immutable identity and a role-specific briefing.
 pub struct Launch {
@@ -1458,8 +1891,8 @@ pub fn launch(
     project: &Project,
     dispatch: impl FnOnce(Launch) -> Result<String>,
 ) -> Result<Run> {
-    let mut preparing = false;
-    let result = modify(root, |store| {
+    let _work = work_lock(root, project_id)?;
+    let step1 = modify(root, |store| {
         chat::reserve_check(store, project_id, id, job_id)?;
         let r = get(store, id)?;
         ensure!(
@@ -1484,11 +1917,20 @@ pub fn launch(
                 .all(|dep| r.jobs.iter().any(|j| &j.id == dep && job_done(j))),
             "Dependencies are not integrated"
         );
-        preparing = true;
-        target(r)?;
+        Ok((r.clone(), is_coordinator, index, j.request_id.clone()))
+    });
+    let (r, is_coordinator, index, request_id) = match step1 {
+        Ok(values) => values,
+        Err(error) => {
+            record_waiting(root, project_id, id, job_id, &error)?;
+            return Err(error);
+        }
+    };
+    let prepared: Result<_> = (|| {
+        target(&r)?;
         if r.kind == Kind::Scan {
             ensure!(
-                source_revision(r)? == r.source_revision,
+                source_revision(&r)? == r.source_revision,
                 "Source changed; start a new scan round"
             );
         }
@@ -1500,16 +1942,18 @@ pub fn launch(
             WORKER_SCOPE
         };
         let mut mapped = target_project(project, r.task.as_deref(), &r.components)?;
+        let mut worker_task = None;
+        let mut worker_base = None;
         let task = if scope == WORKER_SCOPE && !r.jobs[index.unwrap()].shared_worktree {
             if r.jobs[index.unwrap()].result_kind == ResultKind::Code {
-                clean(target(r)?)?;
+                clean(target(&r)?)?;
                 ensure!(
-                    head(target(r)?)? == r.integrated_head,
+                    head(target(&r)?)? == r.integrated_head,
                     "Target changed outside this run"
                 );
             }
-            let j = &mut r.jobs[index.unwrap()];
-            if j.task.is_none() {
+            let j = &r.jobs[index.unwrap()];
+            let chosen = if j.task.is_none() {
                 // Adopt an already-created worktree after a crash between Git and saving the run.
                 let worker_branch = format!("patchbay/worker/{}/{}", r.id, j.id);
                 let task = tasks::list(root)?
@@ -1530,18 +1974,21 @@ pub fn launch(
                             },
                         )
                     })?;
-                j.base = task.base;
-                j.task = Some(task.id);
-            }
-            mapped = target_project(project, j.task.as_deref(), &j.components)?;
-            j.task.clone()
+                worker_base = task.base;
+                worker_task = Some(task.id.clone());
+                Some(task.id)
+            } else {
+                j.task.clone()
+            };
+            mapped = target_project(project, chosen.as_deref(), &j.components)?;
+            chosen
         } else {
             r.task.clone()
         };
         let j = if is_coordinator {
-            r.coordinator.as_mut().unwrap()
+            r.coordinator.as_ref().unwrap()
         } else {
-            &mut r.jobs[index.unwrap()]
+            &r.jobs[index.unwrap()]
         };
         let mut terminal = j.terminal.clone();
         terminal.id = j.request_id.clone();
@@ -1669,85 +2116,156 @@ pub fn launch(
             extra_env,
             &AllowAll,
         )?;
-        // Setup may defer dispatch before the transport can own this briefing.
-        let _pending = crate::session::PendingBriefing::new(&spec);
-        j.session_id = Some(crate::model::task_session_id(
-            project_id,
-            scope,
-            &terminal.id,
-            task.as_deref(),
-        ));
-        j.state = JobState::Launching;
-        j.error = None;
-        j.launched_ms = now_ms();
+        let session_id =
+            crate::model::task_session_id(project_id, scope, &terminal.id, task.as_deref());
         let launch = Launch {
             project: mapped,
             terminal,
             scope,
             task,
             spec,
-            request_id: j.request_id.clone(),
+            request_id: request_id.clone(),
         };
-        // Commit identity before the provider can issue an authenticated command.
-        save(root, store)?;
-        let result = dispatch(launch);
+        Ok((scope, worker_task, worker_base, session_id, launch))
+    })();
+    let (scope, worker_task, worker_base, session_id, launch) = match prepared {
+        Ok(values) => values,
+        Err(error) => {
+            let _ = modify(root, |store| {
+                let r = get(store, id)?;
+                let j = r
+                    .jobs
+                    .iter_mut()
+                    .chain(r.coordinator.iter_mut())
+                    .find(|j| j.id == job_id);
+                if let Some(j) = j
+                    && j.state == JobState::Pending
+                    && j.request_id == request_id
+                {
+                    j.state = JobState::Failed;
+                    j.error = Some(error.to_string());
+                    r.state = State::Paused;
+                    r.error = Some(error.to_string());
+                }
+                Ok(())
+            });
+            return Err(error);
+        }
+    };
+    // Setup or a pause between steps 1 and 3 may defer dispatch before the transport owns this briefing.
+    let _pending = crate::session::PendingBriefing::new(&launch.spec);
+    let step3 = modify(root, |store| {
+        if let Err(error) = chat::reserve_check(store, project_id, id, job_id) {
+            let msg = error.to_string();
+            if msg.contains("paused or replacing") {
+                anyhow::bail!("Waiting for coordination: {msg}");
+            }
+            return Err(error);
+        }
         let r = get(store, id)?;
+        if r.project_id != project_id || r.state != State::Running {
+            anyhow::bail!("Waiting for coordination: provider run is paused or unavailable");
+        }
+        let j = if is_coordinator {
+            r.coordinator
+                .as_ref()
+                .ok_or_else(|| anyhow!("Unknown job"))?
+        } else {
+            r.jobs
+                .iter()
+                .find(|j| j.id == job_id)
+                .ok_or_else(|| anyhow!("Unknown job"))?
+        };
+        ensure!(
+            j.request_id == request_id
+                && matches!(j.state, JobState::Pending | JobState::Launching),
+            "Waiting for coordination: job state changed before launch"
+        );
+        ensure!(
+            j.dependencies.iter().all(|dep| r
+                .jobs
+                .iter()
+                .any(|other| &other.id == dep && job_done(other))),
+            "Dependencies are not integrated"
+        );
         let j = if is_coordinator {
             r.coordinator.as_mut().unwrap()
         } else {
-            &mut r.jobs[index.unwrap()]
+            r.jobs.iter_mut().find(|j| j.id == job_id).unwrap()
         };
-        match result {
-            Ok(sid) => {
-                j.session_id = Some(sid);
-                j.state = JobState::Running;
-            }
-            Err(error)
-                if error
-                    .downcast_ref::<crate::worktree_setup::Pending>()
-                    .is_some() =>
-            {
-                j.state = JobState::Pending;
-                j.session_id = None;
-                j.launched_ms = 0;
-            }
-            Err(error) => {
-                j.error = Some(error.to_string());
-                r.error = Some(format!(
-                    "Launch unconfirmed: {error}. Reconcile before retrying."
-                ));
+        if scope == WORKER_SCOPE && !j.shared_worktree && j.task.is_none() {
+            j.base = worker_base;
+            j.task = worker_task;
+        }
+        j.session_id = Some(session_id);
+        j.state = JobState::Launching;
+        j.error = None;
+        j.launched_ms = now_ms();
+        Ok(())
+    });
+    if let Err(error) = step3 {
+        record_waiting(root, project_id, id, job_id, &error)?;
+        return Err(error);
+    }
+    let result = dispatch(launch);
+    modify(root, |store| {
+        let r = get(store, id)?;
+        let j = if is_coordinator {
+            r.coordinator
+                .as_mut()
+                .ok_or_else(|| anyhow!("Unknown job"))?
+        } else {
+            r.jobs
+                .iter_mut()
+                .find(|j| j.id == job_id)
+                .ok_or_else(|| anyhow!("Unknown job"))?
+        };
+        if j.request_id == request_id {
+            match result {
+                Ok(sid) => {
+                    j.session_id = Some(sid);
+                    if j.state == JobState::Launching {
+                        j.state = JobState::Running;
+                    }
+                }
+                Err(error)
+                    if error
+                        .downcast_ref::<crate::worktree_setup::Pending>()
+                        .is_some() =>
+                {
+                    if j.state == JobState::Launching {
+                        j.state = JobState::Pending;
+                        j.session_id = None;
+                        j.launched_ms = 0;
+                    }
+                }
+                Err(error) => {
+                    if j.state == JobState::Launching {
+                        j.error = Some(error.to_string());
+                        r.error = Some(format!(
+                            "Launch unconfirmed: {error}. Reconcile before retrying."
+                        ));
+                    }
+                }
             }
         }
         Ok(r.clone())
-    });
-    if let Err(error) = &result
-        && (error.to_string().contains("Waiting for coordination")
-            || error.to_string().contains("concurrency limit"))
+    })
+}
+
+fn record_waiting(
+    root: &Path,
+    project_id: &str,
+    id: &str,
+    job_id: &str,
+    error: &anyhow::Error,
+) -> Result<()> {
+    if error.to_string().contains("Waiting for coordination")
+        || error.to_string().contains("concurrency limit")
     {
         chat::waiting(root, project_id, id, job_id, &error.to_string())?;
     }
-    if let Err(error) = &result
-        && preparing
-    {
-        let _ = modify(root, |store| {
-            let r = get(store, id)?;
-            let j = r
-                .jobs
-                .iter_mut()
-                .chain(r.coordinator.iter_mut())
-                .find(|j| j.id == job_id);
-            if let Some(j) = j
-                && j.state == JobState::Pending
-            {
-                j.state = JobState::Failed;
-                j.error = Some(error.to_string());
-                r.state = State::Paused;
-                r.error = Some(error.to_string());
-            }
-            Ok(())
-        });
-    }
-    result
+    Ok(())
 }
 
 /// Whether work is paused only by a restart or a restored copy, not by a problem of its own.
@@ -2768,5 +3286,319 @@ mod tests {
         .unwrap();
         assert_eq!(r.jobs[0].state, JobState::Integrated);
         assert_eq!(head(&f.root).unwrap(), merged);
+    }
+
+    #[test]
+    fn concurrent_writers_do_not_lose_orchestration_updates() {
+        let mut fixture = None;
+        crate::workspace::run_concurrent_writers(
+            "orchestration::tests::concurrent_writers_do_not_lose_orchestration_updates",
+            4,
+            || {
+                let f = Fixture::new();
+                let root = f.root.clone();
+                fixture = Some(f);
+                root
+            },
+            |root, writer| {
+                for i in 0..25 {
+                    let id = format!("w{writer}-r{i}");
+                    modify(root, |store| {
+                        store.runs.push(Run {
+                            chat_team: None,
+                            auto: None,
+                            id: id.clone(),
+                            project_id: "p".into(),
+                            task: None,
+                            kind: Kind::Scan,
+                            state: State::Stopped,
+                            goal: "goal".into(),
+                            components: vec![],
+                            target: root.display().to_string(),
+                            branch: "main".into(),
+                            source_revision: "rev".into(),
+                            source_roots: vec![],
+                            integrated_head: "head".into(),
+                            jobs: vec![],
+                            coordinator: None,
+                            workers: vec![],
+                            sealed: false,
+                            accepted_partial: false,
+                            created_ms: Some(1),
+                            error: None,
+                        });
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            },
+            |root| {
+                let runs = list(root, "p").unwrap();
+                assert_eq!(runs.len(), 100);
+                for writer in 0..4 {
+                    for i in 0..25 {
+                        let id = format!("w{writer}-r{i}");
+                        assert!(runs.iter().any(|r| r.id == id), "missing run {id}");
+                    }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn launch_dispatch_does_not_hold_the_store_lock() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Scan);
+        let job_id = r.jobs[0].id.clone();
+        let mut second_project_wrote = false;
+        let launched = launch(&f.root, "p", &r.id, &job_id, &f.project, |l| {
+            // Reads, reconciles and another project's writes all proceed during dispatch.
+            let listed = list(&f.root, "p").unwrap();
+            assert_eq!(listed[0].jobs[0].state, JobState::Launching);
+            let reconciled = reconcile_at(&f.root, "p", &[], false, u64::MAX).unwrap();
+            assert_eq!(reconciled[0].jobs[0].state, JobState::Launching);
+            assert_eq!(reconciled[0].state, State::Running);
+            // A second project can write to the shared store while project "p" dispatches.
+            modify(&f.root, |store| {
+                store.runs.push(Run {
+                    chat_team: None,
+                    auto: None,
+                    id: "other-project-run".into(),
+                    project_id: "p2".into(),
+                    task: None,
+                    kind: Kind::Scan,
+                    state: State::Stopped,
+                    goal: "other".into(),
+                    components: vec![],
+                    target: f.root.display().to_string(),
+                    branch: "main".into(),
+                    source_revision: "rev".into(),
+                    source_roots: vec![],
+                    integrated_head: "head".into(),
+                    jobs: vec![],
+                    coordinator: None,
+                    workers: vec![],
+                    sealed: false,
+                    accepted_partial: false,
+                    created_ms: Some(1),
+                    error: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+            second_project_wrote = true;
+            if let Some(file) = context::owned_briefing(&l.spec) {
+                context::remove_owned_briefing_file(&file);
+            }
+            Ok(crate::model::task_session_id(
+                "p",
+                l.scope,
+                &l.terminal.id,
+                l.task.as_deref(),
+            ))
+        })
+        .unwrap();
+        assert!(second_project_wrote);
+        assert_eq!(launched.jobs[0].state, JobState::Running);
+        assert_eq!(list(&f.root, "p2").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_report_submitted_during_dispatch_stays_complete() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Scan);
+        let job_id = r.jobs[0].id.clone();
+        let settled = launch(&f.root, "p", &r.id, &job_id, &f.project, |l| {
+            let sid =
+                crate::model::task_session_id("p", l.scope, &l.terminal.id, l.task.as_deref());
+            let launch_ctx = LaunchContext {
+                generation: None,
+                project_id: "p".into(),
+                task: None,
+                agent_session: sid.clone(),
+                role: Role::Scanner,
+            };
+            command(
+                &f.root,
+                &launch_ctx,
+                Command::SubmitScan { report: report() },
+            )
+            .unwrap();
+            if let Some(file) = context::owned_briefing(&l.spec) {
+                context::remove_owned_briefing_file(&file);
+            }
+            Ok(sid)
+        })
+        .unwrap();
+        assert_eq!(settled.jobs[0].state, JobState::Complete);
+        assert!(settled.jobs[0].report.is_some());
+        assert!(settled.jobs[0].session_id.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_merge_hook_does_not_block_reads_or_pause_the_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let r = f.create(Kind::Implementation);
+        let (r, coordinator) = f.coordinator(&r);
+        let r = f.assignments(&r, &coordinator, vec![]);
+        let r = f.complete_worker(&r, "a", "a.txt", "a");
+        let _r = f.complete_worker(&r, "b", "b.txt", "b");
+
+        let started = f.dir.join("hook-started");
+        let release = f.dir.join("hook-release");
+        let hook_dir = f.root.join(".git/hooks");
+        fs::create_dir_all(&hook_dir).unwrap();
+        let hook = hook_dir.join("post-merge");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done\n",
+                started.display(),
+                release.display(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let root_bg = f.root.clone();
+        let coord_bg = coordinator.clone();
+        let handle = std::thread::spawn(move || {
+            command(
+                &root_bg,
+                &coord_bg,
+                Command::Integrate {
+                    assignment: "a".into(),
+                },
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !started.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(started.exists(), "post-merge hook did not start");
+
+        let coord = r.coordinator.as_ref().unwrap();
+        let coord_record: Record = serde_json::from_value(serde_json::json!({
+            "id": coord.session_id,
+            "requestIds": [coord.request_id],
+            "interrupted": false,
+            "metadata": {
+                "projectId": "p", "projectName": "p", "projectRoot": f.root,
+                "componentId": COORDINATOR_SCOPE, "terminalId": "claude",
+                "name": "claude", "kind": "agent"
+            },
+            "spec": {
+                "id": coord.session_id, "command": "sh", "cwd": f.root,
+                "env": {}, "ready_when": "", "service": false
+            },
+            "history": [],
+            "launchCommand": "",
+            "snapshot": {
+                "generation": 1, "running": true, "exitCode": null, "data": "", "end": 0,
+                "truncated": false, "startedMs": 0, "exitedMs": null,
+                "status": crate::status::SessionStatus::default()
+            }
+        }))
+        .unwrap();
+
+        // While git merge's post-merge hook is running, list and reconcile succeed and do not pause the run.
+        let listed = list(&f.root, "p").unwrap();
+        assert_eq!(listed[0].state, State::Running);
+        assert_eq!(listed[0].jobs[0].state, JobState::Integrating);
+        let reconciled = reconcile_at(&f.root, "p", &[coord_record], false, u64::MAX).unwrap();
+        assert_eq!(reconciled[0].state, State::Running);
+        assert_eq!(reconciled[0].jobs[0].state, JobState::Integrating);
+
+        fs::write(&release, b"go").unwrap();
+        let integrated = handle.join().unwrap().unwrap();
+        assert_eq!(integrated.state, State::Running);
+        assert_eq!(integrated.jobs[0].state, JobState::Integrated);
+    }
+
+    #[test]
+    fn stop_during_dispatch_waits_for_the_launch_to_settle() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let f = Fixture::new();
+        let r = f.create(Kind::Scan);
+        let job_id = r.jobs[0].id.clone();
+
+        let entered = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let stop_done = Arc::new(AtomicBool::new(false));
+
+        let entered_bg = Arc::clone(&entered);
+        let release_bg = Arc::clone(&release);
+        let root_bg = f.root.clone();
+        let project_bg = f.project.clone();
+        let run_id_bg = r.id.clone();
+        let job_id_bg = job_id.clone();
+        let launch_thread = std::thread::spawn(move || {
+            launch(&root_bg, "p", &run_id_bg, &job_id_bg, &project_bg, |l| {
+                entered_bg.store(true, Ordering::SeqCst);
+                while !release_bg.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                if let Some(file) = context::owned_briefing(&l.spec) {
+                    context::remove_owned_briefing_file(&file);
+                }
+                Ok("settled-session".into())
+            })
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !entered.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(entered.load(Ordering::SeqCst));
+
+        let root_stop = f.root.clone();
+        let run_id_stop = r.id.clone();
+        let stop_done_bg = Arc::clone(&stop_done);
+        let stop_thread = std::thread::spawn(move || {
+            let result = control(&root_stop, "p", &run_id_stop, Control::Stop);
+            stop_done_bg.store(true, Ordering::SeqCst);
+            result
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !stop_done.load(Ordering::SeqCst),
+            "Stop returned before the in-flight launch settled"
+        );
+
+        release.store(true, Ordering::SeqCst);
+        launch_thread.join().unwrap().unwrap();
+        let stopped = stop_thread.join().unwrap().unwrap();
+        assert_eq!(stopped.state, State::Stopped);
+        assert_eq!(
+            stopped.jobs[0].session_id.as_deref(),
+            Some("settled-session")
+        );
+    }
+
+    #[test]
+    fn driver_lock_is_exclusive_and_detects_takeover() {
+        let f = Fixture::new();
+        let first = drive_as(&f.root, "p", "proc-a").unwrap().unwrap();
+        assert!(first.taken_over());
+        assert!(drive_as(&f.root, "p", "proc-b").unwrap().is_none());
+        assert!(drive_as(&f.root, "p", "proc-a").unwrap().is_none());
+        drop(first);
+
+        let same = drive_as(&f.root, "p", "proc-a").unwrap().unwrap();
+        assert!(!same.taken_over());
+        drop(same);
+
+        let takeover = drive_as(&f.root, "p", "proc-b").unwrap().unwrap();
+        assert!(takeover.taken_over());
+        drop(takeover);
+
+        let back = drive_as(&f.root, "p", "proc-a").unwrap().unwrap();
+        assert!(back.taken_over());
     }
 }
