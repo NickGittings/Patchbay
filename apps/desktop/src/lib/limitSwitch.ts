@@ -245,7 +245,8 @@ export async function continueStage(
   device: DeviceManifest,
   { automatic = false } = {},
 ) {
-  if (useLimits.getState().busy[work.key]) return
+  const { busy, done } = useLimits.getState()
+  if (busy[work.key] || done[work.key]) return
   setBusy(work.key, true)
   try {
     await switchWork(work, device, automatic)
@@ -477,6 +478,11 @@ function wait(key: string, atMs: number | undefined) {
   })
 }
 
+/** Whether automatic mode still has `work`'s stop to answer, after waiting on something else. */
+const stillAutomatic = (work: LimitedWork) =>
+  savedBackups().mode === 'auto' &&
+  limitedWork(work.projectId).some((w) => w.key === work.key && limitPending(w.sid, w.session))
+
 const NO_BACKUP = 'No backup agent has usage left.'
 /** Automatic mode's answer to one stop. Whatever it can't do is left for the user, with why. */
 async function handle(work: LimitedWork) {
@@ -487,6 +493,7 @@ async function handle(work: LimitedWork) {
       refreshUsage({ force: work.record.metadata.adapter === 'antigravity' }),
       loadBackupModels(agentDevices(useStore.getState().devices)),
     ])
+    if (!stillAutomatic(work)) return
     const decision = decideBackup(
       { role: work.role, stopped: work.preset, model: work.model, exclude: work.exclude },
       backupContext(),
@@ -495,6 +502,7 @@ async function handle(work: LimitedWork) {
     if (decision.kind === 'wait' && !work.job) return wait(work.key, decision.atMs)
     const presets = decision.kind === 'switch' ? decision.presets : work.job ? backupsFor(work) : []
     preset = await firstUsable(presets, (p) => checkUnattended(p, work))
+    if (!stillAutomatic(work)) return
     if (!preset) {
       fail(work.key, NO_BACKUP)
       notifyUsage(`${work.label}: ${work.preset.name} is at its usage limit. ${NO_BACKUP}`)
@@ -538,12 +546,27 @@ async function handleLead(projectId: string, session: SessionState) {
   const record = useStore.getState().sessionRecords.find((r) => r.id === team.lead.sessionId)
   if (!record || team.reset) return
   const key = limitKey(record.id, session)
+  // The user may answer it, or turn automatic mode off, during each wait below.
+  const pending = () => {
+    const latest = projectTeam(projectId)
+    const now = useStore.getState().sessions[record.id]
+    return (
+      savedBackups().mode === 'auto' &&
+      latest?.id === team.id &&
+      latest.lead.sessionId === record.id &&
+      !latest.reset &&
+      !!now &&
+      limitKey(record.id, now) === key &&
+      limitPending(record.id, now)
+    )
+  }
   setBusy(key, true)
   try {
     await Promise.all([
       refreshUsage({ force: record.metadata.adapter === 'antigravity' }),
       loadBackupModels(agentDevices(useStore.getState().devices)),
     ])
+    if (!pending()) return
     const stopped = recordPreset(record)
     const past = leadTried.get(projectId)
     const earlier = past && Date.now() - past.atMs < LEAD_TRIED_MS ? past.ids : []
@@ -559,10 +582,14 @@ async function handleLead(projectId: string, session: SessionState) {
     if (decision.kind === 'wait') return wait(key, decision.atMs)
     const preset =
       decision.kind === 'switch'
-        ? await firstUsable(decision.presets, (p) => checkUnattended(p, { projectId, task: null }))
+        ? await firstUsable(decision.presets, (p) =>
+            checkUnattended(p, { projectId, task: team.task }),
+          )
         : undefined
+    if (!pending()) return
     if (!preset) return fail(key, NO_BACKUP)
     await changeChatAgent(projectId, team.task, preset.id, preset.backupModel)
+    finish(key)
     leadTried.set(projectId, { ids: [...earlier, stopped.id], atMs: Date.now() })
     notifyUsage(
       `${switchText('Chat lead', stopped.name, preset.name)}. Send your last message again.`,
@@ -646,24 +673,34 @@ export const leadReviewer = (projectId: string, sid: string) =>
 export async function reviewerBackup(projectId: string, sid: string) {
   const work = limitedWork(projectId).find((w) => w.sid === sid)
   if (!work || !limitPending(sid, work.session)) return undefined
-  if (useLimits.getState().waits[work.key]) return 'pending' as const
-  await Promise.all([
-    refreshUsage({ force: work.record.metadata.adapter === 'antigravity' }),
-    loadBackupModels(agentDevices(useStore.getState().devices)),
-  ])
-  const decision = decideBackup(
-    { role: 'review', stopped: work.preset, model: work.model, exclude: work.exclude },
-    backupContext(),
-  )
-  if (decision.kind === 'wait') {
-    waiting.set(work.key, sid)
-    wait(work.key, decision.atMs)
-    return 'pending' as const
+  const { busy, waits } = useLimits.getState()
+  if (busy[work.key] || waits[work.key]) return 'pending' as const
+  let preset: DeviceManifest | undefined
+  setBusy(work.key, true)
+  try {
+    await Promise.all([
+      refreshUsage({ force: work.record.metadata.adapter === 'antigravity' }),
+      loadBackupModels(agentDevices(useStore.getState().devices)),
+    ])
+    // Judged again by the next round: it may be working again, or be the user's to answer.
+    if (!stillAutomatic(work)) return 'pending' as const
+    const decision = decideBackup(
+      { role: 'review', stopped: work.preset, model: work.model, exclude: work.exclude },
+      backupContext(),
+    )
+    if (decision.kind === 'wait') {
+      waiting.set(work.key, sid)
+      wait(work.key, decision.atMs)
+      return 'pending' as const
+    }
+    preset =
+      decision.kind === 'switch'
+        ? await firstUsable(decision.presets, (p) => checkUnattended(p, work))
+        : undefined
+    if (!stillAutomatic(work)) return 'pending' as const
+  } finally {
+    setBusy(work.key, false)
   }
-  const preset =
-    decision.kind === 'switch'
-      ? await firstUsable(decision.presets, (p) => checkUnattended(p, work))
-      : undefined
   if (!preset) {
     fail(work.key, NO_BACKUP)
     return undefined

@@ -689,15 +689,31 @@ async function resolveAutoMergeRequest(
   project: Project,
   source: AutoSnapshot['source'],
   run: AutoRun,
+  /** The checkout a stopped merge agent left its work in, for the agent that continues it. */
+  continuing?: Pick<Worktree, 'path'>,
 ): Promise<MergeRequest> {
   const { destinationBranch } = run.merge
   let request: MergeRequest
-  try {
-    request = await mergeDestinationResolve(project, source.path, source.branch!, destinationBranch)
-  } finally {
-    // Publish a newly registered checkout, including when validation failed after creation.
-    void refreshTasks(project.projectId).catch(() => {})
-  }
+  // Resolving refuses a checkout with changes; the launch checks what a stopped agent left.
+  if (continuing)
+    request = {
+      source: source.path,
+      sourceBranch: source.branch!,
+      destination: continuing.path,
+      destinationBranch,
+    }
+  else
+    try {
+      request = await mergeDestinationResolve(
+        project,
+        source.path,
+        source.branch!,
+        destinationBranch,
+      )
+    } finally {
+      // Publish a newly registered checkout, including when validation failed after creation.
+      void refreshTasks(project.projectId).catch(() => {})
+    }
   // Pin the reviewed HEAD whenever Auto saw one, also after an ask-mode Merge now: a commit landing
   // between approval and launch must not merge unreviewed.
   return run.reviewedHead ? { ...request, expectedSourceHead: run.reviewedHead } : request
@@ -1854,11 +1870,14 @@ export async function resumeAutoWithAgent(
   // An agent outside any known subscription, such as OpenRouter, is replaced where it stopped.
   const limited = runAgents(run).some(onLimited) ? onLimited : (id: string) => id === own
   const standing = (id: string) => (limited(id) ? deviceId : (run.backup?.agents[id]?.device ?? id))
+  // A stand-in is only this stage's: the preset it stood for keeps its roles in later stages.
+  const stoodIn = (id: string) => (run.backup?.agents[id]?.device ?? id) !== id
+  const replaced = (id: string) => limited(id) && !stoodIn(id)
   // Two of the run's own presets can come to run the same agent, which is needed once.
   const swap = (ids?: string[]) =>
     ids
       ?.filter((id, i) => ids.findIndex((other) => standing(other) === standing(id)) === i)
-      .map((id) => (limited(id) ? deviceId : id))
+      .map((id) => (replaced(id) ? deviceId : id))
   const backupModel =
     preset && matchedPreset({ stopped: preset, model, role }, device, backupContext()).backupModel
   const takeover = {
@@ -1871,7 +1890,9 @@ export async function resumeAutoWithAgent(
         }
       : {}),
   }
-  const others = Object.entries(run.backup?.agents ?? {}).filter(([id]) => !limited(id))
+  const standIns = Object.entries(run.backup?.agents ?? {}).flatMap(([id, current]) =>
+    !limited(id) ? [[id, current]] : stoodIn(id) ? [[id, takeover]] : [],
+  )
   patch(
     projectId,
     task,
@@ -1879,7 +1900,7 @@ export async function resumeAutoWithAgent(
       agents: {
         ...run.agents,
         ...Object.fromEntries(
-          AUTO_AGENT_ROLES.filter((role) => limited(agentFor(run, role))).map((role) => [
+          AUTO_AGENT_ROLES.filter((role) => replaced(agentFor(run, role))).map((role) => [
             role,
             deviceId,
           ]),
@@ -1889,8 +1910,11 @@ export async function resumeAutoWithAgent(
       scanners: swap(run.scanners),
       workers: swap(run.workers),
       backup: {
-        agents: { ...Object.fromEntries(others), [deviceId]: takeover },
-        tried: run.backup?.tried ?? [],
+        agents: {
+          ...Object.fromEntries(standIns),
+          ...(runAgents(run).some(replaced) ? { [deviceId]: takeover } : {}),
+        },
+        tried: [...new Set([...(run.backup?.tried ?? []), ...(preset ? [preset.id] : [])])],
       },
     },
     `Continuing with ${terminal.name}`,
@@ -4526,7 +4550,12 @@ async function drive(projectId: string, task: string | null) {
         }
         if (destination) checkOwner(destination)
         // Resolution may create a checkout and finish after Pause or Stop.
-        const request = await resolveAutoMergeRequest(project, snapshot.source, run)
+        const request = await resolveAutoMergeRequest(
+          project,
+          snapshot.source,
+          run,
+          continuation ? destination : undefined,
+        )
         if (!live() || !useStore.getState().serviceConnected || !driveable(projectId, task)) return
         checkOwner(
           worktrees.find((w) => w.path === request.destination) ?? { path: request.destination },

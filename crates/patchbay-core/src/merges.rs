@@ -11,6 +11,7 @@ use crate::pty::SessionSpec;
 use crate::session::Record;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -860,6 +861,83 @@ pub fn source_changes(
     status_entries(Path::new(&source.path))
 }
 
+/// The files `git status --porcelain` entries name, both sides of a rename, whatever is staged.
+fn entry_paths(entries: &[String]) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter_map(|entry| entry.get(3..))
+        .flat_map(|paths| paths.split(" -> "))
+        .map(|path| path.trim_matches('"').to_owned())
+        .collect()
+}
+
+/// As `pending_commit`, after an agent asked to commit `confirmed` stopped: it may have staged
+/// those files already, which changes their status codes but not which files they are.
+fn continued_commit(
+    source: &mut Worktree,
+    expected_branch: &str,
+    confirmed: Option<&[String]>,
+    common: &Path,
+) -> Result<Option<Vec<String>>> {
+    settled(source, expected_branch, "source", common)?;
+    let changes = status_entries(Path::new(&source.path))?;
+    let staged = confirmed.is_some_and(|confirmed| entry_paths(confirmed) == entry_paths(&changes));
+    let confirmed = if staged {
+        Some(changes.as_slice())
+    } else {
+        confirmed
+    };
+    pending_commit(source, expected_branch, confirmed, common)
+}
+
+/// Whether the source moved past `reviewed` only by the commit the user confirmed.
+fn committed_confirmed(source: &Worktree, reviewed: &str, confirmed: &[String]) -> Result<bool> {
+    let root = Path::new(&source.path);
+    let parents = git::run(git::git(root).args(["rev-parse", &format!("{}^@", source.head)]))?;
+    if parents.trim() != reviewed {
+        return Ok(false);
+    }
+    let changed = git::run(git::git(root).args([
+        "diff",
+        "--name-only",
+        "--no-renames",
+        reviewed,
+        &source.head,
+    ]))?;
+    Ok(changed
+        .lines()
+        .map(|path| path.trim_matches('"').to_owned())
+        .collect::<BTreeSet<_>>()
+        == entry_paths(confirmed))
+}
+
+/// The destination an agent stopped in, which may hold its edits or its unfinished merge of
+/// `source_head`. Any other operation isn't its work. Returns whether that merge is in progress.
+fn continued(
+    tree: &mut Worktree,
+    expected_branch: &str,
+    source_head: &str,
+    common: &Path,
+) -> Result<(Vec<PathBuf>, bool)> {
+    let (dirs, busy) = read_tree(tree, common)?;
+    ensure!(
+        tree.branch.as_deref() == Some(expected_branch),
+        "The destination branch changed; refresh Review and try again"
+    );
+    if busy {
+        let own = OPERATION_MARKERS
+            .iter()
+            .all(|marker| *marker == "MERGE_HEAD" || !dirs[0].join(marker).exists())
+            && git::run(git::git(Path::new(&tree.path)).args(["rev-parse", "MERGE_HEAD"]))?.trim()
+                == source_head;
+        ensure!(
+            own,
+            "The destination worktree has another operation in progress; finish or abort it first"
+        );
+    }
+    Ok((dirs, busy))
+}
+
 fn checked_tree(trees: &[Worktree], path: &str, role: &str) -> Result<Worktree> {
     let tree = trees.iter().find(|t| t.path == path).with_context(|| {
         format!("The {role} worktree is missing or isn't in this project's repository")
@@ -867,7 +945,9 @@ fn checked_tree(trees: &[Worktree], path: &str, role: &str) -> Result<Worktree> 
     Ok(tree.clone())
 }
 
-/// Validate the selected checkouts again immediately before building the launch.
+/// Validate the selected checkouts again immediately before building the launch. A `terminal`
+/// with a `continuation` takes over from a stopped merge agent, so it accepts what that agent
+/// left: its commit of the confirmed changes, its edits and its unfinished merge.
 ///
 /// # Errors
 /// Fails for missing, foreign, detached, identical, dirty, or busy worktrees, source changes
@@ -887,25 +967,45 @@ pub fn prepare(
         "Choose a different destination branch and worktree"
     );
     let common = git::common_dir(Path::new(&project.root))?.canonicalize()?;
-    let commit = pending_commit(
-        &mut source,
-        &request.source_branch,
-        request.commit_source.as_deref(),
-        &common,
-    )?;
+    let continuing = terminal.continuation.is_some();
+    let confirmed = request.commit_source.as_deref();
+    let commit = if continuing {
+        continued_commit(&mut source, &request.source_branch, confirmed, &common)?
+    } else {
+        pending_commit(&mut source, &request.source_branch, confirmed, &common)?
+    };
+    if let Some(reviewed) = &request.expected_source_head
+        && *reviewed != source.head
+    {
+        let own_commit = match confirmed.filter(|_| continuing && commit.is_none()) {
+            Some(confirmed) => committed_confirmed(&source, reviewed, confirmed)?,
+            None => false,
+        };
+        ensure!(
+            own_commit,
+            "The source changed since review; review again before merging"
+        );
+    }
+    let (destination_dirs, merging) = if continuing {
+        continued(
+            &mut destination,
+            &request.destination_branch,
+            &source.head,
+            &common,
+        )?
+    } else {
+        let dirs = clean(
+            &mut destination,
+            &request.destination_branch,
+            "destination",
+            &common,
+        )?;
+        (dirs, false)
+    };
     ensure!(
-        request
-            .expected_source_head
-            .as_ref()
-            .is_none_or(|head| *head == source.head),
-        "The source changed since review; review again before merging"
+        !merging || commit.is_none(),
+        "The source has uncommitted changes while its merge is in progress; finish or abort it first"
     );
-    let destination_dirs = clean(
-        &mut destination,
-        &request.destination_branch,
-        "destination",
-        &common,
-    )?;
     let mut terminal = terminal.clone();
     // One slot per destination, regardless of source branch or agent preset.
     terminal.id = crate::workspace::session_id(&destination.path, MERGE_SCOPE, "destination");
@@ -938,11 +1038,25 @@ pub fn prepare(
     } else {
         "Work only in the destination worktree."
     };
+    let preconditions = if continuing {
+        "The previous merge agent stopped partway, so the destination may hold its uncommitted changes or its unfinished merge of this source. Before changing anything, verify both paths still belong to this repository, both branches and HEADs still match the values above, and the destination holds only what Continuing earlier work lists. Stop and report if a precondition changed.".to_owned()
+    } else {
+        format!(
+            "Before changing anything, verify both paths still belong to this repository, both branches and HEADs still match the values above, {clean_scope}, and neither has a merge, rebase, cherry-pick, or revert in progress. Stop and report if a precondition changed."
+        )
+    };
+    let merge_step = if merging {
+        format!(
+            "The merge of {merge_target} is already in progress: continue it, without aborting or restarting it,"
+        )
+    } else {
+        format!("Merge {merge_target} using git merge --no-commit --no-ff,")
+    };
     let mut text = format!(
         "# Patchbay local merge\n\nProject: {}\n\nSource worktree: {}\nSource branch: {}\nSource HEAD: {}\n\nDestination worktree: {}\nDestination branch: {}\nDestination HEAD: {}\n\n\
          Integrate the entire committed source branch into the destination branch. Review's component filters do not limit this job.\n\n\
-         Before changing anything, verify both paths still belong to this repository, both branches and HEADs still match the values above, {clean_scope}, and neither has a merge, rebase, cherry-pick, or revert in progress. Stop and report if a precondition changed.\n\n\
-         {commit_steps}{work_scope} Merge {merge_target} using git merge --no-commit --no-ff, resolving conflicts while preserving the intent of both branches. Read the repository's contribution instructions and run the relevant checks. Complete the local merge commit only after those checks pass. If already integrated, report that no merge is needed. If blocked or checks fail, report what remains and leave the work available for user review. Never reset, discard, stash, or commit unrelated changes. {source_rule}\n",
+         {preconditions}\n\n\
+         {commit_steps}{work_scope} {merge_step} resolving conflicts while preserving the intent of both branches. Read the repository's contribution instructions and run the relevant checks. Complete the local merge commit only after those checks pass. If already integrated, report that no merge is needed. If blocked or checks fail, report what remains and leave the work available for user review. Never reset, discard, stash, or commit unrelated changes. {source_rule}\n",
         project.name,
         source.path,
         request.source_branch,
@@ -952,7 +1066,7 @@ pub fn prepare(
         destination.head,
     );
     // The commit made for this merge is newer than anything a saved review saw.
-    let reviewed_head = if commit.is_some() {
+    let reviewed_head = if commit.is_some() || (continuing && confirmed.is_some()) {
         ""
     } else {
         source.head.as_str()
@@ -2330,6 +2444,77 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("destination worktree"));
+    }
+
+    fn replacement(f: &Fixture) -> Result<String> {
+        let mut terminal = Fixture::terminal("claude");
+        terminal.continuation = Some(Box::new(crate::model::Continuation {
+            agent: "Codex".into(),
+            stage: "Merge".into(),
+            since_ms: None,
+        }));
+        let job = prepare(&f.project, &f.request, &terminal, &AllowAll, None)?;
+        let body = fs::read_to_string(&job.spec.env[context::CONTEXT_ENV])?;
+        context::remove_owned_briefing_file(&context::owned_briefing(&job.spec).unwrap());
+        Ok(body)
+    }
+
+    #[test]
+    fn a_replacement_continues_the_stopped_agents_merge() {
+        let f = Fixture::new();
+        let root = Path::new(&f.project.root);
+        let source = Path::new(&f.request.source);
+        fs::write(source.join("new.txt"), "feature\n").unwrap();
+        git::run(git::git(source).args(["add", "."])).unwrap();
+        git::run(git::git(source).args(["commit", "-qm", "feature"])).unwrap();
+        fs::write(root.join("notes.txt"), "left behind").unwrap();
+        assert!(f.error().contains("uncommitted"));
+        assert!(
+            replacement(&f)
+                .unwrap()
+                .contains("using git merge --no-commit")
+        );
+        git::run(git::git(root).args(["merge", "--no-commit", "--no-ff", "feature"])).unwrap();
+        assert!(f.error().contains("in progress"));
+        let body = replacement(&f).unwrap();
+        assert!(body.contains("already in progress: continue it"));
+        assert!(body.contains("Continuing earlier work"));
+        assert!(!body.contains("worktrees are clean"));
+        // The source moved on: what is being merged is no longer what was asked for.
+        git::run(git::git(source).args(["commit", "-q", "--allow-empty", "-m", "later"])).unwrap();
+        assert!(
+            replacement(&f)
+                .unwrap_err()
+                .to_string()
+                .contains("another operation")
+        );
+    }
+
+    #[test]
+    fn a_replacement_accepts_only_the_confirmed_source_commit() {
+        let mut f = Fixture::new();
+        let source = PathBuf::from(&f.request.source);
+        let reviewed = git::run(git::git(&source).args(["rev-parse", "HEAD"])).unwrap();
+        f.request.expected_source_head = Some(reviewed.trim().into());
+        f.request.commit_source = Some(dirty_source(&f));
+        git::run(git::git(&source).args(["add", "-A"])).unwrap();
+        assert!(f.error().contains("review them"));
+        assert!(
+            replacement(&f)
+                .unwrap()
+                .contains("Commit the source changes first")
+        );
+        git::run(git::git(&source).args(["commit", "-qm", "confirmed"])).unwrap();
+        assert!(f.error().contains("changed since review"));
+        let body = replacement(&f).unwrap();
+        assert!(!body.contains("Commit the source changes first"));
+        git::run(git::git(&source).args(["commit", "-q", "--allow-empty", "-m", "later"])).unwrap();
+        assert!(
+            replacement(&f)
+                .unwrap_err()
+                .to_string()
+                .contains("changed since review")
+        );
     }
 
     #[test]

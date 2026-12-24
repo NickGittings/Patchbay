@@ -6925,13 +6925,53 @@ test('a stand-in reviewer that runs out is the one replaced, beside the other st
   expect(autoRun('p', 't')).toMatchObject({
     status: 'running',
     stage: 'review',
-    reviewers: ['claude', 'other'],
+    // The stand-in ran out, not the run's own reviewer, which later stages still use.
+    device: 'codex',
+    agents: {},
+    reviewers: ['codex', 'other'],
+    backup: { tried: ['codex', 'other', 'antigravity'] },
   })
   expect(autoRun('p', 't')?.backup?.agents).toMatchObject({
-    claude: { device: 'claude' },
+    codex: { device: 'claude' },
     other: { device: 'custom' },
   })
-  expect(autoRun('p', 't')?.backup?.agents).not.toHaveProperty('codex')
+  expect(autoRun('p', 't')?.backup?.agents).not.toHaveProperty('claude')
+})
+
+test('a merge moved to a backup continues in the checkout as it was left', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({
+    stage: 'merge',
+    effort: 'light',
+    sessionId: undefined,
+    sessionOwned: undefined,
+    merge: { mode: 'auto', destinationBranch: 'main', cleanup: 'keep' },
+    reviewedHead: 'abc',
+    backup: {
+      agents: {
+        codex: { device: 'claude', continuation: { agent: 'Codex', stage: 'Merge' } },
+      },
+      tried: ['codex'],
+    },
+  })
+  vi.mocked(ipc.reviewRead).mockResolvedValue(findings())
+  vi.mocked(ipc.gitWorktrees).mockResolvedValue([
+    tree,
+    { ...tree, path: '/main', branch: 'main', main: true },
+  ])
+  vi.mocked(jobs.startMerge).mockResolvedValue({
+    ...started('merge-s'),
+    request: {} as never,
+  } as never)
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(jobs.startMerge).toHaveBeenCalled())
+  })
+  expect(ipc.mergeDestinationResolve).not.toHaveBeenCalled()
+  expect(vi.mocked(jobs.startMerge).mock.calls[0][0]).toMatchObject({
+    device: { id: 'claude', continuation: { agent: 'Codex' } },
+    request: { destination: '/main', destinationBranch: 'main', expectedSourceHead: 'abc' },
+  })
 })
 
 test('work changed since its validation is validated again after a reviewer’s limit', async () => {

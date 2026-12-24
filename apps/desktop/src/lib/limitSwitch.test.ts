@@ -60,15 +60,23 @@ import { useStore } from '../store'
 import { PLAN_SCOPE, type DeviceManifest, type SessionRecord, type SessionState } from '../types'
 import { controlTeam, projectTeam, retryOnAgent, useChatTeams, type ChatTeam } from './chatTeams'
 import { mergeOutcome, reviewRead, terminalPrompt } from './ipc'
-import { useLimits } from './limitState'
-import { continueStage, followLimits, limitedWork, retryJobOnAgent } from './limitSwitch'
+import { setLimitsFollowed, useLimits } from './limitState'
+import {
+  continueStage,
+  followLimits,
+  limitedWork,
+  retryJobOnAgent,
+  reviewerBackup,
+} from './limitSwitch'
+import { changeChatAgent } from './chatAgent'
+import { requireDeviceAuth } from './providerAuth'
 import { implementPlannerPlan } from './planHandoff'
 import { startMerge, startReviewAgents } from './reviewAgents'
 import { fixReviewFindings } from './reviewHandoff'
 import { startTerminal } from './sessions'
 import { recordStageLaunch } from './stageRecord'
 import { stopAndWait } from './stopAndWait'
-import { useUsage } from './usage'
+import { refreshUsage, useUsage } from './usage'
 
 const preset = (id: 'claude' | 'codex' | 'antigravity') =>
   ({
@@ -234,6 +242,7 @@ test('a reviewer is replaced in its own lane, unless it already wrote its findin
   await continueStage(work, codex)
   expect(limitedWork('p')).toEqual([])
   expect(stopAndWait).not.toHaveBeenCalled()
+  useLimits.setState({ done: {} })
   vi.mocked(reviewRead).mockResolvedValueOnce(findings(false))
   await continueStage(work, codex)
   expect(startReviewAgents).toHaveBeenCalledWith(
@@ -257,6 +266,10 @@ test('a merge that already finished is not started again', async () => {
   const [work] = limitedWork('p')
   await continueStage(work, codex)
   expect(startMerge).not.toHaveBeenCalled()
+  // Answered: a second switch of the same stop does nothing.
+  await continueStage(work, codex)
+  expect(startMerge).not.toHaveBeenCalled()
+  useLimits.setState({ done: {} })
   await continueStage(work, codex)
   expect(startMerge).toHaveBeenCalledWith(expect.objectContaining({ request }))
 })
@@ -384,4 +397,82 @@ test('a lead’s running stage goes on under the new agent', async () => {
     }),
   )
   vi.mocked(projectTeam).mockReturnValue(undefined)
+})
+
+/** Holds the usage reading automatic mode waits on, until the returned function is called. */
+function holdUsage() {
+  let release = () => {}
+  const reading = new Promise<null>((resolve) => {
+    release = () => resolve(null)
+  })
+  vi.mocked(refreshUsage).mockReturnValueOnce(reading)
+  return () => release()
+}
+
+test.each([
+  ['automatic mode is turned off', () => mode('ask')],
+  ['the stop is answered', () => useLimits.setState({ done: { [limitedWork('p')[0].key]: true } })],
+])('nothing switches when %s while usage is read', async (_, change) => {
+  mode('auto')
+  stop = followLimits()
+  const release = holdUsage()
+  stopped('implement')
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(refreshUsage).toHaveBeenCalledTimes(1)
+  change()
+  release()
+  await flush()
+  expect(implementPlannerPlan).not.toHaveBeenCalled()
+  expect(useLimits.getState()).toMatchObject({ busy: {}, failed: {} })
+})
+
+const leadTeam = (sessionId = 's') =>
+  ({ id: 'team', projectId: 'p', task: 't', lead: { sessionId }, requests: [] }) as never
+
+test.each([
+  ['once, checked in its own worktree', () => {}, 1],
+  [
+    'not after another lead took over',
+    () => vi.mocked(projectTeam).mockReturnValue(leadTeam('x')),
+    0,
+  ],
+])('a lead at its limit is replaced %s', async (_, change, calls) => {
+  vi.mocked(projectTeam).mockReturnValue(leadTeam())
+  mode('auto')
+  stop = followLimits()
+  const release = holdUsage()
+  stopped(null)
+  await flush()
+  expect(refreshUsage).toHaveBeenCalledTimes(1)
+  change()
+  release()
+  await vi.advanceTimersByTimeAsync(40_000)
+  expect(changeChatAgent).toHaveBeenCalledTimes(calls)
+  if (calls)
+    expect(requireDeviceAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'codex' }),
+      'p',
+      't',
+      undefined,
+      false,
+    )
+  vi.mocked(projectTeam).mockReturnValue(undefined)
+})
+
+test('overlapping checks of a lead’s reviewer choose one replacement', async () => {
+  mode('auto')
+  stopped('review', { base: 'main' }, { componentId: '__review__' })
+  setLimitsFollowed(START)
+  const release = holdUsage()
+  const first = reviewerBackup('p', 's')
+  expect(await reviewerBackup('p', 's')).toBe('pending')
+  release()
+  expect(await first).toMatchObject({ preset: { id: 'codex' } })
+  const again = holdUsage()
+  const second = reviewerBackup('p', 's')
+  mode('ask')
+  again()
+  expect(await second).toBe('pending')
+  expect(await reviewerBackup('p', 's')).toBeUndefined()
+  setLimitsFollowed(undefined)
 })
