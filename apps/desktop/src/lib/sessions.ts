@@ -843,16 +843,15 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         { atRunStart: true },
       )
     }
-    // A resumed planner may keep its earlier briefing, whose highlights stay the ones it knows.
-    if (
-      launch.started &&
-      componentId === PLAN_SCOPE &&
-      !useStore
+    if (launch.started && componentId === PLAN_SCOPE) {
+      // A resumed planner may keep its earlier briefing, whose highlights stay the ones it knows.
+      // Without its record that isn't known, so the warning stays too.
+      const record = useStore
         .getState()
         .sessionRecords.find((r) => r.id === sid && r.requestIds?.at(-1) === requestId)
-        ?.conversationBriefing?.outdated
-    )
-      markPlanStarted(launch.projectId, sid, launch.highlighted)
+      if (record ? !record.conversationBriefing?.outdated : !launch.restart)
+        markPlanStarted(launch.projectId, sid, launch.highlighted)
+    }
     if (launch.started && !launch.freshConversation && componentId === PLAN_SCOPE) {
       if (
         launch.story ||

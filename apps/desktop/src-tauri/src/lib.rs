@@ -1013,6 +1013,9 @@ async fn plan_start(
         let story_section = stories::planner_section(&story_root, story.as_deref()).map_err(err)?;
         let explicit_round = scan_round.is_some();
         let scan_round = scan_round.or(previous.scan_round);
+        // An unfinished Auto run sends its own brief. A recovered one only keeps the goal, since
+        // the person now directs the planner.
+        let recovered_goal = auto.is_none();
         let auto = auto.or(previous.brief.filter(|_| story_section.is_none()));
         if story_section.is_some() && auto.is_some() {
             return Err("Stop the Auto run before using its planner for a story".into());
@@ -1078,7 +1081,13 @@ async fn plan_start(
                     title: context::PLAN_REQUEST_TITLE.into(),
                     body,
                 }))
-                .chain(auto.as_ref().map(context::AutoBrief::plan_section))
+                .chain(auto.as_ref().map(|brief| {
+                    if recovered_goal {
+                        brief.goal_section()
+                    } else {
+                        brief.plan_section()
+                    }
+                }))
                 .chain(
                     transferred_plan
                         .filter(|text| !text.trim().is_empty())

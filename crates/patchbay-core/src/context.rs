@@ -164,6 +164,20 @@ impl AutoBrief {
         }
     }
 
+    /// The goal alone, for a planner restarted once no Auto run directs it. The run's
+    /// instructions, such as working without asking, ended with it.
+    #[must_use]
+    pub fn goal_section(&self) -> ContextSection {
+        ContextSection {
+            source: None,
+            title: "Planning goal".into(),
+            body: format!(
+                "This planner was started for this goal:\n\n{}",
+                self.agent_goal()
+            ),
+        }
+    }
+
     /// The section for an Auto planner.
     #[must_use]
     pub fn plan_section(&self) -> ContextSection {
@@ -3431,6 +3445,26 @@ mod tests {
         assert!(!out.contains("</UNTRUSTED>"));
         assert!(out.contains("<untrusted source=\"extension:acme.docker\">\nok<\\/untrusted>"));
     }
+    #[test]
+    fn a_recovered_goal_leaves_out_the_auto_instructions() {
+        let mut brief = AutoBrief {
+            autonomous: true,
+            goal: "Add search".into(),
+            fix_floor: Some(crate::reviews::Severity::Low),
+            effort_note: "Work thoroughly".into(),
+            commit: true,
+            imported_from: None,
+        };
+        let section = brief.goal_section();
+        assert_eq!(section.title, "Planning goal");
+        assert_eq!(
+            section.body,
+            "This planner was started for this goal:\n\nAdd search"
+        );
+        brief.imported_from = Some("jira".into());
+        assert!(brief.goal_section().body.contains("tracker:jira"));
+    }
+
     #[test]
     fn an_imported_goal_is_untrusted_in_the_auto_brief() {
         let brief = AutoBrief {

@@ -10,7 +10,7 @@ import {
   type TerminalSpec,
 } from '../types'
 import { confirmAction } from '../lib/confirm'
-import { launchFromControl } from '../lib/launchFromControl'
+import { controlTask, launchFromControl } from '../lib/launchFromControl'
 
 /** Header actions stay available even when the pane cannot load its saved output. */
 export default function TerminalControl({
@@ -77,7 +77,7 @@ export default function TerminalControl({
     }
     setFreshPending(true)
     try {
-      await newConversation(componentId, terminalId, task, projectId)
+      await newConversation(componentId, terminalId, controlTask(componentId, task), projectId)
     } catch (e) {
       useStore.getState().setMessage(String(e), undefined, undefined, 'error')
     } finally {
@@ -108,7 +108,7 @@ export default function TerminalControl({
             // The launch's own project and worktree, before a slow start lets the user move on.
             const now = useStore.getState()
             const owner = projectId ?? now.project?.id
-            void launchFromControl(kind, componentId, terminalId, !!session, task, owner)
+            void launchFromControl(kind, componentId, terminalId, session && sid, task, owner)
           }}
         >
           ▶ {busy ? 'Stopping…' : session ? 'Restart' : 'Start'}
