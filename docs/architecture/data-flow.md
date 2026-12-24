@@ -11,3 +11,13 @@ Review and Chat Changes share `DiscardChange`. The UI matches rows by component 
 ### Interface error log
 
 Main and component windows send caught render errors, uncaught errors and unhandled rejections to `interface_error_log`. The desktop adapter writes locally to `interface-errors.log` under `PATCHBAY_STATE_DIR` (default `~/.patchbay`). Each entry is capped at 16 KiB. At 256 KiB the log rolls over to a single `.1` file, keeping at most 512 KiB in total.
+
+### Session startup failure
+
+Under the lifetime lock the helper clears stale `startup-error.json` and reports history,
+listener or endpoint failures there. The spawning client reads the file while waiting
+for a connection. The bridge emits the message and optional damage with the service
+issue. Component windows direct users to the main window for recovery. The main window
+pauses unfinished Auto runs across open projects before repairing history under the
+startup and lifetime locks. The bridge retries normally. Recovered sessions start
+interrupted and new generations exceed all retained damage timestamps.

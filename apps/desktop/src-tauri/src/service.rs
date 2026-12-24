@@ -603,7 +603,7 @@ impl Bridge {
                         Err(e) => {
                             let _ = app.emit(
                                 SERVICE_EVENT,
-                                serde_json::json!({"connected": false, "issue": session::service_issue(&e)}),
+                                serde_json::json!({"connected": false, "issue": session::service_issue(&e), "startup": session::startup_failure(&e)}),
                             );
                             std::thread::sleep(Duration::from_millis(delay));
                             delay = (delay * 2).min(5000);

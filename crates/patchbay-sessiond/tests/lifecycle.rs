@@ -565,3 +565,42 @@ fn detached_task_environments_preserve_other_projects_and_shared_owners() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn damaged_history_reports_startup_failure_before_timeout_and_reconnects() {
+    use patchbay_core::{
+        recovery::Choice,
+        session::{self, Client, Request, ServiceIssue},
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "patchbay-damaged-{}-{}",
+        std::process::id(),
+        patchbay_core::pty::now_ms()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("sessions.json"), b"{").unwrap();
+    let helper = std::path::Path::new(env!("CARGO_BIN_EXE_patchbay-sessiond"));
+    let start = std::time::Instant::now();
+    let error = Client::ensure(&dir, helper).err().unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(
+        session::service_issue(&error),
+        Some(ServiceIssue::StartupFailed)
+    );
+    assert!(
+        session::startup_failure(&error)
+            .unwrap()
+            .damage
+            .as_ref()
+            .unwrap()
+            .reason
+            .contains("line 1")
+    );
+    session::recover_history(&dir, Choice::SetAside).unwrap();
+    Client::ensure(&dir, helper)
+        .unwrap()
+        .call::<()>(Request::Shutdown { stop_running: true })
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

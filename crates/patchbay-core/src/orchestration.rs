@@ -4,10 +4,12 @@ use crate::agent_bridge::{LaunchContext, Role, new_id};
 use crate::context::{self, ContextSection};
 use crate::git::{git, run};
 use crate::model::{COORDINATOR_SCOPE, Project, SCAN_SCOPE, TerminalSpec, WORKER_SCOPE};
+use crate::recovery::{self, Choice, Damage};
 use crate::{policy::AllowAll, pty::SessionSpec, session::Record, tasks};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -38,6 +40,10 @@ pub fn existing_outputs_root(root: &Path) -> Option<PathBuf> {
 
 /// Set on runs and teams that a restart paused; Stop clears only this notice.
 pub const RESTART_NOTICE: &str = "Paused after restart";
+/// Set on teams and runs restored from a previous copy. Unlike [`RESTART_NOTICE`], nothing resumes
+/// these automatically: the copy may predate finished work.
+pub const RECOVERY_NOTICE: &str =
+    "Paused after restoring a previous copy. Check for finished work before continuing.";
 
 /// How a reconcile treats the first look at a project after Patchbay started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,35 +285,192 @@ struct Store {
 fn file(root: &Path) -> Result<PathBuf> {
     Ok(tasks::store_dir(root)?.join("orchestration.json"))
 }
+fn settled(state: State, job: &Job) -> bool {
+    job.state == JobState::Integrated || matches!(state, State::Complete | State::Stopped)
+}
+fn journal_name(run: &str, job: &str) -> String {
+    format!("integration-{run}-{job}.json")
+}
+
+fn read_store(path: &Path) -> Result<Store> {
+    let bytes = fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+    serde_json::from_slice(&bytes).with_context(|| format!("Cannot parse {}", path.display()))
+}
+
 fn load(root: &Path) -> Result<Store> {
-    match std::fs::read(file(root)?) {
-        Ok(bytes) => {
-            let mut store: Store = serde_json::from_slice(&bytes)?;
-            for r in &mut store.runs {
-                for j in &mut r.jobs {
-                    if j.state == JobState::Integrated
-                        || matches!(r.state, State::Complete | State::Stopped)
-                    {
-                        continue;
+    let path = file(root)?;
+    let mut store = match read_store(&path) {
+        Ok(s) => s,
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(Store::default());
+        }
+        Err(e) => return Err(e),
+    };
+    let mut damaged = Vec::new();
+    for r in &mut store.runs {
+        for j in &mut r.jobs {
+            if settled(r.state, j) {
+                continue;
+            }
+            let journal = path.with_file_name(journal_name(&r.id, &j.id));
+            let Ok(bytes) = fs::read(&journal) else {
+                continue;
+            };
+            r.state = State::Paused;
+            match serde_json::from_slice::<Job>(&bytes) {
+                Ok(intent) => {
+                    if j.commit.is_none() {
+                        j.commit = intent.commit;
+                        j.summary = intent.summary;
+                        j.task = intent.task;
+                        j.base = intent.base;
                     }
-                    let journal =
-                        tasks::store_dir(root)?.join(format!("integration-{}-{}.json", r.id, j.id));
-                    if let Ok(bytes) = std::fs::read(journal) {
-                        let intent: Job = serde_json::from_slice(&bytes)?;
-                        j.state = JobState::Integrating;
-                        j.integration_base = intent.integration_base;
-                        r.state = State::Paused;
-                    }
+                    j.state = JobState::Integrating;
+                    j.integration_base = intent.integration_base;
+                }
+                Err(e) => {
+                    let (state, next) = if j.commit.is_some() {
+                        (JobState::Integrating, "integrate again")
+                    } else {
+                        (JobState::Failed, "retry the job")
+                    };
+                    j.state = state;
+                    let kept = recovery::damaged_path(&journal).unwrap_or_else(|_| journal.clone());
+                    j.error = Some(format!(
+                        "Invalid integration journal ({e}). Kept at {}. Check the target branch, then {next}.",
+                        kept.display()
+                    ));
+                    r.error.clone_from(&j.error);
+                    damaged.push((journal, kept));
                 }
             }
-            Ok(store)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
-        Err(e) => Err(e.into()),
+    }
+    if !damaged.is_empty() && save(root, &store).is_ok() {
+        for (journal, kept) in damaged {
+            let _ = fs::rename(journal, kept);
+        }
+    }
+    Ok(store)
+}
+
+fn sweep(root: &Path, store: &Store) {
+    let Ok(dir) = tasks::store_dir(root) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    let names: HashSet<_> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("integration-"))
+        .collect();
+    for r in &store.runs {
+        for j in &r.jobs {
+            if !settled(r.state, j) {
+                continue;
+            }
+            let name = journal_name(&r.id, &j.id);
+            if !names.contains(&name) {
+                continue;
+            }
+            let path = dir.join(name);
+            if let Ok(bytes) = fs::read(&path) {
+                if serde_json::from_slice::<Job>(&bytes).is_ok() {
+                    let _ = fs::remove_file(path);
+                } else {
+                    let _ = recovery::set_aside(&path);
+                }
+            }
+        }
     }
 }
+
 fn save(root: &Path, store: &Store) -> Result<()> {
-    crate::workspace::atomic_write(&file(root)?, &serde_json::to_vec_pretty(store)?)
+    let path = file(root)?;
+    let bytes = serde_json::to_vec_pretty(store)?;
+    let _ = recovery::keep_previous(&path);
+    crate::workspace::atomic_write(&path, &bytes)
+}
+
+/// Inspect the project's coordination state.
+/// # Errors
+/// Fails if the store path cannot be resolved inside Git.
+pub fn damage(root: &Path) -> Result<Option<Damage>> {
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(path) = file(root) else {
+        return Ok(None);
+    };
+    Ok(load(root)
+        .err()
+        .map(|e| Damage::new(&path, format!("{e:#}"))))
+}
+
+/// Preserve broken state and optionally restore the previous snapshot.
+/// # Errors
+/// Fails if the snapshot is invalid or the files cannot be preserved or replaced.
+pub fn recover(root: &Path, choice: Choice) -> Result<()> {
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if load(root).is_ok() {
+        return Ok(());
+    }
+    let path = file(root)?;
+    if matches!(choice, Choice::SetAside) {
+        return recovery::set_aside(&path);
+    }
+    let mut store = read_store(&recovery::previous(&path))?;
+    for project in store
+        .teams
+        .iter()
+        .map(|t| t.project_id.clone())
+        .collect::<HashSet<_>>()
+    {
+        chat::restore(&mut store, &project);
+    }
+    for t in &mut store.teams {
+        if t.state == State::Running || t.error.as_deref() == Some(RESTART_NOTICE) {
+            t.state = State::Paused;
+            t.error = Some(RECOVERY_NOTICE.into());
+        }
+        // A chosen lead launches even while work is paused, so hold it until the user resumes.
+        if let Some(reset) = &mut t.reset
+            && reset.phase == chat::ResetPhase::Queued
+        {
+            reset.phase = chat::ResetPhase::Failed;
+            reset.error = Some(RECOVERY_NOTICE.into());
+        }
+        for m in &mut t.messages {
+            if !m.passive && m.state == chat::DeliveryState::Pending {
+                m.state = chat::DeliveryState::Uncertain;
+            }
+        }
+    }
+    for r in &mut store.runs {
+        if r.state == State::Running || r.error.as_deref() == Some(RESTART_NOTICE) {
+            r.state = State::Paused;
+            r.error = Some(RECOVERY_NOTICE.into());
+        }
+        let tree = target(r).ok().map(Path::to_path_buf);
+        for j in &mut r.jobs {
+            if j.state == JobState::Complete
+                && j.result_kind == ResultKind::Code
+                && !j.shared_worktree
+                && let (Some(tree), Some(commit)) = (&tree, &j.commit)
+                && ancestor(tree, commit, "HEAD").unwrap_or(false)
+            {
+                j.state = JobState::Integrating;
+            }
+        }
+    }
+    recovery::replace_damaged(&path, &serde_json::to_vec_pretty(&store)?)
 }
 fn modify<T>(root: &Path, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
     let _guard = LOCK
@@ -319,6 +482,7 @@ fn modify<T>(root: &Path, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> 
     // Failures (notably merge conflicts) also have durable state; unchanged polls do no I/O.
     if before != serde_json::to_vec(&store)? {
         save(root, &store)?;
+        sweep(root, &store);
     }
     result
 }
@@ -656,18 +820,21 @@ pub fn reconcile_at(
                     .filter(|_| r.chat_team.is_none())
                     .map(|j| (j, true)),
             ) {
-                if !matches!(j.state, JobState::Launching | JobState::Running)
-                    && !(j.state == JobState::Pending && j.session_id.is_some())
+                if !matches!(
+                    j.state,
+                    JobState::Launching | JobState::Running | JobState::Pending
+                ) || j.launched_ms > sampled_ms
                 {
                     continue;
                 }
-                if j.launched_ms > sampled_ms {
-                    continue;
-                }
-                if let Some(record) = records.iter().find(|record| {
+                let record = records.iter().find(|record| {
                     record.metadata.project_id == project_id
                         && record.request_ids.contains(&j.request_id)
-                }) {
+                });
+                if j.state == JobState::Pending && j.session_id.is_none() && record.is_none() {
+                    continue;
+                }
+                if let Some(record) = record {
                     j.session_id = Some(record.id.clone());
                     let agent = record
                         .snapshot
@@ -1223,7 +1390,7 @@ fn integrate(r: &mut Run, id: &str) -> Result<()> {
         r.jobs[index].integration_base = Some(r.integrated_head.clone());
         // Persisting the whole store happens in command before this function is called again;
         // an independent journal makes the Git operation recoverable even on process termination.
-        let journal = tasks::store_dir(&tree)?.join(format!("integration-{}-{}.json", r.id, id));
+        let journal = tasks::store_dir(&tree)?.join(journal_name(&r.id, id));
         crate::workspace::atomic_write(&journal, &serde_json::to_vec(&r.jobs[index])?)?;
         if let Err(error) = run(git(&tree).args(["merge", "--no-ff", "--no-edit", &commit])) {
             r.state = State::Paused;
@@ -1553,9 +1720,14 @@ pub fn launch(
     result
 }
 
-/// Stopped work no longer waits to resume, so the restart notice is stale. Other errors stay.
+/// Whether work is paused only by a restart or a restored copy, not by a problem of its own.
+pub(crate) fn restart_notice(error: Option<&str>) -> bool {
+    matches!(error, Some(RESTART_NOTICE | RECOVERY_NOTICE))
+}
+
+/// Stopped work no longer waits to resume, so its restart notice is stale. Other errors stay.
 pub(crate) fn clear_restart_notice(error: &mut Option<String>) {
-    if error.as_deref() == Some(RESTART_NOTICE) {
+    if restart_notice(error.as_deref()) {
         *error = None;
     }
 }
@@ -2160,6 +2332,10 @@ mod tests {
             )
             .is_err()
         );
+        let journal = tasks::store_dir(&f.root)
+            .unwrap()
+            .join(journal_name(&r.id, "b"));
+        assert!(journal.exists());
         let r = read(&f.root, "p", &r.id).unwrap();
         assert_eq!(r.state, State::Paused);
         assert_eq!(r.jobs[1].state, JobState::Integrating);
@@ -2174,6 +2350,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(!journal.exists());
         assert_eq!(r.state, State::Complete);
         assert_eq!(
             std::fs::read_to_string(f.root.join("shared.txt")).unwrap(),
@@ -2339,11 +2516,106 @@ mod tests {
         )
         .unwrap();
         assert_eq!(retried.jobs[0].request_id, request);
+        assert_eq!(retried.jobs[0].state, JobState::Pending);
         let restored = reconcile(&f.root, "p", &[record.unwrap()], true).unwrap();
         assert_eq!(restored[0].state, State::Paused);
         assert_eq!(restored[0].jobs[0].state, JobState::Running);
         assert_eq!(restored[0].jobs[0].request_id, request);
     }
+    #[test]
+    fn damaged_store_keeps_both_versions_and_restores_paused() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Scan);
+        let path = file(&f.root).unwrap();
+        let first = fs::read(&path).unwrap();
+        control(&f.root, "p", &r.id, Control::Pause).unwrap();
+        let previous = recovery::previous(&path);
+        assert_eq!(fs::read(&previous).unwrap(), first);
+        fs::write(&path, b"{").unwrap();
+        let issue = damage(&f.root).unwrap().unwrap();
+        assert!(issue.reason.contains("line 1"));
+        assert!(issue.previous_ms.is_some());
+        recover(&f.root, Choice::Restore).unwrap();
+        let restored = read(&f.root, "p", &r.id).unwrap();
+        assert_eq!(restored.state, State::Paused);
+        assert_eq!(restored.error.as_deref(), Some(RECOVERY_NOTICE));
+        fs::write(&path, b"broken").unwrap();
+        fs::write(&previous, b"invalid").unwrap();
+        assert!(recover(&f.root, Choice::Restore).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"broken");
+        recover(&f.root, Choice::SetAside).unwrap();
+        assert!(list(&f.root, "p").unwrap().is_empty());
+        recovery::keep_previous(&path).unwrap();
+        assert_eq!(fs::read(previous).unwrap(), b"invalid");
+        let kept: Vec<_> = fs::read_dir(tasks::store_dir(&f.root).unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("orchestration.damaged-")
+            })
+            .map(|e| fs::read(e.path()).unwrap())
+            .collect();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&b"{".to_vec()) && kept.contains(&b"broken".to_vec()));
+    }
+
+    #[test]
+    fn invalid_journals_hold_only_their_own_jobs() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Implementation);
+        let (r, coordinator) = f.coordinator(&r);
+        let r = f.assignments(&r, &coordinator, vec![]);
+        let r = f.complete_worker(&r, "a", "a.txt", "a");
+        let mut other = r.clone();
+        other.id = new_id();
+        other.task = Some("other-task".into());
+        modify(&f.root, |store| {
+            store.runs.push(other.clone());
+            Ok(())
+        })
+        .unwrap();
+        let dir = tasks::store_dir(&f.root).unwrap();
+        for id in ["a", "b"] {
+            fs::write(dir.join(journal_name(&r.id, id)), b"{").unwrap();
+        }
+        let runs = list(&f.root, "p").unwrap();
+        assert_eq!(
+            runs.iter().find(|s| s.id == other.id).unwrap().state,
+            State::Running
+        );
+        let held = read(&f.root, "p", &r.id).unwrap();
+        assert_eq!(held.state, State::Paused);
+        assert_eq!(held.jobs[0].state, JobState::Integrating);
+        assert_eq!(held.jobs[1].state, JobState::Failed);
+        for job in &held.jobs {
+            let error = job.error.as_ref().unwrap();
+            assert!(error.contains("line 1"));
+            assert!(
+                fs::read_dir(&dir)
+                    .unwrap()
+                    .flatten()
+                    .any(|e| error.contains(&*e.path().display().to_string())
+                        && fs::read(e.path()).unwrap() == b"{")
+            );
+        }
+        let done = command(
+            &f.root,
+            &coordinator,
+            Command::Integrate {
+                assignment: "a".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(done.jobs[0].state, JobState::Integrated);
+        let journal = dir.join(journal_name(&r.id, "a"));
+        assert!(!journal.exists());
+        fs::write(&journal, serde_json::to_vec(&done.jobs[0]).unwrap()).unwrap();
+        control(&f.root, "p", &other.id, Control::Pause).unwrap();
+        assert!(!journal.exists());
+    }
+
     #[test]
     fn a_merge_completed_before_the_reply_is_adopted_without_a_second_merge() {
         let f = Fixture::new();
@@ -2377,6 +2649,14 @@ mod tests {
         ]))
         .unwrap();
         let merged = head(&f.root).unwrap();
+        let path = file(&f.root).unwrap();
+        recovery::keep_previous(&path).unwrap();
+        crate::workspace::atomic_write(&path, b"broken").unwrap();
+        recover(&f.root, Choice::Restore).unwrap();
+        assert_eq!(
+            read_store(&path).unwrap().runs[0].jobs[0].state,
+            JobState::Integrating
+        );
         let restored = read(&f.root, "p", &r.id).unwrap();
         assert_eq!(restored.jobs[0].state, JobState::Integrating);
         let r = command(

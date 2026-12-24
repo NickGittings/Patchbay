@@ -41,6 +41,7 @@ pub mod profiles;
 pub mod proposals;
 pub mod provider_auth;
 pub mod pty;
+pub mod recovery;
 pub mod remote;
 pub mod reviews;
 pub mod secrets;

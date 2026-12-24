@@ -24,6 +24,10 @@ test('a service block follows the issue and survives a stop in progress', () => 
     serviceRetirement: 'idle' as const,
   }
   expect(serviceBlock(service)).toBeUndefined()
+  const failed = { ...service, serviceIssue: 'startupFailed' as const }
+  expect(serviceBlock(failed)).toBe('startup')
+  expect(serviceBlock({ ...failed, serviceRetirement: 'stopping' })).toBe('older')
+  expect(serviceBlock({ ...failed, serviceConnected: true })).toBeUndefined()
   expect(serviceBlock({ ...service, serviceIssue: 'olderServiceBusy' })).toBe('older')
   expect(serviceBlock({ ...service, serviceIssue: 'newerService' })).toBe('newer')
   expect(serviceBlock({ ...service, serviceRetirement: 'reconnecting' })).toBe('older')

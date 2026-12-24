@@ -209,3 +209,30 @@ pub async fn provider_job_start(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn orchestration_damage(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> CmdResult<Option<patchbay_core::recovery::Damage>> {
+    let (root, _) = task_repo(&state, &project_id)?;
+    blocking(move || orchestration::damage(&root).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn orchestration_recover(
+    window: WebviewWindow,
+    project_id: String,
+    choice: patchbay_core::recovery::Choice,
+    state: State<'_, AppState>,
+) -> CmdResult<()> {
+    crate::main_only(&window)?;
+    let (root, _) = task_repo(&state, &project_id)?;
+    blocking(move || {
+        let mut restored = RESTORED.lock().unwrap();
+        orchestration::recover(&root, choice).map_err(err)?;
+        restored.remove(&project_id);
+        Ok(())
+    })
+    .await
+}

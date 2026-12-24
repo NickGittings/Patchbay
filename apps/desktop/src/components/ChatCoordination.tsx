@@ -127,6 +127,20 @@ export function useCoordinationTrayRows(
   const rows: CoordinationTrayRow[] = []
   if (!team) return { rows, busy }
 
+  for (const job of work.jobs) {
+    if (job.state === 'integrating' && job.error)
+      rows.push({
+        id: `coord-integration:${job.id}`,
+        priority: 20,
+        tone: 'error',
+        role: 'alert',
+        content: (
+          <>
+            {job.terminal.name} · {job.error}
+          </>
+        ),
+      })
+  }
   for (const job of work.failures) {
     rows.push({
       id: `coord-failure:${job.id}`,

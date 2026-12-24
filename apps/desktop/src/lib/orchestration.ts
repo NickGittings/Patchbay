@@ -11,6 +11,7 @@ import { waitForSetup } from './worktreeSetup'
 import { invoke } from '@tauri-apps/api/core'
 import { projectOf, projectStateOf, useStore } from '../store'
 import type { DeviceManifest, Project, TerminalSpec } from '../types'
+import { orchestrationDamage } from './ipc'
 import { autoRuns } from './autoState'
 import { withModel } from './agentModels'
 import { agentTerminal } from './plan'
@@ -235,8 +236,20 @@ export function watchProviderRuns() {
     busy = true
     try {
       for (const id of useStore.getState().projectOrder) {
-        await refreshChatTeams(id).catch(() => {})
-        await driveProviderRuns(id).catch(() => {})
+        let failed = false
+        await refreshChatTeams(id).catch(() => {
+          failed = true
+        })
+        await driveProviderRuns(id).catch(() => {
+          failed = true
+        })
+        const damage = failed ? await orchestrationDamage(id).catch(() => undefined) : null
+        if (damage !== undefined && (damage || useStore.getState().orchestrationDamage[id])) {
+          const next = { ...useStore.getState().orchestrationDamage }
+          if (damage) next[id] = damage
+          else delete next[id]
+          useStore.setState({ orchestrationDamage: next })
+        }
         await retireFinishedReviewers(id).catch(() => {})
       }
     } finally {

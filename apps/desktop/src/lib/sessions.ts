@@ -40,6 +40,7 @@ import {
   type TerminalSnapshot,
   type TerminalSpec,
   type ServiceIssue,
+  type StartupFailure,
 } from '../types'
 import {
   mapAgentStart,
@@ -281,17 +282,20 @@ export function listenForTerminals() {
   listening = Promise.all([
     onTerminalEvent(handleTerminalEvent),
     listen<ServiceRetirement>(SERVICE_RETIREMENT_EVENT, (e) => applyRetirement(e.payload)),
-    listen<{ connected: boolean; instanceId?: string; issue?: ServiceIssue | null }>(
-      SERVICE_EVENT,
-      (e) => {
-        if (!e.payload.connected)
-          useStore.setState({
-            serviceConnected: false,
-            serviceIssue: e.payload.issue ?? undefined,
-          })
-        else void reconcileSessions().catch(() => {})
-      },
-    ),
+    listen<{
+      connected: boolean
+      instanceId?: string
+      issue?: ServiceIssue | null
+      startup?: StartupFailure | null
+    }>(SERVICE_EVENT, (e) => {
+      if (!e.payload.connected)
+        useStore.setState({
+          serviceConnected: false,
+          serviceIssue: e.payload.issue ?? undefined,
+          serviceStartup: e.payload.startup ?? undefined,
+        })
+      else void reconcileSessions().catch(() => {})
+    }),
   ])
     .then(() => {
       setInterval(() => void reconcileSessions(false).catch(() => {}), 2000)
@@ -1750,6 +1754,7 @@ export function reconcileSessions(force = true): Promise<void> {
       useStore.setState({
         serviceConnected: true,
         serviceIssue: undefined,
+        serviceStartup: undefined,
         // A previous build stays connected while it stops for a restart, so only a new
         // connection ends a retirement; otherwise the service's own status above stands.
         ...(reconnecting

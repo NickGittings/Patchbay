@@ -4473,6 +4473,9 @@ pub fn run() {
                 quick_look,
                 chat_output_open,
                 chat_output_reveal,
+                orchestration::orchestration_damage,
+                orchestration::orchestration_recover,
+                session_history_recover,
                 orchestration::provider_runs,
                 orchestration::provider_run_create,
                 orchestration::provider_run_control,
@@ -5443,6 +5446,18 @@ async fn project_relink(
     opened.id = entry_id;
     Ok(Some(opened))
 }
+#[tauri::command]
+async fn session_history_recover(
+    window: tauri::WebviewWindow,
+    choice: patchbay_core::recovery::Choice,
+) -> CmdResult<()> {
+    main_only(&window)?;
+    blocking(move || {
+        session::recover_history(&session::runtime_dir().map_err(err)?, choice).map_err(err)
+    })
+    .await
+}
+
 #[tauri::command]
 fn service_status(state: State<AppState>) -> serde_json::Value {
     state.service.status()

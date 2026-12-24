@@ -1,4 +1,5 @@
 vi.mock('./providerAuth', () => ({
+  authenticateInvocation: vi.fn(async () => {}),
   requireProviderAuth: vi.fn(async () => {}),
   requireDeviceAuth: vi.fn(async () => {}),
   ProviderSetupRequired: class extends Error {},
@@ -278,4 +279,31 @@ test.each([
   // Default adds nothing.
   expect(draft.presets[1]).not.toHaveProperty('model')
   expect(draft.coordinator?.model).toBe(kind === 'implementation' ? 'builder-model' : undefined)
+})
+
+test('the watcher checks for damage only on failure and clears it after recovery', async () => {
+  const { watchProviderRuns } = await import('./orchestration')
+  setup()
+  useStore.setState({ serviceConnected: true })
+  const damage = { file: 'orchestration.json', reason: 'bad json', previousMs: null }
+  let broken = true
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'provider_runs' && broken) throw Error('parse')
+    return (command === 'orchestration_damage' ? damage : []) as never
+  })
+  vi.useFakeTimers()
+  const stop = watchProviderRuns()
+  try {
+    await vi.advanceTimersByTimeAsync(1)
+    expect(useStore.getState().orchestrationDamage.p).toEqual(damage)
+    broken = false
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(useStore.getState().orchestrationDamage.p).toBeUndefined()
+    expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === 'orchestration_damage')).toHaveLength(
+      1,
+    )
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
 })

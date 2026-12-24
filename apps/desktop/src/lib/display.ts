@@ -23,7 +23,7 @@ export function serviceBlock(state: {
   serviceRetirement: 'idle' | 'stopping' | 'reconnecting'
   serviceRetirementError?: string
   serviceOutdated?: boolean
-}): 'older' | 'newer' | 'updated' | undefined {
+}): 'older' | 'newer' | 'updated' | 'startup' | undefined {
   // A previous build serves until the person restarts it, and stays named while it stops.
   if (state.serviceConnected) return state.serviceOutdated ? 'updated' : undefined
   if (
@@ -32,7 +32,8 @@ export function serviceBlock(state: {
     state.serviceRetirementError
   )
     return state.serviceOutdated && state.serviceIssue !== 'olderServiceBusy' ? 'updated' : 'older'
-  return state.serviceIssue === 'newerService' ? 'newer' : undefined
+  if (state.serviceIssue === 'newerService') return 'newer'
+  return state.serviceIssue === 'startupFailed' ? 'startup' : undefined
 }
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`

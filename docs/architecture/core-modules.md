@@ -33,3 +33,12 @@ The ignored Unix test `session_write_volume` measures atomic replacements over 6
 ## Background work after a turn
 
 A Claude `Stop` with a non-empty `background_tasks` sets `AgentReport.backgroundWork` (scheduled wake-ups don't count). The state stays `review`, so prompts still send; the next report or the process exit clears it, as does half an hour without one (`BACKGROUND_WAIT_MS`): a dev server or watcher never finishes, so the turn then reads as ended. A reviewer whose verdict is written is stopped with whatever it left running: the council does it for its members, `reviewRetire.ts` for every other review (not an active Auto run's, which judges its own, nor work left by a later follow-up turn). A merge Git confirms is cleaned up without waiting for its agent's background work. Settlement: an existing result (verdict, submission, saved plan, merge) settles; else a running agent with the flag is waited on, without prompts or recovery; else it fails as before. Core job reconcile, `turn_ended_since` and the external-agent notice follow this, as do the desktop's `waitingOnBackground` consumers (reviews, council, lead stages, Auto, stage retirement).
+
+### State file recovery
+
+`recovery.rs` keeps one best-effort `<stem>.previous.json` snapshot before atomic
+replacement of orchestration and session state. It uses a hard link when available
+and copies otherwise. Restore parses the previous snapshot before preserving the
+damaged bytes and atomically replacing the live file. Starting fresh renames the
+file so the next load sees an empty store. Both actions keep
+`<stem>.damaged-<unix ms>.json` beside the original indefinitely.

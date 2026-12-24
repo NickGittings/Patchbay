@@ -75,3 +75,12 @@ Changing a model field or command means updating both sides.
 ### Continuing a reviewer into Fix
 
 `lib/fixOwner.ts::FixHandoff` mirrors `fix::Handoff` on `task_root_start` (`fix`), and its `reviewer` must equal `reviewSession`. `CONTINUES` there mirrors `fix::CONTINUES`, only for the preferred owner and the button text; the service decides. `FIXER_WORKING` and `REVIEWER_WORKING` match the refusals in `build::check_idle` and `fix::claim`. `SessionRecord.handedTo` mirrors `Record.handed_to`. Protocol 44 (45 on Windows) adds `Request::Fix`. The portable settings lists include `continueReview`. See [Plan handoff](plan-handoff.md#continuing-a-reviewer-into-fix).
+
+### State recovery
+
+Core `recovery::Damage` (`file`, `reason`, nullable `previousMs`) and `Choice`
+(`restore` or `setAside`) mirror the desktop types used by `orchestration_damage`,
+`orchestration_recover` and `session_history_recover`. The disconnected
+`patchbay://service` event carries nullable `startup` matching `session::StartupFailure`
+(`message`, nullable `damage`). The `startupFailed` issue follows version mismatch
+issues in priority. The session wire protocol is unchanged.
