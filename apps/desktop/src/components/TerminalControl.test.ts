@@ -1,6 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, test, vi } from 'vitest'
+import { restartTerminal, startTerminal } from '../lib/sessions'
+import { recordPlannerStart } from '../lib/stageRecord'
+import { launchFromControl } from '../lib/launchFromControl'
 import TerminalControl from './TerminalControl'
 import type { SessionState } from '../types'
 
@@ -19,6 +22,7 @@ vi.mock('../lib/sessions', () => ({
   autoControlsAgent: () => false,
   newConversation: vi.fn(),
   startTerminal: vi.fn(),
+  restartTerminal: vi.fn(),
   stopTerminal: vi.fn(),
 }))
 
@@ -77,4 +81,18 @@ test('context renders unavailable explicitly and preserves fractional percentage
   session.status!.context!.compaction = 'idle'
   session.status!.context!.lastCompactionMs = 900
   expect(render('web', session)).toContain('Last compacted')
+})
+
+test('only an existing planner restarts and records the owning main worktree', async () => {
+  vi.mocked(restartTerminal).mockResolvedValueOnce('request')
+  vi.mocked(startTerminal).mockResolvedValue(undefined)
+  await launchFromControl('agent', '@plan', 'claude', true, '_worktree_main', 'other')
+  expect(restartTerminal).toHaveBeenCalledWith('@plan', 'claude', null, 'other')
+  expect(recordPlannerStart).toHaveBeenCalledWith('other', null, 'claude', 'request', {
+    origin: 'manual',
+  })
+  await launchFromControl('agent', '@plan', 'claude', false, 'task', 'other')
+  await launchFromControl('agent', 'web', 'claude', true, 'task', 'other')
+  expect(startTerminal).toHaveBeenCalledTimes(2)
+  expect(restartTerminal).toHaveBeenCalledTimes(1)
 })

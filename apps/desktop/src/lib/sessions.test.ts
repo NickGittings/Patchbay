@@ -481,6 +481,17 @@ test('restarting a non-agent requests a fresh launch without conversation lookup
   expect(ipc.sessionsList).not.toHaveBeenCalled()
 })
 
+test('restarting a stopped planner from Sessions resumes in its owning project', async () => {
+  const sid = sessionId(PLAN_SCOPE, 'claude', null, 'p')
+  useStore.setState({ sessions: { [sid]: { running: false } } })
+  useStore.getState().loadProject({ ...project, projectId: 'other', root: '/other' })
+  await restartTerminal(PLAN_SCOPE, 'claude', null, 'p')
+  const call = vi.mocked(ipc.planStart).mock.lastCall
+  expect(call?.[0].projectId).toBe('p')
+  expect(call?.[4]).toBe(true)
+  expect(call?.[9]).toBeNull()
+})
+
 test('planner restart applies the current highlights and clears the scope warning', async () => {
   useStore.setState({ highlighted: ['web'] })
   await restartTerminal(PLAN_SCOPE, 'claude')

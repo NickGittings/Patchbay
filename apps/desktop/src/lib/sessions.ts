@@ -1165,11 +1165,12 @@ export function restartTerminal(
   componentId: string,
   terminalId: string,
   task?: string | null,
+  projectId?: string,
 ): Promise<string | undefined> {
   const requestedEpoch = epoch
   let launch: Launch
   try {
-    launch = captureLaunch(componentId, terminalId, task)
+    launch = captureLaunch(componentId, terminalId, task, projectId)
   } catch (e) {
     useStore.getState().setMessage(String(e), undefined, undefined, 'error')
     return Promise.resolve(undefined)

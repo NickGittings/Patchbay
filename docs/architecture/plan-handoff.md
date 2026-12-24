@@ -19,6 +19,14 @@ Plans remain capped at 64 KiB and atomically written. The editor uses compare-an
 
 Claude’s opt-in status integration also captures native plans from `ExitPlanMode` hook payloads (`agent_hooks::plan_signal`), without reading provider-supplied paths or approving its dialog. `PreToolUse`/`PermissionRequest` capture a presented plan; `PostToolUse` records approval. A later turn event withdraws an unapproved presentation, restoring the previous plan only if the presented text is still current; editor changes are preserved. `plans::capture`/`withdraw` serialize these writes with the plan editor and proposal apply. Status is journaled first, then the hook uses a short bridge timeout so a disconnected desktop cannot hold up Claude. The bridge accepts captures and withdrawals only from a planner and checks its provider conversation to reject nested runs; subagent events are ignored. Repeated captures of unchanged text retain applied assignments.
 
+#### Restarting a planner
+
+Both ↻ Restart and ▶ Restart after Stop ask the session service to resume the recorded planner conversation when the provider and working folder match. Saving a plan, changing highlights or finishing an Auto, story or plan request can change the briefing without breaking that match. The new launch keeps the worktree's planning scope and plan file. Resume omits the kickoff, so an interrupted Auto planner waits for input. New conversation, Start new and new planning jobs still start fresh.
+
+If the provider or folder changed, history or its ID is missing, or the command cannot resume, the terminal explains why a new conversation started. If OpenCode cannot answer a history query, the restart fails without launching a replacement.
+
+Claude gets `--system-prompt-snapshot off` on each resume when supported. If the option check fails, Patchbay still tries to resume. Codex and Antigravity keep their earlier briefing (see [Why Build starts fresh](#why-build-starts-fresh)). Muse and OpenCode briefing updates are unverified. For these four providers a changed restart fingerprint triggers a notice suggesting the planner read `$PATCHBAY_CONTEXT_FILE` for current highlights and the plan.
+
 #### Build dispatch and recovery
 
 Build always starts a new Builder with the written plan for every provider (see [Why Build starts fresh](#why-build-starts-fresh)). Planners name the files to change or reuse and summarize relevant findings, decisions and constraints. The briefing asks for `file:line` references where they help the Builder locate existing code.

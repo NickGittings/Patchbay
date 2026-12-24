@@ -512,6 +512,7 @@ enum StartMode<'a> {
         continues: bool,
     },
     Normal,
+    RestartNotice(&'a str),
     Managed,
     NewConversation {
         generation: Option<u64>,
@@ -608,7 +609,7 @@ pub enum Request {
         #[serde(default)]
         purpose: Option<crate::pty::LaunchPurpose>,
     },
-    /// A restart may continue only when the newly prepared settings and briefing match.
+    /// Planner restarts match provider and folder. Other agents also check their launch context.
     Restart {
         request_id: String,
         metadata: Box<Metadata>,
@@ -1731,7 +1732,7 @@ impl Service {
         metadata: Metadata,
         spec: SessionSpec,
     ) -> Result<String> {
-        // An unreadable fingerprint disables automatic resume without blocking launch.
+        // Planners can resume even without a readable fingerprint.
         let restart_context = restart_context(&metadata, &spec).ok().flatten();
         self.start_fresh(request, metadata, spec, restart_context, StartMode::Normal)
     }
@@ -2107,6 +2108,10 @@ impl Service {
                 .insert(crate::agent_hooks::AUTO_APPROVED_ENV.into(), "1".into());
             spec.command = command;
         }
+        // Only this launch should report the restart outcome. Keep later Resume notices intact.
+        if let StartMode::RestartNotice(message) = mode {
+            prepend_notice(&mut spec, message.into());
+        }
         let mut delivering = false;
         let spawned = self
             .pty
@@ -2224,10 +2229,7 @@ impl Service {
             &spec,
         )?;
         let outcome = route.outcome();
-        spec.notice = Some(match spec.notice.take() {
-            Some(notice) => format!("{outcome} · {notice}"),
-            None => outcome,
-        });
+        prepend_notice(&mut spec, outcome);
         let crate::fix::Route::Continue {
             conversation,
             command,
@@ -2424,9 +2426,13 @@ impl Service {
                 r.restart_context.clone(),
                 r.metadata.command.clone(),
                 r.spec.resume_command.clone(),
+                r.metadata.adapter,
+                r.spec.cwd.clone(),
             )
         });
-        let Some((retried, recorded_context, recorded_command, recorded_resume)) = known else {
+        let Some((retried, recorded_context, recorded_command, recorded_resume, adapter, cwd)) =
+            known
+        else {
             return self.start(request_id, metadata, spec);
         };
         if retried {
@@ -2435,12 +2441,20 @@ impl Service {
         if let Some(r) = self.records.lock().unwrap().get(&id) {
             check_handed(r)?;
         }
-        // An unreadable fingerprint disables automatic resume without blocking launch.
+        // Planners can resume even without a readable fingerprint.
         let context = restart_context(&metadata, &spec).ok().flatten();
-        if metadata.kind == TerminalKind::Agent
-            && metadata.adapter.is_some()
-            && context.is_some()
-            && (context == recorded_context
+        let planner = metadata.kind == TerminalKind::Agent
+            && metadata.component_id == crate::model::PLAN_SCOPE;
+        let mut notice = None;
+        let matches = if planner {
+            notice = planner_restart_mismatch(&metadata, &spec, adapter, &cwd)
+                .map(|reason| format!("Started a new conversation · {reason}"));
+            notice.is_none()
+        } else {
+            metadata.kind == TerminalKind::Agent
+                && metadata.adapter.is_some()
+                && context.is_some()
+                && (context == recorded_context
                 // A native review reruns afresh: its resume can't fall back, and a refused
                 // model may have left no conversation.
                 || !native_codex_review(&metadata, &spec)
@@ -2451,7 +2465,8 @@ impl Service {
                         recorded_resume.as_deref(),
                         recorded_context.as_deref(),
                     ))
-        {
+        };
+        if matches {
             // Read the final native hooks and output only for a matching restart.
             self.refresh_restart_conversation(&id);
             let (conversation_id, conversation_pinned) = self
@@ -2478,13 +2493,23 @@ impl Service {
             let launch_command = resumed.command.clone();
             match prepare_resume(&resume_metadata, &mut resumed, &launch_command) {
                 Ok(original_command) => {
+                    let mode = if planner
+                        && adapter != Some(Adapter::Claude)
+                        && context != recorded_context
+                    {
+                        StartMode::RestartNotice(
+                            "Resumed with its earlier briefing · ask the planner to read $PATCHBAY_CONTEXT_FILE for current highlights and plan",
+                        )
+                    } else {
+                        StartMode::Normal
+                    };
                     // Return launch errors: a lost reply must never cause a fresh launch.
                     let result = self.start_with_command(
                         request_id,
                         resume_metadata,
                         resumed,
                         Some(original_command),
-                        StartMode::Normal,
+                        mode,
                         context,
                     );
                     if let Some(file) = candidate {
@@ -2502,10 +2527,16 @@ impl Service {
                     if unanswered || native_codex_review(&resume_metadata, &resumed) {
                         return Err(error);
                     }
+                    if planner {
+                        notice = Some(format!("Started a new conversation · {error}"));
+                    }
                 }
             }
         }
-        self.start_fresh(request_id, metadata, spec, context, StartMode::Normal)
+        let mode = notice
+            .as_deref()
+            .map_or(StartMode::Normal, StartMode::RestartNotice);
+        self.start_fresh(request_id, metadata, spec, context, mode)
     }
 
     fn refresh_restart_conversation(&self, id: &str) {
@@ -3502,6 +3533,31 @@ fn validate_fresh_command(command: &str) -> Result<()> {
     Ok(())
 }
 
+// Saving a plan changes the briefing. Only the provider and its history folder must match.
+fn planner_restart_mismatch(
+    metadata: &Metadata,
+    spec: &SessionSpec,
+    adapter: Option<Adapter>,
+    cwd: &Path,
+) -> Option<&'static str> {
+    if metadata.adapter != adapter {
+        Some("Provider changed")
+    } else if spec.cwd != cwd {
+        Some("Working folder changed")
+    } else if adapter.is_none() {
+        Some("No provider adapter is configured")
+    } else {
+        None
+    }
+}
+
+fn prepend_notice(spec: &mut SessionSpec, message: String) {
+    spec.notice = Some(match spec.notice.take() {
+        Some(notice) => format!("{message} · {notice}"),
+        None => message,
+    });
+}
+
 /// Prefer the final native conversation, then the provider's exit hint, so new evidence
 /// after `/clear` replaces the stored ID. Without a hint, callers retain the known ID.
 fn restart_conversation(adapter: Adapter, snapshot: &Snapshot) -> Option<String> {
@@ -3623,10 +3679,18 @@ fn prepare_resume(
     })?;
     spec.command = adapter.resume_with_env(resume_command, conversation, &spec.cwd, &spec.env)?;
     // A fix may hold a former reviewer's conversation, whose read-only briefing must stay gone.
-    if metadata.component_id == crate::model::TASK_ROOT_SCOPE && metadata.branch.is_some() {
-        let option =
-            crate::adapters::fresh_prompt_option(adapter, resume_command, &spec.cwd, &spec.env)?;
-        spec.command.push_str(&option);
+    let planner = metadata.component_id == crate::model::PLAN_SCOPE;
+    if (planner && adapter == Adapter::Claude)
+        || (metadata.component_id == crate::model::TASK_ROOT_SCOPE && metadata.branch.is_some())
+    {
+        match crate::adapters::fresh_prompt_option(adapter, resume_command, &spec.cwd, &spec.env) {
+            Ok(option) => spec.command.push_str(&option),
+            // A failed --help probe should not cost a planner its conversation.
+            Err(_) if planner => {
+                crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         crate::adapters::require_executable(&spec.command, &spec.cwd, &spec.env)?;
     }
@@ -8170,6 +8234,149 @@ mod tests {
         fn drop(&mut self) {
             self.service.pty.reset();
             let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn planner_restart_accepts_every_provider_in_the_same_folder() {
+        let cwd = Path::new("worktree");
+        let (mut metadata, spec) = restart_fixture(cwd, "agent");
+        metadata.component_id = crate::model::PLAN_SCOPE.into();
+        for adapter in [
+            Adapter::Claude,
+            Adapter::Codex,
+            Adapter::Antigravity,
+            Adapter::Muse,
+            Adapter::OpenCode,
+        ] {
+            metadata.adapter = Some(adapter);
+            assert_eq!(
+                planner_restart_mismatch(&metadata, &spec, Some(adapter), cwd),
+                None
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_restart_keeps_history_across_new_briefings_and_drops_kickoff() {
+        for (adapter, help) in [
+            (Adapter::Claude, "echo --system-prompt-snapshot"),
+            (Adapter::Claude, "exit 1"),
+            (Adapter::Codex, "exit 1"),
+        ] {
+            let f = ReviewFixture::new(&format!(
+                "if [ \"$1\" = --help ]; then {help}; fi\necho \"$*\""
+            ));
+            let (mut metadata, mut spec) = f.reviewer.clone();
+            metadata.component_id = crate::model::PLAN_SCOPE.into();
+            metadata.branch = None;
+            metadata.task = Some("feature".into());
+            metadata.adapter = Some(adapter);
+            if adapter == Adapter::Codex {
+                std::fs::copy(f.dir.join("claude"), f.dir.join("codex")).unwrap();
+                metadata.command =
+                    crate::context::quote_argument(f.dir.join("codex").to_str().unwrap());
+                spec.command.clone_from(&metadata.command);
+                spec.env
+                    .insert("CODEX_HOME".into(), f.dir.display().to_string());
+                std::fs::create_dir_all(f.dir.join("sessions")).unwrap();
+                std::fs::write(f.dir.join(format!("sessions/{REVIEWED}.jsonl")), "{}").unwrap();
+            }
+            let mut initial = spec.clone();
+            initial.command.push_str(" kickoff");
+            initial.resume_command = Some(spec.command.clone());
+            let id = f
+                .service
+                .start("first".into(), metadata.clone(), initial)
+                .unwrap();
+            wait_for_exit(&f.service, &id);
+            metadata.conversation_id = None;
+            let briefing = f.dir.join("briefing");
+            std::fs::write(&briefing, "updated plan").unwrap();
+            spec.env.insert(
+                crate::context::CONTEXT_ENV.into(),
+                briefing.display().to_string(),
+            );
+            spec.env.insert(
+                crate::plans::PLAN_FILE_ENV.into(),
+                f.dir.join("feature.md").display().to_string(),
+            );
+            spec.env
+                .insert("PATCHBAY_PLANNING_SCOPE".into(), "feature".into());
+            let expected = restart_context(&metadata, &spec).unwrap();
+            assert_eq!(
+                f.service
+                    .restart("again".into(), metadata, spec.clone())
+                    .unwrap(),
+                id
+            );
+            for request in [None, Some("later")] {
+                if let Some(request) = request {
+                    f.service.resume(&id, request.into()).unwrap();
+                }
+                let run = wait_for_exit(&f.service, &id);
+                let args = String::from_utf8_lossy(&run.data);
+                assert!(args.contains(&format!("resume {REVIEWED}")), "{args}");
+                assert!(!args.contains("kickoff"));
+                assert_eq!(
+                    args.contains("--system-prompt-snapshot off"),
+                    help.starts_with("echo")
+                );
+                let record = f.record(&id);
+                assert_eq!(record.metadata.task.as_deref(), Some("feature"));
+                assert_eq!(record.restart_context, expected);
+                for (key, value) in &spec.env {
+                    assert_eq!(&record.spec.env[key], value);
+                }
+                if adapter == Adapter::Codex && request.is_none() {
+                    assert!(run.notice.unwrap().contains("$PATCHBAY_CONTEXT_FILE"));
+                } else {
+                    assert!(run.notice.is_none());
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planner_reports_why_restart_started_fresh() {
+        for reason in [
+            "Provider changed",
+            "Working folder changed",
+            "ID is unavailable",
+            "is missing",
+            "Custom commands",
+        ] {
+            let f = ReviewFixture::new("echo fresh");
+            let (mut metadata, mut spec) = f.reviewer.clone();
+            metadata.component_id = crate::model::PLAN_SCOPE.into();
+            metadata.branch = None;
+            if reason == "ID is unavailable" {
+                metadata.conversation_id = None;
+            }
+            let id = f
+                .service
+                .start("first".into(), metadata.clone(), spec.clone())
+                .unwrap();
+            wait_for_exit(&f.service, &id);
+            metadata.conversation_id = None;
+            match reason {
+                "Provider changed" => metadata.adapter = Some(Adapter::Codex),
+                "Working folder changed" => spec.cwd = f.dir.join("config"),
+                "is missing" => {
+                    spec.env
+                        .insert("CLAUDE_CONFIG_DIR".into(), f.dir.display().to_string());
+                }
+                "Custom commands" => spec.command = "echo fresh".into(),
+                _ => {}
+            }
+            spec.notice = Some("existing".into());
+            f.service.restart("again".into(), metadata, spec).unwrap();
+            let notice = wait_for_exit(&f.service, &id).notice.unwrap();
+            assert!(notice.starts_with("Started a new conversation · "));
+            assert!(notice.contains(reason), "{notice}");
+            assert!(notice.ends_with(" · existing"));
         }
     }
 
