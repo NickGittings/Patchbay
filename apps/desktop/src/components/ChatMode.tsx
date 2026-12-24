@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
 import type { SessionRecord } from '../types'
 import { LEAD_HOME_TASK, useChatTeams, type ChatTeam } from '../lib/chatTeams'
+import { mergeApprovalPrompt } from '../lib/autoSettings'
 import { autoOf, simpleOf } from '../lib/chatHome'
 import { leadThread } from '../lib/leadThread'
 import { recordWorktree } from '../lib/attention'
@@ -152,8 +153,11 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     !!s.sessions[recipient.id]?.running &&
     (!!chatTeam || !chatAutoActive(chatAuto?.status))
   const mergeGateError =
-    stage.autoCurrent && s.auto?.stage === 'mergeGate' && s.auto.status === 'waitingOnYou'
-      ? s.auto.gateError
+    stage.autoCurrent &&
+    s.auto?.stage === 'mergeGate' &&
+    s.auto.status === 'waitingOnYou' &&
+    s.auto.gateError
+      ? mergeApprovalPrompt(s.auto, s.auto.gateError)
       : undefined
   const runs = allRuns
   const offered = useAgentQuestions((q) => q.pending)

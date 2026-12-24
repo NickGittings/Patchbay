@@ -107,6 +107,8 @@ import { reconcileFreshSessions, startTerminal } from './sessions'
 import {
   EFFORT,
   incompleteChecks,
+  hasActionFailures,
+  hasValidationFailures,
   canOverrideValidation,
   effortSettings,
   integrated,
@@ -117,7 +119,8 @@ import {
   taskPassed,
   unfinished,
   validOverrides,
-  MERGE_APPROVAL_REASON,
+  mergeApprovalPrompt,
+  overrideMessage,
 } from './autoSettings'
 import { fnv1a } from './hash'
 import { checkHooks, hooksUsable, type HookProvider } from './agentHooks'
@@ -146,6 +149,18 @@ export function validationFailures(reports: ActionReport[], name: (sessionId: st
     )
     .join('\n')
 }
+// Redirects clear the attempt, but Fix still needs the failures if its summary was lost.
+function recordedFailures(run: AutoRun) {
+  if (run.validationFindings) return run.validationFindings
+  const failures = [
+    validationFailures(run.validation ?? [], (id) => id),
+    ...(run.validationChecks ?? [])
+      .filter((check) => check.status === 'failed')
+      .map((check) => `Review check failed: ${check.id}`),
+  ].filter(Boolean)
+  return failures.length ? untrusted('validation', failures.join('\n')) : undefined
+}
+
 export interface AutoSnapshot {
   plan: string
   proposal: boolean
@@ -297,6 +312,9 @@ export function inferStage(snapshot: AutoSnapshot, run: AutoRun, fresh = false):
   }
   if (
     !fresh &&
+    snapshot.hasChanges &&
+    (snapshot.freshness !== 'current' ||
+      blockingCount(snapshot.findings, effortSettings(run).severityFloor) === 0) &&
     run.stage === 'validate' &&
     !run.validationOverridden &&
     incompleteChecks(run).length
@@ -322,22 +340,26 @@ export function inferStage(snapshot: AutoSnapshot, run: AutoRun, fresh = false):
       return { stage: 'validate', status: 'running', reason: 'Validate the current changes' }
     return decision
   }
-  if (snapshot.hasChanges)
+  if (snapshot.hasChanges) {
+    const accepted =
+      !fresh &&
+      run.validationOverridden &&
+      run.validationHead === snapshot.source.head &&
+      run.validationMark === snapshot.workMark &&
+      !needsValidation(snapshot, run)
     return {
-      stage: validates(run) ? 'validate' : 'review',
+      stage: validates(run) && !accepted ? 'validate' : 'review',
       status: 'running',
       reason: `Findings are ${snapshot.freshness}`,
     }
+  }
   if (run.stage === 'implement' && (snapshot.plan.trim() || snapshot.proposal))
     return { stage: 'implement', status: 'running', reason: 'Saved plan is ready' }
   return { stage: 'plan', status: 'running', reason: 'Describe the task to plan' }
 }
-/** Whether the project's own validation actions reported any failing task. */
-const hasActionFailures = (run: AutoRun) =>
-  !!run.validation?.some((report) => report.results.some((result) => !taskPassed(result)))
 /** Validation runs the project's checks (by effort) and the extensions' review checks. */
 const validates = (run: AutoRun) =>
-  effortSettings(run).validate || !!run.validationFindings || !!run.reviewChecks?.length
+  effortSettings(run).validate || hasValidationFailures(run) || !!run.reviewChecks?.length
 /** Whether validation runs the project's own actions, not only extension checks. */
 const runsActions = (run: AutoRun) =>
   effortSettings(run).validate ||
@@ -373,7 +395,7 @@ export function nextStep(
         ? {
             stage: 'mergeGate',
             status: 'waitingOnYou',
-            reason: MERGE_APPROVAL_REASON,
+            reason: mergeApprovalPrompt(run),
           }
         : step('merge', 'Merging automatically')
     case 'merge':
@@ -406,9 +428,9 @@ function needsValidation(snapshot: AutoSnapshot, run: AutoRun) {
     validates(run) &&
     (run.validationHead !== snapshot.source.head ||
       !run.validation ||
-      (!run.validationOverridden && incompleteChecks(run).length > 0) ||
-      !!run.validationFindings ||
-      run.validation.some((report) => report.results.some((result) => !taskPassed(result))) ||
+      ((!run.validationOverridden || !run.validationChecks?.length) &&
+        incompleteChecks(run).length > 0) ||
+      hasValidationFailures(run) ||
       (!!snapshot.workMark && run.validationMark !== snapshot.workMark))
   )
 }
@@ -2069,7 +2091,7 @@ async function checkRedirect(
   if (
     stage === 'fix' &&
     (!snapshot.reviewRecord ||
-      (!run.validationFindings &&
+      (!hasValidationFailures(run) &&
         (snapshot.freshness !== 'current' || verdictKind(snapshot.findings?.verdict) !== 'issues')))
   )
     throw new Error('Run Review first to collect current findings')
@@ -2254,7 +2276,10 @@ async function stopConfirmedAuto(
         {
           ...track([]),
           stage,
-          reason: stage === 'mergeGate' ? MERGE_APPROVAL_REASON : reason,
+          reason:
+            stage === 'mergeGate'
+              ? mergeApprovalPrompt({ ...run, validationChecks: undefined })
+              : reason,
           status: stage === 'mergeGate' ? 'waitingOnYou' : 'running',
           reviewRound: undefined,
           reviewedHead: undefined,
@@ -2269,6 +2294,8 @@ async function stopConfirmedAuto(
           scanRound: stage === 'scan' || run.stage === 'scan' ? undefined : run.scanRound,
           recovery: undefined,
           restartPending: false,
+          ...(hasActionFailures(run) ? { revalidate: true } : {}),
+          validationFindings: recordedFailures(run),
           validation: undefined,
           validationChecks: undefined,
           validationOverridden: undefined,
@@ -2317,19 +2344,27 @@ function checkSkipTarget(projectId: string, task: string | null, run: AutoRun) {
     throw new Error('The Auto run changed before it could continue. Open Auto to check its state.')
 }
 
-export function skipStage(projectId: string, task: string | null, by: AutoActor = 'user') {
-  return trackAutoControl(projectId, task, () => skip(projectId, task, by))
+export function skipStage(
+  projectId: string,
+  task: string | null,
+  by: AutoActor = 'user',
+  expected = autoRun(projectId, task),
+) {
+  return trackAutoControl(projectId, task, () => {
+    if (!expected || expected !== autoRun(projectId, task) || expected.status === 'running')
+      throw new Error('Auto changed before the stage could be skipped.')
+    return skip(projectId, task, by)
+  })
 }
 
 async function skip(projectId: string, task: string | null, by: AutoActor) {
   cancelAutoResume(projectId, task)
   const run = autoRun(projectId, task)
-  if (!run || run.status === 'running') return
+  if (!run || run.status === 'running')
+    throw new Error('Auto changed before the stage could be skipped.')
   const override = canOverrideValidation(run)
   const actor = by === 'lead' ? 'the lead' : 'you'
-  const reason = override
-    ? `Continued without ${incompleteChecks(run).join(', ')} by ${actor}`
-    : `Stage skipped by ${actor}`
+  const reason = override ? `${overrideMessage(run)} by ${actor}` : `Stage skipped by ${actor}`
   if (run.stage === 'scan') {
     if (!run.scanRound) throw new Error('Start scanning before continuing with findings')
     await controlProviderRun(projectId, run.scanRound, { kind: 'continueScan' })
@@ -2363,11 +2398,24 @@ async function skip(projectId: string, task: string | null, by: AutoActor) {
     const stopped = await stopTracked(run)
     // The next stage works in the same files, so they must be done writing.
     await waitForExit(cancelled ? [...stopped, cancelled.sessionId] : stopped)
+    const current = autoRun(projectId, task)
+    // Exiting while waiting for input can pause the same stage under the follower.
     if (
-      autoRun(projectId, task)?.runId !== run.runId ||
-      autoRun(projectId, task)?.status === 'running'
+      run.stage === 'validate'
+        ? current !== run
+        : current?.runId !== run.runId ||
+          current.stage !== run.stage ||
+          current.branch !== run.branch ||
+          (current.status !== 'paused' && current.status !== 'waitingOnYou')
     )
-      return
+      throw new Error('Auto changed before the stage could be skipped.')
+  }
+  if (override) {
+    const snapshot = await autoSnapshot(projectId, task, run, false, true)
+    if (autoRun(projectId, task) !== run)
+      throw new Error('Auto changed before the checks could be accepted.')
+    if (snapshot.source.head !== run.validationHead || snapshot.workMark !== run.validationMark)
+      throw new Error('The worktree changed. Retry validation before accepting missing checks.')
   }
   // Only an explicit budget wait accepts findings. Failed or interrupted fixes return to review.
   const finish = afterReview(run)
@@ -2406,7 +2454,7 @@ async function skip(projectId: string, task: string | null, by: AutoActor) {
           : {}),
       stage,
       status: stage !== finish ? 'running' : finish === 'done' ? 'done' : 'waitingOnYou',
-      reason,
+      reason: stage === 'mergeGate' ? mergeApprovalPrompt(run, reason) : reason,
     },
     reason,
   )
@@ -3418,6 +3466,7 @@ async function drive(projectId: string, task: string | null) {
             // interrupted fix keeps them for review to act on.
             ...(run.stage === 'fix' && decision.stage === 'validate'
               ? {
+                  validation: undefined,
                   validationFindings: undefined,
                   validationChecks: undefined,
                   validationOverridden: undefined,
@@ -3563,6 +3612,12 @@ async function drive(projectId: string, task: string | null) {
       return
     }
     if (run.stage === 'validate') {
+      // A retry can be interrupted before extension checks start.
+      if (run.validationChecks || run.validationOverridden)
+        patch(projectId, task, {
+          validationChecks: undefined,
+          validationOverridden: undefined,
+        })
       // Another action clears up by itself: wait for it rather than pausing for a Resume, but one
       // that never clears, such as a hung environment start, pauses for the user in the end.
       const waited = () => {
@@ -3581,7 +3636,13 @@ async function drive(projectId: string, task: string | null) {
         if (run.reason !== reason) patch(projectId, task, { reason }, reason)
         return
       }
-      const reports: ActionReport[] = []
+      // Keep same-revision action results when a light retry runs only extension checks.
+      const reports: ActionReport[] =
+        !runsActions(run) &&
+        run.validationHead === snapshot.source.head &&
+        run.validationMark === snapshot.workMark
+          ? (run.validation ?? [])
+          : []
       let checks: CheckOutcome[] = []
       controller.validating = true
       try {
@@ -3654,7 +3715,10 @@ async function drive(projectId: string, task: string | null) {
         : ''
       if (incomplete && !failures && run.merge.mode === 'auto' && !inPlace(run)) {
         patch(projectId, task, validation)
-        pause(`${incomplete}. Resume to retry, or skip the stage to continue without them.`)
+        const reload = checks.some((check) => check.reloadRequired)
+          ? ' Reload extensions before retrying.'
+          : ''
+        pause(`${incomplete}.${reload} Choose Retry validation or Continue without these checks.`)
         return
       }
       const attention = failures

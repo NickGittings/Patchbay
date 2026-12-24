@@ -236,14 +236,14 @@ test('a finished run that later work superseded shows that work’s stages', () 
 })
 
 test.each([true, false])(
-  'shows incomplete validation and explicit choices (simple=%s)',
+  'shows incomplete validation without accepting failed checks (simple=%s)',
   (simple) => {
     mock.state.auto = {
       ...mock.state.auto!,
       status: 'paused',
       stage: 'validate',
       pauseKind: 'needsUser',
-      reviewChecks: ['a:x', 'b:y', 'c:z'],
+      reviewChecks: ['a:x', 'b:y', 'c:z', 'd:w'],
       validationChecks: [
         { id: 'a:x', status: 'passed' },
         { id: 'b:y', status: 'failed' },
@@ -253,15 +253,45 @@ test.each([true, false])(
     const html = renderToStaticMarkup(
       createElement(AutoPanel, { simple, onIntegrations: () => {} }),
     )
+    expect(html).toMatch(/<dt>Validation<\/dt><dd>[^<]*<div>a:x .*?c:z .*?<\/dd><dt>/)
     for (const text of [
       'a:x — Passed',
       'b:y — Failed',
       'c:z — Did not run',
       '&lt;offline&gt;',
-      'Retry validation',
-      'Continue without these checks',
-      'Incomplete',
+      '1 did not run · 1 without a recorded result',
     ])
       expect(html).toContain(text)
+    expect(html).not.toContain('Continue without these checks')
   },
 )
+
+test('unrecorded checks have no known outcome or override', () => {
+  mock.state.auto = {
+    ...mock.state.auto!,
+    status: 'paused',
+    stage: 'validate',
+    pauseKind: 'interrupted',
+    reviewChecks: ['lint:test'],
+    validationChecks: undefined,
+  }
+  const html = renderToStaticMarkup(
+    createElement(AutoPanel, { simple: true, onIntegrations: () => {} }),
+  )
+  expect(html).toContain('lint:test — No recorded result')
+  expect(html).not.toContain('Did not run')
+  expect(html).not.toContain('Continue without these checks')
+})
+
+test('merge status errors still name incomplete checks', () => {
+  mock.state.auto = {
+    ...mock.state.auto!,
+    status: 'waitingOnYou',
+    stage: 'mergeGate',
+    gateError: 'Offline',
+    reviewChecks: ['lint:test'],
+    validationChecks: [{ id: 'lint:test', status: 'notRun' }],
+  }
+  const html = renderToStaticMarkup(createElement(AutoPanel, { onIntegrations: () => {} }))
+  expect(html).toContain('Offline. Validation incomplete: lint:test did not run.')
+})

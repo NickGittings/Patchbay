@@ -20,6 +20,7 @@ export interface AutoChange {
 
 /** One extension review check's findings at or above the run's severity floor. */
 export interface CheckOutcome extends ReviewCheckResult {
+  reloadRequired?: boolean
   extensionId: string
   extensionName: string
   text: string
@@ -64,6 +65,32 @@ export function notRun(id: string, detail: string): CheckOutcome {
     text: '',
     detail: detail.slice(0, 300),
   }
+}
+
+/**
+ * Startup loads the registry concurrently with restored runs. Each refresh or
+ * host shutdown replaces the readiness promise and can interrupt pending checks.
+ */
+export async function runAcrossReloads(
+  request: CheckRequest,
+  ready: () => Promise<void>,
+  run: (request: CheckRequest) => Promise<CheckOutcome[]>,
+) {
+  let pending = request.checks
+  const results: CheckOutcome[] = []
+  while (pending.length) {
+    const generation = ready()
+    // Failed refreshes leave the previous registry available.
+    await generation.catch(() => undefined)
+    if (generation !== ready()) continue
+    const attempt = await run({ ...request, checks: pending })
+    pending = []
+    for (const result of attempt) {
+      if (generation !== ready() && result.status === 'notRun') pending.push(result.id)
+      else results.push(result)
+    }
+  }
+  return results
 }
 
 /** Reconcile against the recorded list even if the host is absent or returns partial results. */

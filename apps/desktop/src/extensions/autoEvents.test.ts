@@ -1,5 +1,11 @@
 import { afterEach, expect, test } from 'vitest'
-import { checkOutcome, runReviewChecks, setCheckRunner } from './autoEvents'
+import {
+  checkOutcome,
+  notRun,
+  runAcrossReloads,
+  runReviewChecks,
+  setCheckRunner,
+} from './autoEvents'
 
 const minor = { severity: 'low', title: 'Typo' }
 const blocker = { severity: 'high', title: 'Secret committed', file: '.env', detail: 'Remove it' }
@@ -58,4 +64,45 @@ test('only requested checks count, in recorded order', async () => {
     { id: 'a:x', status: 'notRun' },
     { id: 'b:y', status: 'passed' },
   ])
+})
+
+test('waits for registry startup and retries only interrupted checks after a reload', async () => {
+  let release!: () => void
+  let ready = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const attempts: string[][] = []
+  setCheckRunner((req) =>
+    runAcrossReloads(
+      req,
+      () => ready,
+      async ({ checks }) => {
+        attempts.push(checks)
+        if (attempts.length === 1) {
+          ready = Promise.reject(new Error('Reload failed'))
+          return [notRun('a:x', 'Extension stopped'), { ...notRun('b:y', ''), status: 'failed' }]
+        }
+        return [{ ...notRun('a:x', ''), status: 'passed' }]
+      },
+    ),
+  )
+  const results = runReviewChecks(request)
+  await Promise.resolve()
+  expect(attempts).toEqual([])
+  release()
+  expect(await results).toMatchObject([
+    { id: 'a:x', status: 'passed' },
+    { id: 'b:y', status: 'failed' },
+  ])
+  expect(attempts).toEqual([request.checks, ['a:x']])
+})
+
+test('a failed startup refresh still runs checks in the existing registry', async () => {
+  const ready = Promise.reject(new Error('Registry unavailable'))
+  const results = await runAcrossReloads(
+    request,
+    () => ready,
+    async ({ checks }) => checks.map((id) => ({ ...notRun(id, ''), status: 'passed' as const })),
+  )
+  expect(results.map((check) => check.status)).toEqual(['passed', 'passed'])
 })

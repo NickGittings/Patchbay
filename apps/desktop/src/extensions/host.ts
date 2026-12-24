@@ -22,6 +22,7 @@ import {
   checkOutcome,
   notRun,
   setCheckRunner,
+  runAcrossReloads,
   type AutoChange,
   type CheckOutcome,
   type CheckRequest,
@@ -1134,7 +1135,18 @@ function projectFor(projectId: string) {
   const entry = useStore.getState().captureProjects()[projectId]
   return entry?.state?.project ? projectFromState(entry.state) : null
 }
+let refreshing: Promise<void> | undefined
+
 async function runChecks(req: CheckRequest): Promise<CheckOutcome[]> {
+  const results = await runAcrossReloads(req, () => refreshing ?? stopping, runRegisteredChecks)
+  return results.map((result) =>
+    result.status === 'notRun' && quarantined.has(result.extensionId)
+      ? { ...result, reloadRequired: true }
+      : result,
+  )
+}
+
+async function runRegisteredChecks(req: CheckRequest): Promise<CheckOutcome[]> {
   const project = projectFor(req.projectId)
   if (!project) return req.checks.map((id) => notRun(id, 'Project unavailable'))
   return holding(req.projectId, req.taskId, async () => {
@@ -1147,8 +1159,12 @@ async function runChecks(req: CheckRequest): Promise<CheckOutcome[]> {
     const results = await Promise.all(
       Array.from(groups, async ([extensionId, ids]) => {
         const unavailable = (detail: string) => ids.map((id) => notRun(id, detail))
-        const extension = active().find((e) => e.id === extensionId)
-        if (!extension) return unavailable('Extension is not enabled')
+        const extension = useStore
+          .getState()
+          .extensions.extensions.find((e) => e.id === extensionId)
+        if (!extension) return unavailable('Extension is not installed')
+        if (extension.errors.length) return unavailable('Extension failed to load')
+        if (!extension.enabled) return unavailable('Extension is not enabled')
         if (quarantined.has(extensionId))
           return unavailable('Extension stopped; reload extensions to retry')
         const declared = extension.manifest.contributes.reviewChecks ?? []
@@ -1159,7 +1175,6 @@ async function runChecks(req: CheckRequest): Promise<CheckOutcome[]> {
         try {
           runtime = await activateExtension(extension, project, req.taskId)
         } catch (e) {
-          error(e)
           return unavailable(String(e))
         }
         if (!runtime) return unavailable('Extension could not activate')
@@ -1186,10 +1201,8 @@ async function runChecks(req: CheckRequest): Promise<CheckOutcome[]> {
                 false,
               )
               const outcome = checkOutcome(raw, req.severityFloor)
-              if (outcome.detail) error(`${id}: ${outcome.detail}`)
               return { ...info, ...outcome }
             } catch (e) {
-              error(`${id}: review check failed: ${String(e)}`)
               return { ...notRun(id, String(e)), ...info }
             }
           }),
@@ -1229,6 +1242,15 @@ async function notifyAuto(change: AutoChange) {
   })
 }
 export async function refreshExtensions(registry?: Awaited<ReturnType<typeof ipc.listExtensions>>) {
+  const load = loadExtensions(registry)
+  refreshing = load
+  try {
+    await load
+  } finally {
+    if (refreshing === load) refreshing = undefined
+  }
+}
+async function loadExtensions(registry?: Awaited<ReturnType<typeof ipc.listExtensions>>) {
   const [extensions, devices] = await Promise.all([
     registry ?? ipc.listExtensions(),
     ipc.listDevices(),

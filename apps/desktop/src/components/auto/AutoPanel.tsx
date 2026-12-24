@@ -39,7 +39,8 @@ import { autoDraftKey, autoDrafts, replacementAutoDraft } from '../../lib/autoDr
 import {
   canContinueAuto,
   canOverrideValidation,
-  incompleteChecks,
+  overrideMessage,
+  mergeApprovalPrompt,
   REDIRECT_STAGES,
   STAGE_LABELS,
   redirectBlocker,
@@ -61,18 +62,23 @@ import StageStrip from '../StageStrip'
 import './auto.css'
 
 function validationSummary(run: AutoRun) {
-  const missing = incompleteChecks(run).length
+  const recorded =
+    run.reviewChecks?.map((id) => run.validationChecks?.find((c) => c.id === id)) ?? []
+  const missing = recorded.filter((c) => c?.status === 'notRun').length
+  const unknown = recorded.filter((c) => !c).length
   const checks = run.validation?.flatMap((report) => report.results) ?? []
   const total = checks.length + (run.reviewChecks?.length ?? 0)
   if (!total) return 'No checks ran'
   const failed =
     checks.filter((check) => !taskPassed(check)).length +
-    (run.validationChecks?.filter((check) => check.status === 'failed').length ?? 0)
-  if (missing)
+    recorded.filter((check) => check?.status === 'failed').length
+  if (missing || unknown)
     return [
       'Incomplete',
       failed ? `${failed} failed` : '',
-      `${missing} did not run${run.validationOverridden ? ' (accepted)' : ''}`,
+      missing ? `${missing} did not run` : '',
+      unknown ? `${unknown} without a recorded result` : '',
+      run.validationOverridden ? 'Incomplete validation accepted' : '',
     ]
       .filter(Boolean)
       .join(' · ')
@@ -165,7 +171,7 @@ export default function AutoPanel({
   const [resumeTime, setResumeTime] = useState('')
   // The finished run New run was pressed for; another run or worktree shows its own state.
   const [newRunFor, setNewRunFor] = useState<string | null>(null)
-  const retryValidation = run?.status === 'paused' && canOverrideValidation(run)
+  const retryValidation = run && canOverrideValidation(run)
   const finished = !!run && ended(run.status)
   const newRun =
     finished &&
@@ -196,6 +202,7 @@ export default function AutoPanel({
           logSimple(projectId, task, {
             kind: 'action',
             action,
+            text: action === 'skipStage' && retryValidation ? overrideMessage(run) : undefined,
             stage: simpleStageOf(run?.stage),
             sessionId: run?.sessionId,
           })
@@ -365,7 +372,9 @@ export default function AutoPanel({
               data-tone={run.status === 'failed' ? 'bad' : 'attention'}
               role="status"
             >
-              {run.gateError ? `Couldn't check merge status: ${run.gateError}` : run.reason}
+              {run.gateError
+                ? mergeApprovalPrompt(run, `Couldn't check merge status: ${run.gateError}`)
+                : run.reason}
             </p>
           )}
         {run.branch && ['review', 'fix', 'mergeGate', 'merge', 'done'].includes(run.stage) && (
@@ -495,7 +504,7 @@ export default function AutoPanel({
           {['paused', 'failed', 'waitingOnYou'].includes(run.status) && (
             <button
               disabled={blocked('skipStage') || stopping}
-              onClick={() => act('skipStage', skipStage)}
+              onClick={() => act('skipStage', (id, task) => skipStage(id, task, 'user', run))}
             >
               {retryValidation
                 ? 'Continue without these checks'
@@ -649,25 +658,28 @@ export default function AutoPanel({
                 <dd>{run.round}</dd>
               </>
             )}
-            {(run.validation?.some((r) => r.results.length) ||
-              (!!run.reviewChecks?.length && (run.validation || run.validationChecks))) && (
+            {(run.validation?.some((r) => r.results.length) || !!run.reviewChecks?.length) && (
               <>
                 <dt>Validation</dt>
-                <dd>{validationSummary(run)}</dd>
-                {run.reviewChecks?.map((id) => {
-                  const check = run.validationChecks?.find((c) => c.id === id)
-                  return (
-                    <dd key={id}>
-                      {check?.title ?? id} —{' '}
-                      {check?.status === 'passed'
-                        ? 'Passed'
-                        : check?.status === 'failed'
-                          ? 'Failed'
-                          : 'Did not run'}
-                      {check?.detail && <div>{check.detail}</div>}
-                    </dd>
-                  )
-                })}
+                <dd>
+                  {validationSummary(run)}
+                  {run.reviewChecks?.map((id) => {
+                    const check = run.validationChecks?.find((c) => c.id === id)
+                    return (
+                      <div key={id}>
+                        {check?.title ?? id} —{' '}
+                        {!check
+                          ? 'No recorded result'
+                          : check.status === 'passed'
+                            ? 'Passed'
+                            : check?.status === 'failed'
+                              ? 'Failed'
+                              : 'Did not run'}
+                        {check?.detail && <div>{check.detail}</div>}
+                      </div>
+                    )
+                  })}
+                </dd>
               </>
             )}
             <dt>{run.baseCommit ? 'In place' : 'Merge into'}</dt>

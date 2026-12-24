@@ -730,3 +730,11 @@ For `setAutoStage` and `skipAutoStage` the lead supplies the latest explicit use
 ### Build history
 
 Chat uses the shared [Build handoff](plan-handoff.md). The lead remains separate. The implementation action takes its outcome from the matching Builder launch notice and its time from the launch snapshot when available. Reconciliation checks visible and retained workflow actions. It deduplicates Build by launch request even when the first snapshot was missing, and by destination generation when available. Planner replies stay with their original session and Build uses a separate task-root terminal.
+
+### Auto validation in Chat
+
+When automatic merge pauses for missing checks, the Auto panel in Chat’s rail offers
+Retry validation and Continue without these checks. Chat and lead activity name the checks accepted for that revision.
+The lead catalog includes check IDs and outcomes, incomplete IDs and the override flag.
+Check error details stay in the Auto panel. Merge approval prompts, Chat status errors
+and the lead’s merge approval outcome name incomplete checks.

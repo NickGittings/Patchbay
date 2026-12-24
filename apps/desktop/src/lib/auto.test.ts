@@ -21,7 +21,7 @@ import { beforeEach, afterEach, expect, test, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { useStore } from '../store'
 import { autoBlocker } from './workBlocker'
-import { onAutoChange, setCheckRunner, type CheckRequest } from '../extensions/autoEvents'
+import { notRun, onAutoChange, setCheckRunner, type CheckRequest } from '../extensions/autoEvents'
 import { useUsage } from './usage'
 import {
   TASK_ROOT_SCOPE,
@@ -7626,6 +7626,35 @@ test('lead can skip paused validation only on request', async () => {
   expect(autoRun('p', 't')?.stage).toBe('review')
   expect(autoRun('p', 't')?.validationFindings).toBeUndefined()
 })
+test('lead sees validation outcomes and names the checks accepted on request', async () => {
+  load()
+  const id = 'lint:secrets'
+  setRun({
+    stage: 'validate',
+    status: 'paused',
+    pauseKind: 'needsUser',
+    reviewChecks: [id],
+    validationHead: 'abc',
+    validationMark: (await autoSnapshot('p', 't', run())).workMark,
+    validationChecks: [{ id, status: 'notRun', detail: 'private' }],
+  })
+  const { leadAutoCatalog } = await import('./leadAutoCatalog')
+  const entry = (await leadAutoCatalog('p', null, []))?.runs[0]
+  expect(entry?.validationChecks).toEqual([{ id, status: 'notRun' }])
+  expect(entry).toMatchObject({ incompleteChecks: [id], validationOverridden: false })
+  const instruction = 'Continue without these checks'
+  const { logSimple } = await import('./simpleActions')
+  logSimple('p', null, {
+    kind: 'prompt',
+    stage: 'plan',
+    sessionId: 'lead',
+    generation: 1,
+    text: instruction,
+    mentions: [],
+  })
+  expect(await requestAuto('skipAutoStage', { instruction })).toBe('Continued without lint:secrets')
+  expect(autoRun('p', 't')?.validationOverridden).toBe(true)
+})
 test('lead reports worktree blockers, review and remaining fix budget', async () => {
   load()
   setRun({
@@ -7935,6 +7964,9 @@ test.each(['retry', 'override', 'ask'] as const)(
       expect(log).not.toContain('private detail')
       if (action === 'ask') {
         expect(paused.stage).toBe('review')
+        expect(nextStep({ ...paused, stage: 'mergeGate' }).reason).toContain(
+          'lint:secrets did not run',
+        )
         return
       }
       expect(paused).toMatchObject({ stage: 'validate', status: 'paused', pauseKind: 'needsUser' })
@@ -7966,6 +7998,20 @@ test.each(['retry', 'override', 'ask'] as const)(
       const accepted = autoRun('p', 't')!
       expect(accepted).toMatchObject({ stage: 'review', validationOverridden: true })
       expect(mergeableHead(current, accepted)).toBe('abc')
+      expect(
+        mergeableHead(current, {
+          ...accepted,
+          validationChecks: [...accepted.validationChecks!, { id: 'lint:other', status: 'failed' }],
+        }),
+      ).toBeUndefined()
+      const pending = {
+        ...current,
+        freshness: 'none' as const,
+        findings: null,
+        hasChanges: true,
+      }
+      expect(inferStage(pending, accepted).stage).toBe('review')
+      expect(inferStage({ ...pending, workMark: 'edited' }, accepted).stage).toBe('validate')
       expect(inferStage({ ...current, workMark: 'edited' }, accepted).stage).toBe('validate')
       expect(inferStage(current, { ...accepted, validationHead: 'old' }).stage).toBe('validate')
       expect(
@@ -7981,3 +8027,150 @@ test.each(['retry', 'override', 'ask'] as const)(
     }
   },
 )
+
+test('acceptance requires the displayed pause and the validated revision', async () => {
+  load()
+  setRun({
+    stage: 'validate',
+    status: 'paused',
+    pauseKind: 'needsUser',
+    validationHead: 'abc',
+    validationMark: 'before-edit',
+    reviewChecks: ['lint:test'],
+    validationChecks: [{ id: 'lint:test', status: 'notRun' }],
+  })
+  const displayed = autoRun('p', 't')!
+  await expect(skipStage('p', 't')).rejects.toThrow('Retry validation')
+  setRun({ ...displayed, pauseKind: 'interrupted' })
+  await expect(skipStage('p', 't', 'lead', displayed)).rejects.toThrow('Auto changed')
+  expect(autoRun('p', 't')?.stage).toBe('validate')
+})
+
+test('light retries keep passing actions for this revision and explain quarantine', async () => {
+  load()
+  const current = await autoSnapshot('p', 't', run())
+  const id = 'lint:test'
+  const report = {
+    plan: {
+      request: { kind: 'validateAffected' as const, componentId: 'a' },
+      stages: [],
+      skipped: [],
+      sessions: ['ok'],
+      task: 't',
+    },
+    results: [{ sessionId: 'ok', outcome: 'passed' as const, exitCode: 0 }],
+  }
+  setRun({
+    stage: 'validate',
+    effort: 'light',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    validation: [report],
+    validationHead: current.source.head,
+    validationMark: current.workMark,
+    reviewChecks: [id],
+    validationChecks: [{ id, status: 'notRun' }],
+  })
+  setCheckRunner(async () => [{ ...notRun(id, 'private'), reloadRequired: true }])
+  try {
+    await withFollower(flush)
+    const paused = autoRun('p', 't')!
+    expect(paused.reason).toContain('Reload extensions before retrying.')
+    expect(paused.validation).toEqual([report])
+  } finally {
+    setCheckRunner(null)
+  }
+})
+
+test('resuming incomplete validation respects discarded changes and current blockers', () => {
+  const paused = run({
+    stage: 'validate',
+    status: 'paused',
+    reviewChecks: ['a:x'],
+    validationChecks: [{ id: 'a:x', status: 'notRun' }],
+  })
+  expect(inferStage(snapshot(), paused).stage).toBe('plan')
+  const current = snapshot({
+    hasChanges: true,
+    freshness: 'current',
+    findings: findings({ high: 1 }),
+  })
+  expect(inferStage(current, paused).stage).toBe('fix')
+  expect(inferStage({ ...current, findings: findings() }, paused).stage).toBe('validate')
+})
+
+test('one skip advances a waiting Fix even when the follower pauses on exit', async () => {
+  load()
+  agent('needsInput', 1100)
+  setRun({
+    stage: 'fix',
+    status: 'waitingOnYou',
+    waitingFor: 'agentInput',
+    sessionId: 's',
+    sessionOwned: true,
+    sessionStartedMs: 1000,
+    turnSince: 1000,
+  })
+  vi.mocked(ipc.terminalStop).mockImplementation(async () => {
+    useStore.setState({ sessions: { s: { ...useStore.getState().sessions.s, running: false } } })
+    await flush()
+    expect(autoRun('p', 't')?.status).toBe('paused')
+  })
+  await withFollower(async () => {
+    await flush()
+    await skipStage('p', 't')
+    expect(ipc.terminalStop).toHaveBeenCalledWith('s')
+    expect(autoRun('p', 't')?.stage).toBe('review')
+  })
+})
+
+test('redirects retain failures without findings and retry failed light actions', async () => {
+  load()
+  setRun({
+    status: 'paused',
+    reviewChecks: ['a:x'],
+    validationChecks: [{ id: 'a:x', status: 'failed' }],
+  })
+  await expect(redirectAuto('p', 't', autoRun('p', 't')!, 'mergeGate')).rejects.toThrow(
+    'Resolve validation',
+  )
+  setRun({
+    status: 'paused',
+    effort: 'light',
+    reviewChecks: ['a:x'],
+    validation: [
+      {
+        plan: {
+          request: { kind: 'validateAffected', componentId: 'a' },
+          sessions: ['check'],
+          stages: [],
+          skipped: [],
+          task: 't',
+        },
+        results: [{ sessionId: 'check', outcome: 'failed', exitCode: 1 }],
+      },
+    ],
+  })
+  await expect(redirectAuto('p', 't', autoRun('p', 't')!, 'mergeGate')).rejects.toThrow(
+    'Resolve validation',
+  )
+  await redirectAuto('p', 't', autoRun('p', 't')!, 'validate')
+  expect(autoRun('p', 't')).toMatchObject({
+    revalidate: true,
+    validationFindings: expect.any(String),
+  })
+})
+
+test('Fix can use a recorded check failure when the summary is missing', async () => {
+  load()
+  useStore.setState({ sessionRecords: [reviewRecord('s', null, { running: false })] })
+  setRun({
+    status: 'paused',
+    reviewChecks: ['a:x'],
+    validationChecks: [{ id: 'a:x', status: 'failed' }],
+  })
+  await redirectAuto('p', 't', autoRun('p', 't')!, 'fix')
+  expect(autoRun('p', 't')).toMatchObject({
+    stage: 'fix',
+    validationFindings: expect.stringContaining('a:x'),
+  })
+})

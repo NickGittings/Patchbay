@@ -736,7 +736,7 @@ const actionText = (entry: Extract<SimpleEntry, { kind: 'action' }>) =>
     resumeAuto: 'Auto resumed.',
     stopAuto: 'Auto stopped.',
     mergeApproval: 'Merge approved.',
-    skipStage: 'Stage skipped.',
+    skipStage: entry.text ?? 'Stage skipped.',
     setAutoStage: entry.text ?? 'Auto stage changed.',
     autoControl: entry.text ?? 'Auto updated.',
     selectAgent: entry.text ?? 'Chat agent selected.',

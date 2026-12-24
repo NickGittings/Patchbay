@@ -383,3 +383,12 @@ test('restore keeps the validation override and only well-formed check results',
     }),
   ).toMatchObject({ validationChecks: [check], validationOverridden: true })
 })
+
+test('restore drops an override without usable check results', () => {
+  for (const validationChecks of [undefined, {}, [], [null]]) {
+    expect(
+      restoredAuto({ ...saved, validationChecks, validationOverridden: true })
+        ?.validationOverridden,
+    ).toBeUndefined()
+  }
+})
