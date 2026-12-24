@@ -98,9 +98,7 @@ fn work_lock_path(root: &Path, project_id: &str) -> Result<PathBuf> {
 
 fn work_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
     let path = work_lock_path(root, project_id)?;
-    let parent = path.parent().context("Missing parent directory")?;
-    crate::workspace::private_dir(parent)?;
-    let file = crate::workspace::lock(&path)?;
+    let file = crate::workspace::private_lock(&path)?;
     match file.lock() {
         Ok(()) => Ok(WorkGuard {
             file: Some(file),
@@ -120,9 +118,7 @@ fn work_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
 
 fn try_work_lock(root: &Path, project_id: &str) -> Result<Option<WorkGuard>> {
     let path = work_lock_path(root, project_id)?;
-    let parent = path.parent().context("Missing parent directory")?;
-    crate::workspace::private_dir(parent)?;
-    let file = crate::workspace::lock(&path)?;
+    let file = crate::workspace::private_lock(&path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(WorkGuard {
             file: Some(file),
@@ -207,9 +203,7 @@ pub fn driver_path(root: &Path, project_id: &str) -> Result<PathBuf> {
 pub fn drive_as(root: &Path, project_id: &str, token: &str) -> Result<Option<Driver>> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let path = driver_path(root, project_id)?;
-    let parent = path.parent().context("Missing parent directory")?;
-    crate::workspace::private_dir(parent)?;
-    let mut file = crate::workspace::lock(&path)?;
+    let mut file = crate::workspace::private_lock(&path)?;
     let locked = match file.try_lock() {
         Ok(()) => true,
         Err(fs::TryLockError::WouldBlock) => return Ok(None),

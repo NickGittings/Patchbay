@@ -1,10 +1,11 @@
 //! Machine-local identities and recovery state; never written into patchbay.json.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 pub const VERSION: u32 = 1;
 /// Patchbay's machine-local state folder (`$PATCHBAY_STATE_DIR` or `~/.patchbay`).
@@ -157,6 +158,32 @@ pub fn lock(path: &Path) -> Result<File> {
     Ok(options.open(path)?)
 }
 
+/// Open the lock file at `path`, protecting its folder the first time this process uses it.
+/// Polls take these locks constantly, and [`private_dir`] starts two processes on Windows.
+///
+/// # Errors
+/// Fails if the parent directory cannot be prepared or the lock file cannot be opened.
+pub(crate) fn private_lock(path: &Path) -> Result<File> {
+    static PROTECTED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+    let parent = path.parent().context("Missing parent directory")?;
+    let known = PROTECTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|dirs| dirs.contains(parent));
+    // A folder deleted since is created and protected again.
+    if known && parent.is_dir() {
+        return lock(path);
+    }
+    private_dir(parent)?;
+    PROTECTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .insert(parent.to_path_buf());
+    lock(path)
+}
+
 /// Holds a cross-process file lock and an in-process mutex for a shared store.
 /// The file lock is released before the in-process mutex on drop.
 pub struct StoreGuard {
@@ -184,9 +211,7 @@ pub fn store_lock(process: &'static std::sync::Mutex<()>, path: &Path) -> Result
     let guard = process
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let parent = path.parent().context("Missing parent directory")?;
-    private_dir(parent)?;
-    let file = lock(path)?;
+    let file = private_lock(path)?;
     match file.lock() {
         Ok(()) => Ok(StoreGuard {
             file: Some(file),
@@ -568,6 +593,28 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         private_dir(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_locks_protect_their_folder_only_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch().join("store");
+        let path = dir.join("store.lock");
+        let mode = || std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_lock(&path).unwrap();
+        assert_eq!(mode(), 0o700);
+        // Left as changed: a later lock doesn't pay for protecting the folder again.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_lock(&path).unwrap();
+        assert_eq!(mode(), 0o755);
+        // A deleted folder comes back protected.
+        std::fs::remove_dir_all(&dir).unwrap();
+        private_lock(&path).unwrap();
+        assert_eq!(mode(), 0o700);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
