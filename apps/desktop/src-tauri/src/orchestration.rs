@@ -1,11 +1,11 @@
 //! Desktop boundary for persistent provider runs. Core owns records, scopes and Git operations.
 use crate::{AppState, CmdResult, Project, blocking, err, service, task_repo};
-use patchbay_core::orchestration::{self, Control, Draft, Restoring, Run, chat};
+use patchbay_core::orchestration::{self, Control, Draft, Driver, Restoring, Run, chat};
 use patchbay_core::session::{Record, Request};
 use patchbay_core::tasks;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{State, WebviewWindow};
 
 /// What each project has done since this process began driving it.
@@ -15,9 +15,34 @@ pub(crate) struct Restored {
     paused: HashSet<String>,
     /// The first Chat pass finished; that pass launches and delivers nothing.
     chats: HashSet<String>,
+    /// Exclusive project drivers held by this process.
+    drivers: HashMap<String, Arc<Driver>>,
 }
 
 impl Restored {
+    pub(crate) fn drive(&mut self, root: &Path, id: &str) -> CmdResult<Arc<Driver>> {
+        let expected = orchestration::driver_path(root, id).map_err(err)?;
+        if let Some(existing) = self.drivers.get(id)
+            && existing.path() == expected
+        {
+            return Ok(Arc::clone(existing));
+        }
+        self.drivers.remove(id);
+        let driver = orchestration::drive(root, id)
+            .map_err(err)?
+            .ok_or_else(|| orchestration::DRIVEN_ELSEWHERE.to_string())?;
+        if driver.taken_over() {
+            self.forget(id);
+        }
+        let driver = Arc::new(driver);
+        self.drivers.insert(id.to_owned(), Arc::clone(&driver));
+        Ok(driver)
+    }
+
+    pub(crate) fn release(&mut self, id: &str) {
+        self.drivers.remove(id);
+    }
+
     pub(crate) fn is_paused(&self, id: &str) -> bool {
         self.paused.contains(id)
     }
@@ -61,6 +86,7 @@ pub async fn provider_runs(project_id: String, state: State<'_, AppState>) -> Cm
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
+        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         RESTORED
@@ -83,6 +109,7 @@ pub async fn provider_run_create(
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
     blocking(move || {
+        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
         access.trust(&mut project).map_err(err)?;
         let project = access.restrict(project, &draft.components).map_err(err)?;
         // Existing runs restore paused even when creation is the first operation after restart.
@@ -108,6 +135,7 @@ pub async fn provider_run_control(
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
+        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
         let previous = orchestration::read(&root, &project_id, &id).map_err(err)?;
         if previous.chat_team.is_some() {
             return Err("Use Chat Sub-builder controls for chat-owned rounds".into());
@@ -192,6 +220,7 @@ pub async fn provider_job_start(
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
     blocking(move || {
+        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
         let saved = orchestration::read(&root, &project_id, &id).map_err(err)?;
         let project = access.restrict(project, &saved.components).map_err(err)?;
         if saved.chat_team.is_some() {
@@ -274,6 +303,7 @@ pub async fn orchestration_recover(
         .filter_map(|(id, p)| Some((id.clone(), p.access.snapshot().root()?)))
         .collect();
     blocking(move || {
+        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
         // Every project in the repository reads the same file, so each one restores again.
         let store = tasks::store_dir(&root).map_err(err)?;
         let sharing: Vec<_> = open

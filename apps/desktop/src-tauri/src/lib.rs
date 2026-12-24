@@ -5522,10 +5522,15 @@ fn project_fingerprint(state: State<AppState>, project_id: String) -> CmdResult<
     workspace::fingerprint(&root).map_err(err)
 }
 #[tauri::command]
-fn project_close(state: State<AppState>, project_id: String) {
+async fn project_close(state: State<'_, AppState>, project_id: String) -> CmdResult<()> {
     if let Some(project) = state.projects.write().unwrap().remove(&project_id) {
         project.watcher.stop();
     }
+    blocking(move || {
+        orchestration::RESTORED.lock().unwrap().release(&project_id);
+        Ok(())
+    })
+    .await
 }
 /// Opens a component pop-out. Built here rather than by the webview so macOS can switch
 /// Writing Tools off before WebKit creates it (`writing_tools.rs`).
