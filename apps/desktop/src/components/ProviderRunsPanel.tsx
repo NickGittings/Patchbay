@@ -10,12 +10,26 @@ import {
   createProviderRun,
   driveProviderRuns,
   providerRuns,
+  scanDrift,
   type ProviderRun,
 } from '../lib/orchestration'
 import { startTerminal } from '../lib/sessions'
 import { ROLE_LABELS } from '../lib/chatIdentity'
+import { shortSha } from '../lib/commitId'
 import { recordPlannerStart } from '../lib/stageRecord'
+import { AssignmentReport } from './ChatCoordination'
+import CopyButton from './CopyButton'
 import TerminalPane from './TerminalPane'
+
+function Commit({ commit }: { commit: string | null }) {
+  if (!commit) return '—'
+  return (
+    <>
+      <code title={commit}>{shortSha(commit)}</code>{' '}
+      <CopyButton icon revealOnError text={commit} label="Copy commit" />
+    </>
+  )
+}
 
 /** Scan reports stay in Plan; assignment and integration results stay in Build. */
 export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] }) {
@@ -54,6 +68,19 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
   }, [projectId, task, kind])
   const run = runs.at(-1)
   const shownGoal = editedGoal ? goal : (run?.goal ?? goal)
+  const autoActive = unfinished(auto?.status)
+  const canPlan = kind === 'scan' && run?.state === 'complete' && !autoActive
+  // Selecting the text, not the nodes, keeps map drags from rerendering the panel.
+  const drift = useStore((s) =>
+    canPlan
+      ? scanDrift(
+          run,
+          shownGoal,
+          s.highlighted,
+          (id) => s.nodes.find((n) => n.id === id)?.data.name ?? id,
+        )
+      : '',
+  )
   const action = async (work: () => Promise<unknown>) => {
     setBusy(true)
     setError('')
@@ -69,7 +96,6 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
   const scanners = roleDevices(devices, roles, 'scan')
   if (!run && (kind !== 'scan' || !scanners.length)) return null
   const active = run && !['stopped', 'complete'].includes(run.state)
-  const autoActive = unfinished(auto?.status)
   return (
     <section
       className="provider-runs"
@@ -144,9 +170,9 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
                 Continue with available findings
               </button>
             )}
-            {kind === 'scan' && run.state === 'complete' && !autoActive && (
+            {canPlan && (
               <button
-                disabled={busy}
+                disabled={busy || !!drift}
                 onClick={() =>
                   void action(async () => {
                     const planner = roleDevice(devices, roles, 'plan')
@@ -156,12 +182,6 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
                         'Close the current planner before starting with scan findings',
                       )
                     // The backend validates goal, scope and source again when the planner starts.
-                    if (
-                      JSON.stringify([...highlighted].sort()) !==
-                        JSON.stringify([...run.components].sort()) ||
-                      shownGoal !== run.goal
-                    )
-                      throw new Error('Goal or scope changed; start a new scan round')
                     const requestId = await startTerminal(PLAN_SCOPE, planner.id, task, projectId, {
                       kickoff: { kind: 'plan' },
                       scanRound: run.id,
@@ -180,6 +200,7 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
               </button>
             )}
           </div>
+          {drift && <p role="status">{drift}</p>}
           {run.error && <p role="status">{run.error}</p>}
           <table>
             <thead>
@@ -204,12 +225,7 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
                       job.id !== run.coordinator?.id &&
                       job.instructions && <p>{job.instructions}</p>}
                     {job.summary && <p>{job.summary}</p>}
-                    {job.report && (
-                      <details>
-                        <summary>Report</summary>
-                        <pre>{JSON.stringify(job.report, null, 2)}</pre>
-                      </details>
-                    )}
+                    {job.report && <AssignmentReport report={job.report} />}
                     {job.error && <p>{job.error}</p>}
                   </td>
                   <td>
@@ -238,7 +254,9 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
                         </button>
                       )}
                   </td>
-                  <td>{job.integratedHead ?? job.commit ?? '—'}</td>
+                  <td>
+                    <Commit commit={job.integratedHead ?? job.commit} />
+                  </td>
                   <td>
                     {job.sessionId && (
                       <button

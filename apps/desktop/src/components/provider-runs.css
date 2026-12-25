@@ -24,10 +24,6 @@
   text-align: left;
   vertical-align: top;
 }
-.provider-runs pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .provider-runs td {
   overflow-wrap: anywhere;
   max-width: 320px;

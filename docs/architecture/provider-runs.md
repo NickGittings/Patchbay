@@ -17,8 +17,10 @@ the same goal and scope and investigates without changing source. Reports requir
 `agent scan-report --file <json>` submission containing `references`, `findings`, `uncertainties`,
 and `suggestedWork`. A stopped or idle scanner without a report fails. Retry preserves completed
 reports; **Continue with available findings** explicitly accepts a partial round. Starting the
-planner includes the attributed reports and disagreements. Goal, scope, branch, committed revision,
-local edits and untracked contents are checked again before handoff.
+planner includes the attributed reports and disagreements. When the goal or a component
+differs from the scan, the panel names the change and holds the planner start until it is restored
+or rescanned. Goal, scope, branch, committed revision, local edits and untracked contents are
+checked again before handoff.
 
 Accepting a plan with Sub-builders selected starts the Builder in the target checkout.
 The target must be clean. The Builder uses these authenticated commands:
