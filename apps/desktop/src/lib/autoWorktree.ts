@@ -7,14 +7,16 @@ export function seedAutoTask(draftKey: string, goal: string, inferred = false) {
   const carried = inferred ? '' : goal.trim()
   const saved = autoDrafts.get(draftKey)
   seedNewTask(
-    (created, projectId) => {
+    (created, projectId, plan) => {
       const target = autoDraftKey(projectId, created.id)
       if (!autoDrafts.has(target)) {
         autoDrafts.delete(draftKey)
-        if (saved || carried)
+        // The plan the worktree has: the goal as edited in the dialog, or a newer plan it kept.
+        const goal = plan?.trim() || carried
+        if (saved || goal)
           autoDrafts.set(target, {
             ...(saved ?? emptyAutoDraft()),
-            goal: carried || undefined,
+            goal: goal || undefined,
             destination: undefined,
             stage: '',
           })

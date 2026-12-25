@@ -502,6 +502,12 @@ interface State {
   /** Components, name and goal to seed the New worktree dialog with while it is open (UI only). */
   newTask: { components: string[]; title?: string; goal?: string } | null
   setNewTask: (seed: State['newTask']) => void
+  /**
+   * A New worktree goal that didn't become the plan of the worktree named `title`, shown until
+   * dismissed (UI only). Without `error`, the worktree already had a different plan.
+   */
+  unsavedGoal: { title: string; goal: string; error?: string } | null
+  setUnsavedGoal: (unsavedGoal: State['unsavedGoal']) => void
   /** Opens the rail's Auto panel, from the attention list or a new Auto worktree (UI only). */
   showAutoPanel: () => void
   /** Components the planner's pending proposal names, outlined in Plan until applied (UI only). */
@@ -1017,6 +1023,8 @@ const createState: StateCreator<State> = (set, get) => ({
   setActiveTask: (id, exact) => set((s) => switchTaskWorkspace(s, id, exact)),
   newTask: null,
   setNewTask: (newTask) => set({ newTask }),
+  unsavedGoal: null,
+  setUnsavedGoal: (unsavedGoal) => set({ unsavedGoal }),
   showAutoPanel: () => set({ utilityPanel: 'auto' }),
   proposedScope: [],
   setProposedScope: (proposedScope) => set({ proposedScope }),

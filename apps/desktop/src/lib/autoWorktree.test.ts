@@ -171,3 +171,22 @@ test('a story draft keeps its pending link while moving into a new Auto worktree
   expect(autoDrafts.get(target)).toMatchObject({ goal: 'Story goal', story: 'story1' })
   expect(autoDrafts.has(folder)).toBe(false)
 })
+
+test("after a plan conflict the new worktree's Auto draft uses the plan that was kept", async () => {
+  vi.mocked(ipc.planWrite).mockImplementationOnce(async () => {
+    plans.set('n', '# Newer plan\n')
+    return false
+  })
+  seedAutoTask(folder, 'Typed goal')
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Typed goal')
+  expect(plans.get('n')).toBe('# Newer plan\n')
+  expect(autoDrafts.get(target)?.goal).toBe('# Newer plan')
+  expect(useStore.getState().unsavedGoal).toEqual({ title: 'N', goal: 'Typed goal' })
+})
+
+test('a goal edited in the New worktree dialog reaches the Auto draft', async () => {
+  seedAutoTask(folder, 'Typed goal')
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Edited goal')
+  expect(plans.get('n')).toBe('Edited goal\n')
+  expect(autoDrafts.get(target)?.goal).toBe('Edited goal')
+})

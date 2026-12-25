@@ -2,6 +2,10 @@ let pb
 let panel
 let active = false
 let epoch = 0
+// Raised only when the selection or workspace changes, unlike `epoch`, which a refresh raises too.
+let generation = 0
+/** The last queued storage operation of each key. */
+const queues = new Map()
 let disposables = []
 let entries = []
 let saved = []
@@ -33,6 +37,26 @@ export function storageKey(identity) {
   }
   return `urls:${a.toString(16)}-${b.toString(16)}`
 }
+const validUrls = (list) =>
+  (Array.isArray(list) ? list : [])
+    .map((url) => {
+      try {
+        return validateUrl(url)
+      } catch {
+        return null
+      }
+    })
+    .filter(Boolean)
+/** Run `operation` after the key's earlier ones, whether or not they succeeded. */
+function enqueue(key, operation) {
+  const result = (queues.get(key) ?? Promise.resolve()).then(operation)
+  const settled = result.catch(() => {})
+  queues.set(key, settled)
+  void settled.then(() => {
+    if (queues.get(key) === settled) queues.delete(key)
+  })
+  return result
+}
 async function scope() {
   const component = pb.selection.component
   const workspace = await pb.workspace.get()
@@ -53,7 +77,9 @@ async function render() {
   const token = epoch
   const captured = await scope()
   if (!active || !panel || token !== epoch) return
-  const urls = [...new Set([...entries, ...saved])]
+  // The selection can change before its event clears the previous component's URLs.
+  const urls =
+    captured && origin?.key === captured.key ? [...new Set([...entries, ...saved])] : []
   await panel.render(
     `<style>body{font:14px system-ui;color:var(--text,#ddd);background:var(--panel,#20232a);padding:12px}button{margin:4px;padding:6px}input{width:90%}</style><h3>Browser previews</h3><p>${escape(message)}</p><ul>${urls.map((url, i) => `<li>${escape(url)} <button data-open="${i}">Open</button>${saved.includes(url) ? `<button data-remove="${i}">Remove saved</button>` : ''}</li>`).join('')}</ul><button id="refresh">Refresh</button><p><input id="url" placeholder="https://localhost:3000" aria-label="Saved preview URL" /><button id="save">Save URL</button></p><p>Opening a URL uses your browser. Start the server separately in a task terminal.</p><script>const key=${JSON.stringify(captured?.key ?? null).replace(/</g, '\\u003c')};const urls=${JSON.stringify(urls).replace(/</g, '\\u003c')};document.querySelector('#refresh').onclick=()=>patchbayView.postMessage({action:'refresh',key});document.querySelector('#save').onclick=()=>patchbayView.postMessage({action:'save',key,url:document.querySelector('#url').value});document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>patchbayView.postMessage({action:'open',key,url:urls[Number(b.dataset.open)]}));document.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>patchbayView.postMessage({action:'remove',key,url:urls[Number(b.dataset.remove)]}));</script>`,
   )
@@ -61,85 +87,91 @@ async function render() {
 async function refresh() {
   const token = ++epoch
   const captured = await scope()
+  if (token !== epoch) return []
   if (!captured) {
+    origin = undefined
     entries = []
     saved = []
     message = 'Select a component first.'
     await render()
     return []
   }
+  if (origin?.key !== captured.key) {
+    entries = []
+    saved = []
+  }
   origin = captured
+  const current = async () => (await matches(captured)) && token === epoch
   try {
-    const [sessions, stored] = await Promise.all([
-      pb.sessions.list(captured.componentId),
-      pb.storage.get(storageKey(captured.key)),
-    ])
-    if (token !== epoch || !(await matches(captured))) return []
-    entries = [
-      ...new Set(
-        sessions
-          .flatMap((session) => session.urls ?? [])
-          .map((url) => {
-            try {
-              return validateUrl(url)
-            } catch {
-              return null
-            }
-          })
-          .filter(Boolean),
-      ),
-    ]
-    saved = Array.isArray(stored)
-      ? stored
-          .map((url) => {
-            try {
-              return validateUrl(url)
-            } catch {
-              return null
-            }
-          })
-          .filter(Boolean)
-      : []
+    const sessions = await pb.sessions.list(captured.componentId)
+    if (!(await current())) return []
+    const key = storageKey(captured.key)
+    // In the queue, so an older read can't replace a newer save.
+    const loaded = await enqueue(key, async () => {
+      const stored = validUrls(await pb.storage.get(key))
+      if (!(await current())) return false
+      saved = stored
+      return true
+    })
+    if (!loaded || token !== epoch) return []
+    entries = [...new Set(validUrls(sessions.flatMap((session) => session.urls ?? [])))]
     message = `${entries.length} terminal URL(s). Refreshed ${new Date().toLocaleTimeString()}.`
     await render()
     return entries
   } catch (error) {
-    if (token === epoch && (await matches(captured))) {
+    if (await current()) {
       message = `Refresh failed: ${error}`
       await render()
     }
     throw error
   }
 }
+/** Apply one save or removal to the stored list of the component it was made on. */
+async function changeSaved(action, value, captured) {
+  const started = generation
+  const current = async () => (await matches(captured)) && started === generation
+  try {
+    const url = validateUrl(value)
+    const key = storageKey(captured.key)
+    await enqueue(key, async () => {
+      const stored = validUrls(await pb.storage.get(key))
+      const next =
+        action === 'save'
+          ? [...new Set([...stored, url])]
+          : stored.filter((entry) => entry !== url)
+      if (next.length > 50) throw new Error('At most 50 saved URLs per component/workspace')
+      await pb.storage.set(key, next)
+      if (!(await current())) return
+      saved = next
+      message = 'Saved URLs updated.'
+    })
+  } catch (error) {
+    if (!(await current())) return
+    message = String(error)
+  }
+  if (await current()) await render()
+}
 async function onMessage(value) {
+  const changes = value?.action === 'save' || value?.action === 'remove'
+  // Before any await: a click just before a selection change belongs to the component it was on.
+  if (changes && origin && value.key === origin.key)
+    return await changeSaved(value.action, value.url, origin)
   let captured
   const token = epoch
   try {
     captured = await scope()
     if (!captured || value?.key !== captured.key) return
-    if (value?.action === 'refresh') return await refresh()
-    if (!captured) throw new Error('Select a component first')
-    if (!origin || origin.key !== captured.key)
+    if (value.action === 'refresh') return await refresh()
+    if (changes || !origin || origin.key !== captured.key)
       throw new Error('Workspace changed; Refresh before using these URLs')
-    const url = validateUrl(value?.url)
+    const url = validateUrl(value.url)
     if (value.action === 'open') {
       if (![...entries, ...saved].includes(url))
         throw new Error('Refresh before opening this preview')
       return await pb.urls.open(url)
     }
-    if (value.action === 'save' || value.action === 'remove') {
-      const next =
-        value.action === 'save'
-          ? [...new Set([...saved, url])]
-          : saved.filter((entry) => entry !== url)
-      if (next.length > 50) throw new Error('At most 50 saved URLs per component/workspace')
-      await pb.storage.set(storageKey(captured.key), next)
-      if (!(await matches(captured))) return
-      saved = next
-      message = 'Saved URLs updated.'
-      await render()
-    }
   } catch (error) {
+    // A failed refresh raised `epoch` and already showed its own message.
     if (token === epoch && (await matches(captured))) {
       message = String(error)
       await render()
@@ -148,6 +180,7 @@ async function onMessage(value) {
 }
 function clear() {
   epoch++
+  generation++
   origin = undefined
   entries = []
   saved = []
@@ -176,6 +209,7 @@ export async function activate(patchbay) {
 export function deactivate() {
   active = false
   epoch++
+  generation++
   for (const disposable of disposables) disposable.dispose()
   disposables = []
   entries = []

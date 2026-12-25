@@ -165,7 +165,7 @@ test('cancelling the worktree dialog clears its pending follow-up', async () => 
   expect(then).not.toHaveBeenCalled()
   seedNewTask(then)
   await createTask({ title: 'T', branch: 't', components: [] })
-  expect(then).toHaveBeenCalledExactlyOnceWith(task, 'p')
+  expect(then).toHaveBeenCalledExactlyOnceWith(task, 'p', undefined)
 })
 
 test('a worktree switch the backend failed to take is sent again after a pause', async () => {
@@ -311,7 +311,7 @@ test('a new worktree receives its project draft before its follow-up', async () 
   expect(planTransfer).toHaveBeenCalledWith('p', 'n', true)
   // Only into a worktree that has no plan yet.
   expect(planWrite).not.toHaveBeenCalled()
-  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p')
+  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p', undefined)
   expect(vi.mocked(planTransfer).mock.invocationCallOrder.at(-1)!).toBeLessThan(
     then.mock.invocationCallOrder[0],
   )
@@ -387,9 +387,67 @@ test.each([
   vi.mocked(planRead).mockResolvedValue(plan)
   await createTask({ title: 'N', branch: 'n', components: [] }, 'Goal')
   expect(planWrite).not.toHaveBeenCalled()
+  expect(useStore.getState().unsavedGoal).toEqual({ title: 'N', goal: 'Goal' })
 })
 
-test('a goal written after a draft transfer, and failing only warns', async () => {
+test('a goal matching the existing plan is not reported', async () => {
+  removalProject(null)
+  vi.mocked(taskAttach).mockResolvedValue(fresh)
+  vi.mocked(taskList).mockResolvedValue([fresh])
+  vi.mocked(planRead).mockResolvedValue({ text: 'Goal\n', cut: false })
+  await attachTask('/p-n', [], 'N', ' Goal ')
+  expect(planWrite).not.toHaveBeenCalled()
+  expect(useStore.getState().unsavedGoal).toBeNull()
+})
+
+test('a plan saved during the goal write is kept and the whole goal is shown', async () => {
+  removalProject(null)
+  vi.mocked(taskCreate).mockResolvedValue(fresh)
+  vi.mocked(taskList).mockResolvedValue([fresh])
+  vi.mocked(planRead)
+    .mockResolvedValueOnce({ text: '', cut: false })
+    .mockResolvedValueOnce({ text: '# Newer plan', cut: false })
+  vi.mocked(planWrite).mockResolvedValueOnce(false)
+  const then = vi.fn()
+  seedNewTask(then)
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Goal\n\nwith details')
+  expect(planWrite).toHaveBeenCalledOnce()
+  expect(useStore.getState().unsavedGoal).toEqual({ title: 'N', goal: 'Goal\n\nwith details' })
+  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p', '# Newer plan')
+})
+
+test('a plan still blank after a conflict is written once more, then reported', async () => {
+  removalProject(null)
+  vi.mocked(taskCreate).mockResolvedValue(fresh)
+  vi.mocked(taskList).mockResolvedValue([fresh])
+  const blanks = () =>
+    vi
+      .mocked(planRead)
+      .mockResolvedValueOnce({ text: '', cut: false })
+      .mockResolvedValue({ text: '\n', cut: false })
+  blanks()
+  vi.mocked(planWrite).mockResolvedValueOnce(false)
+  const then = vi.fn()
+  seedNewTask(then)
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Goal')
+  expect(vi.mocked(planWrite).mock.calls).toEqual([
+    ['p', 'n', 'Goal\n', ''],
+    ['p', 'n', 'Goal\n', '\n'],
+  ])
+  expect(useStore.getState().unsavedGoal).toBeNull()
+  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p', 'Goal')
+
+  vi.mocked(planWrite).mockClear().mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+  blanks()
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Goal')
+  expect(planWrite).toHaveBeenCalledTimes(2)
+  expect(useStore.getState().unsavedGoal).toMatchObject({
+    goal: 'Goal',
+    error: expect.stringContaining('kept changing'),
+  })
+})
+
+test('a goal is written after a draft transfer, and a failure keeps it on screen', async () => {
   removalProject(null)
   vi.mocked(taskCreate).mockResolvedValue(fresh)
   vi.mocked(taskList).mockResolvedValue([fresh])
@@ -403,10 +461,12 @@ test('a goal written after a draft transfer, and failing only warns', async () =
   expect(vi.mocked(planTransfer).mock.invocationCallOrder.at(-1)!).toBeLessThan(
     vi.mocked(planWrite).mock.invocationCallOrder[0],
   )
-  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p')
-  expect(useStore.getState().message).toMatch(
-    /goal could not be saved as the plan: Error: disk full/,
-  )
+  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p', undefined)
+  expect(useStore.getState().unsavedGoal).toEqual({
+    title: 'N',
+    goal: 'Goal',
+    error: 'Error: disk full',
+  })
 })
 
 test('a stale task list keeps the Chat draft of a worktree created after it was requested', async () => {

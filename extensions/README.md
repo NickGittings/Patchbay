@@ -23,7 +23,7 @@ Docker with its Compose plugin and an accessible daemon must be installed. A fai
 
 ## Browser previews
 
-Select a component, then use **Preview: Refresh URLs** or the Browser previews Inspector tab. Refresh lists HTTP/HTTPS URLs reported by that component’s task terminals in the originating task. It reads bounded summaries without exposing raw terminal content or agent prompts. Save additional URLs in the view; saved URLs belong to that project/task/component and live in local extension storage. **Open** uses the system browser. Opening or refreshing a preview does not start its server.
+Select a component, then use **Preview: Refresh URLs** or the Browser previews Inspector tab. Refresh lists HTTP/HTTPS URLs reported by that component’s task terminals in the originating task. It reads bounded summaries without exposing raw terminal content or agent prompts. Save additional URLs in the view; saved URLs belong to that project/task/component and live in local extension storage. Saves and removals are applied in order to the component they were made on, even if the selection changes before they finish, and never appear under another selection. **Open** uses the system browser. Opening or refreshing a preview does not start its server.
 
 The extension declares `sessions:read` and a separate `urls:open` permission. The native broker validates HTTP/HTTPS and rejects credentials, whitespace, controls, and other protocols. Sandbox network access remains disabled. To try the fixture, add a task terminal with `node server.mjs` in `preview/fixture`, start it, then Refresh and Open `http://127.0.0.1:3037`.
 

@@ -5,9 +5,11 @@ import {
   completeMergeChat,
   completeTaskContext,
   deleteMergedWork,
+  dismissUnverified,
   finishCleanup,
   handledCleanup,
   readyCleanup,
+  recheckCleanup,
   decideCleanup,
   settleDecidedCleanup,
   captureCleanupStories,
@@ -574,19 +576,19 @@ test.each([
   ],
   [
     'only the branch stays',
-    [],
+    [{ path: '/p' }],
     'Worktree feature deleted, branch kept: an agent is still open',
     ['feature'],
   ],
   [
     'the branch went too',
-    [],
+    [{ path: '/p' }],
     'Deleted worktree and branch feature, but cleanup was incomplete: an agent is still open',
     ['main'],
   ],
   [
     'the branches couldn’t be read',
-    [],
+    [{ path: '/p' }],
     'Worktree feature deleted, but cleanup was incomplete: an agent is still open',
     [],
   ],
@@ -601,6 +603,76 @@ test.each([
     expect(cleanupJobs()[0]).toMatchObject({ handled: true })
   },
 )
+
+const unlisted = [
+  ['empty', async () => []],
+  ['failed', () => Promise.reject(new Error('git unavailable'))],
+] as const
+
+test.each(unlisted)(
+  'a failed decided delete is unknown after an %s worktree listing',
+  async (_case, listing) => {
+    await decidingJob()
+    vi.mocked(mergeCleanup).mockRejectedValue('service disconnected')
+    vi.mocked(gitWorktrees).mockImplementation(listing)
+    const message = await settle()
+    expect(message).toBe(
+      'Couldn’t confirm whether worktree feature was deleted: service disconnected',
+    )
+    expect(cleanupJobs()[0]).toMatchObject({ handled: true, unverified: 'service disconnected' })
+    expect(controlTeam).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ text: message }),
+    )
+    // Still unknown: nothing changes, and the deletion isn't tried again.
+    expect(await recheckCleanup(cleanupJobs()[0])).toBe(false)
+    expect(cleanupJobs()[0].unverified).toBe('service disconnected')
+    expect(mergeCleanup).toHaveBeenCalledOnce()
+    expect(controlTeam).toHaveBeenCalledOnce()
+  },
+)
+
+test.each([
+  ['kept', '/feature', 'Kept worktree feature: service disconnected'],
+  ['deleted', '/p', 'Worktree feature deleted, branch kept: service disconnected'],
+])(
+  'rechecking an unknown cleanup reports it %s once Git answers',
+  async (_case, path, expected) => {
+    await decidingJob()
+    vi.mocked(gitBranches).mockResolvedValue(['main', 'feature'])
+    vi.mocked(mergeCleanup).mockRejectedValue('service disconnected')
+    await settle()
+    vi.mocked(gitWorktrees).mockResolvedValue([{ path }] as never)
+    expect(await recheckCleanup(cleanupJobs()[0])).toBe(true)
+    expect(useStore.getState().message).toBe(expected)
+    expect(controlTeam).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'worktree-cleanup-merge-recheck', text: expected }),
+    )
+    expect(cleanupJobs()[0].unverified).toBeUndefined()
+    expect(mergeCleanup).toHaveBeenCalledOnce()
+  },
+)
+
+test('an unknown cleanup outlives other merges until dismissed or merged again', async () => {
+  await decidingJob()
+  vi.mocked(mergeCleanup).mockRejectedValue('service disconnected')
+  await settle()
+  expect(cleanupJobs()[0].contextPending).toBe(false)
+  const other = { ...request, source: '/other' }
+  trackMergeCleanup(project, other, 'next', 'later', 'keep')
+  expect(cleanupJobs().map((j) => j.id)).toEqual(['merge', 'later'])
+  trackMergeCleanup(project, request, 'again', 'newer', 'keep')
+  expect(cleanupJobs().map((j) => j.id)).toEqual(['later', 'newer'])
+  useStore.setState({
+    workspaceSettings: {
+      mergeCleanupJobs: cleanupJobs().map((j) => ({ ...j, handled: true, unverified: 'x' })),
+    },
+  })
+  dismissUnverified('later')
+  trackMergeCleanup(project, { ...request, source: '/third' }, 'third', 'third', 'keep')
+  expect(cleanupJobs().map((j) => j.id)).toEqual(['newer', 'third'])
+})
 
 test('a second story saved on the board keeps the worktree, even once it is done', async () => {
   const other = { id: 's2', title: 'Other', kind: 'story', task: 'task', status: 'planned' }

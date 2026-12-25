@@ -60,6 +60,8 @@ export interface CleanupJob {
   task?: string | null
   /** Handled, but the lead hasn't been told the task is complete yet. */
   contextPending?: boolean
+  /** Handled, but Git couldn't say what the failed deletion left: the original failure. */
+  unverified?: string
 }
 
 /** Merge cleanup treats a merge into this branch as the end of its source's task. */
@@ -70,6 +72,9 @@ export const mergeEndsTask = (request: Pick<MergeRequest, 'destinationBranch'>) 
 export function cleanupJobs(): CleanupJob[] {
   return (useStore.getState().workspaceSettings.mergeCleanupJobs as CleanupJob[] | undefined) ?? []
 }
+
+/** A finished cleanup whose result is still unknown, kept so the user can check it again. */
+export const isUnverified = (job: CleanupJob) => job.unverified !== undefined
 
 type CleanupOrigin = { lead: true } | { auto: true; autoOwnershipId?: string }
 type CleanupSnapshot = CleanupOrigin &
@@ -115,7 +120,7 @@ export function trackMergeCleanup(
       mergeCleanupJobs: [
         ...cleanupJobs().filter(
           (j) =>
-            (!j.handled || j.contextPending) &&
+            (!j.handled || j.contextPending || isUnverified(j)) &&
             !(
               j.projectId === project.projectId &&
               j.request.source === request.source &&
@@ -303,7 +308,9 @@ export async function settleDecidedCleanup(
       await deleteMergedWork(job, { spare })
       message = `Deleted worktree ${branch}: merged into ${job.request.destinationBranch} with nothing left in it`
     } catch (e) {
-      message = await failedCleanup(job, e)
+      const failed = await failedCleanup(job, e)
+      message = failed.message
+      if (failed.unknown) patchCleanup(job.id, { unverified: String(e) })
     }
   }
   // After the task's completion, so a merge into main doesn't bury the note in a cleared chat.
@@ -311,19 +318,54 @@ export async function settleDecidedCleanup(
   await reportWorktreeCleanup(job.projectId, job.id, message)
 }
 
-/** What a cleanup that failed partway left behind, as far as Git can tell. */
-async function failedCleanup(job: CleanupJob, error: unknown) {
+/**
+ * What a cleanup that failed partway left behind, as far as Git can tell. `unknown` when the
+ * worktrees couldn't be listed, which proves neither that the source was kept nor deleted.
+ */
+export async function failedCleanup(
+  job: CleanupJob,
+  error: unknown,
+): Promise<{ message: string; unknown: boolean }> {
   const branch = job.request.sourceBranch
   const why = String(error)
   const trees = await gitWorktrees(job.projectId).catch(() => undefined)
-  if (!trees || trees.some((w) => w.path === job.request.source))
-    return `Kept worktree ${branch}: ${why}`
+  const known = (message: string) => ({ message, unknown: false })
+  // A repository always has a worktree, so an empty list is one Git couldn't read.
+  if (!trees?.length)
+    return {
+      message: `Couldn’t confirm whether worktree ${branch} was deleted: ${why}`,
+      unknown: true,
+    }
+  if (trees.some((w) => w.path === job.request.source))
+    return known(`Kept worktree ${branch}: ${why}`)
   const branches = await gitBranches(job.projectId).catch(() => undefined)
   // A repository always has a branch, so an empty list is one Git couldn't read.
-  if (!branches?.length) return `Worktree ${branch} deleted, but cleanup was incomplete: ${why}`
-  return branches.includes(branch)
-    ? `Worktree ${branch} deleted, branch kept: ${why}`
-    : `Deleted worktree and branch ${branch}, but cleanup was incomplete: ${why}`
+  if (!branches?.length)
+    return known(`Worktree ${branch} deleted, but cleanup was incomplete: ${why}`)
+  return known(
+    branches.includes(branch)
+      ? `Worktree ${branch} deleted, branch kept: ${why}`
+      : `Deleted worktree and branch ${branch}, but cleanup was incomplete: ${why}`,
+  )
+}
+
+/** Stop offering to check a cleanup whose result is unknown. */
+export function dismissUnverified(id: string) {
+  patchCleanup(id, { unverified: undefined })
+}
+
+/**
+ * Read again what an unverified cleanup left behind and report it once known. It only lists
+ * worktrees and branches; the deletion is never retried. False while the result is still unknown.
+ */
+export async function recheckCleanup(job: CleanupJob) {
+  const { message, unknown } = await failedCleanup(job, job.unverified)
+  if (unknown) return false
+  // Dismissed, or replaced by a newer merge, during the read.
+  if (!cleanupJobs().some((j) => j.id === job.id && isUnverified(j))) return true
+  dismissUnverified(job.id)
+  await reportWorktreeCleanup(job.projectId, `${job.id}-recheck`, message)
+  return true
 }
 
 /** Tell the user now, and the project's lead with its next message. `key` makes the note unique. */
