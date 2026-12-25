@@ -19,6 +19,7 @@ import {
   startTerminal,
 } from '../lib/sessions'
 import { ago } from '../lib/review'
+import { useChatIdentity } from '../lib/chatIdentity'
 import { setStopSessionsOnQuit, stopSessionsOnQuitEnabled } from '../lib/quitSettings'
 import { useClockTick } from '../lib/clock'
 import {
@@ -61,8 +62,14 @@ function Ago({ ms }: { ms: number }) {
   )
 }
 
-function SessionTitle({ metadata }: { metadata: SessionRecord['metadata'] }) {
-  const { role, tone } = sessionRole(metadata)
+function SessionTitle({ record }: { record: SessionRecord }) {
+  const { metadata } = record
+  const identity = useChatIdentity(record)
+  // A quick task shares the Sub-builder scope; only its job tells them apart.
+  const { role, tone } =
+    identity.roleKey === 'task'
+      ? { role: identity.role, tone: 'task' as const }
+      : sessionRole(metadata)
   const label = subject(metadata)
   return (
     <strong className="session-title">
@@ -275,7 +282,7 @@ function SessionList({
                                         : 'Ended'
                               }
                             />
-                            <SessionTitle metadata={r.metadata} />
+                            <SessionTitle record={r} />
                             <small>{time !== undefined && <Ago ms={time} />}</small>
                           </button>
                           {live && (
@@ -575,7 +582,7 @@ export default function SessionsPanel({
               <p className="hint">Its project or worktree isn’t open, so it’s shown here.</p>
             )}
             <div className="row">
-              <SessionTitle metadata={selected.metadata} />
+              <SessionTitle record={selected} />
               {!!selected.history.length && (
                 <select
                   aria-label="Run"

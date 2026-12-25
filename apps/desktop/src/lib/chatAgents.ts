@@ -1,11 +1,11 @@
 import type { Viewport } from '@xyflow/react'
-import type { SessionRecord, SessionState } from '../types'
+import { REVIEW_SCOPE, type SessionRecord, type SessionState } from '../types'
 import { bootstrapFailureText } from './chat'
 import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
 import { abandonedJobs, failedJob, stoppedJob, workerSession, workerStatus } from './chatProgress'
 import { chatIdentity, ROLE_LABELS, type ChatRoleKey } from './chatIdentity'
 import { RESTART_NOTICE, type ChatTeam } from './chatTeams'
-import { autoJobSessions, autoSessions, leadLaunches } from './leadStageRun'
+import { autoJobSessions, autoSessions, leadLaunches, leadReview } from './leadStageRun'
 import type { ProviderJob, ProviderRun } from './orchestration'
 import { foreignPlanner, relatedSession, type SimpleState, type SimpleWorktree } from './simple'
 
@@ -58,6 +58,7 @@ export function chatAgentCards({
   includeSharedPlanners = false,
   project = false,
   autoOf,
+  simples = [],
   stoppedSessions,
   worktreeOf,
   placeOf = () => '',
@@ -80,6 +81,8 @@ export function chatAgentCards({
   placeOf?: (task: string | null) => string
   /** Each worktree's Auto run, so runs the lead follows after a pause stay its (`leadLaunches`). */
   autoOf?: (task: string | null) => import('../types').AutoRun | null | undefined
+  /** Every worktree's chat, whose logs say who started each review (`leadReview`). */
+  simples?: readonly (SimpleState | null | undefined)[]
   /** Non-job sessions the user stopped from the canvas (sessionId → stopped generation). */
   stoppedSessions?: ReadonlyMap<string, number | undefined>
 }): AgentCard[] {
@@ -110,6 +113,11 @@ export function chatAgentCards({
     const lead = isLead(record)
     const stopped = !lead && isStoppedCard(record)
     const auto = !lead && !stopped && isAutoSession(record, task)
+    // By scope, not role: a reviewer the lead messaged is adopted and reads as a Sub-builder.
+    const review =
+      record.metadata.componentId === REVIEW_SCOPE
+        ? leadReview(record.id, team, launches.autoRuns, simples, launches.autoSince.get(task))
+        : undefined
     return {
       worktree: task,
       place: placeOf(task),
@@ -120,7 +128,8 @@ export function chatAgentCards({
       // An Auto run the lead started owns its worktree's workflow agents, not its plain terminals.
       led:
         !lead &&
-        (launches.sessions.has(record.id) || (launches.tasks.has(task) && roleKey !== 'agent')),
+        (review ??
+          (launches.sessions.has(record.id) || (launches.tasks.has(task) && roleKey !== 'agent'))),
       id: `session:${record.id}`,
       sessionId: record.id,
       record,

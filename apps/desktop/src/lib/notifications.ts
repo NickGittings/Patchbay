@@ -26,7 +26,7 @@ import {
   chatIdentity,
   leadsActiveTeam,
   providerLabel,
-  namedBuilder,
+  namedByRole,
 } from './chatIdentity'
 import { useChatTeams } from './chatTeams'
 
@@ -252,7 +252,7 @@ export function describe(
   const projectTeams = teams.teams[projectId ?? '']
   const projectRuns = teams.runs[projectId ?? '']
   const { role, roleKey } = chatIdentity(record, projectTeams, projectRuns)
-  const owner = namedBuilder(record, roleKey) ? role : sessionOwner(componentId, state?.nodes ?? [])
+  const owner = namedByRole(record, roleKey) ? role : sessionOwner(componentId, state?.nodes ?? [])
   // Planners record a planning scope, which names the main checkout and the draft by internal ids.
   const worktree = taskTitle
     ? shortTitle(taskTitle)

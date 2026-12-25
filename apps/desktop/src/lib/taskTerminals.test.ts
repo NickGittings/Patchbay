@@ -59,6 +59,7 @@ test('a chat team role replaces the launch scope role', () => {
   expect(tileLabel(retained(WORKER_SCOPE), metadata(WORKER_SCOPE), 'Sub-builder')).toBe(
     'Sub-builder',
   )
+  expect(tileLabel(retained(WORKER_SCOPE), metadata(WORKER_SCOPE), 'Task')).toBe('Task')
 })
 
 test('a worker outside a chat team keeps its launch scope role', () => {

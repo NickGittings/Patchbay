@@ -26,3 +26,23 @@ test('a run the lead follows after a pause for the user stays the lead’s until
     [],
   )
 })
+
+test('the lead’s Auto runs keep their ids while running, at the merge gate, done and resumed', () => {
+  const runs = (request: object, current?: AutoRun) => [
+    ...leadLaunches({ requests: [{ ...followed, ...request }] } as ChatTeam, () => current)
+      .autoRuns,
+  ]
+  const started = {
+    state: 'running',
+    result: JSON.stringify({ task: 'wt', runId: 'first' }),
+    follow: undefined,
+  }
+  expect(runs(started, run({ runId: 'first', status: 'running' }))).toEqual(['first'])
+  // Resumed: launches logged by earlier builds name the later runId.
+  expect(runs(started, run({ status: 'running' }))).toEqual(['first', 'resumed'])
+  for (const result of ['It waits for the user’s merge approval.', 'It is done.'])
+    expect(runs({ state: 'completed', result })).toEqual(['first'])
+  // Another run in the worktree isn't the lead's.
+  expect(runs({}, run({ runId: 'mine', ownershipId: 'mine' }))).toEqual(['first'])
+  expect(runs(started, run({ runId: 'mine', ownershipId: 'mine' }))).toEqual(['first'])
+})

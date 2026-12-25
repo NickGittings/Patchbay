@@ -18,6 +18,7 @@ import {
   DRIVEN_ELSEWHERE,
   driveProviderRuns,
   readyJobs,
+  scanDrift,
   type ProviderJob,
   type ProviderRun,
 } from './orchestration'
@@ -87,6 +88,21 @@ test('independent workers start together and dependents wait for integration rat
   ])
   expect(readyJobs(run({ state: 'paused', jobs: [c] }))).toEqual([])
   expect(readyJobs(run({ state: 'stopped', jobs: [c] }))).toEqual([])
+})
+test('scan drift names the goal and components that changed since the scan', () => {
+  const scan = run({ kind: 'scan', components: ['api', 'web'] })
+  const names: Record<string, string> = { api: 'API', web: 'Web', docs: 'Docs' }
+  const drift = (goal: string, components: string[]) =>
+    scanDrift(scan, goal, components, (id) => names[id] ?? id)
+  const advice = 'Start a new scan round, or change them back.'
+  expect(drift('Goal', ['web', 'api', 'web'])).toBe('')
+  expect(drift('Other', ['api', 'web'])).toBe(`Goal changed since this scan. ${advice}`)
+  expect(drift('Goal', ['api', 'web', 'docs'])).toBe(`Components added: Docs. ${advice}`)
+  expect(drift('Goal', ['web'])).toBe(`Components removed: API. ${advice}`)
+  expect(drift('Other', ['web', 'docs'])).toBe(
+    `Goal changed since this scan. Components added: Docs. Components removed: API. ${advice}`,
+  )
+  expect(drift('Goal', ['api', 'web', 'gone'])).toBe(`Components added: gone. ${advice}`)
 })
 test('a partial scan launch failure preserves the successful launch and does not relaunch a reconciled session', async () => {
   setup()

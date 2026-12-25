@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react'
-import { chatIdentity, namedBuilder } from '../lib/chatIdentity'
+import { chatIdentity, namedByRole } from '../lib/chatIdentity'
 import { useChatTeams } from '../lib/chatTeams'
 import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
 import { openComponentWindow } from '../lib/windows'
@@ -64,7 +64,7 @@ export default function TaskTerminals({
     const owner = record?.metadata.projectId ?? ''
     const identity = record && chatIdentity(record, teams[owner], runs[owner])
     const role =
-      identity && (identity.roleKey === 'lead' || namedBuilder(record, identity.roleKey))
+      identity && (identity.roleKey === 'lead' || namedByRole(record, identity.roleKey))
         ? identity.role
         : undefined
     const prefix = tileLabel(entry, record, role)

@@ -5,15 +5,16 @@ import type { ChatTeam } from '../lib/chatTeams'
 import type { ProviderJob } from '../lib/orchestration'
 import { simpleKey } from '../lib/simpleUi'
 import { teamFlags, useTeamWork } from '../lib/useTeamWork'
-import { useCoordinationTrayRows } from './ChatCoordination'
+import { AssignmentReport, useCoordinationTrayRows } from './ChatCoordination'
 
 const state = vi.hoisted(() => ({
   jobs: [] as ProviderJob[],
   dismissed: [] as string[],
   runState: 'running',
+  sessions: {} as Record<string, unknown>,
 }))
 vi.mock('../store', () => {
-  const store = { sessions: {}, sessionRecords: [], devices: [] }
+  const store = { sessions: state.sessions, sessionRecords: [], devices: [] }
   return {
     useStore: Object.assign((select: (s: unknown) => unknown) => select(store), {
       getState: () => store,
@@ -100,6 +101,51 @@ test.each([
   } else {
     expect(alerts).toBe('')
   }
+})
+
+test.each([
+  ['task', 'View Task terminal'],
+  ['code', 'View Sub-builder terminal'],
+] as const)('a waiting %s assignment names its terminal %s', (resultKind, label) => {
+  state.jobs = [
+    {
+      id: 'waiting',
+      terminal: { name: 'Codex' },
+      state: 'running',
+      sessionId: 'worker',
+      resultKind,
+    } as ProviderJob,
+  ]
+  state.sessions.worker = { running: true, status: { agent: { state: 'needsInput' } } }
+  const html = renderToStaticMarkup(
+    createElement(Alerts, {
+      openTerminal: vi.fn(),
+      team: { id: 'team', projectId: 'p', state: 'running', messages: [] } as unknown as ChatTeam,
+    }),
+  )
+  delete state.sessions.worker
+  expect(html).toContain(label)
+})
+
+test('a report reads as labelled sections and leaves out empty ones', () => {
+  const report = {
+    findings: 'Token is dropped',
+    references: ['src/auth.ts:12', 'src/login.ts:4'],
+    uncertainties: 'Expiry unknown',
+    suggestedWork: 'Refresh the token',
+  }
+  const render = (patch: Partial<typeof report> = {}) =>
+    renderToStaticMarkup(createElement(AssignmentReport, { report: { ...report, ...patch } }))
+  const html = render()
+  for (const [label, text] of [
+    ['Findings', 'Token is dropped'],
+    ['Uncertainties', 'Expiry unknown'],
+    ['Suggested work', 'Refresh the token'],
+    ['References', 'src/auth.ts:12\nsrc/login.ts:4'],
+  ])
+    expect(html).toContain(`<dt>${label}</dt><dd>${text}</dd>`)
+  const partial = render({ references: [], uncertainties: ' ' })
+  expect(partial.match(/<dt>[^<]*/g)).toEqual(['<dt>Findings', '<dt>Suggested work'])
 })
 
 test('the tab flags team errors and treats the restart notice as informational', () => {

@@ -59,18 +59,18 @@ export function leadsActiveTeam(sid: string, teams: Record<string, readonly Chat
   )
 }
 
-/** Whether `record` is a Chat team's quick-task worker job. */
+/**
+ * Whether `record` is a quick-task worker. Only Chat's quick tasks have `task` jobs and runs are
+ * saved, so the job alone says so, even when its team isn't loaded.
+ */
 export function teamTaskWorker(
   record: SessionRecord | undefined,
-  teams: readonly ChatTeam[] = [],
   runs: readonly ProviderRun[] = [],
 ) {
   return (
     !!record &&
-    runs.some(
-      (r) =>
-        teams.some((t) => t.id === r.chatTeam) &&
-        r.jobs.some((j) => j.resultKind === 'task' && matchesWorker(j, record, r.projectId)),
+    runs.some((r) =>
+      r.jobs.some((j) => j.resultKind === 'task' && matchesWorker(j, record, r.projectId)),
     )
   )
 }
@@ -92,9 +92,10 @@ export function teamWorker(
   )
 }
 
-/** Use the build role as the display name for a root Builder or a Sub-builder. */
-export function namedBuilder(record: SessionRecord | undefined, roleKey: ChatRoleKey) {
+/** Whether the role is the display name: a quick task, a Sub-builder or a root Builder. */
+export function namedByRole(record: SessionRecord | undefined, roleKey: ChatRoleKey) {
   return (
+    roleKey === 'task' ||
     roleKey === 'subBuilder' ||
     (roleKey === 'builder' &&
       !!record &&
@@ -115,7 +116,7 @@ function chatRoleKey(
 ): ChatRoleKey {
   return teams.some((t) => t.lead.sessionId === record?.id)
     ? 'lead'
-    : teamTaskWorker(record, teams, runs)
+    : teamTaskWorker(record, runs)
       ? 'task'
       : teamWorker(record, teams, runs) || record?.metadata.componentId === WORKER_SCOPE
         ? 'subBuilder'

@@ -152,6 +152,31 @@ export async function createProviderRun(
     },
   })
 }
+/** What differs from the goal and components a scan investigated, or '' when nothing does. */
+export function scanDrift(
+  run: ProviderRun,
+  goal: string,
+  components: string[],
+  nameOf: (id: string) => string,
+): string {
+  const scanned = new Set(run.components)
+  const current = new Set(components)
+  const names = (ids: Set<string>, except: Set<string>) =>
+    [...ids]
+      .filter((id) => !except.has(id))
+      .map(nameOf)
+      .join(', ')
+  const added = names(current, scanned)
+  const removed = names(scanned, current)
+  const changes = [
+    goal !== run.goal && 'Goal changed since this scan.',
+    added && `Components added: ${added}.`,
+    removed && `Components removed: ${removed}.`,
+  ].filter(Boolean)
+  return changes.length
+    ? [...changes, 'Start a new scan round, or change them back.'].join(' ')
+    : ''
+}
 /** Only jobs whose prerequisites were integrated can start from the latest target revision. */
 export function readyJobs(run: ProviderRun) {
   if (run.state !== 'running') return []

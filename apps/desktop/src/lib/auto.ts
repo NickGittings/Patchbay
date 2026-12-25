@@ -4037,7 +4037,8 @@ async function drive(projectId: string, task: string | null) {
         requestId: run.stage === 'review' ? review[i]?.requestId : launchRequest,
       })),
       ...(launchedMerge ? { request: launchedMerge } : {}),
-      autoRunId: runId,
+      // The id the run keeps through resumes, so its launches stay traceable to its request.
+      autoRunId: run.ownershipId ?? run.runId,
     }).catch(() => {})
   } catch (e) {
     const latest = autoRun(projectId, task)
