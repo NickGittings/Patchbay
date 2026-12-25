@@ -57,6 +57,7 @@ const BRANCHES_CHANGED_EVENT: &str = "patchbay://branches-changed";
 const MENU_ACTION_EVENT: &str = "patchbay://menu-action";
 const QUIT_REQUEST_EVENT: &str = "patchbay://quit-request";
 const USAGE_CHANGED_EVENT: &str = "patchbay://usage";
+const FIX_SELECTION_CHANGED_EVENT: &str = "patchbay://fix-selection";
 /// How long an exit outside `quit_patchbay` waits to hand sessions a stop request.
 const EXIT_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -240,6 +241,76 @@ impl Extensions {
         edit(&mut registry).map_err(err)?;
         *slot = Some(Arc::new(registry.clone()));
         Ok(registry)
+    }
+}
+
+fn allow_app_navigation(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
+    let no_credentials = url.username().is_empty() && url.password().is_none();
+    if url.scheme() == "about" {
+        return no_credentials
+            && url.host_str().is_none()
+            && url.port().is_none()
+            && matches!(url.path(), "blank" | "srcdoc");
+    }
+    let app_origin = matches!(
+        (url.scheme(), url.host_str()),
+        ("tauri", Some("localhost"))
+            | ("http" | "https", Some("tauri.localhost"))
+            | ("patchbay-ext", Some("localhost"))
+            | ("http" | "https", Some("patchbay-ext.localhost"))
+            | ("asset", Some("localhost"))
+            | ("http" | "https", Some("asset.localhost"))
+    ) && url.port().is_none()
+        && no_credentials;
+    if app_origin {
+        return true;
+    }
+    dev_url.is_some_and(|dev| {
+        no_credentials
+            && url.scheme() == dev.scheme()
+            && url.host_str() == dev.host_str()
+            && url.port_or_known_default() == dev.port_or_known_default()
+    })
+}
+
+#[cfg(test)]
+mod navigation_guard_tests {
+    use super::allow_app_navigation;
+
+    #[test]
+    fn navigation_guard_allows_only_app_origins() {
+        let dev = tauri::Url::parse("http://localhost:1420").unwrap();
+        for ok in [
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html?component=a",
+            "patchbay-ext://localhost/ext/__bootstrap.html",
+            "http://patchbay-ext.localhost/ext/__bootstrap.html",
+            "https://patchbay-ext.localhost/ext/__bootstrap.html",
+            "asset://localhost/tmp/file.pdf",
+            "http://asset.localhost/tmp/file.pdf",
+            "https://asset.localhost/tmp/file.pdf",
+            "about:srcdoc",
+            "about:blank",
+            "http://localhost:1420/",
+        ] {
+            let url = tauri::Url::parse(ok).unwrap();
+            assert!(allow_app_navigation(&url, Some(&dev)), "{ok}");
+        }
+        assert!(!allow_app_navigation(&dev, None));
+        for bad in [
+            "https://example.com/",
+            "http://localhost:9999/",
+            "http://tauri.localhost:9999/",
+            "https://user:pass@tauri.localhost/",
+            "http://user:pass@localhost:1420/",
+            "about:config",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            let url = tauri::Url::parse(bad).unwrap();
+            assert!(!allow_app_navigation(&url, Some(&dev)), "{bad}");
+        }
     }
 }
 
@@ -2537,8 +2608,15 @@ impl RootLaunch {
         let (kickoff, handoff) = if purpose == patchbay_core::pty::LaunchPurpose::Chat {
             (None, Vec::new())
         } else {
-            context::root_handoff(&project, task.as_deref(), &selected, kickoff, fix.as_ref())
-                .map_err(err)?
+            context::root_handoff(
+                &project,
+                task.as_deref(),
+                &selected,
+                kickoff,
+                fix.as_ref(),
+                auto.is_none(),
+            )
+            .map_err(err)?
         };
         let kickoff = if fresh_conversation { None } else { kickoff };
         let auto_section = auto.as_ref().map(|a| a.root_section(kickoff));
@@ -3258,6 +3336,7 @@ async fn review_fix_task(
     project_id: String,
     session_id: String,
     clean_ok: Option<bool>,
+    use_selection: Option<bool>,
 ) -> CmdResult<Option<String>> {
     let scoped = state.project(&project_id)?;
     let root = scoped
@@ -3266,11 +3345,65 @@ async fn review_fix_task(
         .root()
         .ok_or("No project is open")?;
     let bridge = state.service.clone();
+    let clean_ok = clean_ok.unwrap_or(false);
+    let use_selection = use_selection.unwrap_or(!clean_ok);
     blocking(move || {
         let review = recorded_review(&bridge, &project_id, &session_id)?;
-        patchbay_core::reviews::fix_task(&root, &review, clean_ok.unwrap_or(false)).map_err(err)
+        patchbay_core::reviews::fix_task(&root, &review, clean_ok, use_selection).map_err(err)
     })
     .await
+}
+
+#[tauri::command]
+async fn review_fix_selection_read(
+    state: State<'_, AppState>,
+    project_id: String,
+    branch: String,
+    commit: Option<String>,
+    round: Option<String>,
+) -> CmdResult<Option<patchbay_core::reviews::FixSelection>> {
+    let scoped = state.project(&project_id)?;
+    let root = scoped
+        .access
+        .snapshot()
+        .root()
+        .ok_or("No project is open")?;
+    blocking(move || {
+        Ok(patchbay_core::reviews::read_fix_selection(
+            &root,
+            &branch,
+            commit.as_deref(),
+            round.as_deref(),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn review_fix_selection_write(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    branch: String,
+    selection: patchbay_core::reviews::FixSelection,
+) -> CmdResult<patchbay_core::reviews::FixSelection> {
+    let scoped = state.project(&project_id)?;
+    let root = scoped
+        .access
+        .snapshot()
+        .root()
+        .ok_or("No project is open")?;
+    let emit_project = project_id.clone();
+    let emit_branch = branch.clone();
+    let saved = blocking(move || {
+        patchbay_core::reviews::write_fix_selection(&root, &branch, selection).map_err(err)
+    })
+    .await?;
+    let _ = app.emit(
+        FIX_SELECTION_CHANGED_EVENT,
+        serde_json::json!({ "projectId": emit_project, "branch": emit_branch }),
+    );
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -3286,6 +3419,17 @@ async fn review_read(
         .root()
         .ok_or("No project is open")?;
     blocking(move || Ok(patchbay_core::reviews::read(&root, &branch))).await
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    window: WebviewWindow,
+) -> CmdResult<patchbay_core::updates::UpdateCheck> {
+    main_only(&window)?;
+    let current = env!("CARGO_PKG_VERSION");
+    let now_ms = patchbay_core::pty::now_ms();
+    blocking(move || patchbay_core::updates::check_latest_release(current, now_ms).map_err(err))
+        .await
 }
 
 /// Drop saved reviews of deleted branches, best-effort; Review calls it once on opening.
@@ -4246,11 +4390,11 @@ async fn terminal_open_reference(
             .get(&record.metadata.project_id)
             .ok_or("Originating project is unavailable")?;
         let (roots, _) = navigation_roots(scoped, record.metadata.task.as_deref(), None)?;
-        let mut target = navigation::reference(&reference).map_err(err)?;
+        let mut target = navigation::reference_or_path(&reference).map_err(err)?;
         let resolved =
             files::resolve(&roots, &launch_directory.join(&target.path)).map_err(|e| {
                 format!(
-                    "Cannot resolve {reference} from recorded launch folder {}: {e}",
+                    "Cannot resolve {reference} from recorded launch folder {} (paths are resolved relative to the terminal's starting folder and must stay within granted project roots): {e}",
                     launch_directory.display()
                 )
             })?;
@@ -4364,9 +4508,15 @@ pub fn run() {
             // Built here rather than by Tauri (`create: false`) so smoke runs can adjust it.
             let config = app.config().app.windows.first().cloned();
             let config = config.ok_or("tauri.conf.json defines no main window")?;
+            let dev_url = if cfg!(debug_assertions) {
+                app.config().build.dev_url.clone()
+            } else {
+                None
+            };
             // Auto's scheduler must continue while the main window is hidden/minimized.
             let main = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
-                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+                .on_navigation(move |url| allow_app_navigation(url, dev_url.as_ref()));
             // Open on the saved display, already maximized, so launch never shows a resize.
             let main = match layout::saved_main(app.handle()) {
                 Some((x, y, width, height)) => main.position(x, y).inner_size(width, height),
@@ -4536,7 +4686,10 @@ pub fn run() {
                 review_agent_start,
                 review_read,
                 review_fix_task,
+                review_fix_selection_read,
+                review_fix_selection_write,
                 review_prune,
+                check_for_updates,
                 agent_commands::task_activities,
                 agent_commands::agent_questions,
                 agent_commands::agent_questions_watch,
@@ -5568,6 +5721,11 @@ async fn window_open(
         encode(&project_id)
     );
     let app = window.app_handle().clone();
+    let dev_url = if cfg!(debug_assertions) {
+        app.config().build.dev_url.clone()
+    } else {
+        None
+    };
     let build = move || -> CmdResult<()> {
         let builder =
             tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(url.into()))
@@ -5575,7 +5733,8 @@ async fn window_open(
                 .inner_size(width, height)
                 .min_inner_size(600.0, 400.0)
                 .position(x, y)
-                .maximized(maximized);
+                .maximized(maximized)
+                .on_navigation(move |url| allow_app_navigation(url, dev_url.as_ref()));
         #[cfg(target_os = "macos")]
         let builder = writing_tools::disable(builder)
             .title_bar_style(tauri::TitleBarStyle::Overlay)

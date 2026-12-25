@@ -17,7 +17,7 @@ import {
   MERGE_APPROVAL_REASON,
   mergeApprovalPrompt,
   autoOverrides,
-  defaultAutoEffort,
+  resolveAutoDefaults,
   validOverrides,
 } from './autoSettings'
 import {
@@ -430,9 +430,36 @@ export async function prepare(team: ChatTeam, request: Workflow) {
   const { cleanup: _cleanup, ...undecided } = inherited
   const keptByChoice = inherited.cleanup === 'keep' && inherited.keepChosen
   const baseMerge = decides && !keptByChoice ? undecided : inherited
+  const appDefaults = resolveAutoDefaults(useStore.getState().workspaceSettings, state.chatMode)
+  const prevDefaults = new Set(previous?.defaultOverrides ?? [])
+  // A fresh story worktree never inherits the lead worktree's overrides; on the same worktree,
+  // strip keys copied from older app-wide defaults so changing or clearing defaults takes effect.
+  const rawPrevOverrides = fresh ? undefined : autoOverrides(state.chatMode, previous?.overrides)
+  const prevOverrides = rawPrevOverrides
+    ? (Object.fromEntries(
+        Object.entries(rawPrevOverrides).filter(
+          ([k]) => !prevDefaults.has(k as keyof EffortSettings),
+        ),
+      ) as Partial<EffortSettings>)
+    : undefined
+  const hasPrevOverrides = !!prevOverrides && Object.keys(prevOverrides).length > 0
+  const hasAppOverrides = Object.keys(appDefaults.overrides).length > 0
+  const mergedOverrides =
+    explicitOverrides || hasPrevOverrides || hasAppOverrides
+      ? {
+          ...prevOverrides,
+          ...appDefaults.overrides,
+          ...explicitOverrides,
+        }
+      : undefined
+  const defaultOverrides = mergedOverrides
+    ? (Object.keys(appDefaults.overrides) as (keyof EffortSettings)[]).filter(
+        (k) => explicitOverrides?.[k] === undefined,
+      )
+    : []
   const settings = {
     goal: team.checkpoint.goal,
-    effort: defaultAutoEffort(state.chatMode),
+    effort: appDefaults.effort,
     // The lead's own run says nothing about where a new story worktree merges; otherwise a partial
     // merge inherits the previous run's destination and cleanup, always under merge approval.
     merge: explicitMerge
@@ -443,15 +470,9 @@ export async function prepare(team: ChatTeam, request: Workflow) {
           ...(decides && explicitMerge.cleanup === 'keep' && { keepChosen: true }),
         }
       : baseMerge,
-    // Chat inherits only the previous run's fix budget, as its dialog does; what the lead names
-    // applies in full, like the regular views' Advanced settings.
-    overrides:
-      explicitOverrides || previous?.overrides
-        ? {
-            ...autoOverrides(state.chatMode, previous?.overrides),
-            ...explicitOverrides,
-          }
-        : undefined,
+    // App-wide defaults override inherited defaults; explicit per-run overrides always win.
+    overrides: mergedOverrides,
+    ...(defaultOverrides.length ? { defaultOverrides } : {}),
     autonomous: previous?.autonomous,
     background: previous?.background,
     resumeOnUsageReset: previous?.resumeOnUsageReset,

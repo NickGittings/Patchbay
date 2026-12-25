@@ -547,6 +547,11 @@ enum AgentCmd {
         #[arg(long)]
         order: Option<u32>,
     },
+    /// Inspect numbered review findings, skip/note selections, and diff comments.
+    ReviewFindings {
+        #[arg(long)]
+        worktree: Option<String>,
+    },
     /// Add an existing worktree of the repo to Patchbay, so work can run in it.
     WorktreeAdd {
         /// The worktree's folder, from `worktreesNotAdded` in `agent team`.
@@ -782,6 +787,7 @@ fn agent(command: AgentCmd) -> Result<bool> {
                     order,
                 },
             },
+            AgentCmd::ReviewFindings { worktree } => Action::ReviewFindings { worktree },
             AgentCmd::WorktreeAdd { path, title } => Action::WorktreeAdd { path, title },
             AgentCmd::Status => Action::Status {},
             AgentCmd::Logs { session_id } => Action::Logs { session_id },

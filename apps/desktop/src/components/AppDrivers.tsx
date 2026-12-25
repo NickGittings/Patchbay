@@ -10,6 +10,7 @@ import { storyProgressPoll } from '../lib/storyProgress'
 import { followNotifications } from '../lib/notifications'
 import { followLimits } from '../lib/limitSwitch'
 import { followUsage } from '../lib/usage'
+import { followUpdates } from '../lib/updates'
 import { initializeWorkspace } from '../lib/workspace'
 import { initializeDependencyDetection } from '../lib/dependencies'
 import { initializeStackProposals } from '../lib/stackAgent'
@@ -125,6 +126,7 @@ export default function AppDrivers() {
     const stopQueues = followQueuedPrompts()
     const stopNotifications = followNotifications()
     const stopUsage = followUsage()
+    const stopUpdates = followUpdates()
     const stopLimits = followLimits()
     const stopDependencies = initializeDependencyDetection()
     const stopValidation = initializeValidationProposals()
@@ -141,6 +143,7 @@ export default function AppDrivers() {
       stopQueues()
       stopNotifications()
       stopUsage()
+      stopUpdates()
       stopLimits()
       stopDependencies()
       stopStack()

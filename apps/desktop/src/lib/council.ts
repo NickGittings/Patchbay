@@ -1,6 +1,7 @@
 import {
   gitBranches,
   gitWorktrees,
+  reviewFixSelectionRead,
   reviewRead,
   reviewAgentStart,
   terminalSnapshot,
@@ -246,7 +247,12 @@ export async function driveCouncil(team: ChatTeam, request: Workflow) {
  * What the result quotes of `run`'s round. Core keeps showing an earlier round's text until a
  * reviewer of the latest one writes, so that text is quoted only once one did.
  */
-function roundExcerpt(current: ReviewFindings | null, round: string, head: string | undefined) {
+function roundExcerpt(
+  current: ReviewFindings | null,
+  round: string,
+  head: string | undefined,
+  selection?: import('../types').FixSelection | null,
+) {
   if (current && current.round !== round) return 'Saved findings belong to another review round.'
   if (!current || (current.reviewers.length && current.reviewers.every((r) => !r.finished)))
     return 'This review wrote no findings.'
@@ -254,9 +260,25 @@ function roundExcerpt(current: ReviewFindings | null, round: string, head: strin
     current.reviewedHead && head && current.reviewedHead !== head
       ? `Reviewed commit ${shortSha(current.reviewedHead)}; the branch head is now ${shortSha(head)}.\n`
       : ''
+  const skipped = new Set(
+    (selection?.findings ?? []).filter((f) => f.skip).map((f) => f.index),
+  )
+  const items = current.items ?? []
+  const numbered = items.length
+    ? `Numbered findings (matching Review):\n${items
+        .map((item) => {
+          const who = item.reviewer ? ` (${item.reviewer})` : ''
+          const skip = skipped.has(item.index) ? ' [skipped]' : ''
+          return `#${item.index} [${item.severity}]${who} ${item.title}${skip}`
+        })
+        .join('\n')}\n\n`
+    : ''
+  const comments = selection?.comments.length
+    ? `Saved diff line comments: ${selection.comments.length}\n`
+    : ''
   const cut =
     current.text.length > 10000 ? '\n[Findings excerpt; open Review for the full reports.]' : ''
-  return moved + current.text.slice(0, 10000) + cut
+  return moved + numbered + comments + current.text.slice(0, 10000) + cut
 }
 
 async function advanceCouncil(team: ChatTeam, request: Workflow) {
@@ -462,6 +484,14 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
     await save(team, request, run)
     settleHandovers(run)
     const current = await reviewRead(team.projectId, run.branch)
+    const selection = current?.reviewedHead
+      ? await reviewFixSelectionRead(
+          team.projectId,
+          run.branch,
+          current.reviewedHead,
+          current.round,
+        ).catch(() => null)
+      : null
     const source = (await gitWorktrees(team.projectId)).find((w) => w.path === team.target)
     const complete =
       run.members.every((m) => m.state === 'done') &&
@@ -478,7 +508,7 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
     const heading = leadReview(request)
       ? `Review ${run.round} of ${run.branch} against ${run.base}. ${complete ? 'All reviewers completed.' : 'INCOMPLETE OR STALE: do not report a clean verdict.'}\n${summary}\nChat and Review show the findings, where the user can fix them or merge.`
       : `Council ${run.round} against ${run.base}. ${complete ? 'All members completed.' : 'INCOMPLETE OR STALE: do not report a clean council verdict.'}\n${summary}\nConsolidate duplicate findings with attribution and explain disagreements.`
-    const text = `${heading}\n${roundExcerpt(current, run.round, source?.head)}`
+    const text = `${heading}\n${roundExcerpt(current, run.round, source?.head, selection)}`
     await controlTeam(team, {
       kind: 'requestState',
       id: request.id,

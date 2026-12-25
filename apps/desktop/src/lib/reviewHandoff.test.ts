@@ -97,7 +97,7 @@ beforeEach(() => {
 
 test('switches to the task the backend resolves before creating a fresh root agent', async () => {
   await fixReviewFindings(record)
-  expect(reviewFixTask).toHaveBeenCalledWith('review', 'p', false)
+  expect(reviewFixTask).toHaveBeenCalledWith('review', 'p', false, true)
   expect(state.setActiveTask).toHaveBeenCalledWith('feature', true)
   expect(state.addRootTerminal).toHaveBeenCalledWith(codex, undefined, 'fix')
   expect(state.setActiveTask.mock.invocationCallOrder[0]).toBeLessThan(

@@ -49,6 +49,7 @@ pub mod settings_bundle;
 pub mod status;
 pub mod stories;
 pub mod tasks;
+pub mod updates;
 pub mod usage;
 pub mod watch;
 

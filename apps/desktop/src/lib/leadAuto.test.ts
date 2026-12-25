@@ -667,6 +667,39 @@ describe('prepare Advanced and merge settings', () => {
     })
   })
 
+  test('changed or cleared app-wide defaults beat older default-copied overrides and never leak into new worktrees', async () => {
+    const previous = run({
+      overrides: { maxRounds: 4, severityFloor: 'critical', validate: false },
+      defaultOverrides: ['maxRounds', 'severityFloor', 'validate'],
+      merge: { mode: 'ask', destinationBranch: 'main' },
+    })
+    useStore.setState({
+      workspaceSettings: {
+        autoDefaults: { maxRounds: 2, severityFloor: 'high', validate: true },
+      },
+    })
+    project([], previous, 'lead', false)
+    expect((await prepared({})).settings).toMatchObject({
+      overrides: { maxRounds: 2, severityFloor: 'high', validate: true },
+      defaultOverrides: ['maxRounds', 'severityFloor', 'validate'],
+    })
+
+    useStore.setState({ workspaceSettings: {} })
+    project([], previous, 'lead', false)
+    expect((await prepared({})).settings.overrides).toBeUndefined()
+
+    const { invoke } = await import('@tauri-apps/api/core')
+    const shipStory = story({ title: 'Ship', description: '', acceptance: [] })
+    vi.mocked(invoke).mockImplementation(async (cmd) => (cmd === 'story_list' ? [shipStory] : []))
+    const explicitPrev = run({
+      overrides: { maxRounds: 6, severityFloor: 'critical', validate: false },
+      merge: { mode: 'ask', destinationBranch: 'main' },
+    })
+    project([shipStory], explicitPrev, 'lead', true)
+    const freshSettings = (await prepared({ story: 's1', newWorktree: true })).settings
+    expect(freshSettings.overrides).toBeUndefined()
+  })
+
   test('rejects malformed overrides', async () => {
     project([], undefined, 'lead', true)
     await expect(prepared({ overrides: 'thorough' })).rejects.toThrow('overrides takes maxRounds')

@@ -27,6 +27,7 @@ import {
 import MergeAgentDialog from './MergeAgentDialog'
 import ReviewAgentDialog from './ReviewAgentDialog'
 import { useReviewFindings, type LoadedFindings } from '../lib/useReviewFindings'
+import { commentableCommit, useFixSelection } from '../lib/fixSelection'
 import { useClockTick } from '../lib/clock'
 import ReviewAgentPanel from './ReviewAgentPanel'
 import { useStore } from '../store'
@@ -178,6 +179,44 @@ export default function ReviewView() {
   const autoHold = blockedMessage ? autoBlocker(projectId, activeTask) : undefined
   const canMerge = !!source?.branch && mergeDestinations(source, worktrees, branches).length > 0
   const findings = useReviewFindings(projectId, source?.branch)
+  const selectionCommit = findings?.findings?.reviewedHead ?? null
+  const selectionRound = selectionCommit ? (findings?.findings?.round ?? '') : ''
+  const fixSelection = useFixSelection(projectId, source?.branch, selectionCommit, selectionRound)
+  const reviewing = useStore(
+    (s) => !!source && reviewWorktreeBusy(s.sessionRecords, s.sessions, source.path),
+  )
+  const commentCommit = commentableCommit(findings?.findings, source, reviewing)
+  const diffCommenting =
+    !history && source?.branch && commentCommit
+      ? {
+          commit: commentCommit,
+          comments: fixSelection.selection?.comments ?? [],
+          onSave: (comment: Parameters<typeof fixSelection.saveComment>[0]) => {
+            void fixSelection.saveComment(comment)
+          },
+          onDelete: (id: string) => {
+            void fixSelection.deleteComment(id)
+          },
+        }
+      : undefined
+  const findingsSelectionControls =
+    source?.branch && selectionCommit
+      ? {
+          selection: fixSelection.selection,
+          onChangeChoice: (
+            index: number,
+            patch: Parameters<typeof fixSelection.setFindingChoice>[1],
+          ) => {
+            void fixSelection.setFindingChoice(index, patch)
+          },
+          onDeleteComment: (id: string) => {
+            void fixSelection.deleteComment(id)
+          },
+          onReset: () => {
+            void fixSelection.resetSelection()
+          },
+        }
+      : undefined
   const base =
     reviewBase(source, tasks, worktrees, branches, { saved: findings?.findings?.base }) || undefined
   const reviewScope = JSON.stringify([
@@ -192,9 +231,6 @@ export default function ReviewView() {
   const review = loaded?.scope === reviewScope ? loaded.review : null
   const error = failed?.scope === reviewScope ? failed.message : ''
   const reviewLanes = useRunningReviewLanes(source?.branch)
-  const reviewing = useStore(
-    (s) => !!source && reviewWorktreeBusy(s.sessionRecords, s.sessions, source.path),
-  )
   const status = reviewState(findings?.findings, source, reviewing)
   // The review session a fix hands off, the same one Chat, the lead and Auto fix.
   const reviewRecord = useStore((s) => reviewRecordForFix(s.sessionRecords, projectId, source))
@@ -571,6 +607,7 @@ export default function ReviewView() {
                     branch={source?.branch}
                     onOpenFile={openRef}
                     canOpen={() => true}
+                    selectionControls={findingsSelectionControls}
                     actions={
                       reviewRecord && (
                         <FixFindingsButton
@@ -600,6 +637,7 @@ export default function ReviewView() {
                           revision={review}
                           worktree={target}
                           nav={nav}
+                          commenting={diffCommenting}
                         />
                       )
                     )}
@@ -612,6 +650,7 @@ export default function ReviewView() {
                     revision={review}
                     worktree={target}
                     nav={nav}
+                    commenting={diffCommenting}
                   />
                 ) : (
                   <div className="diff-view">

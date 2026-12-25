@@ -1,5 +1,6 @@
 import ErrorBoundary from './ErrorBoundary'
 import AutoSettings from './auto/AutoSettings'
+import UpdatesPanel from './UpdatesPanel'
 import RailIcon from './RailIcon'
 import RailTooltip, { focusQuietly } from './RailTooltip'
 import UsagePanel from './UsagePanel'
@@ -448,6 +449,9 @@ export default function WorkspaceRail() {
         )}
         {settings === 'appearance' && (
           <AppearancePanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'updates' && (
+          <UpdatesPanel onClose={() => useRail.setState({ settings: null })} />
         )}
       </ErrorBoundary>
     </>

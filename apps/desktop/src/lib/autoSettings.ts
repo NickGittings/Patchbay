@@ -1,5 +1,28 @@
-import type { ActionReport, AutoRun, AutoStage, EffortSettings, MergeOutcome } from '../types'
+import type {
+  ActionReport,
+  AutoRun,
+  AutoStage,
+  EffortSettings,
+  MergeOutcome,
+  Severity,
+} from '../types'
 import { SEVERITIES } from '../types'
+
+/** Workspace setting holding app-wide defaults for new Auto runs (`PORTABLE_SETTINGS`). */
+export const AUTO_DEFAULTS = 'autoDefaults'
+export const AUTO_EFFORTS = ['light', 'standard', 'thorough'] as const
+export const EFFORT_LABELS: Record<AutoRun['effort'], string> = {
+  light: 'Light',
+  standard: 'Standard',
+  thorough: 'Thorough',
+}
+
+export interface AutoDefaults {
+  effort?: AutoRun['effort']
+  maxRounds?: number
+  severityFloor?: Severity
+  validate?: boolean
+}
 
 /** Auto's reason at the merge gate; a restart keeps it on the pause it restores the run to. */
 export const MERGE_APPROVAL_REASON = 'Ready to merge — approval required'
@@ -75,6 +98,90 @@ export const defaultAutoEffort = (simple: boolean) => (simple ? 'light' : 'stand
 export function autoOverrides(simple: boolean, overrides: AutoRun['overrides']) {
   if (!simple || !overrides) return overrides
   return overrides.maxRounds === undefined ? {} : { maxRounds: overrides.maxRounds }
+}
+
+/** Validate app-wide Auto defaults from workspace settings, ignoring invalid fields. */
+export function readAutoDefaults(workspaceSettings: Record<string, unknown>): AutoDefaults {
+  const raw = workspaceSettings[AUTO_DEFAULTS]
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const rec = raw as Record<string, unknown>
+  const out: AutoDefaults = {}
+  if (typeof rec.effort === 'string' && rec.effort in EFFORT) {
+    out.effort = rec.effort as AutoRun['effort']
+  }
+  if (
+    typeof rec.maxRounds === 'number' &&
+    Number.isInteger(rec.maxRounds) &&
+    rec.maxRounds >= 0 &&
+    rec.maxRounds <= MAX_ROUNDS
+  ) {
+    out.maxRounds = rec.maxRounds
+  }
+  if (typeof rec.severityFloor === 'string' && SEVERITIES.includes(rec.severityFloor as Severity)) {
+    out.severityFloor = rec.severityFloor as Severity
+  }
+  if (typeof rec.validate === 'boolean') {
+    out.validate = rec.validate
+  }
+  return out
+}
+
+export function normalizeAutoDefaults(defaults: AutoDefaults): AutoDefaults {
+  const out: AutoDefaults = {}
+  if (defaults.effort && defaults.effort in EFFORT) out.effort = defaults.effort
+  if (
+    defaults.maxRounds !== undefined &&
+    Number.isInteger(defaults.maxRounds) &&
+    defaults.maxRounds >= 0 &&
+    defaults.maxRounds <= MAX_ROUNDS
+  ) {
+    out.maxRounds = defaults.maxRounds
+  }
+  if (defaults.severityFloor && SEVERITIES.includes(defaults.severityFloor)) {
+    out.severityFloor = defaults.severityFloor
+  }
+  if (defaults.validate !== undefined) out.validate = defaults.validate
+  return out
+}
+
+export function hasAutoDefaults(defaults: AutoDefaults): boolean {
+  return (
+    defaults.effort !== undefined ||
+    defaults.maxRounds !== undefined ||
+    defaults.severityFloor !== undefined ||
+    defaults.validate !== undefined
+  )
+}
+
+export function sameAutoDefaults(a: AutoDefaults, b: AutoDefaults): boolean {
+  return (
+    a.effort === b.effort &&
+    a.maxRounds === b.maxRounds &&
+    a.severityFloor === b.severityFloor &&
+    a.validate === b.validate
+  )
+}
+
+/** Resolve the effective effort and overrides for a new Auto run in `simple` or full mode. */
+export function resolveAutoDefaults(workspaceSettings: Record<string, unknown>, simple: boolean) {
+  const defaults = readAutoDefaults(workspaceSettings)
+  const effort: AutoRun['effort'] = defaults.effort ?? defaultAutoEffort(simple)
+  const overrides: Partial<EffortSettings> = {
+    ...(defaults.maxRounds !== undefined ? { maxRounds: defaults.maxRounds } : {}),
+    ...(defaults.severityFloor !== undefined ? { severityFloor: defaults.severityFloor } : {}),
+    ...(defaults.validate !== undefined ? { validate: defaults.validate } : {}),
+  }
+  return {
+    defaults,
+    effort,
+    overrides,
+    effective: { ...EFFORT[effort], ...overrides },
+  }
+}
+
+export function formatEffectiveDefaults(effort: AutoRun['effort'], effective: EffortSettings) {
+  const rounds = `${effective.maxRounds} fix ${effective.maxRounds === 1 ? 'round' : 'rounds'}`
+  return `${EFFORT_LABELS[effort]} · ${rounds} · ${effective.severityFloor} · Validation ${effective.validate ? 'on' : 'off'}`
 }
 
 export const STAGE_LABELS: Record<AutoStage, string> = {

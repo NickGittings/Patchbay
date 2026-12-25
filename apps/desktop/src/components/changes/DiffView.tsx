@@ -12,11 +12,12 @@ import {
 } from 'react'
 import { stepKey } from '../../lib/changeNav'
 import { diffGutterSize, hunkRange, parsePatch } from '../../lib/diff'
+import { lineCommentTarget, type DiffCommentTarget } from '../../lib/diffWindow'
 import { componentPaths } from '../../lib/git'
 import { historyRequest, type HistorySelection } from '../../lib/history'
 import { gitDiff } from '../../lib/ipc'
 import { KIND_LABEL, splitPath } from '../../lib/review'
-import type { ChangedFile, FileDiff } from '../../types'
+import type { ChangedFile, DiffComment, FileDiff } from '../../types'
 import DiffStat from './DiffStat'
 import CopyButton from '../CopyButton'
 import PanelStatus from '../PanelStatus'
@@ -95,6 +96,14 @@ function FileHeader({
   )
 }
 
+/** Inline diff line commenting tied to one reviewed commit. */
+export interface DiffCommenting {
+  commit: string
+  comments: DiffComment[]
+  onSave: (comment: DiffComment) => void
+  onDelete: (id: string) => void
+}
+
 /**
  * The diff of one changed file against the comparison base, with old and new line numbers. `revision` changes
  * on every Git refresh, so an edit that leaves the file list unchanged still reloads the diff.
@@ -108,6 +117,7 @@ export default function DiffView({
   worktree,
   lineFocus,
   nav,
+  commenting,
 }: {
   base?: string
   history?: HistorySelection
@@ -119,6 +129,8 @@ export default function DiffView({
   revision: unknown
   /** A worktree path from `gitWorktrees`; omitted for the open one. */
   worktree?: string
+  /** Optional inline commenting controls for branch diffs (never historical commits). */
+  commenting?: DiffCommenting
 }) {
   const focusHost = useRef<HTMLDivElement>(null)
   const path = file?.path
@@ -126,8 +138,34 @@ export default function DiffView({
   const [diff, setDiff] = useState<{ key: string; diff: FileDiff } | null>(null)
   // Keyed like the diff, so one file's error never shows under another's header.
   const [failure, setFailure] = useState<{ key: string; error: string } | null>(null)
+  const [composerState, setComposerState] = useState<{
+    key: string
+    target: DiffCommentTarget
+  } | null>(null)
   const projectId = useStore((s) => s.project?.id)
   const key = `${projectId}\0${componentId}\0${base ?? ''}\0${history?.repo ?? ''}\0${history?.commit.hash ?? ''}\0${worktree ?? ''}\0${path ?? ''}`
+  const activeCommenting = !history && commenting ? commenting : undefined
+  const normalizedPath = path?.replace(/\\/g, '/').replace(/^\.\//, '') ?? ''
+  const fileComments = useMemo(
+    () =>
+      activeCommenting
+        ? activeCommenting.comments.filter((c) => c.path === normalizedPath)
+        : [],
+    [activeCommenting, normalizedPath],
+  )
+  const composer = composerState?.key === key && activeCommenting ? composerState.target : null
+  const submitComment = (target: DiffCommentTarget, text: string) => {
+    if (!activeCommenting || !normalizedPath) return
+    activeCommenting.onSave({
+      id: target.editing?.id ?? crypto.randomUUID(),
+      path: normalizedPath,
+      side: target.side,
+      line: target.line,
+      text,
+      ...(target.code !== undefined ? { code: target.code } : {}),
+    })
+    setComposerState(null)
+  }
   useEffect(() => {
     if (!path) return
     let disposed = false
@@ -183,12 +221,30 @@ export default function DiffView({
       return (
         <>
           {controls}
-          <WindowedDiff key={key} parsed={parsed} lineFocus={lineFocus} />
+          <WindowedDiff
+            key={key}
+            parsed={parsed}
+            lineFocus={lineFocus}
+            commenting={
+              activeCommenting
+                ? {
+                    comments: fileComments,
+                    composer,
+                    onOpenComposer: (target) => setComposerState({ key, target }),
+                    onCancelComposer: () => setComposerState(null),
+                    onSubmitComment: submitComment,
+                    onDeleteComment: activeCommenting.onDelete,
+                  }
+                : undefined
+            }
+          />
         </>
       )
     let budget = MAX_LINES
     const gutter = { '--gutter': `${diffGutterSize(parsed)}ch` } as CSSProperties
     const cut = loaded.truncated || parsed.hunks.reduce((n, h) => n + h.lines.length, 0) > MAX_LINES
+    const commentsFor = (side: 'old' | 'new', line: number | undefined) =>
+      line === undefined ? [] : fileComments.filter((c) => c.side === side && c.line === line)
     return (
       <>
         {controls}
@@ -203,22 +259,103 @@ export default function DiffView({
                   <span className="diff-hunk-range">{hunkRange(h)}</span>
                   {h.context && <span className="diff-hunk-context">{h.context}</span>}
                 </div>
-                {lines.map((l, j) => (
-                  <div
-                    key={j}
-                    className={`diff-row ${l.kind}`}
-                    role="row"
-                    data-new-line={l.new}
-                    data-old-line={l.old}
-                  >
-                    <span className="diff-num old">{l.old ?? ''}</span>
-                    <span className="diff-num new">{l.new ?? ''}</span>
-                    <span className="diff-sign">
-                      {l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}
-                    </span>
-                    <span className="diff-code">{l.text || ' '}</span>
-                  </div>
-                ))}
+                {lines.map((l, j) => {
+                  const target = activeCommenting ? lineCommentTarget(l) : null
+                  const lineComments = activeCommenting
+                    ? [
+                        ...(l.old !== undefined && l.new === undefined
+                          ? commentsFor('old', l.old)
+                          : [...commentsFor('old', l.old), ...commentsFor('new', l.new)]),
+                      ]
+                    : []
+                  const showComposer =
+                    !!composer &&
+                    ((composer.side === 'old' && composer.line === l.old && l.new === undefined) ||
+                      (composer.side === 'new' && composer.line === l.new) ||
+                      (composer.side === 'old' && composer.line === l.old && l.new !== undefined))
+                  return (
+                    <Fragment key={j}>
+                      <div
+                        className={`diff-row ${l.kind}${activeCommenting ? ' commentable' : ''}`}
+                        role="row"
+                        data-new-line={l.new}
+                        data-old-line={l.old}
+                      >
+                        <span className="diff-num old">{l.old ?? ''}</span>
+                        <span className="diff-num new">
+                          {target && activeCommenting && (
+                            <button
+                              type="button"
+                              className="diff-comment-add"
+                              aria-label={`Comment on line ${target.line} (${target.side})`}
+                              title={`Add comment on line ${target.line} (${target.side})`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setComposerState({
+                                  key,
+                                  target: { side: target.side, line: target.line, code: l.text },
+                                })
+                              }}
+                            >
+                              +
+                            </button>
+                          )}
+                          {l.new ?? ''}
+                        </span>
+                        <span className="diff-sign">
+                          {l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}
+                        </span>
+                        <span className="diff-code">{l.text || ' '}</span>
+                      </div>
+                      {activeCommenting &&
+                        lineComments
+                          .filter((c) => composer?.editing?.id !== c.id)
+                          .map((c) => (
+                            <div key={c.id} className="diff-comment-row" role="row">
+                              <div className="diff-comment-card">
+                                <div className="diff-comment-meta">
+                                  <span>
+                                    Line {c.line} ({c.side})
+                                  </span>
+                                  <span className="spacer" />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setComposerState({
+                                        key,
+                                        target: {
+                                          side: c.side,
+                                          line: c.line,
+                                          code: c.code,
+                                          editing: c,
+                                        },
+                                      })
+                                    }
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => activeCommenting.onDelete(c.id)}
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                                <div className="diff-comment-body">{c.text}</div>
+                              </div>
+                            </div>
+                          ))}
+                      {showComposer && composer && (
+                        <InlineDiffCommentEditor
+                          key={`${composer.side}:${composer.line}:${composer.editing?.id ?? 'new'}`}
+                          target={composer}
+                          onCancel={() => setComposerState(null)}
+                          onSubmit={(text) => submitComment(composer, text)}
+                        />
+                      )}
+                    </Fragment>
+                  )
+                })}
               </Fragment>
             )
           })}
@@ -275,6 +412,56 @@ export default function DiffView({
         actions={actions || undefined}
       />
       {body()}
+    </div>
+  )
+}
+
+function InlineDiffCommentEditor({
+  target,
+  onCancel,
+  onSubmit,
+}: {
+  target: DiffCommentTarget
+  onCancel: () => void
+  onSubmit: (text: string) => void
+}) {
+  const [text, setText] = useState(target.editing?.text ?? '')
+  const submit = () => {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    onSubmit(trimmed)
+  }
+  return (
+    <div className="diff-comment-row" role="row">
+      <div className="diff-comment-editor">
+        <textarea
+          rows={2}
+          autoFocus
+          aria-label={`Comment on line ${target.line} (${target.side})`}
+          placeholder={`Comment on line ${target.line} (${target.side}) for Fix…`}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              onCancel()
+            } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault()
+              submit()
+            }
+          }}
+        />
+        <div className="diff-comment-actions">
+          <span className="hint">Included in Fix for this reviewed commit</span>
+          <span className="spacer" />
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="button" className="primary" disabled={!text.trim()} onClick={submit}>
+            {target.editing ? 'Update comment' : 'Save comment'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

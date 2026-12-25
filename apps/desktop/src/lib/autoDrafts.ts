@@ -15,6 +15,8 @@ export interface AutoDraft {
   /** A stopped run whose replacement setup should stay open across panel mounts. */
   replacementFor?: string
   replacementEffort?: AutoRun['effort']
+  /** Per-run effort override chosen in the Auto dialog; absent uses the app-wide default. */
+  effort?: AutoRun['effort']
   cleanup?: AutoRun['merge']['cleanup']
   /** Story to link once this draft successfully starts a run. */
   story?: string

@@ -15,6 +15,8 @@ vi.mock('./ipc', () => ({
   mergeSourceChanges: vi.fn(async () => []),
   mergeOutcome: vi.fn(async () => 'merged'),
   reviewRead: vi.fn(async () => ({ text: 'Verdict: issues' })),
+  reviewFixSelectionRead: vi.fn(async () => null),
+  reviewFixSelectionWrite: vi.fn(async (_p, _b, sel) => sel),
   terminalStop: vi.fn(async () => {}),
 }))
 vi.mock('./sessions', () => ({ startTerminal: vi.fn(async () => 'launch') }))

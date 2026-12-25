@@ -1,3 +1,7 @@
+import { findWebUrls, webLink } from './links'
+
+export { webLink }
+
 /** A deliberately small Markdown subset, rendered without raw HTML. */
 export type Block =
   | { kind: 'heading'; level: number; text: string }
@@ -15,22 +19,6 @@ export type Inline =
 const LIST_ITEM = /^(\s*)(?:([-+*])|(\d+)[.)])\s+(.*)$/
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/
 const FENCE = /^ {0,3}(`{3,}|~{3,})[^`]*$/
-
-/** Only explicit, valid web URLs may reach the desktop opener. */
-export function webLink(value: string): string | undefined {
-  if (
-    !/^https?:\/\//i.test(value) ||
-    /[\s<>]/.test(value) ||
-    [...value].some((char) => char.charCodeAt(0) < 32)
-  )
-    return
-  try {
-    const url = new URL(value)
-    if (url.hostname && !url.username && !url.password) return value
-  } catch {
-    // Malformed links remain ordinary text.
-  }
-}
 
 function cells(line: string): string[] {
   return line
@@ -139,23 +127,38 @@ export function parseBlocks(text: string): Block[] {
   return blocks
 }
 
+/** Only explicit, valid web URLs may reach the desktop opener. */
 export function parseInline(text: string): Inline[] {
   const out: Inline[] = []
+  const pushPlain = (segment: string) => {
+    let last = 0
+    for (const url of findWebUrls(segment)) {
+      // Leave unclosed Markdown link syntax like `[broken](https://host` as plain text.
+      if (segment.slice(Math.max(0, url.start - 2), url.start) === '](') continue
+      if (url.start > last) out.push({ kind: 'text', text: segment.slice(last, url.start) })
+      out.push({ kind: 'link', text: url.text, href: url.href })
+      last = url.end
+    }
+    if (last < segment.length) out.push({ kind: 'text', text: segment.slice(last) })
+  }
   const pattern =
-    /(`+)(.+?)\1|\*\*(.+?)\*\*|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\(([^\s()]*(?:\([^\s()]*\)[^\s()]*)*)\)/g
+    /(`+)(.+?)\1|\*\*(.+?)\*\*|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\(([^\s()]*(?:\([^\s()]*\)[^\s()]*)*)\)|<(https?:\/\/[^\s<>]+)>/gi
   let last = 0
   for (const m of text.matchAll(pattern)) {
-    if (m.index > last) out.push({ kind: 'text', text: text.slice(last, m.index) })
+    if (m.index > last) pushPlain(text.slice(last, m.index))
     if (m[2] !== undefined) out.push({ kind: 'code', text: m[2].trim() })
     else if (m[3] !== undefined) out.push({ kind: 'strong', text: m[3] })
     else if (m[4] !== undefined) out.push({ kind: 'em', text: m[4] })
-    else {
+    else if (m[7] !== undefined) {
+      const href = webLink(m[7])
+      out.push(href ? { kind: 'link', text: m[7], href } : { kind: 'text', text: m[0] })
+    } else {
       const href = webLink(m[6])
       out.push(href ? { kind: 'link', text: m[5], href } : { kind: 'text', text: m[0] })
     }
     last = m.index + m[0].length
   }
-  if (last < text.length) out.push({ kind: 'text', text: text.slice(last) })
+  if (last < text.length) pushPlain(text.slice(last))
   return out
 }
 

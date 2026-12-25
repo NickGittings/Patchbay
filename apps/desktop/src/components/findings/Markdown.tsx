@@ -1,23 +1,37 @@
 import { Fragment, useMemo, useState } from 'react'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import CopyButton from '../CopyButton'
-import { webLink, parseBlocks, parseInline, pathParts, wideColumns } from '../../lib/markdown'
+import { isMarkdownFileRef, openSafeUrl, webLink } from '../../lib/links'
+import { parseBlocks, parseInline, pathParts, wideColumns } from '../../lib/markdown'
 import './markdown.css'
 
-function WebLink({ href, text }: { href: string; text: string }) {
+export function WebLink({ href, text }: { href: string; text: string }) {
   const [error, setError] = useState(false)
+  const open = () => {
+    if (!webLink(href)) return
+    void openSafeUrl(href).then(
+      () => setError(false),
+      () => setError(true),
+    )
+  }
+  const onClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    if (event.button !== 0) return
+    if (typeof window !== 'undefined' && window.getSelection()?.toString()) return
+    open()
+  }
+  const onAuxClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 1) return
+    event.preventDefault()
+    open()
+  }
   return (
     <>
       <a
         href={href}
-        onClick={(event) => {
-          event.preventDefault()
-          if (webLink(href))
-            void openUrl(href).then(
-              () => setError(false),
-              () => setError(true),
-            )
-        }}
+        title={href}
+        rel="noopener noreferrer"
+        onClick={onClick}
+        onAuxClick={onAuxClick}
       >
         {text}
       </a>
@@ -36,12 +50,33 @@ function BreakablePath({ text }: { text: string }) {
 }
 
 /** `breakPaths` lets long paths wrap after a separator, for table cells that never split words. */
-function Inline({ text, breakPaths }: { text: string; breakPaths?: boolean }) {
+function Inline({
+  text,
+  breakPaths,
+  onOpenPath,
+}: {
+  text: string
+  breakPaths?: boolean
+  onOpenPath?: (ref: string) => void
+}) {
   return parseInline(text).map((run, i) => {
     if (run.kind === 'link') return <WebLink key={i} href={run.href} text={run.text} />
     const content = breakPaths ? <BreakablePath text={run.text} /> : run.text
     switch (run.kind) {
       case 'code':
+        if (onOpenPath && isMarkdownFileRef(run.text)) {
+          return (
+            <button
+              key={i}
+              type="button"
+              className="markdown-file-link"
+              title={`Open ${run.text} in editor`}
+              onClick={() => onOpenPath(run.text)}
+            >
+              <code>{content}</code>
+            </button>
+          )
+        }
         return <code key={i}>{content}</code>
       case 'strong':
         return <strong key={i}>{content}</strong>
@@ -54,9 +89,17 @@ function Inline({ text, breakPaths }: { text: string; breakPaths?: boolean }) {
 }
 
 /** Agent-written Markdown, rendered as elements (never as HTML); `inline` renders one line. */
-export default function Markdown({ text, inline }: { text: string; inline?: boolean }) {
+export default function Markdown({
+  text,
+  inline,
+  onOpenPath,
+}: {
+  text: string
+  inline?: boolean
+  onOpenPath?: (ref: string) => void
+}) {
   const blocks = useMemo(() => (inline ? [] : parseBlocks(text)), [text, inline])
-  if (inline) return <Inline text={text} />
+  if (inline) return <Inline text={text} onOpenPath={onOpenPath} />
   return (
     <div className="markdown">
       {blocks.map((b, i) => {
@@ -64,7 +107,7 @@ export default function Markdown({ text, inline }: { text: string; inline?: bool
           case 'heading':
             return (
               <p key={i} className={`markdown-heading level-${Math.min(b.level, 4)}`}>
-                <Inline text={b.text} />
+                <Inline text={b.text} onOpenPath={onOpenPath} />
               </p>
             )
           case 'plain':
@@ -76,13 +119,13 @@ export default function Markdown({ text, inline }: { text: string; inline?: bool
           case 'paragraph':
             return (
               <p key={i}>
-                <Inline text={b.text} />
+                <Inline text={b.text} onOpenPath={onOpenPath} />
               </p>
             )
           case 'quote':
             return (
               <blockquote key={i}>
-                <Inline text={b.text} />
+                <Inline text={b.text} onOpenPath={onOpenPath} />
               </blockquote>
             )
           case 'code':
@@ -109,7 +152,7 @@ export default function Markdown({ text, inline }: { text: string; inline?: bool
                     <tr>
                       {b.header.map((cell, j) => (
                         <th scope="col" key={j} className={wide[j]}>
-                          <Inline text={cell} breakPaths />
+                          <Inline text={cell} breakPaths onOpenPath={onOpenPath} />
                         </th>
                       ))}
                     </tr>
@@ -119,7 +162,7 @@ export default function Markdown({ text, inline }: { text: string; inline?: bool
                       <tr key={j}>
                         {row.map((cell, k) => (
                           <td key={k} className={wide[k]}>
-                            <Inline text={cell} breakPaths />
+                            <Inline text={cell} breakPaths onOpenPath={onOpenPath} />
                           </td>
                         ))}
                       </tr>
@@ -135,7 +178,7 @@ export default function Markdown({ text, inline }: { text: string; inline?: bool
               <List key={i}>
                 {b.items.map((item, j) => (
                   <li key={j}>
-                    <Inline text={item} />
+                    <Inline text={item} onOpenPath={onOpenPath} />
                   </li>
                 ))}
               </List>

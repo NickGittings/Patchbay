@@ -8,6 +8,8 @@ import {
   gitWorktrees,
   mergeOutcome,
   planRead,
+  reviewFixSelectionRead,
+  reviewFixSelectionWrite,
   reviewRead,
   terminalSnapshot,
   terminalStop,
@@ -140,14 +142,96 @@ async function startLeadBuild(team: ChatTeam): Promise<LaunchedStage> {
   return launched
 }
 
-async function startLeadFix(team: ChatTeam): Promise<LaunchedStage> {
+function parseFindingNumbers(value: unknown, label: string, max: number): number[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array of finding numbers`)
+  const out: number[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'number' || !Number.isInteger(entry) || entry < 1 || entry > max)
+      throw new Error(`Invalid finding number ${String(entry)} in ${label} (expected 1–${max})`)
+    if (!out.includes(entry)) out.push(entry)
+  }
+  return out
+}
+
+function parseFindingNotes(value: unknown, max: number): Record<number, string> | undefined {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('notes must map finding numbers to text')
+  const out: Record<number, string> = {}
+  for (const [k, v] of Object.entries(value)) {
+    const index = Number(k)
+    if (!Number.isInteger(index) || index < 1 || index > max || typeof v !== 'string')
+      throw new Error(`Invalid note entry for finding ${k} (expected 1–${max})`)
+    out[index] = v
+  }
+  return out
+}
+
+async function startLeadFix(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
   const { sessionRecords, sessions } = useStore.getState()
   if (reviewWorktreeBusy(sessionRecords, sessions, team.target))
     throw new Error('Wait for the current review to finish before fixing its findings')
   const source = (await gitWorktrees(team.projectId)).find((w) => w.path === team.target)
   const reviewer = reviewRecordForFix(sessionRecords, team.projectId, source)
   if (!reviewer) throw new Error('Review this worktree before fixing its findings')
-  const refused = source?.branch && fixRefusal(await reviewRead(team.projectId, source.branch))
+  const loaded = source?.branch ? await reviewRead(team.projectId, source.branch) : null
+  const total = loaded?.items?.length ?? 0
+  const include = parseFindingNumbers(request.settings.findings, 'findings', total)
+  const skip = parseFindingNumbers(request.settings.skip, 'skip', total)
+  const notes = parseFindingNotes(request.settings.notes, total)
+  const existing =
+    source?.branch && loaded?.reviewedHead
+      ? await reviewFixSelectionRead(
+          team.projectId,
+          source.branch,
+          loaded.reviewedHead,
+          loaded.round,
+        ).catch(() => null)
+      : null
+  let selection = existing
+  if (include !== undefined || skip !== undefined || notes !== undefined) {
+    if (!source?.branch || !loaded?.reviewedHead)
+      throw new Error('Cannot update finding selection until the review has a reviewed commit')
+    const choiceMap = new Map(
+      (existing?.findings ?? []).map((c) => [c.index, { ...c }]),
+    )
+    if (include !== undefined) {
+      const keep = new Set(include)
+      for (let i = 1; i <= total; i++) {
+        const prev = choiceMap.get(i) ?? { index: i, skip: false, note: '' }
+        choiceMap.set(i, { ...prev, skip: !keep.has(i) })
+      }
+    }
+    if (skip !== undefined) {
+      for (const i of skip) {
+        const prev = choiceMap.get(i) ?? { index: i, skip: false, note: '' }
+        choiceMap.set(i, { ...prev, skip: true })
+      }
+    }
+    if (notes !== undefined) {
+      for (const [k, text] of Object.entries(notes)) {
+        const i = Number(k)
+        const prev = choiceMap.get(i) ?? { index: i, skip: false, note: '' }
+        choiceMap.set(i, { ...prev, note: text })
+      }
+    }
+    selection = await reviewFixSelectionWrite(team.projectId, source.branch, {
+      commit: loaded.reviewedHead,
+      round: loaded.round,
+      findings: [...choiceMap.values()],
+      comments: existing?.comments ?? [],
+    })
+  }
+  const skipped = new Set((selection?.findings ?? []).filter((f) => f.skip).map((f) => f.index))
+  const commentCount = selection?.comments.length ?? 0
+  const allSkipped = total > 0 && skipped.size >= total && commentCount === 0
+  const baseRefused = loaded && fixRefusal(loaded)
+  const refused = allSkipped
+    ? 'All findings are skipped and there are no diff comments to fix'
+    : commentCount > 0 && loaded?.reviewedHead
+      ? undefined
+      : baseRefused
   if (refused) throw new Error(`${refused}. Tell the user.`)
   const launched = await fixReviewFindings(reviewer, undefined, undefined, 'stay', target(team))
   await recordLead(team, 'fix', launched)
@@ -232,7 +316,7 @@ function requireRoleDevice(role: 'plan' | 'merge') {
 function launchStage(team: ChatTeam, request: Workflow) {
   if (request.action === 'startPlan') return startLeadPlan(team, request)
   if (request.action === 'startMerge') return startLeadMerge(team, request)
-  return request.action === 'startBuild' ? startLeadBuild(team) : startLeadFix(team)
+  return request.action === 'startBuild' ? startLeadBuild(team) : startLeadFix(team, request)
 }
 
 /** Launch a claimed stage. It stays active until `settleLeadStage` sees its agent finish. */

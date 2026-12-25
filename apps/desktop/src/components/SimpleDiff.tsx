@@ -16,6 +16,9 @@ import DiffStat from './changes/DiffStat'
 import ChangeGroupCard from './changes/ChangeGroupCard'
 import PanelStatus from './PanelStatus'
 import EmptyState from './EmptyState'
+import { useReviewFindings } from '../lib/useReviewFindings'
+import { commentableCommit, useFixSelection } from '../lib/fixSelection'
+import { reviewWorktreeBusy } from '../lib/reviewAgents'
 import { plural } from '../lib/display'
 import { lineTotals } from '../lib/review'
 
@@ -38,6 +41,28 @@ function ChangesContent({ scopeKey, selection, reader }: Props) {
   const history = chosen?.selection ?? null
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const task = useStore((s) => s.activeTask)
+  const projectId = useStore((s) => s.project?.id)
+  const findings = useReviewFindings(projectId, reader.source?.branch)
+  const sourcePath = reader.source?.path
+  const reviewing = useStore(
+    (s) => !!sourcePath && reviewWorktreeBusy(s.sessionRecords, s.sessions, sourcePath),
+  )
+  const commentCommit = commentableCommit(findings?.findings, reader.source, reviewing)
+  const commentRound = commentCommit ? (findings?.findings?.round ?? '') : ''
+  const fixSelection = useFixSelection(projectId, reader.source?.branch, commentCommit, commentRound)
+  const diffCommenting =
+    !history && reader.source?.branch && commentCommit
+      ? {
+          commit: commentCommit,
+          comments: fixSelection.selection?.comments ?? [],
+          onSave: (comment: Parameters<typeof fixSelection.saveComment>[0]) => {
+            void fixSelection.saveComment(comment)
+          },
+          onDelete: (id: string) => {
+            void fixSelection.deleteComment(id)
+          },
+        }
+      : undefined
   const title = useStore((s) => s.tasks.find((t) => t.id === task)?.title)
   const { groups, files } = reader
   const order = changeRefs(groups.filter((g) => !collapsed[g.id]))
@@ -159,6 +184,7 @@ function ChangesContent({ scopeKey, selection, reader }: Props) {
             worktree={reader.source?.path}
             lineFocus={selected.line}
             nav={nav}
+            commenting={diffCommenting}
           />
         ) : (
           <div className="diff-view hint">

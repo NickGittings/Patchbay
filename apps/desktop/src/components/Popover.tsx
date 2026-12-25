@@ -31,6 +31,7 @@ export type PopoverProps = {
   above?: boolean
   /** Open the same popup at a context-menu pointer position whenever this object changes. */
   contextRequest?: { x: number; y: number }
+  disabled?: boolean
   children: ReactNode
 }
 
@@ -71,6 +72,7 @@ export default function Popover({
   keepMounted = false,
   portal = false,
   above = false,
+  disabled = false,
   contextRequest,
   role = 'dialog',
   initialFocus,
@@ -321,6 +323,7 @@ export default function Popover({
         aria-expanded={!!open}
         aria-label={triggerLabel}
         title={title}
+        disabled={disabled}
         // Keep focus where it is (a terminal, say) so it can be handed back on close.
         onMouseDown={(e) => e.preventDefault()}
         // `detail` is 0 when the click came from Enter or Space.

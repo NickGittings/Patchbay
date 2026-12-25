@@ -43,3 +43,11 @@ and copies otherwise. Restore is offered only while that snapshot parses. It par
 damaged bytes and atomically replacing the live file. Starting fresh renames the
 file so the next load sees an empty store. Both actions keep
 `<stem>.damaged-<unix ms>.json` beside the original indefinitely.
+
+### Fix selections, update checks, and bare file references
+
+`reviews::parse_findings` extracts canonical 1-based `FindingItem`s (mirrored onto `Findings.items`), matching the frontend's section, fence, legend, and `[severity]` rules. `reviews::FixSelection` stores per-branch skips, optional notes, and `DiffComment` entries atomically in `<git-common-dir>/patchbay/reviews/<branch>.fix.json`, strictly separate from the findings Markdown and sidecar so skipping never alters verdicts or Auto merge gates. `read_fix_selection` ties selections to `commit` and drops stale finding choices when `round` changes on the same commit while keeping commit-tied diff comments; `remove` and `prune` delete `.fix.json`. Manual and lead Fix launches (`use_selection = true`) list selected findings with user notes, explicitly list skipped findings so continued reviewer conversations do not touch them, and include diff line comments; Auto Fix rounds pass `use_selection = false`.
+
+`updates.rs` checks `https://api.github.com/repos/NickGittings/Patchbay/releases/latest` with static `Accept` and `User-Agent: Patchbay` headers only, validates semver tags (ignoring drafts and prereleases), validates `html_url` strictly under `https://github.com/NickGittings/Patchbay/releases/`, and never downloads or installs anything.
+
+`navigation::reference_or_path` accepts compiler `path:line[:col]` / `path(line,col)` locations as well as bare file paths (rejecting URL schemes and control characters) while keeping `reference` strict.

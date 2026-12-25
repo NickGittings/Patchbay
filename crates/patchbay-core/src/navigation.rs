@@ -408,6 +408,25 @@ pub fn reference(text: &str) -> Result<EditorTarget> {
     })
 }
 
+/// Parse a compiler-style `path:line[:col]` / `path(line,col)` reference, or a bare file path.
+/// # Errors
+/// Fails if empty, contains a URL scheme (`://`), or contains control characters.
+pub fn reference_or_path(text: &str) -> Result<EditorTarget> {
+    if let Ok(target) = reference(text) {
+        return Ok(target);
+    }
+    let trimmed = text.trim().trim_matches(['\'', '"']).trim();
+    ensure!(
+        !trimmed.is_empty() && !trimmed.contains("://") && !trimmed.chars().any(char::is_control),
+        "Invalid file reference"
+    );
+    Ok(EditorTarget {
+        path: trimmed.into(),
+        line: None,
+        column: None,
+    })
+}
+
 /// Bounds the walk of folders outside Git, which have no ignore rules to prune them.
 const WALK_DEPTH: usize = 16;
 const WALK_LIMIT: usize = 200_000;

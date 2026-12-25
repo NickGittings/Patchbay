@@ -13,6 +13,19 @@ import {
 } from '../../lib/autoWake'
 import { useClockNow } from '../../lib/clock'
 import { saveAutoSettings } from '../../lib/workspace'
+import {
+  AUTO_EFFORTS,
+  EFFORT,
+  EFFORT_LABELS,
+  MAX_ROUNDS,
+  formatEffectiveDefaults,
+  readAutoDefaults,
+  resolveAutoDefaults,
+  sameAutoDefaults,
+  AUTO_DEFAULTS,
+  type AutoDefaults,
+} from '../../lib/autoSettings'
+import { SEVERITIES, type AutoRun, type Severity } from '../../types'
 import SettingsDialog, { SettingsFeedback, SettingsSection } from '../SettingsDialog'
 
 const options = [
@@ -31,18 +44,138 @@ const options = [
 
 export default function AutoSettings({ onClose }: { onClose: () => void }) {
   const [original] = useState(() => useStore.getState().workspaceSettings)
+  const initialDefaults = readAutoDefaults(original)
   const [preference, select] = useState<WakePreference>(wakePreference(original))
   const [awake, toggle] = useState(original.autoKeepAwake === true)
+  const [defaults, setDefaults] = useState<AutoDefaults>(initialDefaults)
   const wakeLabelId = useId()
+  const previewSettings = { [AUTO_DEFAULTS]: defaults }
+  const fullResolved = resolveAutoDefaults(previewSettings, false)
+  const chatResolved = resolveAutoDefaults(previewSettings, true)
+  const effortChoice = defaults.effort
+  const roundsHint = effortChoice
+    ? `From effort (${EFFORT[effortChoice].maxRounds})`
+    : `From effort (${EFFORT.light.maxRounds} in Chat, ${EFFORT.standard.maxRounds} in Full)`
+  const severityHint = effortChoice
+    ? `From effort (${EFFORT[effortChoice].severityFloor})`
+    : `From effort (${EFFORT.light.severityFloor} in Chat, ${EFFORT.standard.severityFloor} in Full)`
+  const validateHint = effortChoice
+    ? `From effort (${EFFORT[effortChoice].validate ? 'On' : 'Off'})`
+    : `From effort (${EFFORT.light.validate ? 'On' : 'Off'} in Chat, ${EFFORT.standard.validate ? 'On' : 'Off'} in Full)`
+  const patchDefaults = (patch: Partial<AutoDefaults>) =>
+    setDefaults((prev) => ({ ...prev, ...patch }))
   return (
     <SettingsDialog
       title="Auto"
-      subtitle="Scheduling and power across all projects"
+      subtitle="Defaults, scheduling and power across all projects"
       behavior="Keep Patchbay open and the worktree active or allow background work. Helper changes and wake cancellations take effect immediately."
-      dirty={preference !== wakePreference(original) || awake !== (original.autoKeepAwake === true)}
+      dirty={
+        preference !== wakePreference(original) ||
+        awake !== (original.autoKeepAwake === true) ||
+        !sameAutoDefaults(defaults, initialDefaults)
+      }
       onClose={onClose}
-      onSave={() => saveAutoSettings(preference, awake)}
+      onSave={() => saveAutoSettings(preference, awake, defaults)}
     >
+      <SettingsSection title="Defaults for new runs">
+        <div className="auto-defaults-grid">
+          <label>
+            Effort
+            <select
+              value={defaults.effort ?? ''}
+              onChange={(e) =>
+                patchDefaults({
+                  effort: (e.target.value || undefined) as AutoRun['effort'] | undefined,
+                })
+              }
+            >
+              <option value="">Mode default (Light in Chat, Standard in Full views)</option>
+              {AUTO_EFFORTS.map((value) => (
+                <option key={value} value={value}>
+                  {EFFORT_LABELS[value]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Fix rounds
+            <input
+              type="number"
+              min={0}
+              max={MAX_ROUNDS}
+              placeholder={roundsHint}
+              value={defaults.maxRounds ?? ''}
+              onChange={(e) => {
+                if (e.target.value === '') {
+                  patchDefaults({ maxRounds: undefined })
+                  return
+                }
+                const parsed = e.target.valueAsNumber
+                if (!Number.isFinite(parsed)) return
+                patchDefaults({
+                  maxRounds: Math.max(0, Math.min(MAX_ROUNDS, Math.round(parsed))),
+                })
+              }}
+            />
+          </label>
+          <label>
+            Lowest severity to fix
+            <select
+              value={defaults.severityFloor ?? ''}
+              onChange={(e) =>
+                patchDefaults({
+                  severityFloor: (e.target.value || undefined) as Severity | undefined,
+                })
+              }
+            >
+              <option value="">{severityHint}</option>
+              {SEVERITIES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Validation
+            <select
+              value={defaults.validate === undefined ? '' : defaults.validate ? 'on' : 'off'}
+              onChange={(e) =>
+                patchDefaults({
+                  validate:
+                    e.target.value === '' ? undefined : e.target.value === 'on',
+                })
+              }
+            >
+              <option value="">{validateHint}</option>
+              <option value="on">On</option>
+              <option value="off">Off</option>
+            </select>
+          </label>
+        </div>
+        <div className="auto-defaults-summary" role="status">
+          {effortChoice ? (
+            <p>
+              <strong>New runs:</strong>{' '}
+              {formatEffectiveDefaults(fullResolved.effort, fullResolved.effective)}
+            </p>
+          ) : (
+            <>
+              <p>
+                <strong>Full views:</strong>{' '}
+                {formatEffectiveDefaults(fullResolved.effort, fullResolved.effective)}
+              </p>
+              <p>
+                <strong>Chat &amp; lead:</strong>{' '}
+                {formatEffectiveDefaults(chatResolved.effort, chatResolved.effective)}
+              </p>
+            </>
+          )}
+        </div>
+        <p className="hint">
+          Used by new Auto runs in every project. Runs already in progress keep their settings.
+        </p>
+      </SettingsSection>
       <SettingsSection title="Scheduling">
         <strong id={wakeLabelId}>When a usage limit is reached</strong>
         <div role="radiogroup" aria-labelledby={wakeLabelId} className="settings-radiogroup">

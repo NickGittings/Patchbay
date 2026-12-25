@@ -71,6 +71,8 @@ const AGENT_QUESTION_CLOSED_EVENT = 'patchbay://agent-question-closed'
 const AUTO_SETUP_EVENT = 'patchbay://auto-setup'
 /** Mirrors `lib.rs` `USAGE_CHANGED_EVENT`: a background provider usage refresh completed. */
 const USAGE_CHANGED_EVENT = 'patchbay://usage'
+/** Mirrors `lib.rs` `FIX_SELECTION_CHANGED_EVENT`: a branch's Fix selection changed. */
+const FIX_SELECTION_CHANGED_EVENT = 'patchbay://fix-selection'
 
 /** Backend folder picker; may also ask whether external folders may be read. */
 export const openProject = () =>
@@ -724,8 +726,18 @@ export const setExtensionHosts = (id: string, hosts: string[]) =>
 
 /** The task a fix for review session `sessionId` runs in; `null` for the project folder. */
 /** Refuses a clean review unless `cleanOk`: Auto fixing validation failures beside it. */
-export const reviewFixTask = (sessionId: string, projectId: string, cleanOk = false) =>
-  invoke<string | null>('review_fix_task', { sessionId, projectId, cleanOk })
+export const reviewFixTask = (
+  sessionId: string,
+  projectId: string,
+  cleanOk = false,
+  useSelection = !cleanOk,
+) =>
+  invoke<string | null>('review_fix_task', {
+    sessionId,
+    projectId,
+    cleanOk,
+    useSelection,
+  })
 export const buildControl = (
   projectId: string,
   task: string | null,
@@ -967,6 +979,34 @@ export const reviewAgentStart = (
 
 export const reviewRead = (projectId: string, branch: string) =>
   invoke<import('../types').ReviewFindings | null>('review_read', { projectId, branch })
+
+export const reviewFixSelectionRead = (
+  projectId: string,
+  branch: string,
+  commit?: string,
+  round?: string,
+) =>
+  invoke<import('../types').FixSelection | null>('review_fix_selection_read', {
+    projectId,
+    branch,
+    commit,
+    round,
+  })
+
+export const reviewFixSelectionWrite = (
+  projectId: string,
+  branch: string,
+  selection: import('../types').FixSelection,
+) =>
+  invoke<import('../types').FixSelection>('review_fix_selection_write', {
+    projectId,
+    branch,
+    selection,
+  })
+
+export const onFixSelectionChanged = (
+  handler: (payload: { projectId: string; branch: string }) => void,
+) => listen<{ projectId: string; branch: string }>(FIX_SELECTION_CHANGED_EVENT, (e) => handler(e.payload))
 
 export const reviewPrune = (projectId: string) => invoke<void>('review_prune', { projectId })
 

@@ -26,6 +26,7 @@ import { useClockNow } from '../../lib/clock'
 import { agentDevices } from '../../lib/plan'
 import { presetExhausted, useUsage } from '../../lib/usage'
 import BackupButton from './BackupButton'
+import Menu, { MenuItem } from '../Menu'
 import { UsageWake, WakePreferenceHint } from './UsageWake'
 import AutoDialog from './AutoDialog'
 import type { HookProvider } from '../../lib/agentHooks'
@@ -385,33 +386,6 @@ export default function AutoPanel({
             refresh={`${run.stage}:${run.status}:${run.log.length}`}
           />
         )}
-        {!finished && (
-          <label className="auto-redirect">
-            Change stage
-            <select
-              value=""
-              disabled={advancing || stopping || run.stopPending}
-              onChange={(e) => {
-                setError('')
-                setChange({ run, key: draftKey, target: e.target.value as RedirectStage })
-              }}
-            >
-              <option value="" disabled>
-                {STAGE_LABELS[run.stage]} (current)
-              </option>
-              {REDIRECT_STAGES.filter((s) => s !== 'mergeGate' || !inPlace(run)).map((s) => {
-                const why = redirectBlocker(run, s)
-                return (
-                  <option key={s} value={s} disabled={!!why}>
-                    {run.stage === s ? 'Restart ' : ''}
-                    {STAGE_LABELS[s]}
-                    {why ? ' — ' + why : ''}
-                  </option>
-                )
-              })}
-            </select>
-          </label>
-        )}
         {change && change.key === draftKey && sameAutoRun(change.run, run) && projectId && (
           <Dialog
             className="confirm-dialog auto-stage-change"
@@ -518,6 +492,44 @@ export default function AutoPanel({
             <button disabled={stopping} onClick={() => chooseStop(true)}>
               Stop and configure new run
             </button>
+          )}
+          {!finished && (
+            <Menu
+              label="Change stage"
+              title={`Change stage (current: ${STAGE_LABELS[run.stage]})`}
+              triggerLabel="Change stage"
+              triggerClassName="auto-redirect-trigger"
+              listClassName="auto-redirect-menu"
+              portal
+              disabled={advancing || stopping || run.stopPending}
+            >
+              {REDIRECT_STAGES.filter((s) => s !== 'mergeGate' || !inPlace(run)).map((s) => {
+                const why = redirectBlocker(run, s)
+                const current = run.stage === s
+                return (
+                  <MenuItem
+                    key={s}
+                    className="menu-item auto-redirect-item"
+                    checked={current}
+                    disabled={!!why}
+                    title={why}
+                    onClick={() => {
+                      setError('')
+                      setChange({ run, key: draftKey, target: s as RedirectStage })
+                    }}
+                  >
+                    <span className="auto-redirect-item-label">
+                      <span>
+                        {current ? 'Restart ' : ''}
+                        {STAGE_LABELS[s]}
+                        {current ? ' (current)' : ''}
+                      </span>
+                      {why && <span className="menu-item-hint">{why}</span>}
+                    </span>
+                  </MenuItem>
+                )
+              })}
+            </Menu>
           )}
           {stoppable && (
             <button

@@ -47,6 +47,9 @@ const {
   moveStory,
   launchStoryPlanner,
   boardScope,
+  storyTab,
+  tabCounts,
+  tabHierarchy,
   UNASSIGNED,
 } = await import('./stories')
 const ipc = await import('./ipc')
@@ -915,4 +918,64 @@ test('search matches every term across title, description, criteria and tracker 
   expect(searchStories(items, 'forgotten').map((s) => s.id)).toEqual(['description'])
   expect(searchStories(items, 'toast').map((s) => s.id)).toEqual(['criteria'])
   expect(searchStories(items, 'repo#42').map((s) => s.id)).toEqual(['tracker'])
+})
+
+test('storyTab, tabHierarchy, and tabCounts split stories without empty groups', () => {
+  expect(storyTab('backlog')).toBe('backlog')
+  expect(storyTab('done')).toBe('completed')
+  for (const active of ['planned', 'building', 'reviewing', 'merging'] as const) {
+    expect(storyTab(active)).toBe('active')
+  }
+  const e1 = story('e1', 'epic', null, 0)
+  const eEmpty = story('eEmpty', 'epic', null, 1)
+  const f1 = story('f1', 'feature', 'e1', 0)
+  const fEmpty = story('fEmpty', 'feature', 'eEmpty', 0)
+  const sBacklog = { ...story('s1', 'story', 'f1', 1), status: 'backlog' as StoryStatus }
+  const sPlanned = { ...story('s2', 'story', 'f1', 0), status: 'planned' as StoryStatus }
+  const sDone = { ...story('s3', 'story', 'f1', 2), status: 'done' as StoryStatus }
+  const sOtherBacklog = { ...story('s4', 'story', 'fEmpty', 0), status: 'backlog' as StoryStatus }
+  const sUnassignedDone = { ...story('s5', 'story', null, 0), status: 'done' as StoryStatus }
+  const all = [e1, eEmpty, f1, fEmpty, sBacklog, sPlanned, sDone, sOtherBacklog, sUnassignedDone]
+  const statuses = storyStatuses(all, [], {}, 'p', [])
+  expect(tabCounts(all, statuses)).toEqual({ active: 1, backlog: 2, completed: 2 })
+
+  const active = tabHierarchy(tree(all), statuses, 'active')
+  expect(active.epics.map((e) => e.item.id)).toEqual(['e1'])
+  expect(active.epics[0].features.map((f) => f.item.id)).toEqual(['f1'])
+  expect(active.epics[0].features[0].stories.map((s) => s.id)).toEqual(['s2'])
+  expect(active.unassigned).toEqual([])
+
+  const backlog = tabHierarchy(tree(all), statuses, 'backlog')
+  expect(backlog.epics.map((e) => e.item.id)).toEqual(['e1', 'eEmpty'])
+  expect(backlog.unassigned).toEqual([])
+
+  const completed = tabHierarchy(tree(all), statuses, 'completed')
+  expect(completed.epics.map((e) => e.item.id)).toEqual(['e1'])
+  expect(completed.unassigned.map((s) => s.id)).toEqual(['s5'])
+
+  const activeFiltered = tabHierarchy(tree(all), statuses, 'active', 'reviewing')
+  expect(activeFiltered.epics).toEqual([])
+  expect(activeFiltered.unassigned).toEqual([])
+})
+
+test('status transitions move stories cleanly between tabs including live Auto runs', () => {
+  const s = { ...story('s1', 'story', null, 0), task: 'task', status: 'backlog' as StoryStatus }
+  const base = storyStatuses([s], [task], {}, 'p', [])
+  expect(tabCounts([s], base)).toEqual({ active: 0, backlog: 1, completed: 0 })
+  const auto: AutoRun = {
+    runId: 'r1',
+    status: 'running',
+    stage: 'review',
+    goal: 'Ship',
+    effort: 'standard',
+    device: 'dev',
+    round: 0,
+    log: [],
+    merge: { mode: 'ask', destinationBranch: 'main' },
+  }
+  const live = storyStatuses([s], [task], { task: auto }, 'p', [])
+  expect(tabCounts([s], live)).toEqual({ active: 1, backlog: 0, completed: 0 })
+  expect(tabHierarchy(tree([s]), live, 'active', 'reviewing').unassigned.map((x) => x.id)).toEqual([
+    's1',
+  ])
 })

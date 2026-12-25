@@ -157,6 +157,13 @@ export function useWorkspaceActions(): WorkspaceAction[] {
       run: setting('notifications'),
     },
     {
+      id: 'updates',
+      title: 'Updates…',
+      group: 'settings',
+      enabled: true,
+      run: setting('updates'),
+    },
+    {
       id: 'tutorial',
       title: 'Tutorial and shortcuts…',
       group: 'settings',

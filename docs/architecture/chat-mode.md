@@ -761,3 +761,9 @@ Retry validation and Continue without these checks. Chat and lead activity name 
 The lead catalog includes check IDs and outcomes, incomplete IDs and the override flag.
 Check error details stay in the Auto panel. Merge approval prompts, Chat status errors
 and the lead’s merge approval outcome name incomplete checks.
+
+### Numbered findings, Fix selection, and Chat links
+
+The lead reports review findings by their 1-based `#N` numbers matching Patchbay's Review view (`council.ts::roundExcerpt`, `patchbay-cli agent review-findings [--worktree <task>]`), and `startFix` accepts optional `{ findings?: number[], skip?: number[], notes?: Record<string, string>, worktree?: string }`, writing to the shared core `FixSelection` while preserving diff line comments for the reviewed commit. Chat's Changes diff (`SimpleDiff.tsx`) shares inline diff-line commenting with Review (`DiffView.tsx` / `WindowedDiff.tsx`).
+
+Chat messages and user prompts (`Markdown.tsx`, `SimpleAgent.tsx`, reused in `ChatHistory.tsx`) linkify Markdown links, `<https://...>` autolinks, and bare `http(s)` URLs via `lib/links.ts`, show the destination URL in `title`, guard `auxclick`, and render inline project file paths as clickable buttons calling `openInEditor` against the active project/worktree roots.

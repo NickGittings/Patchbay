@@ -61,6 +61,18 @@ describe('parseInline', () => {
   test('leaves dunder names alone', () => {
     expect(parseInline('see __init__.py:3')).toEqual([{ kind: 'text', text: 'see __init__.py:3' }])
   })
+  test('linkifies autolinks and bare web URLs outside code spans', () => {
+    expect(
+      parseInline('Visit <https://example.com/a>, https://example.com/b. Not `https://example.com/c`'),
+    ).toEqual([
+      { kind: 'text', text: 'Visit ' },
+      { kind: 'link', text: 'https://example.com/a', href: 'https://example.com/a' },
+      { kind: 'text', text: ', ' },
+      { kind: 'link', text: 'https://example.com/b', href: 'https://example.com/b' },
+      { kind: 'text', text: '. Not ' },
+      { kind: 'code', text: 'https://example.com/c' },
+    ])
+  })
 })
 
 test.each([
