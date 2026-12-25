@@ -19,7 +19,9 @@ and `suggestedWork`. A stopped or idle scanner without a report fails. Retry pre
 reports; **Continue with available findings** explicitly accepts a partial round. Starting the
 planner includes the attributed reports and disagreements. When the goal or a component
 differs from the scan, the panel names the change and holds the planner start until it is restored
-or rescanned. Goal, scope, branch, committed revision, local edits and untracked contents are
+or rescanned. Starting a planner with the findings marks the scan `planned`
+(`orchestration::mark_planned`), after which the panel no longer reports changes, since accepting the
+plan moves the scope. Goal, scope, branch, committed revision, local edits and untracked contents are
 checked again before handoff.
 
 Accepting a plan with Sub-builders selected starts the Builder in the target checkout.

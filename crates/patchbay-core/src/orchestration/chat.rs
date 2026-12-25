@@ -2204,6 +2204,7 @@ pub fn command(
                     workers: run_workers,
                     sealed: true,
                     accepted_partial: false,
+                    planned: false,
                     created_ms: Some(crate::pty::now_ms()),
                     error: None,
                 };

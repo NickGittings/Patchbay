@@ -75,6 +75,8 @@ export interface ProviderRun {
   workers: TerminalSpec[]
   sealed: boolean
   acceptedPartial: boolean
+  /** A planner started with this scan's findings; absent in runs from older builds. */
+  planned?: boolean
   error: string | null
 }
 export type ProviderControl =
@@ -152,13 +154,17 @@ export async function createProviderRun(
     },
   })
 }
-/** What differs from the goal and components a scan investigated, or '' when nothing does. */
+/**
+ * What differs from the goal and components a scan investigated, or '' when nothing does or a
+ * planner already has its findings: accepting that plan changes the scope on purpose.
+ */
 export function scanDrift(
   run: ProviderRun,
   goal: string,
   components: string[],
   nameOf: (id: string) => string,
 ): string {
+  if (run.planned) return ''
   const scanned = new Set(run.components)
   const current = new Set(components)
   const names = (ids: Set<string>, except: Set<string>) =>

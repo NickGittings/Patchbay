@@ -437,19 +437,26 @@ test('a lead’s reviewer keeps its line after a restart resumes it', () => {
 test('an Auto reviewer an earlier build logged under a resumed id keeps its line', () => {
   const run = (ownershipId: string) => (task: string | null) =>
     task === 'auto'
-      ? ({ runId: 'third', ownershipId, status: 'running', stage: 'review' } as AutoRun)
+      ? ({
+          runId: 'third',
+          ownershipId,
+          status: 'running',
+          stage: 'review',
+          log: [{ atMs: 5, text: 'Started' }],
+        } as unknown as AutoRun)
       : undefined
   const requests = [
     leadAuto({
       state: 'running',
       result: JSON.stringify({ task: 'auto', runId: 'first' }),
       follow: undefined,
-      createdMs: 5,
+      // Held until its run started at 5.
+      createdMs: 2,
     }),
   ]
   const log = [reviewed(6, 'auto', { autoRunId: 'second' })]
   expect(reviewerLed(log, requests, { autoOf: run('first') })).toBe(true)
-  // Left by the user's run before the lead's, or launched by the user's run that replaced it.
+  // Left by the user's run while the lead's request was held, or launched by the user's run that replaced it.
   const earlier = [reviewed(4, 'auto', { autoRunId: 'mine' })]
   expect(reviewerLed(earlier, requests, { autoOf: run('first') })).toBe(false)
   expect(reviewerLed(log, requests, { autoOf: run('mine') })).toBe(false)

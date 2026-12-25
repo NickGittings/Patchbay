@@ -104,6 +104,13 @@ test('scan drift names the goal and components that changed since the scan', () 
   )
   expect(drift('Goal', ['api', 'web', 'gone'])).toBe(`Components added: gone. ${advice}`)
 })
+test('a scan a planner already used reports no drift when its plan changes the components', () => {
+  const scan = run({ kind: 'scan', components: ['api'], planned: true })
+  expect(scanDrift(scan, 'Goal', ['api', 'web'], (id) => id)).toBe('')
+  expect(scanDrift({ ...scan, planned: false }, 'Goal', ['api', 'web'], (id) => id)).toContain(
+    'Components added: web.',
+  )
+})
 test('a partial scan launch failure preserves the successful launch and does not relaunch a reconciled session', async () => {
   setup()
   let current = run({ kind: 'scan', jobs: [job('a'), job('b')] })

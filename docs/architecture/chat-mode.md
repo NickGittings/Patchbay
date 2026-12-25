@@ -432,8 +432,8 @@ it started (`leadStageRun.ts` `leadLaunches`: its assignments, adopted sessions,
 agents, and the workflow agents of worktrees its Auto runs work in). A reviewer is linked by its
 session's newest recorded launch instead (`leadReview`: council members, and the `review` entries in
 the worktrees' chat logs, whose `autoRunId` is the Auto run's lasting ownership id; earlier builds
-logged the id of the time, so Auto reviews logged since the lead asked for the worktree's current run
-count too). That record
+logged the id of the time, so Auto reviews logged since the lead's current run in the worktree started, by
+its first log entry, count too). That record
 outlives the request, the Auto run and a restart, so the lead's reviewers keep their line, and a
 review the user starts in the same slot or worktree has none; without one, the rule above applies.
 Lines are computed layout-coordinate

@@ -46,3 +46,16 @@ test('the lead’s Auto runs keep their ids while running, at the merge gate, do
   expect(runs({}, run({ runId: 'mine', ownershipId: 'mine' }))).toEqual(['first'])
   expect(runs(started, run({ runId: 'mine', ownershipId: 'mine' }))).toEqual(['first'])
 })
+
+test('the lead’s Auto run counts from when it started, not from when the lead asked', () => {
+  const request = { ...followed, createdMs: 1 }
+  const since = (log: AutoRun['log']) =>
+    leadLaunches({ requests: [request] } as ChatTeam, () => run({ log })).autoSince.get('wt')
+  expect(
+    since([
+      { atMs: 9, text: 'Started' },
+      { atMs: 12, text: 'Reviewing' },
+    ]),
+  ).toBe(9)
+  expect(since([])).toBeUndefined()
+})

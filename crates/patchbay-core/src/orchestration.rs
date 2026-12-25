@@ -431,6 +431,9 @@ pub struct Run {
     pub workers: Vec<TerminalSpec>,
     pub sealed: bool,
     pub accepted_partial: bool,
+    /// A planner started with this scan's findings.
+    #[serde(default)]
+    pub planned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_ms: Option<u64>,
     pub error: Option<String>,
@@ -956,6 +959,7 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
             },
             sealed: false,
             accepted_partial: false,
+            planned: false,
             created_ms: Some(crate::pty::now_ms()),
             error: None,
         };
@@ -1439,6 +1443,21 @@ pub fn planner_section(
                 )))
                 .collect::<String>()
         ),
+    })
+}
+/// Record that a planner started with a scan's findings, so later scope changes aren't drift.
+///
+/// # Errors
+/// Fails if the scan is unknown to the project or the store can't be saved.
+pub fn mark_planned(root: &Path, project_id: &str, id: &str) -> Result<()> {
+    modify(root, |s| {
+        let r = get(s, id)?;
+        ensure!(
+            r.project_id == project_id && r.kind == Kind::Scan,
+            "Unknown scan round"
+        );
+        r.planned = true;
+        Ok(())
     })
 }
 /// [`planner_section`] for a round recovered from a planner's earlier launch. A restart must still
@@ -2648,6 +2667,16 @@ mod tests {
         assert!(planner_section(&f.root, "p", &r.id, "goal", &["other".into()]).is_err());
     }
     #[test]
+    fn a_scan_records_that_a_planner_started_with_its_findings() {
+        let f = Fixture::new();
+        let scan = f.create(Kind::Scan);
+        assert!(!scan.planned);
+        assert!(mark_planned(&f.root, "other", &scan.id).is_err());
+        assert!(!read(&f.root, "p", &scan.id).unwrap().planned);
+        mark_planned(&f.root, "p", &scan.id).unwrap();
+        assert!(read(&f.root, "p", &scan.id).unwrap().planned);
+    }
+    #[test]
     fn reports_are_invalidated_by_edits_untracked_contents_and_new_revisions() {
         let f = Fixture::new();
         std::fs::write(f.root.join("untracked.txt"), "first").unwrap();
@@ -3423,6 +3452,7 @@ mod tests {
                             workers: vec![],
                             sealed: false,
                             accepted_partial: false,
+                            planned: false,
                             created_ms: Some(1),
                             error: None,
                         });
@@ -3479,6 +3509,7 @@ mod tests {
                     workers: vec![],
                     sealed: false,
                     accepted_partial: false,
+                    planned: false,
                     created_ms: Some(1),
                     error: None,
                 });

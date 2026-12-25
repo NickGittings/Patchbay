@@ -1120,6 +1120,7 @@ async fn plan_start(
                 None => notice,
             });
         }
+        let planned_round = scan_round.clone().filter(|_| explicit_round);
         session::PlannerScanOptions {
             scan_round,
             brief: auto,
@@ -1135,6 +1136,10 @@ async fn plan_start(
         } else {
             bridge.launch(spec, metadata, request_id, resume.unwrap_or(false))?
         };
+        // The planner already runs, so failing to record it only keeps the panel's drift notice.
+        if let Some(round) = planned_round {
+            let _ = patchbay_core::orchestration::mark_planned(&story_root, &project_id, &round);
+        }
         Ok(id)
     })
     .await
