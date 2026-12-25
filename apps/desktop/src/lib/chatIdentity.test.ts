@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { COORDINATOR_SCOPE, TASK_ROOT_SCOPE, WORKER_SCOPE, type SessionRecord } from '../types'
-import { chatIdentity, namedBuilder } from './chatIdentity'
+import { chatIdentity, namedByRole } from './chatIdentity'
 import type { ChatTeam } from './chatTeams'
 import type { ProviderRun } from './orchestration'
 
@@ -78,18 +78,19 @@ test('agents outside any team take their role from the launch scope', () => {
   expect(chatIdentity(scoped('@task', 'shell')).role).toBe('Agent')
 })
 
-test('tiles use build role names for root Builders, coordinators and Sub-builders', () => {
+test('tiles use role names for quick tasks, root Builders, coordinators and Sub-builders', () => {
   const scoped = (componentId: string, branch?: string): SessionRecord => {
     const session = record(componentId)
     return { ...session, metadata: { ...session.metadata, componentId, branch } }
   }
-  expect(namedBuilder(scoped(TASK_ROOT_SCOPE), 'builder')).toBe(true)
-  expect(namedBuilder(scoped(COORDINATOR_SCOPE), 'builder')).toBe(true)
-  expect(namedBuilder(scoped(WORKER_SCOPE), 'subBuilder')).toBe(true)
-  expect(namedBuilder(scoped('api'), 'subBuilder')).toBe(true)
-  expect(namedBuilder(scoped('api'), 'builder')).toBe(false)
-  expect(namedBuilder(scoped(TASK_ROOT_SCOPE, 'feature-x'), 'builder')).toBe(false)
-  expect(namedBuilder(scoped(TASK_ROOT_SCOPE), 'agent')).toBe(false)
+  expect(namedByRole(scoped(TASK_ROOT_SCOPE), 'builder')).toBe(true)
+  expect(namedByRole(scoped(COORDINATOR_SCOPE), 'builder')).toBe(true)
+  expect(namedByRole(scoped(WORKER_SCOPE), 'subBuilder')).toBe(true)
+  expect(namedByRole(scoped('api'), 'subBuilder')).toBe(true)
+  expect(namedByRole(scoped(WORKER_SCOPE), 'task')).toBe(true)
+  expect(namedByRole(scoped('api'), 'builder')).toBe(false)
+  expect(namedByRole(scoped(TASK_ROOT_SCOPE, 'feature-x'), 'builder')).toBe(false)
+  expect(namedByRole(scoped(TASK_ROOT_SCOPE), 'agent')).toBe(false)
 })
 
 test('a plain chat agent only talks, so it is no Builder', () => {
@@ -131,6 +132,22 @@ test('quick-task worker jobs are labelled Task', () => {
     metadata: { ...pendingWorker.metadata, projectId: 'other' },
   }
   expect(chatIdentity(otherProject, [team], [pendingTaskRun]).roleKey).toBe('subBuilder')
+})
+
+test('a quick task stays a Task in any state, without its team and after a lead reset', () => {
+  const worker: SessionRecord = {
+    ...record('worker'),
+    metadata: { ...record('worker').metadata, componentId: WORKER_SCOPE },
+  }
+  const reset = { ...team, lead: { sessionId: 'next-lead' } } as ChatTeam
+  const jobRun = (resultKind: string, state: string) =>
+    ({ ...run, jobs: [{ sessionId: 'worker', resultKind, state }] }) as ProviderRun
+  for (const teams of [undefined, [], [team], [reset]])
+    for (const state of ['running', 'complete', 'failed']) {
+      expect(chatIdentity(worker, teams, [jobRun('task', state)]).role).toBe('Task')
+      for (const kind of ['code', 'report'])
+        expect(chatIdentity(worker, teams, [jobRun(kind, state)]).role).toBe('Sub-builder')
+    }
 })
 
 test('an agent’s model follows its preset', () => {

@@ -25,6 +25,16 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
   // The Auto run each worktree has, so runs the lead follows after a pause for the user stay its.
   const autoOf = (task: string | null) =>
     task === activeTask ? auto : workspaces[task ?? '']?.auto
+  // Every worktree's chat; the active one's copy in `workspaces` is stale while it is open.
+  const simples = useMemo(
+    () => [
+      simple,
+      ...Object.entries(workspaces).flatMap(([task, w]) =>
+        task === (activeTask ?? '') ? [] : [w.simple],
+      ),
+    ],
+    [simple, workspaces, activeTask],
+  )
   const teams = useChatTeams((s) => (worktree ? s.teams[worktree.projectId] : undefined))
   const runs = useChatTeams((s) => (worktree ? s.runs[worktree.projectId] : undefined))
   const team = teams?.find((t) => t.task === LEAD_HOME_TASK)
@@ -55,6 +65,7 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
         allJobs: work.allJobs,
         project: true,
         autoOf,
+        simples,
         stoppedSessions,
         worktreeOf: (record) => recordWorktree(record, tasks, worktrees),
         placeOf: (task) => worktreeChip(tasks, task, projectBranch, worktrees).label,

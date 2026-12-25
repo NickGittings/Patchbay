@@ -1,6 +1,7 @@
 import type { AutoRun, MergeRequest, WorkflowAction } from '../types'
 import type { ChatTeam } from './chatTeams'
 import type { ProviderRun } from './orchestration'
+import { launchOrigin, type SimpleState } from './simple'
 
 /** Lead requests that run one agent, tracked until that agent finishes. */
 export const LEAD_STAGE_ACTIONS: readonly WorkflowAction[] = [
@@ -134,7 +135,8 @@ export function followedAutoRuns(
  * The agents the lead started or took on, beyond its assignments: its stages' and reviews' agents,
  * the sessions it adopted, and the worktrees its running Auto runs work in, including runs it
  * follows after they paused for the user (`followedAutoRuns`, given `runOf`). A settled request's
- * result is its outcome text, so only stages and Auto runs still under way count.
+ * result is its outcome text, so only stages and Auto runs still under way count. `autoRuns` holds
+ * the ids of every Auto run it started, ended ones included, for `leadReview`.
  */
 export function leadLaunches(
   team: ChatTeam | undefined,
@@ -142,6 +144,7 @@ export function leadLaunches(
 ) {
   const sessions = new Set(Object.keys(team?.scopes ?? {}))
   const tasks = new Set<string | null>()
+  const autoRuns = new Set<string>()
   for (const request of team?.requests ?? []) {
     const stage = LEAD_STAGE_ACTIONS.includes(request.action) ? savedStage(request.result) : null
     if (stage) sessions.add(stage.sessionId)
@@ -149,7 +152,54 @@ export function leadLaunches(
       if (member.sessionId) sessions.add(member.sessionId)
     const auto = request.action === 'startAuto' ? savedAutoRun(request.result) : null
     if (auto) tasks.add(auto.task)
+    if (request.action !== 'startAuto') continue
+    const follow = request.follow as
+      { task?: string | null; ownershipId?: string; runId?: string } | null | undefined
+    const ids = [auto?.runId, follow?.ownershipId, follow?.runId].filter((id) => !!id) as string[]
+    for (const id of ids) autoRuns.add(id)
+    // Launches logged by earlier builds name the runId of the time, not the lasting ownership id.
+    const task = auto ? auto.task : follow?.task
+    const run = task === undefined ? undefined : runOf?.(task)
+    if (run && (ids.includes(run.ownershipId ?? run.runId) || ids.includes(run.runId)))
+      for (const id of [run.runId, run.ownershipId]) if (id) autoRuns.add(id)
   }
   if (runOf) for (const { task } of followedAutoRuns(team?.requests, runOf)) tasks.add(task)
-  return { sessions, tasks }
+  return { sessions, tasks, autoRuns }
+}
+
+/**
+ * Whether the lead started the newest known review in `sessionId`: undefined when none is known.
+ * Review sessions are reused, so an older launch says nothing about who started the current one.
+ * Council members come from the team's requests, every other review from the worktrees' chat logs
+ * (`simples`), which outlive the request, the Auto run and a restart. `autoRuns` are the lead's
+ * (`leadLaunches`). Generations are not compared: resuming a reviewer keeps its launch.
+ */
+export function leadReview(
+  sessionId: string,
+  team: ChatTeam | undefined,
+  autoRuns: ReadonlySet<string>,
+  simples: readonly (SimpleState | null | undefined)[],
+): boolean | undefined {
+  let newest: { atMs: number; lead: boolean } | undefined
+  const launched = (atMs: number, lead: boolean) => {
+    if (!newest || atMs >= newest.atMs) newest = { atMs, lead }
+  }
+  for (const request of team?.requests ?? [])
+    for (const member of request.councilRun?.members ?? [])
+      if (member.sessionId === sessionId && member.startedMs !== undefined)
+        launched(member.startedMs, true)
+  // Unsorted (`workflowLog` sorts), since this runs for every reviewer on each render.
+  for (const simple of simples)
+    for (const entries of [simple?.retainedWorkflow, simple?.log])
+      for (const entry of entries ?? []) {
+        if (entry.kind !== 'action' || entry.action !== 'review' || entry.sessionId !== sessionId)
+          continue
+        const origin = launchOrigin(entry)
+        launched(
+          entry.atMs,
+          origin === 'lead' ||
+            (origin === 'auto' && !!entry.autoRunId && autoRuns.has(entry.autoRunId)),
+        )
+      }
+  return newest?.lead
 }

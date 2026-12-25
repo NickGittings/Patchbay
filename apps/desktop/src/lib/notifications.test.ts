@@ -1491,6 +1491,26 @@ test('a Chat Sub-builder names its role, name and provider, never its assignment
   })
 })
 
+test('a finished quick task is announced as a Task, even before its team loads', () => {
+  mock.chat = {
+    teams: {},
+    runs: {
+      other: [
+        {
+          projectId: 'other',
+          chatTeam: 'team',
+          jobs: [{ sessionId: 'one', resultKind: 'task', state: 'complete' }],
+        },
+      ],
+    },
+  }
+  mock.state.sessionRecords[0] = record('one', { componentId: WORKER_SCOPE })
+  expect(describe(mock.state, 'one', 'finished')).toMatchObject({
+    owner: 'Task',
+    title: 'Task finished',
+  })
+})
+
 test('input waits add their reason on one short line; failures add the exit code', () => {
   const asking = report('needsInput')
   asking.status!.agent!.message = `Allow Bash?\n\n${'rm -rf build && '.repeat(10)}`

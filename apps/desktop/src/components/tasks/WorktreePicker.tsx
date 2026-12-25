@@ -20,6 +20,7 @@ import {
   revealTerminal,
   type AttentionItem,
 } from '../../lib/attention'
+import { useChatIdentity } from '../../lib/chatIdentity'
 import { KIND_COLOR } from '../../lib/display'
 import { gitReview, taskUpdate } from '../../lib/ipc'
 import { refreshMainWorktree, useMainWorktree } from '../../lib/mainWorktree'
@@ -147,6 +148,11 @@ function WorktreeOverview({
 /** Opens an agent or run that wants the user, ready to type an answer. */
 function IssueChip({ item }: { item: AttentionItem }) {
   const close = useContext(CloseMenu)
+  const record = useStore((s) =>
+    item.auto ? undefined : s.sessionRecords.find((r) => r.id === item.sid),
+  )
+  // A quick task shares the Sub-builder scope; only its job tells them apart.
+  const identity = useChatIdentity(record)
   return (
     <button
       className="chip"
@@ -157,7 +163,8 @@ function IssueChip({ item }: { item: AttentionItem }) {
         if (!item.auto) focusTerminal(item.sid)
       }}
     >
-      {item.owner}: {item.terminal.name} · {item.status.label}
+      {identity.roleKey === 'task' ? identity.role : item.owner}: {item.terminal.name} ·{' '}
+      {item.status.label}
     </button>
   )
 }

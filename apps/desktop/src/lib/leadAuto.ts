@@ -61,7 +61,7 @@ export function freeBranch(wanted: string, branches: readonly string[]) {
  */
 export { FOLLOWED }
 
-/** The run a settled `startAuto` still follows, saved on the request as `follow`. */
+/** The run a settled `startAuto` started, saved on the request as `follow`, even once it ended. */
 export interface LeadAutoFollow {
   task: string | null
   /** Kept through every resume, so it names the run whatever runId it has now. */
@@ -778,13 +778,9 @@ export async function settleLeadAuto(team: ChatTeam, request: Workflow) {
   const outcome = autoOutcome(run, saved, request.id)
   if (!outcome) return
   // Keep a durable target even when the terminal result replaces the request's JSON.
-  // A failed run can be retried, and a merge wait can be redirected back to review.
-  if (
-    !run ||
-    (lineage(run) !== saved.runId && run.runId !== saved.runId) ||
-    run.status === 'done' ||
-    run.status === 'stopped'
-  )
+  // A failed run can be retried, and a merge wait can be redirected back to review. A done or
+  // stopped run keeps it too: it says whose the run's reviewers were (`leadLaunches`).
+  if (!run || (lineage(run) !== saved.runId && run.runId !== saved.runId))
     return finish(outcome.state, outcome.text)
   const follow: LeadAutoFollow = {
     task: saved.task,

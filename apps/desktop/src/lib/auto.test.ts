@@ -1355,6 +1355,25 @@ test('a skip and a plain stop keep the run ownership a saved run had none of', a
   expect(autoRun('p', 't')).toMatchObject({ status: 'stopped', ownershipId: 'old2' })
 })
 
+test('a review launched after a resume is logged under the run’s lasting id', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  load()
+  vi.mocked(jobs.startReviewAgent).mockImplementation(async () => {
+    agent('working', 1001)
+    return 's'
+  })
+  setRun({ runId: 'resumed', ownershipId: 'first' })
+  await withFollower(async () => {
+    await flush()
+    await vi.advanceTimersByTimeAsync(5000)
+    await flush()
+    expect(recordStageLaunch).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: 'auto', action: 'review', autoRunId: 'first' }),
+    )
+  })
+})
+
 test('resuming preserves ownership only for the same Auto-launched generation', async () => {
   load()
   manualAgent()

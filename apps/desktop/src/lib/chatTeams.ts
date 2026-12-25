@@ -117,7 +117,7 @@ export interface ChatTeam {
     result: string | null
     councilRun?: import('./council').CouncilRun
     council?: [CouncilSettings, TerminalSpec[]]
-    /** A settled `startAuto`'s run that `followLeadAuto` still follows. */
+    /** A settled `startAuto`'s run, which `followLeadAuto` follows; kept once it ends. */
     follow?: unknown
     /** The open chat that owns a `startTask` request. */
     chatId?: string | null

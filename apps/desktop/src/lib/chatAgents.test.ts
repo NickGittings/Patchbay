@@ -33,6 +33,7 @@ import {
 } from './chatAgents'
 import type { ChatTeam } from './chatTeams'
 import type { ProviderJob, ProviderRun } from './orchestration'
+import { restoredSimple, type SimpleEntry, type SimpleState } from './simple'
 
 const worktree = { projectId: 'p', task: 't', path: '/w' }
 const record = (id: string, metadata = {}): SessionRecord =>
@@ -326,6 +327,122 @@ test('only agents the lead started are linked to it, and only its own lead leads
     'auto-shell': ['other', false],
     mine: ['other', false],
   })
+})
+
+type Requests = NonNullable<ChatTeam['requests']>
+let entryId = 0
+const reviewed = (
+  atMs: number,
+  origin: 'chat' | 'manual' | 'lead' | 'auto',
+  extra: Partial<Extract<SimpleEntry, { kind: 'action' }>> = {},
+): SimpleEntry => ({
+  id: `entry-${++entryId}`,
+  kind: 'action',
+  action: 'review',
+  stage: 'review',
+  sessionId: 'reviewer',
+  atMs,
+  origin,
+  ...extra,
+})
+const council = (startedMs: number, state = 'completed') =>
+  ({
+    id: `council-${startedMs}`,
+    action: 'startCouncilReview',
+    state,
+    settings: {},
+    result: 'Reviewed.',
+    councilRun: { members: [{ sessionId: 'reviewer', startedMs, state: 'done' }] },
+  }) as unknown as Requests[number]
+const leadAuto = (extra = {}) =>
+  ({
+    id: 'auto',
+    action: 'startAuto',
+    state: 'completed',
+    settings: {},
+    result: 'The Auto run is done.',
+    follow: { task: 'auto', ownershipId: 'run', runId: 'run' },
+    ...extra,
+  }) as unknown as Requests[number]
+/** Whether the reviewer in the `auto` worktree has a line, given its launches. */
+const reviewerLed = (
+  log: SimpleEntry[],
+  requests: Requests = [],
+  {
+    scopes = {},
+    generation = 1,
+    state,
+  }: { scopes?: object; generation?: number; state?: SimpleState | null } = {},
+) => {
+  const led = { ...team, scopes, requests } as unknown as ChatTeam
+  return chatAgentCards({
+    worktreeOf,
+    records: [record('lead'), branchAgent('reviewer', REVIEW_SCOPE, '/auto')],
+    sessions: { lead: running(), reviewer: running({ generation }) },
+    simple: null,
+    simples: [null, state === undefined ? { startedMs: 0, log } : state],
+    worktree,
+    team: led,
+    teams: [led],
+    runs: [],
+    jobs: [],
+    allJobs: [],
+    project: true,
+  }).find((c) => c.sessionId === 'reviewer')?.led
+}
+
+test('a reviewer the lead started stays linked while running, once settled and after a re-review', () => {
+  // Directly, as a council and through Auto.
+  expect(reviewerLed([reviewed(1, 'lead')])).toBe(true)
+  expect(reviewerLed([], [council(1, 'running')])).toBe(true)
+  expect(reviewerLed([], [council(1)])).toBe(true)
+  const log = [reviewed(1, 'auto', { autoRunId: 'run' })]
+  const runningAuto = leadAuto({
+    state: 'running',
+    result: JSON.stringify({ task: 'auto', runId: 'run' }),
+    follow: undefined,
+  })
+  expect(reviewerLed(log, [runningAuto])).toBe(true)
+  for (const result of ['It is done.', 'It was stopped.', 'It waits for merge approval.'])
+    expect(reviewerLed(log, [leadAuto({ result })])).toBe(true)
+  // The lead's re-review of a slot the user used before, then a fix stage.
+  expect(reviewerLed([reviewed(1, 'chat')], [council(2)])).toBe(true)
+  expect(
+    reviewerLed([
+      reviewed(1, 'manual'),
+      reviewed(2, 'lead'),
+      reviewed(3, 'chat', { action: 'fix', stage: 'build' }),
+    ]),
+  ).toBe(true)
+})
+
+test('a lead’s reviewer keeps its line after a restart resumes it', () => {
+  const saved = {
+    startedMs: 0,
+    log: [],
+    retainedWorkflow: [reviewed(1, 'auto', { autoRunId: 'run', generation: 1 })],
+  }
+  const state = restoredSimple(JSON.parse(JSON.stringify(saved)))
+  expect(reviewerLed([], [leadAuto()], { state, generation: 2 })).toBe(true)
+})
+
+test('a reviewer the user started has no line, whatever the lead did before or around it', () => {
+  // In a slot the lead's council used.
+  expect(reviewerLed([reviewed(2, 'chat')], [council(1)])).toBe(false)
+  // In a worktree where the lead's Auto run works.
+  const runningAuto = leadAuto({
+    state: 'running',
+    result: JSON.stringify({ task: 'auto', runId: 'run' }),
+  })
+  expect(reviewerLed([reviewed(1, 'manual')], [runningAuto])).toBe(false)
+  // Messaged by the lead, which adopts it.
+  expect(
+    reviewerLed([reviewed(1, 'chat')], [], {
+      scopes: { reviewer: { generation: 1, components: [] } },
+    }),
+  ).toBe(false)
+  // Through the user's own Auto run.
+  expect(reviewerLed([reviewed(1, 'auto', { autoRunId: 'mine' })], [leadAuto()])).toBe(false)
 })
 
 test("a dismissed job's session does not come back as a separate agent", () => {

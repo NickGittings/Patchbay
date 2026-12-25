@@ -307,9 +307,22 @@ test('a paused run with no story settles with what follows it', async () => {
     result: expect.stringMatching(new RegExp(`${FOLLOWED.replace('.', '\\.')}$`)),
     follow: { task: 'lead', ownershipId: 'own', runId: 'run' },
   })
-  // A run that ended is not followed.
-  vi.mocked(controlTeam).mockReset()
-  project([], run({ ownershipId: 'own', status: 'done', stage: 'done' }), 'lead')
+  // A run that ended is still named, so its agents stay the lead's; a replaced one is not.
+  for (const ended of [{ status: 'done', stage: 'done' }, { status: 'stopped' }] as const) {
+    vi.mocked(controlTeam).mockReset()
+    project([], run({ ownershipId: 'own', ...ended }), 'lead')
+    await settleLeadAuto(team([own]), own)
+    const settled = vi.mocked(controlTeam).mock.calls[0]?.[1]
+    expect(settled).toMatchObject({ follow: { task: 'lead', ownershipId: 'own', runId: 'run' } })
+    // Following it says nothing more, also once its worktree is cleaned up.
+    vi.mocked(controlTeam).mockReset()
+    const after = { ...own, ...(settled as object), id: 'req' } as typeof own
+    await followLeadAuto(team([after]), after)
+    project([], undefined, 'lead')
+    await followLeadAuto(team([after]), after)
+    expect(controlTeam).not.toHaveBeenCalled()
+  }
+  project([], run({ runId: 'next', ownershipId: 'next', status: 'done', stage: 'done' }), 'lead')
   await settleLeadAuto(team([own]), own)
   expect(vi.mocked(controlTeam).mock.calls[0]?.[1]).not.toHaveProperty('follow')
 })
