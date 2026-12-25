@@ -172,7 +172,7 @@ test('a story draft keeps its pending link while moving into a new Auto worktree
   expect(autoDrafts.has(folder)).toBe(false)
 })
 
-test("after a plan conflict the new worktree's Auto draft uses the plan that was kept", async () => {
+test('after a plan conflict Auto follows the plan that was kept, also once it is edited', async () => {
   vi.mocked(ipc.planWrite).mockImplementationOnce(async () => {
     plans.set('n', '# Newer plan\n')
     return false
@@ -180,7 +180,19 @@ test("after a plan conflict the new worktree's Auto draft uses the plan that was
   seedAutoTask(folder, 'Typed goal')
   await createTask({ title: 'N', branch: 'n', components: [] }, 'Typed goal')
   expect(plans.get('n')).toBe('# Newer plan\n')
-  expect(autoDrafts.get(target)?.goal).toBe('# Newer plan')
+  expect(autoDrafts.has(target)).toBe(false)
+  expect(useStore.getState().unsavedGoal).toEqual({ title: 'N', goal: 'Typed goal' })
+  plans.set('n', '# Edited plan')
+  expect((await autoSnapshot('p', 'n', run, true)).goal).toBe('# Edited plan')
+})
+
+test('a kept plan too long to read whole is never copied into the Auto draft', async () => {
+  autoDrafts.set(folder, { ...emptyAutoDraft(), goal: 'Typed goal', overrides: { maxRounds: 5 } })
+  vi.mocked(ipc.taskAttach).mockResolvedValue(created)
+  vi.mocked(ipc.planRead).mockResolvedValueOnce({ text: 'Typed goal', cut: true })
+  seedAutoTask(folder, 'Typed goal')
+  await attachTask('/p-n', [], 'N', 'Typed goal')
+  expect(autoDrafts.get(target)).toMatchObject({ goal: undefined, overrides: { maxRounds: 5 } })
   expect(useStore.getState().unsavedGoal).toEqual({ title: 'N', goal: 'Typed goal' })
 })
 

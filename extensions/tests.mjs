@@ -266,7 +266,10 @@ assert.equal(f.listeners, 0)
   }
   await Promise.all([send('save', 4004), send('save', 4005)])
   assert.deepEqual(stored(), urls(4005), 'a failed write does not block the next')
+  assert.match(f.html, /disk full/, 'a later success does not hide the failure')
   f.beforeSet = async () => {}
+  await send('save', 4005)
+  assert.match(f.html, /Saved URLs updated/)
   await send('save', 'bad port')
   assert.match(f.html, /Invalid URL/)
 

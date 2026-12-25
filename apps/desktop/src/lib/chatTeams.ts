@@ -1217,6 +1217,8 @@ export async function routeCompletedTaskResults(
         if (job.resultKind !== 'task' || job.state !== 'complete') continue
         const req = team.requests?.find((r) => r.action === 'startTask' && r.id === job.id)
         if (!req?.chatId || req.chatId === openChatId) continue
+        // Nothing to show, as in the open chat, so nothing to mark unread.
+        if (!job.outputs?.length && !job.summary?.trim()) continue
         await appendTaskResultToChat(projectId, req.chatId, {
           taskId: job.id,
           atMs: job.reportedMs ?? Date.now(),

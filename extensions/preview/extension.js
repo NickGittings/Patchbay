@@ -6,6 +6,9 @@ let epoch = 0
 let generation = 0
 /** The last queued storage operation of each key. */
 const queues = new Map()
+/** Saves and removals under way, and the last failure among them, which a later success keeps. */
+let changing = 0
+let failure = ''
 let disposables = []
 let entries = []
 let saved = []
@@ -130,24 +133,32 @@ async function refresh() {
 async function changeSaved(action, value, captured) {
   const started = generation
   const current = async () => (await matches(captured)) && started === generation
+  const key = storageKey(captured.key)
+  if (!changing++) failure = ''
   try {
-    const url = validateUrl(value)
-    const key = storageKey(captured.key)
+    // The status is set in the queue too, so it follows the order of the changes.
     await enqueue(key, async () => {
-      const stored = validUrls(await pb.storage.get(key))
-      const next =
-        action === 'save'
-          ? [...new Set([...stored, url])]
-          : stored.filter((entry) => entry !== url)
-      if (next.length > 50) throw new Error('At most 50 saved URLs per component/workspace')
-      await pb.storage.set(key, next)
+      let next
+      let error
+      try {
+        const url = validateUrl(value)
+        const stored = validUrls(await pb.storage.get(key))
+        next =
+          action === 'save'
+            ? [...new Set([...stored, url])]
+            : stored.filter((entry) => entry !== url)
+        if (next.length > 50) throw new Error('At most 50 saved URLs per component/workspace')
+        await pb.storage.set(key, next)
+      } catch (e) {
+        error = String(e)
+      }
       if (!(await current())) return
-      saved = next
-      message = 'Saved URLs updated.'
+      if (error) failure = error
+      else saved = next
+      message = failure || 'Saved URLs updated.'
     })
-  } catch (error) {
-    if (!(await current())) return
-    message = String(error)
+  } finally {
+    changing--
   }
   if (await current()) await render()
 }
@@ -181,6 +192,7 @@ async function onMessage(value) {
 function clear() {
   epoch++
   generation++
+  failure = ''
   origin = undefined
   entries = []
   saved = []

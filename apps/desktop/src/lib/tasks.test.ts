@@ -413,7 +413,7 @@ test('a plan saved during the goal write is kept and the whole goal is shown', a
   await createTask({ title: 'N', branch: 'n', components: [] }, 'Goal\n\nwith details')
   expect(planWrite).toHaveBeenCalledOnce()
   expect(useStore.getState().unsavedGoal).toEqual({ title: 'N', goal: 'Goal\n\nwith details' })
-  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p', '# Newer plan')
+  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p', null)
 })
 
 test('a plan still blank after a conflict is written once more, then reported', async () => {

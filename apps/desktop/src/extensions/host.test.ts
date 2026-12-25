@@ -128,7 +128,7 @@ test('a host left behind by a worktree switch finishes its storage work, then st
   })
   await call(frame, 'storage.set', 'a', 1)
   expect(stored).toEqual({ a: 1 })
-  // Anything else from it is ignored.
+  // Anything else from it is refused.
   post(frame, { id: 999, method: 'window.showMessage', args: ['late'] })
   // Returning to the worktree waits for the old host before starting a new one.
   useStore.setState({ activeTask: null })
@@ -141,5 +141,17 @@ test('a host left behind by a worktree switch finishes its storage work, then st
   post(frames[1], { method: 'ready' })
   await back
   expect(frame.removed).toBe(true)
-  expect(frame.received.some((m) => m.reply === 999)).toBe(false)
+  expect(frame.received.find((m) => m.reply === 999)?.error).toContain('stopping')
+})
+
+test('a host left while still loading stops at once and is replaced on return', async () => {
+  const left = activateView('urls').catch(() => {})
+  await vi.waitFor(() => expect(frames).toHaveLength(1))
+  useStore.setState({ activeTask: 'other' })
+  expect(frames[0].removed).toBe(true)
+  await left
+  useStore.setState({ activeTask: null })
+  const frame = await activate()
+  expect(frames).toHaveLength(2)
+  expect(frame.removed).toBe(false)
 })

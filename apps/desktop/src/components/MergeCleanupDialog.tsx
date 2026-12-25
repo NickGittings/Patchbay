@@ -43,7 +43,7 @@ export function MergeCleanupDriver() {
   const [checkingPreview, setCheckingPreview] = useState(false)
   const [unverifiedId, setUnverifiedId] = useState<string>()
   const unverified = useStore(() =>
-    cleanupJobs().find((j) => j.id === unverifiedId && isUnverified(j)),
+    cleanupJobs().find((j) => j.id === unverifiedId && isUnverified(j) && projectOf(j.projectId)),
   )
   useEffect(() => {
     let disposed = false

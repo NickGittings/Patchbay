@@ -376,8 +376,8 @@ interface NewTaskSeed {
   components?: string[]
 }
 /**
- * `plan` is the plan the worktree has after a goal was given for it: `null` when the goal was
- * cleared or couldn't be saved, `undefined` when none was asked for.
+ * `plan` is the given goal once it is the worktree's plan: `null` when the goal was cleared, not
+ * saved, or a different plan was kept, `undefined` when none was asked for.
  */
 type NewTaskFollowUp = (task: Task, projectId: string, plan?: string | null) => void
 /** What to do with the worktree the open New worktree dialog makes, once it is active. */
@@ -408,8 +408,8 @@ async function afterNewTask(task: Task, projectId: string, created: boolean, goa
 
 /**
  * Write `goal` as the worktree's plan if it has none. A plan already there, also one saved during
- * the write, is kept and the goal shown as unsaved, as it is after a failure. Returns the plan the
- * worktree ended up with, `null` when unknown.
+ * the write, is kept and the goal shown as unsaved, as it is after a failure. Returns the goal if
+ * it is now the whole plan, else `null`.
  */
 async function saveGoalAsPlan(projectId: string, task: Task, goal: string) {
   const unsaved = (error?: string) =>
@@ -418,8 +418,9 @@ async function saveGoalAsPlan(projectId: string, task: Task, goal: string) {
     for (let writes = 0; ; writes++) {
       const current = await planRead(projectId, task.id)
       if (current.cut || current.text.trim()) {
-        if (current.cut || current.text.trim() !== goal) unsaved()
-        return current.text
+        if (!current.cut && current.text.trim() === goal) return goal
+        unsaved()
+        return null
       }
       if (writes === 2) throw new Error('The plan kept changing while it was saved')
       if (await planWrite(projectId, task.id, `${goal}\n`, current.text)) return goal

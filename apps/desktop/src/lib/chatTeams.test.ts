@@ -1941,6 +1941,16 @@ const textTask = (id: string, chatId: string) => ({
     ],
   } as unknown as ProviderRun,
 })
+test('a task result with nothing to show leaves its saved chat untouched', async () => {
+  const { request, run } = textTask('qt-1', 'other')
+  run.jobs[0].summary = ' \n'
+  const t = team({ requests: [request] })
+  const chat = { id: 'other', createdMs: 1, updatedMs: 1, entries: [] }
+  const saved: { document: unknown } = { document: { version: 1, chats: [chat] } }
+  historyBackend(saved, t)
+  await routeCompletedTaskResults('p', [t], [run])
+  expect(saved.document).toEqual({ version: 1, chats: [chat] })
+})
 test('a failed routed save is shown once across polls, then retried and cleared', async () => {
   const simple = useStore.getState().simple!
   useStore.getState().patchTask('p', null, { simple: { ...simple, chatId: 'chat-current' } })

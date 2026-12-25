@@ -238,6 +238,11 @@ function retireStale() {
     if (entry && collecting.has(collectingKey(runtime.projectId, runtime.taskId))) continue
     // Keep a background host alive while an API call (such as an Auto listener's http.fetch) runs.
     if (entry && runtime.inflight > 0) continue
+    // Still loading, it can't hear `deactivate` and has no changes of the user's to finish.
+    if (!runtime.isReady) {
+      shutdown(runtime, false)
+      continue
+    }
     // Mark it gone now, so a reactivation for the same key starts a fresh frame.
     runtimes.delete(runtimeKey(runtime.projectId, runtime.taskId, runtime.extension.id))
     retiring.set(
@@ -848,8 +853,13 @@ async function onMessage(event: MessageEvent) {
     retiring.has(runtime) &&
     message.reply === undefined &&
     !RETIRING_METHODS.includes(message.method)
-  )
+  ) {
+    // Answered, so a `deactivate` awaiting the call doesn't wait out the timeout. Nothing awaits
+    // `dispose`, where an error would go unhandled in the frame.
+    if (message.method !== 'dispose' && Number.isSafeInteger(message.id))
+      send(runtime, { reply: message.id, error: 'Extension is stopping' })
     return
+  }
   const isImport =
     message.reply === undefined &&
     message.method === STORY_UPSERT_METHOD &&

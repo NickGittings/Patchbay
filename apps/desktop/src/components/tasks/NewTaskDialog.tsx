@@ -33,7 +33,7 @@ function UnsavedGoal({ title, goal, error }: { title: string; goal: string; erro
         <p>
           {error
             ? `The goal couldn’t be saved as the plan: ${error}. Copy it into the plan or Auto’s Task goal to use it.`
-            : 'This worktree already has a newer plan, so it was kept. Auto uses the saved plan, not this goal.'}
+            : 'This worktree already has a newer plan, so it was kept and this goal wasn’t used. Auto’s Task goal shows what it will work on.'}
         </p>
         <label>
           Unsaved goal

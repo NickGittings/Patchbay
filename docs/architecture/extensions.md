@@ -57,7 +57,7 @@
   `onAutoRun` ones) as an awaited event call inside `holding(...)` so background worktree listeners
   can finish async work before `retireStale()` runs (and `retireStale` never stops a host with
   in-flight API calls, and lets a stopping one finish `storage` work until its `deactivate`
-  settles, for up to 5 seconds). `startAuto` records the enabled extensions' `reviewChecks` on the run;
+  settles, for up to 5 seconds; other calls get an error, and a host still loading stops at once). `startAuto` records the enabled extensions' `reviewChecks` on the run;
   `validates(run)` then routes through the validate stage (including `needsValidation` and
   stale-source recovery), keeping `controller.validating` active while running project actions
   (when the effort, previous project action failures or `revalidate` call for them) and
