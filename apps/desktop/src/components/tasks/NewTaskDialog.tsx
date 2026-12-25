@@ -4,12 +4,46 @@ import { gitWorktrees } from '../../lib/ipc'
 import { attachTask, branchFor, cancelNewTask, createTask } from '../../lib/tasks'
 import { useStore } from '../../store'
 import type { Worktree } from '../../types'
+import CopyButton from '../CopyButton'
 import Dialog from '../Dialog'
 
 export default function NewTaskDialog() {
   const seed = useStore((s) => s.newTask)
-  return seed ? <NewTask seed={seed} /> : null
+  const unsaved = useStore((s) => s.unsavedGoal)
+  if (seed) return <NewTask seed={seed} />
+  return unsaved ? <UnsavedGoal {...unsaved} /> : null
 }
+
+/** The goal typed for a worktree that didn't become its plan, so it can still be copied. */
+function UnsavedGoal({ title, goal, error }: { title: string; goal: string; error?: string }) {
+  const close = () => useStore.getState().setUnsavedGoal(null)
+  return (
+    <Dialog
+      title="Goal not saved"
+      subtitle={title}
+      onClose={close}
+      footer={
+        <>
+          <CopyButton text={goal} label="Copy goal" revealOnError />
+          <button onClick={close}>Close</button>
+        </>
+      }
+    >
+      <div className="task-dialog">
+        <p>
+          {error
+            ? `The goal couldn’t be saved as the plan: ${error}. Copy it into the plan or Auto’s Task goal to use it.`
+            : 'This worktree already has a newer plan, so it was kept and this goal wasn’t used. Auto’s Task goal shows what it will work on.'}
+        </p>
+        <label>
+          Unsaved goal
+          <textarea rows={8} readOnly value={goal} />
+        </label>
+      </div>
+    </Dialog>
+  )
+}
+
 function NewTask({ seed }: { seed: { components: string[]; title?: string; goal?: string } }) {
   const nodes = useStore((s) => s.nodes)
   const tasks = useStore((s) => s.tasks)

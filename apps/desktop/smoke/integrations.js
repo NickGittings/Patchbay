@@ -93,9 +93,11 @@
       branch: 'smoke/integration',
       components: ['web'],
     })
-    await until(
-      'separate task host',
-      () => document.querySelectorAll('iframe[data-extension-host="patchbay.docker"]').length === 2,
+    // The main host is retired as the task opens, so the two may overlap only briefly.
+    await until('separate task host', () =>
+      [...document.querySelectorAll('iframe[data-extension-host="patchbay.docker"]')].some(
+        (host) => host !== mainHost,
+      ),
     )
     await smoke
       .extensionTerminalRun(project, 'patchbay.docker', 'web', { command: 'pwd' }, 'free', task.id)

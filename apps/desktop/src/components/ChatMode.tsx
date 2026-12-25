@@ -339,7 +339,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const items = leadThread({
     conversation: chatModel.items,
     leads,
-    saved: savedItems(openChat),
+    saved: savedItems(openChat, allRuns),
     team: chatTeam,
     runs: allRuns,
     simple: chatSimple,

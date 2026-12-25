@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { create } from 'zustand'
 import type { AgentProvider, SessionState } from '../types'
 import {
+  boundedReplyText,
   boundedSimpleLog,
   displayPromptText,
   entryOrder,
@@ -31,6 +32,12 @@ const SAVED_PROMPT_LIMIT = 16 * 1024
 const SAVED_PROMPT_BUDGET = 128 * 1024
 /** Keep serialized documents below core's 8 MiB cap (`chat_history::LIMIT`). */
 const CHAT_DOCUMENT_LIMIT = 7 * 1024 * 1024
+/** Length of a task report's excerpt once its chat is shortened to fit the document. */
+const SHORT_REPORT_LIMIT = 256
+/** Prefix of the `archivedFor` marks that record a delivered task result. */
+const TASK_MARK_PREFIX = 'task:'
+/** Handoff and clear marks kept per chat; task marks are never dropped. */
+const OTHER_MARK_LIMIT = 64
 
 export interface SavedLead {
   sessionId: string
@@ -52,7 +59,11 @@ export interface SavedChat {
   lead?: SavedLead
   /** The user's messages, produced task file records, and the lead's replies, up to its last save. */
   entries: SimpleEntry[]
-  /** Saves already folded in (handoff ids, clears, and task results), so a retry appends nothing twice. */
+  /**
+   * Saves already folded in, so a retry appends nothing twice: every delivered task result
+   * (`task:<id>`, kept for good because the router offers completed jobs again on each poll) and
+   * the latest handoff ids and clears.
+   */
   archivedFor: string[]
   /** Background task results that landed while another chat was open; cleared when opened. */
   unread?: SavedUnread
@@ -77,10 +88,31 @@ const writeChatHistory = (projectId: string, document: ChatHistoryDocument, revi
 
 interface ChatHistoryStore {
   chats: Record<string, SavedChat[]>
-  /** Why the project's saved chats couldn't be read, if they couldn't. */
-  errors: Record<string, string>
+  /** What went wrong with each project's saved chats and hasn't been resolved. */
+  errors: Record<string, ChatHistoryErrors>
+}
+/** Kept apart, so a read or a lesser failure never hides that a conversation was lost. */
+export interface ChatHistoryErrors {
+  /** A conversation was cleared without being saved. Only saving a later one resolves it. */
+  lostChat?: string
+  /** Another write failed. Any successful write resolves it. */
+  save?: string
+  /** The saved chats couldn't be read. A successful read resolves it. */
+  read?: string
 }
 export const useChatHistory = create<ChatHistoryStore>(() => ({ chats: {}, errors: {} }))
+
+const withError = (
+  errors: ChatHistoryStore['errors'],
+  projectId: string,
+  update: ChatHistoryErrors,
+) => ({ ...errors, [projectId]: { ...errors[projectId], ...update } })
+/** Record or resolve a project's Chat history errors. */
+export const setHistoryError = (projectId: string, update: ChatHistoryErrors) =>
+  useChatHistory.setState((s) => ({ errors: withError(s.errors, projectId, update) }))
+/** The project's most serious unresolved error, for the History view. */
+export const historyError = (errors: ChatHistoryErrors | undefined) =>
+  errors?.lostChat ?? errors?.save ?? errors?.read
 
 const isEntry = (e: unknown): e is SimpleEntry => {
   if (!e || typeof e !== 'object') return false
@@ -125,6 +157,16 @@ function boundedChatEntries(entries: SimpleEntry[]): SimpleEntry[] {
     .reverse()
 }
 
+/** A chat's marks: all delivered task results, including those in `entries`, and recent others. */
+function archiveMarks(marks: readonly string[], entries: readonly SimpleEntry[]): string[] {
+  const isTask = (mark: string) => mark.startsWith(TASK_MARK_PREFIX)
+  const tasks = new Set([
+    ...marks.filter(isTask),
+    ...entries.flatMap((e) => (e.kind === 'files' ? [TASK_MARK_PREFIX + e.taskId] : [])),
+  ])
+  return [...tasks, ...marks.filter((m) => !isTask(m)).slice(-OTHER_MARK_LIMIT)]
+}
+
 /** Saved chats as this build reads them; anything malformed is dropped. */
 export function restoredChats(value: unknown): SavedChat[] {
   const document = value as Partial<ChatHistoryDocument> | null
@@ -156,6 +198,7 @@ export function restoredChats(value: unknown): SavedChat[] {
       Number.isFinite(c.unread.lastMs)
         ? { count: c.unread.count, lastMs: c.unread.lastMs }
         : undefined
+    const entries = c.entries.filter(isEntry)
     return [
       {
         id: c.id,
@@ -164,15 +207,17 @@ export function restoredChats(value: unknown): SavedChat[] {
         updatedMs: c.updatedMs,
         lead,
         entries: boundedChatEntries(
-          c.entries.filter(isEntry).map((e) => {
+          entries.map((e) => {
             if (e.kind === 'prompt') return { ...e, mentions: e.mentions ?? [] }
             if (e.kind === 'reply') return restoredReply(e)
             return e
           }),
         ),
-        archivedFor: Array.isArray(c.archivedFor)
-          ? c.archivedFor.filter((m) => typeof m === 'string').slice(-64)
-          : [],
+        // From the entries before trimming, so results saved without a mark count as delivered.
+        archivedFor: archiveMarks(
+          Array.isArray(c.archivedFor) ? c.archivedFor.filter((m) => typeof m === 'string') : [],
+          entries,
+        ),
         ...(unread ? { unread } : {}),
       },
     ]
@@ -226,11 +271,11 @@ export async function loadChats(projectId: string) {
     const chats = parseStoredChats(document)
     useChatHistory.setState((s) => ({
       chats: { ...s.chats, [projectId]: chats },
-      errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
+      errors: withError(s.errors, projectId, { read: undefined }),
     }))
     return chats
   } catch (error) {
-    useChatHistory.setState((s) => ({ errors: { ...s.errors, [projectId]: String(error) } }))
+    setHistoryError(projectId, { read: String(error) })
     throw error
   }
 }
@@ -249,7 +294,7 @@ function updateChats(
       if (next === null) {
         useChatHistory.setState((s) => ({
           chats: { ...s.chats, [projectId]: current },
-          errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
+          errors: withError(s.errors, projectId, { read: undefined }),
         }))
         return current
       }
@@ -262,7 +307,7 @@ function updateChats(
       if (wrote) {
         useChatHistory.setState((s) => ({
           chats: { ...s.chats, [projectId]: chats },
-          errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
+          errors: withError(s.errors, projectId, { read: undefined, save: undefined }),
         }))
         return chats
       }
@@ -271,16 +316,45 @@ function updateChats(
   })
 }
 
-const documentBytes = (chats: SavedChat[]) =>
-  new TextEncoder().encode(JSON.stringify({ version: CHAT_HISTORY_VERSION, chats })).length
+const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
 
-/** Drop oldest non-active chats if needed so the serialized document stays under core's limit. */
+/** `chat` with its long task reports cut to excerpts; `savedItems` reads the full text from runs. */
+const withShortReports = (chat: SavedChat): SavedChat => ({
+  ...chat,
+  entries: chat.entries.map((e) => {
+    if (e.kind !== 'files' || !e.summary || e.summary.length <= SHORT_REPORT_LIMIT) return e
+    const short: SimpleEntry = {
+      ...e,
+      summary: boundedReplyText(e.summary, SHORT_REPORT_LIMIT, '\n\n[Report shortened]'),
+      shortened: true,
+    }
+    // Just over the limit, the suffix and flag would take more room than the text they replace.
+    return jsonBytes(short) < jsonBytes(e) ? short : e
+  }),
+})
+
+/**
+ * Keep the serialized document under core's limit: shorten task reports a chat at a time, then
+ * drop chats, both least recently used first. The active chat is shortened last, never dropped.
+ */
 function withinDocumentLimit(chats: SavedChat[], active?: string) {
   const kept = [...chats]
-  while (kept.length > 1 && documentBytes(kept) > CHAT_DOCUMENT_LIMIT) {
+  let bytes = jsonBytes({ version: CHAT_HISTORY_VERSION, chats })
+  const oldestFirst = [
+    ...chats.filter((c) => c.id !== active).reverse(),
+    ...chats.filter((c) => c.id === active),
+  ]
+  for (const chat of oldestFirst) {
+    if (bytes <= CHAT_DOCUMENT_LIMIT) return kept
+    const short = withShortReports(chat)
+    bytes += jsonBytes(short) - jsonBytes(chat)
+    kept[kept.indexOf(chat)] = short
+  }
+  while (kept.length > 1 && bytes > CHAT_DOCUMENT_LIMIT) {
     const drop = kept.findLastIndex((c) => c.id !== active)
     if (drop < 0) break
-    kept.splice(drop, 1)
+    const [dropped] = kept.splice(drop, 1)
+    bytes -= jsonBytes(dropped) + 1 // and its comma
   }
   return kept
 }
@@ -357,7 +431,7 @@ export function liveEntries(
             const atMs = job.reportedMs ?? 0
             if (atMs <= after) return []
             const paths = job.outputs ?? []
-            if (!paths.length) return []
+            if (!paths.length && !job.summary?.trim()) return []
             return [
               {
                 id: `files:${job.id}`,
@@ -412,9 +486,11 @@ export async function archiveChat(
   const cached = useChatHistory.getState().chats[projectId]
   const known = cached?.some((c) => c.id === chatId)
   if (!entries.length && !opening && !known && cached !== undefined) return
+  let savedChat = false
   await updateChats(
     projectId,
     (chats) => {
+      savedChat = false
       if (chats.some((c) => c.archivedFor.includes(mark))) return null
       const existing = chats.find((c) => c.id === chatId)
       if (!entries.length && !existing) {
@@ -425,11 +501,12 @@ export async function archiveChat(
                 ...c,
                 unread: undefined,
                 updatedMs: nowMs + 1,
-                archivedFor: [...c.archivedFor, mark].slice(-64),
+                archivedFor: archiveMarks([...c.archivedFor, mark], c.entries),
               }
             : c,
         )
       }
+      savedChat = true
       const ids = new Set(existing?.entries.map((e) => e.id))
       const chat: SavedChat = {
         id: chatId,
@@ -441,7 +518,11 @@ export async function archiveChat(
           ...(existing?.entries ?? []),
           ...entries.filter((e) => !ids.has(e.id)),
         ]),
-        archivedFor: [...(existing?.archivedFor ?? []), mark].slice(-64),
+        // Results the user saw while this chat was open count as delivered.
+        archivedFor: archiveMarks(
+          [...(existing?.archivedFor ?? []), mark],
+          [...(existing?.entries ?? []), ...entries],
+        ),
         ...(existing?.unread && chatId !== opening ? { unread: existing.unread } : {}),
       }
       return [chat, ...chats.filter((c) => c.id !== chatId)].map((c) =>
@@ -450,6 +531,7 @@ export async function archiveChat(
     },
     opening,
   )
+  if (savedChat) setHistoryError(projectId, { lostChat: undefined })
 }
 
 /**
@@ -466,7 +548,7 @@ export async function appendTaskResultToChat(
     summary?: string
   },
 ) {
-  const mark = `task:${result.taskId}`
+  const mark = TASK_MARK_PREFIX + result.taskId
   const cached = useChatHistory.getState().chats[projectId]?.find((c) => c.id === chatId)
   if (cached?.archivedFor.includes(mark)) return false
   let appended = false
@@ -492,7 +574,7 @@ export async function appendTaskResultToChat(
               ...c,
               updatedMs: Math.max(c.updatedMs, result.atMs),
               entries: boundedChatEntries([...c.entries.filter((e) => e.id !== entry.id), entry]),
-              archivedFor: [...c.archivedFor, mark].slice(-64),
+              archivedFor: archiveMarks([...c.archivedFor, mark], c.entries),
               unread: {
                 count: (c.unread?.count ?? 0) + 1,
                 lastMs: Math.max(c.unread?.lastMs ?? 0, result.atMs),
@@ -532,9 +614,22 @@ export const renameChat = (projectId: string, chatId: string, title: string, act
 export const deleteChat = (projectId: string, chatId: string, active?: string) =>
   updateChats(projectId, (chats) => chats.filter((c) => c.id !== chatId), active)
 
-/** A saved chat's messages and task files as timeline items, ahead of the live conversation. */
-export function savedItems(chat: SavedChat | undefined): TimelineItem[] {
+/**
+ * A saved chat's messages and task files as timeline items, ahead of the live conversation.
+ * Reports shortened to fit the document read their full text from `runs`.
+ */
+export function savedItems(
+  chat: SavedChat | undefined,
+  runs?: readonly ProviderRun[] | null,
+): TimelineItem[] {
   if (!chat) return []
+  const reports = new Map(
+    chat.entries.some((e) => e.kind === 'files' && e.shortened)
+      ? runs?.flatMap((r) =>
+          r.jobs.flatMap((j) => (j.resultKind === 'task' ? [[j.id, j.summary] as const] : [])),
+        )
+      : [],
+  )
   const items: TimelineItem[] = []
   const idPrefix = `${SAVED_ITEM_PREFIX}${chat.id}:`
   // Match the live timeline before grouping prompts and replies into blocks.
@@ -552,7 +647,7 @@ export function savedItems(chat: SavedChat | undefined): TimelineItem[] {
         atMs: entry.atMs,
         taskId: entry.taskId,
         paths: entry.paths,
-        summary: entry.summary,
+        summary: (entry.shortened && reports.get(entry.taskId)) || entry.summary,
       })
       continue
     }

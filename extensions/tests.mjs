@@ -36,6 +36,7 @@ function fixture() {
   }
   let sessions = [{ urls: ['http://localhost:3037', 'file:///secret'] }]
   let listeners = 0
+  let beforeSet = async () => {}
   const disposable = () => ({ ready: Promise.resolve(), dispose() {} })
   const on = (event, fn) => {
     callbacks.set(event, fn)
@@ -75,6 +76,7 @@ function fixture() {
       get: async (key) => storage.get(key),
       set: async (key, value) => {
         assert(key.length <= 200)
+        await beforeSet(value)
         storage.set(key, value)
       },
     },
@@ -121,6 +123,9 @@ function fixture() {
     },
     set sessions(value) {
       sessions = value
+    },
+    set beforeSet(value) {
+      beforeSet = value
     },
   }
 }
@@ -219,6 +224,153 @@ await refresh
 assert.doesNotMatch(f.html, /old-task/)
 preview.deactivate()
 assert.equal(f.listeners, 0)
+
+// Saved preview URLs: changes made together are all kept, and only in the scope they were made in.
+{
+  const tick = () => new Promise((r) => setTimeout(r, 0))
+  const refreshUrls = () => f.commands.get('patchbay.preview.refresh')()
+  const send = (action, port, scope = key) =>
+    f.handler.onMessage({ action, key: scope, url: `http://localhost:${port}/` })
+  const stored = (scope = key) => f.storage.get(preview.storageKey(scope))
+  const urls = (...ports) => ports.map((port) => `http://localhost:${port}/`)
+  const start = async () => {
+    f = fixture()
+    await preview.activate(f.pb)
+    await refreshUrls()
+  }
+  /** Hold the next write until the returned function is called. */
+  const holdWrite = () => {
+    const gate = deferred()
+    f.beforeSet = () => gate.promise
+    return () => {
+      f.beforeSet = async () => {}
+      gate.resolve()
+    }
+  }
+
+  await start()
+  let release = holdWrite()
+  let sent = [send('save', 4001), send('save', 4002)]
+  await tick()
+  release()
+  await Promise.all(sent)
+  assert.deepEqual(stored(), urls(4001, 4002), 'two quick saves are both kept')
+  await Promise.all([send('save', 4003), send('remove', 4001)])
+  assert.deepEqual(stored(), urls(4002, 4003), 'a quick save and removal both apply')
+  await Promise.all([send('remove', 4002), send('remove', 4003)])
+  assert.deepEqual(stored(), [], 'two quick removals both apply')
+  assert.doesNotMatch(f.html, /localhost:400/)
+
+  f.beforeSet = async (value) => {
+    if (value.includes('http://localhost:4004/')) throw new Error('disk full')
+  }
+  await Promise.all([send('save', 4004), send('save', 4005)])
+  assert.deepEqual(stored(), urls(4005), 'a failed write does not block the next')
+  assert.match(f.html, /disk full/, 'a later success does not hide the failure')
+  f.beforeSet = async () => {}
+  await send('save', 4005)
+  assert.match(f.html, /Saved URLs updated/)
+  await send('save', 'bad port')
+  assert.match(f.html, /Invalid URL/)
+
+  // A refresh that starts before a save finishes doesn't bring the older list back.
+  release = holdWrite()
+  const saving = send('save', 4006)
+  await tick()
+  const refreshing = refreshUrls()
+  await tick()
+  release()
+  await Promise.all([saving, refreshing])
+  assert.match(f.html, /localhost:4006/)
+  const slow = deferred()
+  f.sessions = slow.promise
+  const slowRefresh = refreshUrls()
+  await tick()
+  await send('save', 4007)
+  slow.resolve([])
+  await slowRefresh
+  assert.match(f.html, /localhost:4007/)
+  preview.deactivate()
+
+  const otherTask = JSON.stringify(['project', 'task-b', 'web'])
+  const otherComponent = JSON.stringify(['project', 'task-a', 'api'])
+  const goTo = (task, component) => {
+    f.workspace.taskId = task
+    f.pb.selection.component = { ...f.component, id: component }
+    f.callbacks.get('selection')()
+  }
+  for (const [task, component, other] of [
+    ['task-b', 'web', otherTask],
+    ['task-a', 'api', otherComponent],
+  ]) {
+    await start()
+    release = holdWrite()
+    const late = send('save', 4010)
+    await tick()
+    goTo(task, component)
+    await refreshUrls()
+    release()
+    await late
+    await tick()
+    assert.deepEqual(stored(), urls(4010), 'a delayed save keeps its original scope')
+    assert.equal(stored(other), undefined)
+    assert.doesNotMatch(f.html, /localhost:4010/, 'a delayed save never shows elsewhere')
+    goTo('task-a', 'web')
+    await refreshUrls()
+    assert.match(f.html, /localhost:4010/)
+    preview.deactivate()
+  }
+
+  // Leaving a worktree stops its host, which waits for changes already made.
+  await start()
+  release = holdWrite()
+  void send('save', 4013)
+  void send('save', 4014)
+  await tick()
+  let stopped = false
+  const stopping = preview.deactivate().then(() => (stopped = true))
+  await tick()
+  assert.equal(stopped, false)
+  release()
+  await stopping
+  assert.deepEqual(stored(), urls(4013, 4014), 'stopping keeps changes already made')
+
+  // Back on the same component without a refresh, the panel still says to use Refresh.
+  await start()
+  release = holdWrite()
+  const late = send('save', 4011)
+  await tick()
+  goTo('task-b', 'web')
+  goTo('task-a', 'web')
+  release()
+  await late
+  await tick()
+  assert.deepEqual(stored(), urls(4011))
+  assert.doesNotMatch(f.html, /localhost:4011/)
+  assert.match(f.html, /Use Refresh to load its URLs/)
+
+  // A click that arrives before the selection event belongs to the component it was made on, and
+  // the old component's URLs aren't drawn under the new one.
+  await refreshUrls()
+  f.workspace.taskId = 'task-b'
+  await send('save', 4012)
+  assert.deepEqual(stored(), urls(4011, 4012))
+  assert.equal(stored(otherTask), undefined)
+  f.handler.resolve({ render: async (html) => (f.redrawn = html) })
+  await tick()
+  assert.doesNotMatch(f.redrawn, /localhost:4011/)
+
+  // A failed refresh keeps its own message.
+  f.workspace.taskId = 'task-a'
+  f.handler.resolve({ render: async (html) => (f.redrawn = html) })
+  const failure = Promise.reject(new Error('service down'))
+  failure.catch(() => {})
+  f.sessions = failure
+  await f.handler.onMessage({ action: 'refresh', key })
+  assert.match(f.redrawn, /Refresh failed: Error: service down/)
+  preview.deactivate()
+  console.log('PASS preview URLs: queued changes, failed writes, refresh overlap, scope changes')
+}
 console.log(
   'PASS first-party extensions: scoped Compose commands, failure/stale retention, no auto-start, URL validation/storage, stale actions/results, disposal',
 )

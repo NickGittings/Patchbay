@@ -375,9 +375,14 @@ interface NewTaskSeed {
   copyPlan?: boolean
   components?: string[]
 }
+/**
+ * `plan` is the given goal once it is the worktree's plan: `null` when the goal was cleared, not
+ * saved, or a different plan was kept, `undefined` when none was asked for.
+ */
+type NewTaskFollowUp = (task: Task, projectId: string, plan?: string | null) => void
 /** What to do with the worktree the open New worktree dialog makes, once it is active. */
 let onNewTask: {
-  then?: (task: Task, projectId: string) => void
+  then?: NewTaskFollowUp
   copyPlan: boolean
 } | null = null
 /** Close the dialog without leaving its follow-up attached to a later worktree. */
@@ -392,25 +397,37 @@ async function afterNewTask(task: Task, projectId: string, created: boolean, goa
   // Before the follow-up, so an Auto panel it opens already infers its goal from the copy.
   if (created && pending?.copyPlan) await transferProjectDraft(projectId, task.id)
   // After any transfer, so the goal never replaces a carried or existing plan.
-  if (goal?.trim()) await saveGoalAsPlan(projectId, task.id, goal.trim())
-  pending?.then?.(task, projectId)
+  const typed = goal?.trim()
+  const plan = typed
+    ? await saveGoalAsPlan(projectId, task, typed)
+    : goal === undefined
+      ? goal
+      : null
+  pending?.then?.(task, projectId, plan)
 }
 
-/** Write `goal` as the worktree's plan if it has none; a failure only warns. */
-async function saveGoalAsPlan(projectId: string, task: string, goal: string) {
+/**
+ * Write `goal` as the worktree's plan if it has none. A plan already there, also one saved during
+ * the write, is kept and the goal shown as unsaved, as it is after a failure. Returns the goal if
+ * it is now the whole plan, else `null`.
+ */
+async function saveGoalAsPlan(projectId: string, task: Task, goal: string) {
+  const unsaved = (error?: string) =>
+    useStore.getState().setUnsavedGoal({ title: task.title, goal, error })
   try {
-    const current = await planRead(projectId, task)
-    if (current.cut || current.text.trim()) return
-    await planWrite(projectId, task, `${goal}\n`, current.text)
+    for (let writes = 0; ; writes++) {
+      const current = await planRead(projectId, task.id)
+      if (current.cut || current.text.trim()) {
+        if (!current.cut && current.text.trim() === goal) return goal
+        unsaved()
+        return null
+      }
+      if (writes === 2) throw new Error('The plan kept changing while it was saved')
+      if (await planWrite(projectId, task.id, `${goal}\n`, current.text)) return goal
+    }
   } catch (e) {
-    useStore
-      .getState()
-      .setMessage(
-        `Worktree created, but its goal could not be saved as the plan: ${String(e)}`,
-        undefined,
-        undefined,
-        'warning',
-      )
+    unsaved(String(e))
+    return null
   }
 }
 
@@ -479,7 +496,7 @@ export async function transferProjectDraft(projectId: string, task: string) {
  * once it has created or attached a worktree and made it active.
  */
 export function seedNewTask(
-  then?: (task: Task, projectId: string) => void,
+  then?: NewTaskFollowUp,
   { title, goal, copyPlan = false, components }: NewTaskSeed = {},
 ) {
   onNewTask = then || copyPlan ? { then, copyPlan } : null

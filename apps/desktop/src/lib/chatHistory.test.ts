@@ -16,7 +16,11 @@ import {
   savedContext,
   useChatHistory,
   type SavedChat,
+  historyError,
+  setHistoryError,
 } from './chatHistory'
+import type { ChatTeam } from './chatTeams'
+import type { ProviderRun } from './orchestration'
 import type { SimpleEntry, SimpleState } from './simple'
 
 const prompt = (id: string, atMs: number, text: string): SimpleEntry => ({
@@ -142,7 +146,7 @@ test('newer-version or unreadable history files refuse writes instead of wiping 
   const future = { version: 2, chats: [{ id: 'future', entries: [] }] }
   saved = future
   await expect(loadChats('p')).rejects.toThrow('format version 2')
-  expect(useChatHistory.getState().errors.p).toContain('format version 2')
+  expect(useChatHistory.getState().errors.p.read).toContain('format version 2')
   await expect(
     archiveChat('p', { chatId: 'a', entries: [prompt('p1', 1, 'one')], mark: 'm' }),
   ).rejects.toThrow('format version 2')
@@ -155,7 +159,7 @@ test('newer-version or unreadable history files refuse writes instead of wiping 
 })
 
 test('saved prompts are capped and a successful save clears earlier errors', async () => {
-  useChatHistory.setState({ errors: { p: 'earlier error' } })
+  useChatHistory.setState({ errors: { p: { lostChat: 'lost', save: 'unsaved', read: 'unread' } } })
   await archiveChat('p', {
     chatId: 'big',
     entries: [prompt('p1', 1, 'x'.repeat(30_000))],
@@ -163,7 +167,7 @@ test('saved prompts are capped and a successful save clears earlier errors', asy
   })
   const entry = chats()[0].entries[0]
   expect(entry.kind === 'prompt' ? entry.text.length : 0).toBeLessThanOrEqual(16 * 1024)
-  expect(useChatHistory.getState().errors.p).toBeUndefined()
+  expect(useChatHistory.getState().errors.p).toEqual({})
 })
 
 test('opening a saved chat from an empty new chat bumps its recency without saving the empty one', async () => {
@@ -375,4 +379,172 @@ test('repeated write conflicts reject after five attempts', async () => {
     5,
   )
   expect(useChatHistory.getState().chats.p).toBeUndefined()
+})
+
+const files = (taskId: string, atMs: number, summary = 'Done'): SimpleEntry => ({
+  id: `files:${taskId}`,
+  kind: 'files',
+  stage: 'build',
+  atMs,
+  taskId,
+  paths: [],
+  summary,
+})
+const savedChat = (id: string, updatedMs: number, entries: SimpleEntry[]): SavedChat => ({
+  id,
+  createdMs: 1,
+  updatedMs,
+  entries,
+  archivedFor: [],
+})
+const deliver = (taskId: string, atMs: number) =>
+  appendTaskResultToChat('p', 'a', { taskId, atMs, paths: [], summary: 'Done' })
+const taskRuns = (id: string, summary: string) =>
+  [
+    {
+      chatTeam: 'team',
+      jobs: [{ id, resultKind: 'task', state: 'complete', reportedMs: 5, outputs: [], summary }],
+    },
+  ] as unknown as ProviderRun[]
+
+test('a delivered result stays read after many newer results and handoffs, and after a reload', async () => {
+  saved = { version: 1, chats: [savedChat('a', 1, [prompt('p1', 1, 'one')])] }
+  expect(await deliver('first', 2)).toBe(true)
+  // Enough later entries that the first result's own entry is trimmed too.
+  for (let i = 0; i < 210; i++) await deliver(`t${i}`, 10 + i)
+  for (let i = 0; i < 70; i++)
+    await archiveChat('p', { chatId: 'a', entries: [], mark: `handoff-${i}`, nowMs: 300 + i })
+  await clearChatUnread('p', 'a')
+  expect(chats()[0].entries.some((e) => e.id === 'files:first')).toBe(false)
+  saved = JSON.parse(JSON.stringify(saved))
+  useChatHistory.setState({ chats: {} })
+  await loadChats('p')
+  expect(await deliver('first', 2)).toBe(false)
+  expect(await deliver('t0', 10)).toBe(false)
+  expect(chats()[0].unread).toBeUndefined()
+  // Handoff marks stay bounded.
+  expect(chats()[0].archivedFor.filter((m) => !m.startsWith('task:'))).toHaveLength(64)
+})
+
+test('a result archived from the open chat is not delivered again as unread', async () => {
+  await archiveChat('p', {
+    chatId: 'a',
+    entries: [prompt('p1', 1, 'one'), files('seen', 2)],
+    mark: 'm',
+  })
+  useChatHistory.setState({ chats: {} })
+  expect(await deliver('seen', 2)).toBe(false)
+  expect(chats()[0].unread).toBeUndefined()
+})
+
+test('an older chat with a saved result but no mark does not receive it again', async () => {
+  // The oldest result is trimmed on read, so its mark must come from the untrimmed entries.
+  const entries = Array.from({ length: 201 }, (_, i) => files(`t${i}`, i + 1))
+  saved = { version: 1, chats: [savedChat('a', 1, entries)] }
+  expect(await deliver('t0', 1)).toBe(false)
+  expect(await deliver('t200', 201)).toBe(false)
+})
+
+const documentSize = () => new TextEncoder().encode(JSON.stringify(saved)).length
+const REPORT = 'r'.repeat(60 * 1024)
+
+test('large reports are shortened, least recently used first, before any chat is dropped', async () => {
+  saved = {
+    version: 1,
+    chats: Array.from({ length: CHAT_LIMIT }, (_, i) =>
+      savedChat(`c${i}`, 100 - i, [
+        prompt(`p${i}`, 1, 'x'),
+        ...Array.from({ length: 5 }, (_, n) => files(`t${i}-${n}`, 2 + n, REPORT)),
+      ]),
+    ),
+  }
+  // The active chat is the oldest, and is still shortened last.
+  await renameChat('p', 'c29', 'Open', 'c29')
+  expect(chats()).toHaveLength(CHAT_LIMIT)
+  expect(documentSize()).toBeLessThan(8 * 1024 * 1024)
+  const summaries = (id: string) =>
+    chats()
+      .find((c) => c.id === id)!
+      .entries.flatMap((e) => (e.kind === 'files' ? [e] : []))
+  expect(summaries('c0').every((e) => e.summary === REPORT && !e.shortened)).toBe(true)
+  expect(summaries('c29').every((e) => e.summary === REPORT && !e.shortened)).toBe(true)
+  for (const e of summaries('c28')) {
+    expect(e.shortened).toBe(true)
+    expect(e.summary).toHaveLength(256)
+    expect(e.summary).toMatch(/\[Report shortened\]$/)
+  }
+})
+
+test('one chat full of large reports fits, and a small document keeps its reports', async () => {
+  const entries = Array.from({ length: 200 }, (_, i) => files(`t${i}`, i + 1, REPORT))
+  await archiveChat('p', { chatId: 'a', entries, mark: 'm' })
+  expect(chats()[0].entries).toHaveLength(200)
+  expect(documentSize()).toBeLessThan(8 * 1024 * 1024)
+
+  saved = null
+  await archiveChat('p', { chatId: 'b', entries: entries.slice(0, 3), mark: 'm' })
+  expect(chats()[0].entries).toEqual(entries.slice(0, 3))
+})
+
+test('a shortened report reads its full text from the run, else shows the excerpt', () => {
+  const short = { ...files('t', 5, 'excerpt'), shortened: true } as SimpleEntry
+  const chat = savedChat('a', 5, [short, files('kept', 6, 'whole')])
+  const summaries = (runs?: ProviderRun[]) =>
+    savedItems(chat, runs).map((i) => i.kind === 'files' && i.summary)
+  expect(summaries(taskRuns('t', 'the full report'))).toEqual(['the full report', 'whole'])
+  expect(summaries(taskRuns('other', 'unrelated'))).toEqual(['excerpt', 'whole'])
+  expect(summaries()).toEqual(['excerpt', 'whole'])
+})
+
+test('the live conversation includes a text-only task result but not a blank one', () => {
+  const team = { id: 'team', requests: [], messages: [] } as Pick<
+    ChatTeam,
+    'id' | 'requests' | 'messages'
+  >
+  const entries = (summary: string) =>
+    liveEntries({ startedMs: 0, log: [] }, {}, new Set(), team, taskRuns('t', summary))
+  expect(entries('It is 42.')).toMatchObject([{ kind: 'files', paths: [], summary: 'It is 42.' }])
+  expect(entries('  ')).toEqual([])
+})
+
+test('reads and unrelated writes keep a lost conversation’s alert', async () => {
+  const errors = () => useChatHistory.getState().errors.p
+  const chat = { id: 'a', createdMs: 1, updatedMs: 1, entries: [], archivedFor: [] }
+  saved = { version: 1, chats: [chat] }
+  useChatHistory.setState({ errors: { p: { lostChat: 'lost', save: 'unsaved', read: 'unread' } } })
+  // A result for a deleted chat reads the history and writes nothing.
+  const result = { atMs: 2, paths: [], summary: 'Done' }
+  await appendTaskResultToChat('p', 'deleted', { taskId: 't1', ...result })
+  expect(errors()).toEqual({ lostChat: 'lost', save: 'unsaved' })
+  setHistoryError('p', { read: 'unread' })
+  await loadChats('p')
+  expect(errors()).toEqual({ lostChat: 'lost', save: 'unsaved' })
+  await appendTaskResultToChat('p', 'a', { taskId: 't2', ...result })
+  expect(errors()).toEqual({ lostChat: 'lost' })
+  expect(historyError(errors())).toBe('lost')
+  await archiveChat('p', { chatId: 'b', entries: [prompt('p1', 3, 'Next')], mark: 'm1' })
+  expect(historyError(errors())).toBeUndefined()
+})
+
+test('shortening leaves reports alone that an excerpt would not make smaller', async () => {
+  const files = (id: string, summary: string): SimpleEntry => ({
+    id,
+    kind: 'files',
+    stage: 'build',
+    atMs: 1,
+    taskId: id,
+    paths: [],
+    summary,
+  })
+  const near = 'n'.repeat(260)
+  const huge = 'h'.repeat(7 * 1024 * 1024)
+  await archiveChat('p', {
+    chatId: 'a',
+    entries: [files('near', near), files('huge', huge)],
+    mark: 'm1',
+  })
+  const [first, second] = chats()[0].entries
+  expect(first).toMatchObject({ taskId: 'near', summary: near })
+  expect(first).not.toHaveProperty('shortened')
+  expect(second).toMatchObject({ taskId: 'huge', shortened: true })
 })

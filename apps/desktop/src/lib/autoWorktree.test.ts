@@ -171,3 +171,57 @@ test('a story draft keeps its pending link while moving into a new Auto worktree
   expect(autoDrafts.get(target)).toMatchObject({ goal: 'Story goal', story: 'story1' })
   expect(autoDrafts.has(folder)).toBe(false)
 })
+
+test('after a plan conflict Auto follows the plan that was kept, also once it is edited', async () => {
+  vi.mocked(ipc.planWrite).mockImplementationOnce(async () => {
+    plans.set('n', '# Newer plan\n')
+    return false
+  })
+  seedAutoTask(folder, 'Typed goal')
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Typed goal')
+  expect(plans.get('n')).toBe('# Newer plan\n')
+  expect(autoDrafts.has(target)).toBe(false)
+  expect(useStore.getState().unsavedGoal).toEqual({ title: 'N', goal: 'Typed goal' })
+  plans.set('n', '# Edited plan')
+  expect((await autoSnapshot('p', 'n', run, true)).goal).toBe('# Edited plan')
+})
+
+test('a kept plan too long to read whole is never copied into the Auto draft', async () => {
+  autoDrafts.set(folder, { ...emptyAutoDraft(), goal: 'Typed goal', overrides: { maxRounds: 5 } })
+  vi.mocked(ipc.taskAttach).mockResolvedValue(created)
+  vi.mocked(ipc.planRead).mockResolvedValueOnce({ text: 'Typed goal', cut: true })
+  seedAutoTask(folder, 'Typed goal')
+  await attachTask('/p-n', [], 'N', 'Typed goal')
+  expect(autoDrafts.get(target)).toMatchObject({ goal: undefined, overrides: { maxRounds: 5 } })
+  expect(useStore.getState().unsavedGoal).toEqual({ title: 'N', goal: 'Typed goal' })
+})
+
+test('a goal edited in the New worktree dialog reaches the Auto draft', async () => {
+  seedAutoTask(folder, 'Typed goal')
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Edited goal')
+  expect(plans.get('n')).toBe('Edited goal\n')
+  expect(autoDrafts.get(target)?.goal).toBe('Edited goal')
+})
+
+test('a goal typed only in the New worktree dialog leaves Auto inferring from the plan', async () => {
+  seedAutoTask(folder, 'Planned goal', true)
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Fix login')
+  expect(autoDrafts.has(target)).toBe(false)
+  plans.set('n', '# Expanded plan\n\nMore work.')
+  expect((await autoSnapshot('p', 'n', run, true)).goal).toContain('Expanded plan')
+})
+
+test('a goal that was cleared or not saved does not bring back the one typed in Auto', async () => {
+  const own = { ...emptyAutoDraft(), goal: 'Typed goal', overrides: { maxRounds: 5 } }
+  autoDrafts.set(folder, own)
+  seedAutoTask(folder, 'Typed goal')
+  await createTask({ title: 'N', branch: 'n', components: [] }, '')
+  expect(autoDrafts.get(target)).toMatchObject({ goal: undefined, overrides: { maxRounds: 5 } })
+
+  autoDrafts.clear()
+  seedAutoTask(folder, 'Typed goal')
+  vi.mocked(ipc.planWrite).mockRejectedValueOnce(new Error('disk full'))
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Edited goal')
+  expect(autoDrafts.has(target)).toBe(false)
+  expect(useStore.getState().unsavedGoal).toMatchObject({ goal: 'Edited goal' })
+})

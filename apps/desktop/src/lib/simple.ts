@@ -82,6 +82,8 @@ export type SimpleEntry = EntryBase &
         taskId: string
         paths: string[]
         summary?: string
+        /** `summary` is an excerpt saved to fit Chat history; the run's job keeps the full report. */
+        shortened?: true
         text?: string
       }
     | {
@@ -339,9 +341,12 @@ export const SIMPLE_REPLY_LIMIT = 16 * 1024
 export const SIMPLE_REPLY_BUDGET = 128 * 1024
 const SIMPLE_NON_REPLY_LIMIT = 200
 
-export function boundedReplyText(text: string, limit: number): string {
+export function boundedReplyText(
+  text: string,
+  limit: number,
+  suffix = '\n\n[Reply shortened]',
+): string {
   if (text.length <= limit) return text
-  const suffix = '\n\n[Reply shortened]'
   const end = Math.max(0, limit - suffix.length)
   const last = text.charCodeAt(end - 1)
   const splitPair = last >= 0xd800 && last <= 0xdbff

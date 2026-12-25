@@ -7,14 +7,17 @@ export function seedAutoTask(draftKey: string, goal: string, inferred = false) {
   const carried = inferred ? '' : goal.trim()
   const saved = autoDrafts.get(draftKey)
   seedNewTask(
-    (created, projectId) => {
+    (created, projectId, plan) => {
       const target = autoDraftKey(projectId, created.id)
       if (!autoDrafts.has(target)) {
         autoDrafts.delete(draftKey)
-        if (saved || carried)
+        // A goal typed in Auto moves along as edited in the dialog. When it didn't become the plan,
+        // Auto infers its goal, so it follows later edits and never repeats merged work.
+        const goal = carried && plan !== null ? (plan ?? carried) : ''
+        if (saved || goal)
           autoDrafts.set(target, {
             ...(saved ?? emptyAutoDraft()),
-            goal: carried || undefined,
+            goal: goal || undefined,
             destination: undefined,
             stage: '',
           })
