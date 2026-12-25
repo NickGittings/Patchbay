@@ -1062,9 +1062,12 @@ pub fn initialize(
 /// with it. Returns the team's agent sessions, wherever they run, for the caller to close.
 /// Isolated worker worktrees stay, since they can hold unintegrated commits.
 ///
+/// Waits for a launch, lead replacement or merge under way, so the sessions it returns exist.
+///
 /// # Errors
 /// Fails when the orchestration store can't be read or saved.
 pub fn retire_task(root: &Path, project: &str, task: Option<&str>) -> Result<Vec<String>> {
+    let _work = work_lock(root, project)?;
     modify(root, |s| {
         let Some(index) = s
             .teams
@@ -1435,6 +1438,7 @@ fn integrate_command(
     assignment: &str,
 ) -> Result<Team> {
     let _work = work_lock(root, &launch.project_id)?;
+    let _merge = merge_lock(root, &launch.project_id)?;
     let inspected = {
         let tree = {
             let _guard = store_lock(root)?;
@@ -1590,7 +1594,7 @@ pub fn command(
         return integrate_command(root, launch, records, &assignment);
     }
     let delegate_clean = match &command {
-        Command::Delegate { assignments, .. }
+        Command::Delegate { id, assignments }
             if assignments
                 .iter()
                 .any(|a| a.result_kind == ResultKind::Code) =>
@@ -1598,10 +1602,26 @@ pub fn command(
             let snap = {
                 let _guard = store_lock(root)?;
                 let store = load(root)?;
-                actor(&store, launch, records).ok().map(|(index, _)| {
-                    let t = &store.teams[index];
-                    (t.id.clone(), t.target.clone())
-                })
+                // Cheap refusals first: `modify` reports them without reading the worktree.
+                actor(&store, launch, records)
+                    .ok()
+                    .filter(|(index, who)| {
+                        let t = &store.teams[*index];
+                        who == LEAD_RECIPIENT
+                            && t.state == State::Running
+                            && t.reset.is_none()
+                            && !t.checkpoint.goal.trim().is_empty()
+                            && sub_builders_enabled(t)
+                            && !store.runs.iter().any(|r| {
+                                r.id == *id
+                                    || (r.chat_team.as_deref() == Some(&t.id)
+                                        && !matches!(r.state, State::Complete | State::Stopped))
+                            })
+                    })
+                    .map(|(index, _)| {
+                        let t = &store.teams[index];
+                        (t.id.clone(), t.target.clone())
+                    })
             };
             snap.map(|(team_id, target)| {
                 let res = clean(Path::new(&target));
@@ -8912,6 +8932,101 @@ mod tests {
 
         // A new worktree at the reused path starts clean.
         implementation_available(&f.dir, "p", &f.dir, false, None).unwrap();
+    }
+
+    #[test]
+    fn retiring_a_task_waits_for_its_launching_agent() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Report, &[])]);
+        std::thread::scope(|scope| {
+            let mut retiring = None;
+            super::super::launch(&f.dir, "p", "round1", "a", &f.project, |l| {
+                let retire = scope.spawn(|| retire_task(&f.dir, "p", None).unwrap());
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                assert!(!retire.is_finished(), "retired during the launch");
+                retiring = Some(retire);
+                if let Some(path) = context::owned_briefing(&l.spec) {
+                    context::remove_owned_briefing_file(&path);
+                }
+                Ok("settled-session".into())
+            })
+            .unwrap();
+            let sessions = retiring.unwrap().join().unwrap();
+            assert!(sessions.contains(&"settled-session".to_string()));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_model_changed_during_preparation_defers_the_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Code, &[])]);
+        // Creating the worker's worktree runs this hook, holding the launch in preparation.
+        let (started, release) = (
+            f.dir.join(".git/hook-started"),
+            f.dir.join(".git/hook-release"),
+        );
+        let hook = f.dir.join(".git/hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done\n",
+                started.display(),
+                release.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::thread::scope(|scope| {
+            let launch = scope.spawn(|| {
+                super::super::launch(&f.dir, "p", "round1", "a", &f.project, |_| {
+                    panic!("launched on the replaced model")
+                })
+                .map(|_| ())
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !started.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(started.exists(), "post-checkout hook did not start");
+            control(
+                &f.dir,
+                "p",
+                &f.team.id,
+                Control::Catalog {
+                    models: BTreeMap::from([(
+                        WORKER_ROLE.into(),
+                        BTreeMap::from([(preset().id, "new-model".into())]),
+                    )]),
+                    presets: vec![preset()],
+                    roles: BTreeMap::from([(WORKER_ROLE.into(), vec![preset().id])]),
+                    council: CouncilSettings::default(),
+                    workflow: Some(false),
+                    auto_worktree_cleanup: false,
+                    auto_catalog: serde_json::Value::Null,
+                },
+                std::slice::from_ref(&f.lead),
+            )
+            .unwrap();
+            std::fs::write(&release, b"go").unwrap();
+            let refused = launch.join().unwrap().unwrap_err();
+            assert!(refused.to_string().contains("the model changed"));
+        });
+        // Still waiting, and it names the worktree the refused launch made.
+        let waiting = super::super::read(&f.dir, "p", "round1").unwrap();
+        assert_eq!(waiting.state, State::Running);
+        assert_eq!(waiting.jobs[0].state, JobState::Pending);
+        assert!(waiting.jobs[0].task.is_some() && waiting.jobs[0].base.is_some());
+
+        let (launched, _) = f.launch("a");
+        assert_eq!(launched.jobs[0].state, JobState::Running);
+        assert_eq!(launched.jobs[0].task, waiting.jobs[0].task);
+        assert_eq!(
+            launched.jobs[0].terminal.model.as_deref(),
+            Some("new-model")
+        );
     }
 
     #[test]

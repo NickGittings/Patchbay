@@ -344,6 +344,8 @@ interface State {
   serviceIssue?: ServiceIssue
   serviceStartup?: StartupFailure
   orchestrationDamage: Record<string, Damage>
+  /** Projects another Patchbay process coordinates, so their teams and runs can't load here. */
+  drivenElsewhere: Record<string, true>
   serviceRetirement: 'idle' | 'stopping' | 'reconnecting'
   serviceRetirementError?: string
   /** Connected, but to a previous build's session service that kept running work through an update. */
@@ -765,6 +767,7 @@ const createState: StateCreator<State> = (set, get) => ({
   serviceInstance: '',
   serviceConnected: false,
   orchestrationDamage: {},
+  drivenElsewhere: {},
   serviceRetirement: 'idle',
   utilityPanel: null,
   autoDraftVersion: 0,

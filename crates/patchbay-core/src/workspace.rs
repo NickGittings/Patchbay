@@ -184,6 +184,22 @@ pub(crate) fn private_lock(path: &Path) -> Result<File> {
     lock(path)
 }
 
+/// Whether the filesystem has no working file locks, as on some network and mounted volumes.
+/// macOS reports `ENOTSUP`, and network volumes `ENOLCK`, without a stable [`std::io::ErrorKind`].
+pub(crate) fn locks_unsupported(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use rustix::io::Errno;
+        Errno::from_io_error(error)
+            .is_some_and(|e| e == Errno::NOTSUP || e == Errno::OPNOTSUPP || e == Errno::NOLCK)
+    }
+    #[cfg(not(unix))]
+    false
+}
+
 /// Holds a cross-process file lock and an in-process mutex for a shared store.
 /// The file lock is released before the in-process mutex on drop.
 pub struct StoreGuard {
@@ -201,12 +217,11 @@ impl Drop for StoreGuard {
 
 /// Acquire an in-process mutex and a cross-process file lock at `path`.
 ///
-/// Falls back to in-process locking when the filesystem reports
-/// [`std::io::ErrorKind::Unsupported`].
+/// Falls back to in-process locking when the filesystem has no working file locks.
 ///
 /// # Errors
 /// Fails if the parent directory cannot be prepared, the lock file cannot be opened, or
-/// locking fails for a reason other than [`std::io::ErrorKind::Unsupported`].
+/// locking fails although the filesystem supports it.
 pub fn store_lock(process: &'static std::sync::Mutex<()>, path: &Path) -> Result<StoreGuard> {
     let guard = process
         .lock()
@@ -217,7 +232,7 @@ pub fn store_lock(process: &'static std::sync::Mutex<()>, path: &Path) -> Result
             file: Some(file),
             _process: guard,
         }),
-        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(StoreGuard {
+        Err(error) if locks_unsupported(&error) => Ok(StoreGuard {
             file: None,
             _process: guard,
         }),
@@ -593,6 +608,18 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         private_dir(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn volumes_without_file_locks_are_recognized() {
+        use rustix::io::Errno;
+        for errno in [Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOLCK] {
+            assert!(locks_unsupported(&errno.into()), "{errno:?}");
+        }
+        for errno in [Errno::WOULDBLOCK, Errno::ACCESS, Errno::IO] {
+            assert!(!locks_unsupported(&errno.into()), "{errno:?}");
+        }
     }
 
     #[cfg(unix)]

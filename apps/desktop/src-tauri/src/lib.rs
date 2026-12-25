@@ -94,6 +94,8 @@ struct ProjectAccess {
     agent_project: RwLock<Option<Project>>,
     /// The user turned off "Let agents set up run & test automatically" (workspace layout).
     auto_setup_off: std::sync::atomic::AtomicBool,
+    /// Set by `project_close`, for commands still holding this access.
+    closed: std::sync::atomic::AtomicBool,
     maintenance: Mutex<Option<PendingPreview>>,
     access: Arc<Access>,
     watcher: watch::GitWatcher,
@@ -5455,6 +5457,7 @@ async fn project_relink(
                 .auto_setup_off
                 .load(std::sync::atomic::Ordering::Relaxed),
         ),
+        closed: std::sync::atomic::AtomicBool::default(),
         maintenance: Mutex::default(),
         access: scoped.access.clone(),
         watcher: watch::GitWatcher::default(),
@@ -5525,6 +5528,10 @@ fn project_fingerprint(state: State<AppState>, project_id: String) -> CmdResult<
 async fn project_close(state: State<'_, AppState>, project_id: String) -> CmdResult<()> {
     if let Some(project) = state.projects.write().unwrap().remove(&project_id) {
         project.watcher.stop();
+        // Before the release: a command still waiting to drive then finds it closed.
+        project
+            .closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
     blocking(move || {
         orchestration::RESTORED.lock().unwrap().release(&project_id);

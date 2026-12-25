@@ -68,6 +68,7 @@ pub mod chat;
 
 static LOCK: Mutex<()> = Mutex::new(());
 static WORK_FALLBACK: Mutex<()> = Mutex::new(());
+static MERGE_FALLBACK: Mutex<()> = Mutex::new(());
 static PROCESS_DRIVER_TOKEN: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
@@ -91,23 +92,22 @@ impl Drop for WorkGuard {
     }
 }
 
-fn work_lock_path(root: &Path, project_id: &str) -> Result<PathBuf> {
-    let key = crate::workspace::session_id(project_id, "@work", "");
-    Ok(tasks::store_dir(root)?.join(format!("work-{key}.lock")))
+fn project_lock_path(root: &Path, project_id: &str, name: &str) -> Result<PathBuf> {
+    let key = crate::workspace::session_id(project_id, &format!("@{name}"), "");
+    Ok(tasks::store_dir(root)?.join(format!("{name}-{key}.lock")))
 }
 
-fn work_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
-    let path = work_lock_path(root, project_id)?;
-    let file = crate::workspace::private_lock(&path)?;
+fn project_lock(path: &Path, fallback: &'static Mutex<()>) -> Result<WorkGuard> {
+    let file = crate::workspace::private_lock(path)?;
     match file.lock() {
         Ok(()) => Ok(WorkGuard {
             file: Some(file),
             _fallback: None,
         }),
-        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(WorkGuard {
+        Err(error) if crate::workspace::locks_unsupported(&error) => Ok(WorkGuard {
             file: None,
             _fallback: Some(
-                WORK_FALLBACK
+                fallback
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             ),
@@ -116,27 +116,9 @@ fn work_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
     }
 }
 
-fn try_work_lock(root: &Path, project_id: &str) -> Result<Option<WorkGuard>> {
-    let path = work_lock_path(root, project_id)?;
-    let file = crate::workspace::private_lock(&path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(WorkGuard {
-            file: Some(file),
-            _fallback: None,
-        })),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported => {
-            Ok(WORK_FALLBACK.try_lock().ok().map(|guard| WorkGuard {
-                file: None,
-                _fallback: Some(guard),
-            }))
-        }
-        Err(fs::TryLockError::Error(error)) => Err(error.into()),
-    }
-}
-
-fn work_busy(root: &Path, project_id: &str) -> bool {
-    let Ok(path) = work_lock_path(root, project_id) else {
+/// Whether someone, this process included, holds the lock at `path`.
+fn project_lock_held(path: Result<PathBuf>, fallback: &'static Mutex<()>) -> bool {
+    let Ok(path) = path else {
         return false;
     };
     let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&path) else {
@@ -148,11 +130,58 @@ fn work_busy(root: &Path, project_id: &str) -> bool {
             false
         }
         Err(fs::TryLockError::WouldBlock) => true,
-        Err(fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported => {
-            WORK_FALLBACK.try_lock().is_err()
+        Err(fs::TryLockError::Error(error)) if crate::workspace::locks_unsupported(&error) => {
+            fallback.try_lock().is_err()
         }
         Err(fs::TryLockError::Error(_)) => false,
     }
+}
+
+fn work_lock_path(root: &Path, project_id: &str) -> Result<PathBuf> {
+    project_lock_path(root, project_id, "work")
+}
+
+fn work_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
+    project_lock(&work_lock_path(root, project_id)?, &WORK_FALLBACK)
+}
+
+fn try_work_lock(root: &Path, project_id: &str) -> Result<Option<WorkGuard>> {
+    let path = work_lock_path(root, project_id)?;
+    let file = crate::workspace::private_lock(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(WorkGuard {
+            file: Some(file),
+            _fallback: None,
+        })),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) if crate::workspace::locks_unsupported(&error) => {
+            Ok(WORK_FALLBACK.try_lock().ok().map(|guard| WorkGuard {
+                file: None,
+                _fallback: Some(guard),
+            }))
+        }
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn work_busy(root: &Path, project_id: &str) -> bool {
+    project_lock_held(work_lock_path(root, project_id), &WORK_FALLBACK)
+}
+
+/// Held, under the work lock, from before an integration is saved until it settles. Other work
+/// also takes the work lock, so only this one tells a running merge from one a crash cut off.
+fn merge_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
+    project_lock(
+        &project_lock_path(root, project_id, "merge")?,
+        &MERGE_FALLBACK,
+    )
+}
+
+fn merging(root: &Path, project_id: &str) -> bool {
+    project_lock_held(
+        project_lock_path(root, project_id, "merge"),
+        &MERGE_FALLBACK,
+    )
 }
 
 /// Exclusive process-level ownership of driving a project's orchestration.
@@ -196,7 +225,9 @@ pub fn driver_path(root: &Path, project_id: &str) -> Result<PathBuf> {
 
 /// Try to claim driver ownership for `project_id` using `token`.
 ///
-/// Returns `Ok(None)` when another process currently holds the driver lock.
+/// Returns `Ok(None)` when another process currently holds the driver lock. On a filesystem
+/// without file locks no process can be excluded: every one drives, as before driver locks, and
+/// the shared token is left alone since nothing guards rewriting it.
 ///
 /// # Errors
 /// Fails if the lock file cannot be opened, locked, read, or updated.
@@ -204,14 +235,14 @@ pub fn drive_as(root: &Path, project_id: &str, token: &str) -> Result<Option<Dri
     use std::io::{Read, Seek, SeekFrom, Write};
     let path = driver_path(root, project_id)?;
     let mut file = crate::workspace::private_lock(&path)?;
-    let locked = match file.try_lock() {
-        Ok(()) => true,
+    match file.try_lock() {
+        Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => return Ok(None),
-        Err(fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported => {
-            false
+        Err(fs::TryLockError::Error(error)) if crate::workspace::locks_unsupported(&error) => {
+            return Ok(Some(unlocked_driver(path, token)));
         }
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
-    };
+    }
     let mut previous = String::new();
     file.seek(SeekFrom::Start(0))?;
     file.read_to_string(&mut previous)?;
@@ -223,10 +254,26 @@ pub fn drive_as(root: &Path, project_id: &str, token: &str) -> Result<Option<Dri
         file.sync_all()?;
     }
     Ok(Some(Driver {
-        file: locked.then_some(file),
+        file: Some(file),
         path,
         taken_over,
     }))
+}
+
+/// A driver without a lock. Only its first drive of the project in this process counts as taking
+/// over, so reopening the project doesn't pause its work as a restart would.
+fn unlocked_driver(path: PathBuf, token: &str) -> Driver {
+    static DRIVEN: Mutex<Option<HashSet<(PathBuf, String)>>> = Mutex::new(None);
+    let taken_over = DRIVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_default()
+        .insert((path.clone(), token.to_owned()));
+    Driver {
+        file: None,
+        path,
+        taken_over,
+    }
 }
 
 /// Try to claim driver ownership for `project_id` for the current process.
@@ -469,6 +516,11 @@ fn read_store(path: &Path) -> Result<Store> {
 }
 
 fn load(root: &Path) -> Result<Store> {
+    Ok(load_adopting(root)?.0)
+}
+
+/// [`load`], and whether it adopted an interrupted integration that isn't saved yet.
+fn load_adopting(root: &Path) -> Result<(Store, bool)> {
     let path = file(root)?;
     let mut store = match read_store(&path) {
         Ok(s) => s,
@@ -476,10 +528,11 @@ fn load(root: &Path) -> Result<Store> {
             if e.downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
         {
-            return Ok(Store::default());
+            return Ok((Store::default(), false));
         }
         Err(e) => return Err(e),
     };
+    let mut adopted = false;
     let mut damaged = Vec::new();
     for r in &mut store.runs {
         for j in &mut r.jobs {
@@ -495,10 +548,14 @@ fn load(root: &Path) -> Result<Store> {
                     if j.state == JobState::Integrating
                         && j.commit == intent.commit
                         && j.integration_base == intent.integration_base
-                        && work_busy(root, &r.project_id)
+                        && merging(root, &r.project_id)
                     {
                         continue;
                     }
+                    adopted |= r.state != State::Paused
+                        || j.state != JobState::Integrating
+                        || j.commit.is_none()
+                        || j.integration_base != intent.integration_base;
                     r.state = State::Paused;
                     if j.commit.is_none() {
                         j.commit = intent.commit;
@@ -541,7 +598,7 @@ fn load(root: &Path) -> Result<Store> {
             let _ = fs::rename(journal, kept);
         }
     }
-    Ok(store)
+    Ok((store, adopted))
 }
 
 /// Remove the journals of settled work in a saved `store`.
@@ -661,11 +718,12 @@ pub fn recover(root: &Path, choice: Choice) -> Result<()> {
 }
 fn modify<T>(root: &Path, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
     let _guard = store_lock(root)?;
-    let mut store = load(root)?;
+    let (mut store, adopted) = load_adopting(root)?;
     let before = serde_json::to_vec(&store)?;
     let result = f(&mut store);
     // Failures (notably merge conflicts) also have durable state; unchanged polls do no I/O.
-    if before != serde_json::to_vec(&store)? {
+    // An adopted integration is saved too, so later loads agree on it whoever is merging then.
+    if adopted || before != serde_json::to_vec(&store)? {
         save(root, &store)?;
         sweep(root, &store);
     }
@@ -807,7 +865,6 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
     // A project rooted in a subfolder still uses the complete worktree for Git checks.
     let root = crate::git::repo_root(root)
         .ok_or_else(|| anyhow!("Provider runs need a Git repository"))?;
-    let clean_result = (draft.kind == Kind::Implementation).then(|| clean(&root));
     let mut source_roots = vec![root.display().to_string()];
     let mut outside_target = false;
     for c in mapped
@@ -825,7 +882,37 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
             }
         }
     }
-    let rev_result = revision_of_roots(&root, &source_roots);
+    let implementation = draft.kind == Kind::Implementation;
+    let (auto, coordinated) = (draft.auto.is_some(), draft.coordinator.is_some());
+    let startable = |store: &Store| -> Result<()> {
+        ensure!(
+            !store.runs.iter().any(|r| Path::new(&r.target) == root
+                && matches!(r.state, State::Running | State::Paused)),
+            "An unfinished provider run already exists in this task"
+        );
+        chat::ensure_available(store, project_id, &root, auto)?;
+        ensure!(
+            !implementation || coordinated,
+            "Choose an implementation coordinator"
+        );
+        ensure!(
+            !outside_target,
+            "Coordinated implementation requires components in the target repository"
+        );
+        Ok(())
+    };
+    // Reading the whole worktree is slow, so only for a run that would otherwise be created.
+    let wanted = {
+        let _guard = store_lock(Path::new(&project.root))?;
+        let store = load(Path::new(&project.root))?;
+        !store.runs.iter().any(|r| r.id == draft.id) && startable(&store).is_ok()
+    };
+    let checked = wanted.then(|| {
+        if implementation {
+            clean(&root)?;
+        }
+        revision_of_roots(&root, &source_roots)
+    });
     modify(Path::new(&project.root), |store| {
         if let Some(existing) = store.runs.iter().find(|r| r.id == draft.id) {
             ensure!(
@@ -838,23 +925,9 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
             );
             return Ok(existing.clone());
         }
-        ensure!(
-            !store.runs.iter().any(|r| Path::new(&r.target) == root
-                && matches!(r.state, State::Running | State::Paused)),
-            "An unfinished provider run already exists in this task"
-        );
-        chat::ensure_available(store, project_id, &root, draft.auto.is_some())?;
-        if let Some(clean_result) = clean_result {
-            clean_result?;
-            ensure!(
-                draft.coordinator.is_some(),
-                "Choose an implementation coordinator"
-            );
-        }
-        ensure!(
-            !outside_target,
-            "Coordinated implementation requires components in the target repository"
-        );
+        startable(store)?;
+        let source_revision =
+            checked.context("Provider runs changed while checking the worktree; try again")??;
         let run = Run {
             chat_team: None,
             auto: draft.auto,
@@ -867,7 +940,7 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
             components,
             target: root.display().to_string(),
             branch: branch(&root)?,
-            source_revision: rev_result?,
+            source_revision,
             source_roots,
             integrated_head: head(&root)?,
             jobs: if draft.kind == Kind::Scan {
@@ -1147,10 +1220,18 @@ pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Res
     let scan_rev = if matches!(control, Control::ContinueScan | Control::Retry { .. }) {
         let snap = {
             let _guard = store_lock(root)?;
-            load(root)?
-                .runs
-                .into_iter()
-                .find(|r| r.id == id && r.kind == Kind::Scan)
+            load(root)?.runs.into_iter().find(|r| {
+                r.id == id
+                    && r.project_id == project_id
+                    && r.kind == Kind::Scan
+                    && r.chat_team.is_none()
+                    && match control {
+                        Control::ContinueScan => {
+                            r.state != State::Stopped && r.jobs.iter().any(|j| j.report.is_some())
+                        }
+                        _ => !matches!(r.state, State::Stopped | State::Complete),
+                    }
+            })
         };
         snap.map(|r| {
             let rev = source_revision(&r);
@@ -1396,10 +1477,16 @@ pub fn command(root: &Path, launch: &LaunchContext, command: Command) -> Result<
     if let Command::Integrate { assignment } = command {
         return integrate_command(root, launch, &assignment);
     }
-    let scan_rev = if matches!(command, Command::SubmitScan { .. }) {
+    // Cheap refusals first: `modify` reports them, and only a valid submission reads worktrees.
+    let submittable = |r: &&Run| authorize(r, launch).is_ok() && r.chat_team.is_none();
+    let scan_rev = if let Command::SubmitScan { report } = &command
+        && launch.role == Role::Scanner
+        && !report.findings.trim().is_empty()
+    {
         let snap = {
             let _guard = store_lock(root)?;
             session_run(&load(root)?.runs, &launch.agent_session)
+                .filter(submittable)
                 .filter(|r| r.kind == Kind::Scan)
                 .cloned()
         };
@@ -1410,15 +1497,21 @@ pub fn command(root: &Path, launch: &LaunchContext, command: Command) -> Result<
     } else {
         None
     };
-    let worker_check = if matches!(command, Command::SubmitWorker { .. }) {
+    let worker_check = if let Command::SubmitWorker { summary, .. } = &command
+        && launch.role == Role::Worker
+        && !summary.trim().is_empty()
+    {
         let snap = {
             let _guard = store_lock(root)?;
-            session_run(&load(root)?.runs, &launch.agent_session).and_then(|r| {
-                r.jobs
-                    .iter()
-                    .find(|j| j.session_id.as_deref() == Some(&launch.agent_session))
-                    .map(|j| (j.request_id.clone(), j.task.clone(), j.base.clone()))
-            })
+            let runs = load(root)?.runs;
+            session_run(&runs, &launch.agent_session)
+                .filter(submittable)
+                .and_then(|r| {
+                    r.jobs
+                        .iter()
+                        .find(|j| j.session_id.as_deref() == Some(&launch.agent_session))
+                        .map(|j| (j.request_id.clone(), j.task.clone(), j.base.clone()))
+                })
         };
         snap.and_then(|(request_id, task_id, base)| {
             let id = task_id.as_deref()?;
@@ -1569,6 +1662,7 @@ pub fn command(root: &Path, launch: &LaunchContext, command: Command) -> Result<
 
 fn integrate_command(root: &Path, launch: &LaunchContext, assignment: &str) -> Result<Run> {
     let _work = work_lock(root, &launch.project_id)?;
+    let _merge = merge_lock(root, &launch.project_id)?;
     let inspected = {
         let tree = {
             let _guard = store_lock(root)?;
@@ -1936,8 +2030,6 @@ pub fn launch(
             WORKER_SCOPE
         };
         let mut mapped = target_project(project, r.task.as_deref(), &r.components)?;
-        let mut worker_task = None;
-        let mut worker_base = None;
         let task = if scope == WORKER_SCOPE && !r.jobs[index.unwrap()].shared_worktree {
             if r.jobs[index.unwrap()].result_kind == ResultKind::Code {
                 clean(target(&r)?)?;
@@ -1968,8 +2060,20 @@ pub fn launch(
                             },
                         )
                     })?;
-                worker_base = task.base;
-                worker_task = Some(task.id.clone());
+                // Saved now, so a launch refused or failed from here still names its worktree.
+                modify(root, |store| {
+                    let r = get(store, id)?;
+                    let j = r
+                        .jobs
+                        .iter_mut()
+                        .find(|j| j.id == job_id && j.request_id == request_id)
+                        .ok_or_else(|| anyhow!("Unknown job"))?;
+                    if j.task.is_none() {
+                        j.base.clone_from(&task.base);
+                        j.task = Some(task.id.clone());
+                    }
+                    Ok(())
+                })?;
                 Some(task.id)
             } else {
                 j.task.clone()
@@ -2120,9 +2224,9 @@ pub fn launch(
             spec,
             request_id: request_id.clone(),
         };
-        Ok((scope, worker_task, worker_base, session_id, launch))
+        Ok((session_id, launch))
     })();
-    let (scope, worker_task, worker_base, session_id, launch) = match prepared {
+    let (session_id, launch) = match prepared {
         Ok(values) => values,
         Err(error) => {
             let _ = modify(root, |store| {
@@ -2175,6 +2279,11 @@ pub fn launch(
                 && matches!(j.state, JobState::Pending | JobState::Launching),
             "Waiting for coordination: job state changed before launch"
         );
+        // `Control::Catalog` changes a waiting job's model without the work lock.
+        ensure!(
+            j.terminal.model == launch.terminal.model,
+            "Waiting for coordination: the model changed while this launch was prepared"
+        );
         ensure!(
             j.dependencies.iter().all(|dep| r
                 .jobs
@@ -2187,10 +2296,6 @@ pub fn launch(
         } else {
             r.jobs.iter_mut().find(|j| j.id == job_id).unwrap()
         };
-        if scope == WORKER_SCOPE && !j.shared_worktree && j.task.is_none() {
-            j.base = worker_base;
-            j.task = worker_task;
-        }
         j.session_id = Some(session_id);
         j.state = JobState::Launching;
         j.error = None;
@@ -3572,6 +3677,55 @@ mod tests {
         assert_eq!(
             stopped.jobs[0].session_id.as_deref(),
             Some("settled-session")
+        );
+    }
+
+    #[test]
+    fn an_interrupted_merge_pauses_its_run_while_other_work_is_busy() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Implementation);
+        let (r, coordinator) = f.coordinator(&r);
+        let r = f.assignments(&r, &coordinator, vec![]);
+        let r = f.complete_worker(&r, "a", "a.txt", "a");
+        let mut intent = r.jobs[0].clone();
+        intent.state = JobState::Integrating;
+        intent.integration_base = Some(r.integrated_head.clone());
+        modify(&f.root, |store| {
+            get(store, &r.id)?.jobs[0] = intent.clone();
+            Ok(())
+        })
+        .unwrap();
+        let journal = tasks::store_dir(&f.root)
+            .unwrap()
+            .join(journal_name(&r.id, "a"));
+        crate::workspace::atomic_write(&journal, &serde_json::to_vec(&intent).unwrap()).unwrap();
+
+        let _work = work_lock(&f.root, "p").unwrap();
+        {
+            let _merge = merge_lock(&f.root, "p").unwrap();
+            assert_eq!(list(&f.root, "p").unwrap()[0].state, State::Running);
+        }
+        assert_eq!(list(&f.root, "p").unwrap()[0].state, State::Paused);
+        // A write saves the pause, so another merge in the project can't hide it.
+        modify(&f.root, |_| Ok(())).unwrap();
+        let _merge = merge_lock(&f.root, "p").unwrap();
+        assert_eq!(list(&f.root, "p").unwrap()[0].state, State::Paused);
+    }
+
+    #[test]
+    fn a_driver_without_file_locks_takes_over_once_per_process() {
+        let path = PathBuf::from(format!("/unlocked-{}", new_id()));
+        assert!(unlocked_driver(path.clone(), "a").taken_over());
+        assert!(!unlocked_driver(path.clone(), "a").taken_over());
+        assert!(unlocked_driver(path, "b").taken_over());
+    }
+
+    #[test]
+    fn driven_elsewhere_matches_the_frontend() {
+        // Mirrors DRIVEN_ELSEWHERE in lib/orchestration.ts, which the watcher matches on.
+        assert_eq!(
+            DRIVEN_ELSEWHERE,
+            "Another Patchbay is coordinating this project. Continue there, or close the project there first."
         );
     }
 

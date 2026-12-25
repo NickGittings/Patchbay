@@ -1,11 +1,12 @@
 //! Desktop boundary for persistent provider runs. Core owns records, scopes and Git operations.
-use crate::{AppState, CmdResult, Project, blocking, err, service, task_repo};
+use crate::{AppState, CmdResult, Project, ProjectAccess, blocking, err, service, task_repo};
 use patchbay_core::orchestration::{self, Control, Draft, Driver, Restoring, Run, chat};
 use patchbay_core::session::{Record, Request};
 use patchbay_core::tasks;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use tauri::{State, WebviewWindow};
 
 /// What each project has done since this process began driving it.
@@ -17,6 +18,8 @@ pub(crate) struct Restored {
     chats: HashSet<String>,
     /// Exclusive project drivers held by this process.
     drivers: HashMap<String, Arc<Driver>>,
+    /// Drivers of closed projects, which a running command may still hold.
+    released: HashMap<String, Weak<Driver>>,
 }
 
 impl Restored {
@@ -28,6 +31,12 @@ impl Restored {
             return Ok(Arc::clone(existing));
         }
         self.drivers.remove(id);
+        // A command from before the project was closed and reopened may still hold the lock.
+        let released = self.released.remove(id).and_then(|d| d.upgrade());
+        if let Some(existing) = released.filter(|d| d.path() == expected) {
+            self.drivers.insert(id.to_owned(), Arc::clone(&existing));
+            return Ok(existing);
+        }
         let driver = orchestration::drive(root, id)
             .map_err(err)?
             .ok_or_else(|| orchestration::DRIVEN_ELSEWHERE.to_string())?;
@@ -39,8 +48,11 @@ impl Restored {
         Ok(driver)
     }
 
+    /// Give up the project's driver once the commands still using it finish.
     pub(crate) fn release(&mut self, id: &str) {
-        self.drivers.remove(id);
+        if let Some(driver) = self.drivers.remove(id) {
+            self.released.insert(id.to_owned(), Arc::downgrade(&driver));
+        }
     }
 
     pub(crate) fn is_paused(&self, id: &str) -> bool {
@@ -81,12 +93,22 @@ impl Restored {
 
 pub(crate) static RESTORED: LazyLock<Mutex<Restored>> = LazyLock::new(Mutex::default);
 
+/// Drive the project for a command that resolved `scoped`, unless it was closed since: nothing
+/// would release its driver again. `project_close` marks it closed before releasing.
+pub(crate) fn drive(scoped: &ProjectAccess, root: &Path, id: &str) -> CmdResult<Arc<Driver>> {
+    let mut restored = RESTORED.lock().unwrap();
+    if scoped.closed.load(Ordering::SeqCst) {
+        return Err("This project was closed".into());
+    }
+    restored.drive(root, id)
+}
+
 #[tauri::command]
 pub async fn provider_runs(project_id: String, state: State<'_, AppState>) -> CmdResult<Vec<Run>> {
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         RESTORED
@@ -109,7 +131,7 @@ pub async fn provider_run_create(
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         access.trust(&mut project).map_err(err)?;
         let project = access.restrict(project, &draft.components).map_err(err)?;
         // Existing runs restore paused even when creation is the first operation after restart.
@@ -132,10 +154,10 @@ pub async fn provider_run_control(
     state: State<'_, AppState>,
 ) -> CmdResult<Run> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         let previous = orchestration::read(&root, &project_id, &id).map_err(err)?;
         if previous.chat_team.is_some() {
             return Err("Use Chat Sub-builder controls for chat-owned rounds".into());
@@ -220,7 +242,7 @@ pub async fn provider_job_start(
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         let saved = orchestration::read(&root, &project_id, &id).map_err(err)?;
         let project = access.restrict(project, &saved.components).map_err(err)?;
         if saved.chat_team.is_some() {
@@ -294,7 +316,7 @@ pub async fn orchestration_recover(
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     let open: Vec<_> = state
         .projects
         .read()
@@ -303,7 +325,7 @@ pub async fn orchestration_recover(
         .filter_map(|(id, p)| Some((id.clone(), p.access.snapshot().root()?)))
         .collect();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         // Every project in the repository reads the same file, so each one restores again.
         let store = tasks::store_dir(&root).map_err(err)?;
         let sharing: Vec<_> = open

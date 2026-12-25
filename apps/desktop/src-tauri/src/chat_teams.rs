@@ -1,5 +1,5 @@
 //! Session transport for chat coordination. All durable scheduling decisions live in core.
-use crate::orchestration::RESTORED;
+use crate::orchestration::{RESTORED, drive};
 use crate::{AppState, CmdResult, blocking, err, task_repo};
 use patchbay_core::{
     orchestration::{
@@ -31,11 +31,11 @@ pub async fn chat_teams(
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<Team>> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let (teams, first) =
@@ -105,10 +105,10 @@ pub async fn chat_team_initialize(
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let mut restored = RESTORED.lock().unwrap();
@@ -133,10 +133,10 @@ pub async fn chat_team_control(
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         apply_control(&root, &project_id, &id, control, &|| bridge.list(), &|id| {
             bridge.call(Request::Stop { id })
         })
@@ -355,9 +355,9 @@ pub async fn chat_team_message(
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         chat::side_message(&root, &project_id, &id, &assignment, message_id, text).map_err(err)
     })
     .await
@@ -372,9 +372,9 @@ pub async fn auto_worktree_ownership(
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         let tree = if acquire {
             target(&root, task.as_deref())?
         } else {
@@ -400,7 +400,7 @@ pub async fn chat_team_new_lead(
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         let project = access.restrict(project, &[]).map_err(err)?;
         let records: Vec<Record> = bridge.list()?;
         chat::new_lead(
@@ -435,7 +435,7 @@ pub async fn chat_team_delegate_shared(
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
     blocking(move || {
-        let _driver = RESTORED.lock().unwrap().drive(&root, &project_id)?;
+        let _driver = drive(&scoped, &root, &project_id)?;
         let project = access.restrict(project, &[]).map_err(err)?;
         let team = chat::list(&root, &project_id)
             .map_err(err)?
@@ -484,10 +484,7 @@ pub async fn chat_continue(
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<chat::Continuation> {
-        let _driver = RESTORED
-            .lock()
-            .unwrap()
-            .drive(&root, &project_id)
+        let _driver = drive(&scoped, &root, &project_id)
             .map_err(|e| ContinuationFailure::new(FailureKind::Configuration, e))?;
         let project = access
             .restrict(project, &[])
@@ -832,6 +829,42 @@ mod tests {
             .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
             .unwrap();
         assert!(again);
+    }
+
+    #[test]
+    fn reopening_a_project_reuses_the_driver_a_running_command_holds() {
+        let (repo, _, _) = team_with_failed_job(JobState::Failed);
+        let mut restored = crate::orchestration::Restored::default();
+        let running = restored.drive(&repo.0, "p").unwrap();
+        restored.release("p");
+        let reopened = restored.drive(&repo.0, "p").unwrap();
+        assert!(std::sync::Arc::ptr_eq(&running, &reopened));
+
+        // Closed for good, the last command gives the lock up.
+        restored.release("p");
+        drop((running, reopened));
+        assert!(
+            orchestration::drive_as(&repo.0, "p", "other-process")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_command_cannot_drive_a_project_closed_since_it_started() {
+        let (repo, _, _) = team_with_failed_job(JobState::Failed);
+        let scoped = crate::ProjectAccess::default();
+        drop(drive(&scoped, &repo.0, "closing").unwrap());
+        scoped
+            .closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        RESTORED.lock().unwrap().release("closing");
+        assert!(drive(&scoped, &repo.0, "closing").is_err());
+        assert!(
+            orchestration::drive_as(&repo.0, "closing", "other-process")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

@@ -18,6 +18,10 @@ import { agentTerminal } from './plan'
 import { retireFinishedReviewers } from './reviewRetire'
 import { listenForTerminals, reconcileFreshSessions } from './sessions'
 
+/** Mirrors `orchestration::DRIVEN_ELSEWHERE`: another Patchbay process coordinates the project. */
+export const DRIVEN_ELSEWHERE =
+  'Another Patchbay is coordinating this project. Continue there, or close the project there first.'
+
 export type JobState =
   'pending' | 'launching' | 'running' | 'complete' | 'failed' | 'integrating' | 'integrated'
 export interface ScanReport {
@@ -237,12 +241,19 @@ export function watchProviderRuns() {
     try {
       for (const id of useStore.getState().projectOrder) {
         let failed = false
-        await refreshChatTeams(id).catch(() => {
-          failed = true
-        })
-        await driveProviderRuns(id).catch(() => {
-          failed = true
-        })
+        let elsewhere = false as boolean
+        const refused = (error: unknown) => {
+          if (String(error).includes(DRIVEN_ELSEWHERE)) elsewhere = true
+          else failed = true
+        }
+        await refreshChatTeams(id).catch(refused)
+        await driveProviderRuns(id).catch(refused)
+        if (elsewhere !== !!useStore.getState().drivenElsewhere[id]) {
+          const next = { ...useStore.getState().drivenElsewhere }
+          if (elsewhere) next[id] = true
+          else delete next[id]
+          useStore.setState({ drivenElsewhere: next })
+        }
         const damage = failed ? await orchestrationDamage(id).catch(() => undefined) : null
         if (damage !== undefined && (damage || useStore.getState().orchestrationDamage[id])) {
           const next = { ...useStore.getState().orchestrationDamage }
