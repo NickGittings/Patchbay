@@ -216,4 +216,6 @@ export function deactivate() {
   saved = []
   origin = undefined
   panel = undefined
+  // The host keeps storage available until this settles, so changes already made are kept.
+  return Promise.all(queues.values()).then(() => {})
 }

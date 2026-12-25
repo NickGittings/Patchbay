@@ -52,6 +52,7 @@ import {
   liveEntries,
   loadChats,
   savedContext,
+  setHistoryError,
   useChatHistory,
   type SavedChat,
 } from './chatHistory'
@@ -660,12 +661,13 @@ export async function resetLead(team: ChatTeam, session = team.lead.sessionId) {
   }
 }
 /** Show a failed Chat history write in the History view and as a warning toast. */
-function reportHistoryFailure(projectId: string, message: string) {
-  setHistoryError(projectId, message)
-  useStore.getState().setMessage(message, undefined, undefined, 'warning')
+function reportHistoryFailure(projectId: string, kind: 'lostChat' | 'save', message: string) {
+  setHistoryError(projectId, { [kind]: message })
+  // The toast shows over whichever project is in front, so name another one.
+  const s = useStore.getState()
+  const other = s.project?.id === projectId ? undefined : projectOf(projectId)?.name
+  s.setMessage(other ? `${other}: ${message}` : message, undefined, undefined, 'warning')
 }
-const setHistoryError = (projectId: string, message: string) =>
-  useChatHistory.setState((s) => ({ errors: { ...s.errors, [projectId]: message } }))
 /**
  * Save the project folder's conversation to Chat history before a return to main or a merge
  * clears it, returning the chat id to continue with. A failed save is reported, not retried:
@@ -693,7 +695,11 @@ export async function saveProjectChat(projectId: string, mark: string) {
     },
     mark,
   }).catch((error) =>
-    reportHistoryFailure(projectId, `Couldn’t save the last chat to Chat history: ${error}`),
+    reportHistoryFailure(
+      projectId,
+      'lostChat',
+      `Couldn’t save the last chat to Chat history: ${error}`,
+    ),
   )
   return crypto.randomUUID()
 }
@@ -820,6 +826,7 @@ async function applyTeamHandoffNow(team: ChatTeam) {
   const state = projectStateOf(team.projectId)
   if (!handoff || !state) return
   const before = workspaceOf(state, team.task).simple ?? { startedMs: Date.now(), log: [] }
+  let archiveFailed = false
   if (before.coordinationHandoff !== handoff.id) {
     if (handoff.clearHistory && team.task === LEAD_HOME_TASK) {
       const fresh = (entry: (typeof before.log)[number]) =>
@@ -850,8 +857,10 @@ async function applyTeamHandoffNow(team: ChatTeam) {
           opening: handoff.chat ?? undefined,
         })
       } catch (error) {
+        archiveFailed = true
         reportHistoryFailure(
           team.projectId,
+          'lostChat',
           `Couldn’t save the previous chat to Chat history: ${error}`,
         )
       }
@@ -875,12 +884,15 @@ async function applyTeamHandoffNow(team: ChatTeam) {
         const cleared = clearedSimple(earlier, sessions, startedMs - 1)
         simple = { ...cleared, log: incoming, chatId: handoff.chat ?? crypto.randomUUID() }
         if (handoff.chat)
-          void clearChatUnread(team.projectId, handoff.chat).catch((error) =>
-            reportHistoryFailure(
-              team.projectId,
-              `Couldn’t mark the chat as read in Chat history: ${error}`,
-            ),
-          )
+          void clearChatUnread(team.projectId, handoff.chat).catch((error) => {
+            // The failed save above already told the user about the same history.
+            if (!archiveFailed)
+              reportHistoryFailure(
+                team.projectId,
+                'save',
+                `Couldn’t mark the chat as read in Chat history: ${error}`,
+              )
+          })
       }
       useStore.getState().patchTask(team.projectId, team.task, {
         simple: {
@@ -1195,8 +1207,7 @@ export async function routeCompletedTaskResults(
   const state = projectStateOf(projectId)
   if (!state) return
   const openChatId = workspaceOf(state, LEAD_HOME_TASK).simple?.chatId
-  // Reported after the pass: a later job's successful read or write clears the project's error.
-  const shown = useChatHistory.getState().errors[projectId]
+  // Reported after the pass, since a later job's successful write clears the error.
   let failure: string | undefined
   for (const team of teams) {
     if (team.task !== LEAD_HOME_TASK) continue
@@ -1217,9 +1228,9 @@ export async function routeCompletedTaskResults(
       }
     }
   }
-  if (!failure) return
-  if (failure === shown) setHistoryError(projectId, failure)
-  else reportHistoryFailure(projectId, failure)
+  // Compared now, not before the pass: an overlapping pass may have just shown it.
+  if (failure && failure !== useChatHistory.getState().errors[projectId]?.save)
+    reportHistoryFailure(projectId, 'save', failure)
 }
 
 /** Resolve the open chat's identity for a new `startTask` request. */

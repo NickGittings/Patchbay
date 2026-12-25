@@ -318,6 +318,20 @@ assert.equal(f.listeners, 0)
     preview.deactivate()
   }
 
+  // Leaving a worktree stops its host, which waits for changes already made.
+  await start()
+  release = holdWrite()
+  void send('save', 4013)
+  void send('save', 4014)
+  await tick()
+  let stopped = false
+  const stopping = preview.deactivate().then(() => (stopped = true))
+  await tick()
+  assert.equal(stopped, false)
+  release()
+  await stopping
+  assert.deepEqual(stored(), urls(4013, 4014), 'stopping keeps changes already made')
+
   // Back on the same component without a refresh, the panel still says to use Refresh.
   await start()
   release = holdWrite()

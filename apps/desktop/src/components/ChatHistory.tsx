@@ -9,6 +9,7 @@ import {
   loadChats,
   renameChat,
   savedItems,
+  historyError,
   useChatHistory,
   type SavedChat,
 } from '../lib/chatHistory'
@@ -113,7 +114,7 @@ export default function ChatHistoryPanel({
   close: () => void
 }) {
   const { chats, others } = useOtherChats(projectId, activeId)
-  const error = useChatHistory((s) => s.errors[projectId])
+  const error = useChatHistory((s) => historyError(s.errors[projectId]))
   const [editing, setEditing] = useState<{ chat: SavedChat; title: string }>()
   const [removing, setRemoving] = useState<SavedChat>()
   const [failure, setFailure] = useState<string>()

@@ -6,6 +6,7 @@ import {
   completeTaskContext,
   deleteMergedWork,
   dismissUnverified,
+  failedCleanup,
   finishCleanup,
   handledCleanup,
   readyCleanup,
@@ -720,4 +721,20 @@ test('a failed launch board read keeps the worktree even if the board later appe
   await decidingJob(true)
   expect(await settle()).toContain('could not be verified at merge launch')
   expect(mergeCleanup).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['the project folder', '/p', { path: '/p' }],
+  ['the main worktree of a project in a linked one', '/main', { path: '/main', main: true }],
+])('a failed return of %s to its branch shows only its own error', async (_case, source, tree) => {
+  trackMergeCleanup(
+    project,
+    { ...request, source, destination: '/generated-main' },
+    's',
+    'm',
+    'ask',
+  )
+  vi.mocked(gitWorktrees).mockResolvedValue([tree] as never)
+  const why = 'Destination worktree removed; retry cleanup'
+  expect(await failedCleanup(cleanupJobs()[0], why)).toEqual({ message: why, unknown: false })
 })

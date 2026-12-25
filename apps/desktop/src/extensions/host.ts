@@ -186,10 +186,10 @@ function shutdown(runtime: Runtime, failed = true) {
   scheduleBadges()
 }
 /** Give deactivate a bounded chance to finish before removing the runtime's frame. */
-async function deactivate(runtime: Runtime) {
+async function deactivate(runtime: Runtime, timeout = 500) {
   const id = ++next
   await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, 500)
+    const timer = setTimeout(resolve, timeout)
     runtime.pending.set(id, {
       resolve: () => {
         clearTimeout(timer)
@@ -206,7 +206,10 @@ async function deactivateAll() {
   epoch++
   clearTimeout(badgeTimer)
   useStore.getState().setExtensionBadges({})
-  await Promise.all([...runtimes.values()].map(deactivate))
+  await Promise.all([
+    ...[...runtimes.values()].map((runtime) => deactivate(runtime)),
+    ...retiring.values(),
+  ])
   quarantined.clear()
 }
 /**
@@ -216,6 +219,13 @@ async function deactivateAll() {
 const collecting = new Map<string, number>()
 const collectingKey = (projectId: string, taskId: string | null) =>
   JSON.stringify([projectId, taskId])
+/**
+ * Runtimes `retireStale` is stopping, with when each is done. They can still finish storage work
+ * the user already asked for, such as a save made just before switching worktrees.
+ */
+const retiring = new Map<Runtime, Promise<void>>()
+const RETIRE_TIMEOUT = 5000
+const RETIRING_METHODS = ['storage.get', 'storage.set', 'workspace.get']
 /** Stop runtimes for a task their project has switched away from, or a project now closed. */
 function retireStale() {
   if (!runtimes.size) return
@@ -230,7 +240,10 @@ function retireStale() {
     if (entry && runtime.inflight > 0) continue
     // Mark it gone now, so a reactivation for the same key starts a fresh frame.
     runtimes.delete(runtimeKey(runtime.projectId, runtime.taskId, runtime.extension.id))
-    void deactivate(runtime)
+    retiring.set(
+      runtime,
+      deactivate(runtime, RETIRE_TIMEOUT).finally(() => retiring.delete(runtime)),
+    )
   }
 }
 /** Status moves between two boards of the same project, for `stories.onDidChange`. */
@@ -307,6 +320,9 @@ export async function activateExtension(
     throw new Error(`${extension.id} stopped; reload extensions to retry`)
   const projectId = project?.projectId ?? ''
   const key = runtimeKey(projectId, taskId, extension.id)
+  // Its last writes land first, so the new host never reads or overwrites older storage.
+  for (const [old, done] of retiring)
+    if (runtimeKey(old.projectId, old.taskId, old.extension.id) === key) await done
   const existing = runtimes.get(key)
   if (existing) {
     await existing.ready
@@ -764,7 +780,8 @@ async function api(
       if (isCurrent(runtime)) s.setMessage(text(0, 2048))
       return null
     case 'storage.get': {
-      await storageQueues.get(id)
+      // An earlier write's failure was reported to its own caller.
+      await storageQueues.get(id)?.catch(() => {})
       const data = await ipc.extensionStorageGet(id)
       return Object.hasOwn(data, text(0, 200)) ? data[text(0, 200)] : null
     }
@@ -813,7 +830,9 @@ async function onMessage(event: MessageEvent) {
     if (invalid) shutdown(invalid)
     return
   }
-  const runtime = [...runtimes.values()].find((r) => r.frame.contentWindow === event.source)
+  const runtime = [...runtimes.values(), ...retiring.keys()].find(
+    (r) => r.frame.contentWindow === event.source,
+  )
   if (!runtime) {
     for (const [viewId, frame] of viewFrames)
       if (frame.contentWindow === event.source) {
@@ -825,6 +844,12 @@ async function onMessage(event: MessageEvent) {
   }
   const message = event.data
   if (runtime.disposed) return
+  if (
+    retiring.has(runtime) &&
+    message.reply === undefined &&
+    !RETIRING_METHODS.includes(message.method)
+  )
+    return
   const isImport =
     message.reply === undefined &&
     message.method === STORY_UPSERT_METHOD &&

@@ -62,7 +62,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { taskList } from './ipc'
 import type { ProviderRun } from './orchestration'
 import { useStore, workspaceOf } from '../store'
-import { useChatHistory } from './chatHistory'
+import { historyError, useChatHistory } from './chatHistory'
 import { useSimpleUi, simpleKey } from './simpleUi'
 import { restoredSimple } from './simple'
 import {
@@ -1498,7 +1498,7 @@ test('a failed chat save reports a warning without wedging the confirmed handoff
   })
   historyBackend({ document: null }, { ...confirmed, handoff: null }, true)
   await applyTeamHandoff(confirmed)
-  expect(useChatHistory.getState().errors.p).toContain('disk full')
+  expect(useChatHistory.getState().errors.p.lostChat).toContain('disk full')
   expect(useStore.getState().message).toContain('disk full')
   expect(useStore.getState().simple?.coordinationHandoff).toBe('reset')
   expect(
@@ -1510,6 +1510,62 @@ test('a failed chat save reports a warning without wedging the confirmed handoff
           (args as { control?: { kind?: string } })?.control?.kind === 'handoffApplied',
       ),
   ).toBe(true)
+})
+
+test('a lost chat stays the History alert when marking read and routing results fail too', async () => {
+  const simple = useStore.getState().simple!
+  useStore.getState().patchTask('p', null, { simple: { ...simple, chatId: 'chat-a' } })
+  const { request, run } = textTask('qt-1', 'chat-a')
+  const confirmed = team({
+    requests: [request],
+    handoff: {
+      id: 'open',
+      sessionId: 'lead',
+      generation: 2,
+      text: 'Handoff',
+      clearHistory: true,
+      chat: 'chat-b',
+    },
+  })
+  const entry = { createdMs: 1, updatedMs: 1, entries: [], archivedFor: [] }
+  const document = {
+    version: 1,
+    chats: [
+      { ...entry, id: 'chat-a' },
+      { ...entry, id: 'chat-b', unread: { count: 1, lastMs: 1 } },
+    ],
+  }
+  historyBackend({ document }, { ...confirmed, handoff: null }, true)
+  await applyTeamHandoff(confirmed)
+  await routeCompletedTaskResults('p', [confirmed], [run])
+  expect(historyError(useChatHistory.getState().errors.p)).toContain('Couldn’t save the previous')
+  const shown = useStore.getState().notificationHistory.map((n) => n.message)
+  expect(shown.some((m) => m.includes('mark the chat as read'))).toBe(false)
+  expect(shown.filter((m) => m.includes('task result'))).toHaveLength(1)
+})
+test('a history failure in a background project names that project', async () => {
+  const { request, run } = textTask('qt-1', 'other')
+  const t = team({ requests: [request] })
+  const document = { version: 1, chats: [{ id: 'other', createdMs: 1, updatedMs: 1, entries: [] }] }
+  const name = useStore.getState().project!.name
+  useStore.getState().loadProject({
+    projectId: 'q',
+    root: '/q',
+    name: 'Q',
+    schemaVersion: 4,
+    components: [],
+    links: [],
+    groups: [],
+  })
+  historyBackend({ document }, t, true)
+  await routeCompletedTaskResults('p', [t], [run])
+  const { message } = useStore.getState()
+  expect(message).toMatch(new RegExp(`^${name}: Couldn’t save a task result`))
+  expect(useChatHistory.getState().errors.p.save).toContain('disk full')
+  // Later polls still recognise it as shown.
+  const { messageId } = useStore.getState()
+  await routeCompletedTaskResults('p', [t], [run])
+  expect(useStore.getState().messageId).toBe(messageId)
 })
 
 test('overlapping handoff calls preserve entries arriving during save and apply once', async () => {
@@ -1911,11 +1967,11 @@ test('a failed routed save is shown once across polls, then retried and cleared'
   await poll()
   await poll()
   expect(useStore.getState().messageId).toBe(messageId)
-  expect(useChatHistory.getState().errors.p).toBe(message)
+  expect(useChatHistory.getState().errors.p.save).toBe(message)
 
   historyBackend(saved, t)
   await poll()
-  expect(useChatHistory.getState().errors.p).toBeUndefined()
+  expect(useChatHistory.getState().errors.p.save).toBeUndefined()
   expect(saved.document).toMatchObject({
     chats: [{ id: 'other', unread: { count: 1 }, entries: [{ taskId: 'qt-1' }] }],
   })
@@ -1930,7 +1986,7 @@ test('saving the project chat keeps visible task results and shows a failure', a
   historyBackend(saved, t, true)
   expect(await saveProjectChat('p', 'merge')).toBeTruthy()
   expect(useStore.getState().message).toContain('disk full')
-  expect(useChatHistory.getState().errors.p).toContain('disk full')
+  expect(useChatHistory.getState().errors.p.lostChat).toContain('disk full')
 
   historyBackend(saved, t)
   await saveProjectChat('p', 'merge')

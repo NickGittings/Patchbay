@@ -375,8 +375,11 @@ interface NewTaskSeed {
   copyPlan?: boolean
   components?: string[]
 }
-/** `plan` is the plan the worktree has after a goal was given for it, when known. */
-type NewTaskFollowUp = (task: Task, projectId: string, plan?: string) => void
+/**
+ * `plan` is the plan the worktree has after a goal was given for it: `null` when the goal was
+ * cleared or couldn't be saved, `undefined` when none was asked for.
+ */
+type NewTaskFollowUp = (task: Task, projectId: string, plan?: string | null) => void
 /** What to do with the worktree the open New worktree dialog makes, once it is active. */
 let onNewTask: {
   then?: NewTaskFollowUp
@@ -394,14 +397,19 @@ async function afterNewTask(task: Task, projectId: string, created: boolean, goa
   // Before the follow-up, so an Auto panel it opens already infers its goal from the copy.
   if (created && pending?.copyPlan) await transferProjectDraft(projectId, task.id)
   // After any transfer, so the goal never replaces a carried or existing plan.
-  const plan = goal?.trim() ? await saveGoalAsPlan(projectId, task, goal.trim()) : undefined
+  const typed = goal?.trim()
+  const plan = typed
+    ? await saveGoalAsPlan(projectId, task, typed)
+    : goal === undefined
+      ? goal
+      : null
   pending?.then?.(task, projectId, plan)
 }
 
 /**
  * Write `goal` as the worktree's plan if it has none. A plan already there, also one saved during
  * the write, is kept and the goal shown as unsaved, as it is after a failure. Returns the plan the
- * worktree ended up with, `undefined` when unknown.
+ * worktree ended up with, `null` when unknown.
  */
 async function saveGoalAsPlan(projectId: string, task: Task, goal: string) {
   const unsaved = (error?: string) =>
@@ -418,6 +426,7 @@ async function saveGoalAsPlan(projectId: string, task: Task, goal: string) {
     }
   } catch (e) {
     unsaved(String(e))
+    return null
   }
 }
 

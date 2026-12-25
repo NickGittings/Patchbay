@@ -190,3 +190,26 @@ test('a goal edited in the New worktree dialog reaches the Auto draft', async ()
   expect(plans.get('n')).toBe('Edited goal\n')
   expect(autoDrafts.get(target)?.goal).toBe('Edited goal')
 })
+
+test('a goal typed only in the New worktree dialog leaves Auto inferring from the plan', async () => {
+  seedAutoTask(folder, 'Planned goal', true)
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Fix login')
+  expect(autoDrafts.has(target)).toBe(false)
+  plans.set('n', '# Expanded plan\n\nMore work.')
+  expect((await autoSnapshot('p', 'n', run, true)).goal).toContain('Expanded plan')
+})
+
+test('a goal that was cleared or not saved does not bring back the one typed in Auto', async () => {
+  const own = { ...emptyAutoDraft(), goal: 'Typed goal', overrides: { maxRounds: 5 } }
+  autoDrafts.set(folder, own)
+  seedAutoTask(folder, 'Typed goal')
+  await createTask({ title: 'N', branch: 'n', components: [] }, '')
+  expect(autoDrafts.get(target)).toMatchObject({ goal: undefined, overrides: { maxRounds: 5 } })
+
+  autoDrafts.clear()
+  seedAutoTask(folder, 'Typed goal')
+  vi.mocked(ipc.planWrite).mockRejectedValueOnce(new Error('disk full'))
+  await createTask({ title: 'N', branch: 'n', components: [] }, 'Edited goal')
+  expect(autoDrafts.has(target)).toBe(false)
+  expect(useStore.getState().unsavedGoal).toMatchObject({ goal: 'Edited goal' })
+})

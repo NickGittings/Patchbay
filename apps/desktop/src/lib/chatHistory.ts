@@ -88,10 +88,31 @@ const writeChatHistory = (projectId: string, document: ChatHistoryDocument, revi
 
 interface ChatHistoryStore {
   chats: Record<string, SavedChat[]>
-  /** Why the project's saved chats couldn't be read, if they couldn't. */
-  errors: Record<string, string>
+  /** What went wrong with each project's saved chats and hasn't been resolved. */
+  errors: Record<string, ChatHistoryErrors>
+}
+/** Kept apart, so a read or a lesser failure never hides that a conversation was lost. */
+export interface ChatHistoryErrors {
+  /** A conversation was cleared without being saved. Only saving a later one resolves it. */
+  lostChat?: string
+  /** Another write failed. Any successful write resolves it. */
+  save?: string
+  /** The saved chats couldn't be read. A successful read resolves it. */
+  read?: string
 }
 export const useChatHistory = create<ChatHistoryStore>(() => ({ chats: {}, errors: {} }))
+
+const withError = (
+  errors: ChatHistoryStore['errors'],
+  projectId: string,
+  update: ChatHistoryErrors,
+) => ({ ...errors, [projectId]: { ...errors[projectId], ...update } })
+/** Record or resolve a project's Chat history errors. */
+export const setHistoryError = (projectId: string, update: ChatHistoryErrors) =>
+  useChatHistory.setState((s) => ({ errors: withError(s.errors, projectId, update) }))
+/** The project's most serious unresolved error, for the History view. */
+export const historyError = (errors: ChatHistoryErrors | undefined) =>
+  errors?.lostChat ?? errors?.save ?? errors?.read
 
 const isEntry = (e: unknown): e is SimpleEntry => {
   if (!e || typeof e !== 'object') return false
@@ -250,11 +271,11 @@ export async function loadChats(projectId: string) {
     const chats = parseStoredChats(document)
     useChatHistory.setState((s) => ({
       chats: { ...s.chats, [projectId]: chats },
-      errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
+      errors: withError(s.errors, projectId, { read: undefined }),
     }))
     return chats
   } catch (error) {
-    useChatHistory.setState((s) => ({ errors: { ...s.errors, [projectId]: String(error) } }))
+    setHistoryError(projectId, { read: String(error) })
     throw error
   }
 }
@@ -273,7 +294,7 @@ function updateChats(
       if (next === null) {
         useChatHistory.setState((s) => ({
           chats: { ...s.chats, [projectId]: current },
-          errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
+          errors: withError(s.errors, projectId, { read: undefined }),
         }))
         return current
       }
@@ -286,7 +307,7 @@ function updateChats(
       if (wrote) {
         useChatHistory.setState((s) => ({
           chats: { ...s.chats, [projectId]: chats },
-          errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== projectId)),
+          errors: withError(s.errors, projectId, { read: undefined, save: undefined }),
         }))
         return chats
       }
@@ -300,15 +321,16 @@ const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(va
 /** `chat` with its long task reports cut to excerpts; `savedItems` reads the full text from runs. */
 const withShortReports = (chat: SavedChat): SavedChat => ({
   ...chat,
-  entries: chat.entries.map((e) =>
-    e.kind === 'files' && e.summary && e.summary.length > SHORT_REPORT_LIMIT
-      ? {
-          ...e,
-          summary: boundedReplyText(e.summary, SHORT_REPORT_LIMIT, '\n\n[Report shortened]'),
-          shortened: true,
-        }
-      : e,
-  ),
+  entries: chat.entries.map((e) => {
+    if (e.kind !== 'files' || !e.summary || e.summary.length <= SHORT_REPORT_LIMIT) return e
+    const short: SimpleEntry = {
+      ...e,
+      summary: boundedReplyText(e.summary, SHORT_REPORT_LIMIT, '\n\n[Report shortened]'),
+      shortened: true,
+    }
+    // Just over the limit, the suffix and flag would take more room than the text they replace.
+    return jsonBytes(short) < jsonBytes(e) ? short : e
+  }),
 })
 
 /**
@@ -464,9 +486,11 @@ export async function archiveChat(
   const cached = useChatHistory.getState().chats[projectId]
   const known = cached?.some((c) => c.id === chatId)
   if (!entries.length && !opening && !known && cached !== undefined) return
+  let savedChat = false
   await updateChats(
     projectId,
     (chats) => {
+      savedChat = false
       if (chats.some((c) => c.archivedFor.includes(mark))) return null
       const existing = chats.find((c) => c.id === chatId)
       if (!entries.length && !existing) {
@@ -482,6 +506,7 @@ export async function archiveChat(
             : c,
         )
       }
+      savedChat = true
       const ids = new Set(existing?.entries.map((e) => e.id))
       const chat: SavedChat = {
         id: chatId,
@@ -506,6 +531,7 @@ export async function archiveChat(
     },
     opening,
   )
+  if (savedChat) setHistoryError(projectId, { lostChat: undefined })
 }
 
 /**

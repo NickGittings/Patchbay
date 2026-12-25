@@ -1,0 +1,145 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { Extension } from '../types'
+
+vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: () => 'ext://', invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/event', () => ({
+  emit: vi.fn(),
+  emitTo: vi.fn(),
+  listen: vi.fn(async () => () => {}),
+}))
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({ label: 'main' }),
+}))
+vi.mock('../lib/ipc', () => ({ extensionStorageGet: vi.fn(), extensionStorageSet: vi.fn() }))
+
+const { useStore } = await import('../store')
+const ipc = await import('../lib/ipc')
+const { activateView, startExtensionHost } = await import('./host')
+
+type Message = Record<string, unknown>
+/** The sandboxed frame of one extension host, as the test drives it. */
+interface Frame {
+  contentWindow: { postMessage: (message: Message) => void }
+  received: Message[]
+  removed: boolean
+}
+let frames: Frame[] = []
+let receive: (event: unknown) => void = () => {}
+let stop = () => {}
+let stored: Record<string, unknown> = {}
+
+const post = (frame: Frame, data: Message) =>
+  receive({ origin: 'null', source: frame.contentWindow, data: { patchbay: 1, ...data } })
+let id = 0
+async function call(frame: Frame, method: string, ...args: unknown[]) {
+  const reply = ++id
+  post(frame, { id: reply, method, args })
+  return await vi.waitFor(() => {
+    const message = frame.received.find((m) => m.reply === reply)
+    if (!message) throw new Error(`no reply to ${method}`)
+    return message
+  })
+}
+const extension = {
+  id: 'test.urls',
+  enabled: true,
+  errors: [],
+  manifest: {
+    main: 'extension.js',
+    permissions: ['project:read'],
+    activationEvents: ['onView:urls'],
+    contributes: { commands: [], views: [{ id: 'urls' }] },
+  },
+} as unknown as Extension
+
+async function activate() {
+  const count = frames.length
+  const started = activateView('urls')
+  await vi.waitFor(() => expect(frames.length).toBe(count + 1))
+  post(frames[count], { method: 'ready' })
+  await started
+  return frames[count]
+}
+
+beforeEach(async () => {
+  frames = []
+  stored = {}
+  vi.mocked(ipc.extensionStorageGet).mockImplementation(async () => ({ ...stored }))
+  vi.mocked(ipc.extensionStorageSet).mockImplementation(async (_id, data) => {
+    stored = data
+  })
+  vi.stubGlobal('window', {
+    addEventListener: (_type: string, fn: typeof receive) => (receive = fn),
+    removeEventListener: () => {},
+  })
+  vi.stubGlobal('document', {
+    createElement: () => {
+      const received: Message[] = []
+      const frame = {
+        sandbox: { add: () => {} },
+        dataset: {},
+        addEventListener: () => {},
+        contentWindow: { postMessage: (message: Message) => void received.push(message) },
+        received,
+        removed: false,
+        remove: () => (frame.removed = true),
+      }
+      frames.push(frame)
+      return frame
+    },
+    body: { append: () => {} },
+  })
+  useStore.setState(useStore.getInitialState())
+  useStore.getState().loadProject({
+    projectId: 'p',
+    root: '/p',
+    name: 'P',
+    schemaVersion: 4,
+    components: [],
+    links: [],
+    groups: [],
+  })
+  useStore.setState((s) => ({ extensions: { ...s.extensions, extensions: [extension] } }))
+  stop = startExtensionHost()
+})
+afterEach(() => {
+  stop()
+  vi.unstubAllGlobals()
+})
+
+test('a failed storage write fails only its own call', async () => {
+  const frame = await activate()
+  vi.mocked(ipc.extensionStorageSet).mockRejectedValueOnce(new Error('disk full'))
+  expect((await call(frame, 'storage.set', 'a', 1)).error).toContain('disk full')
+  expect(await call(frame, 'storage.get', 'a')).toMatchObject({ result: null })
+  await call(frame, 'storage.set', 'a', 2)
+  expect(await call(frame, 'storage.get', 'a')).toMatchObject({ result: 2 })
+})
+
+test('a host left behind by a worktree switch finishes its storage work, then stops', async () => {
+  const frame = await activate()
+  const reading = call(frame, 'storage.get', 'a')
+  useStore.setState({ activeTask: 'other' })
+  await reading
+  const deactivate = await vi.waitFor(() => {
+    const message = frame.received.find((m) => m.method === 'deactivate')
+    if (!message) throw new Error('not stopping yet')
+    return message
+  })
+  await call(frame, 'storage.set', 'a', 1)
+  expect(stored).toEqual({ a: 1 })
+  // Anything else from it is ignored.
+  post(frame, { id: 999, method: 'window.showMessage', args: ['late'] })
+  // Returning to the worktree waits for the old host before starting a new one.
+  useStore.setState({ activeTask: null })
+  const back = activateView('urls')
+  await new Promise((r) => setTimeout(r, 20))
+  expect(frame.removed).toBe(false)
+  expect(frames).toHaveLength(1)
+  post(frame, { reply: deactivate.id, result: null })
+  await vi.waitFor(() => expect(frames).toHaveLength(2))
+  post(frames[1], { method: 'ready' })
+  await back
+  expect(frame.removed).toBe(true)
+  expect(frame.received.some((m) => m.reply === 999)).toBe(false)
+})

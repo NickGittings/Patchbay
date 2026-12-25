@@ -11,8 +11,9 @@ export function seedAutoTask(draftKey: string, goal: string, inferred = false) {
       const target = autoDraftKey(projectId, created.id)
       if (!autoDrafts.has(target)) {
         autoDrafts.delete(draftKey)
-        // The plan the worktree has: the goal as edited in the dialog, or a newer plan it kept.
-        const goal = plan?.trim() || carried
+        // A goal typed in Auto follows the plan the worktree has: as edited in the dialog, or a
+        // newer plan it kept. Otherwise Auto keeps inferring the goal from the saved plan.
+        const goal = carried && plan !== null ? plan?.trim() || carried : ''
         if (saved || goal)
           autoDrafts.set(target, {
             ...(saved ?? emptyAutoDraft()),

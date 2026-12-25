@@ -461,7 +461,7 @@ test('a goal is written after a draft transfer, and a failure keeps it on screen
   expect(vi.mocked(planTransfer).mock.invocationCallOrder.at(-1)!).toBeLessThan(
     vi.mocked(planWrite).mock.invocationCallOrder[0],
   )
-  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p', undefined)
+  expect(then).toHaveBeenCalledExactlyOnceWith(fresh, 'p', null)
   expect(useStore.getState().unsavedGoal).toEqual({
     title: 'N',
     goal: 'Goal',

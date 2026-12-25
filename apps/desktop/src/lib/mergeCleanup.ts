@@ -328,16 +328,20 @@ export async function failedCleanup(
 ): Promise<{ message: string; unknown: boolean }> {
   const branch = job.request.sourceBranch
   const why = String(error)
-  const trees = await gitWorktrees(job.projectId).catch(() => undefined)
   const known = (message: string) => ({ message, unknown: false })
+  // Returning the original folder to its branch keeps the source and removes the destination, and
+  // its errors already say how far it got.
+  const { source } = job.request
+  if (source === projectOf(job.projectId)?.root) return known(why)
+  const trees = await gitWorktrees(job.projectId).catch(() => undefined)
+  if (trees?.some((w) => w.path === source && w.main)) return known(why)
   // A repository always has a worktree, so an empty list is one Git couldn't read.
   if (!trees?.length)
     return {
       message: `Couldn’t confirm whether worktree ${branch} was deleted: ${why}`,
       unknown: true,
     }
-  if (trees.some((w) => w.path === job.request.source))
-    return known(`Kept worktree ${branch}: ${why}`)
+  if (trees.some((w) => w.path === source)) return known(`Kept worktree ${branch}: ${why}`)
   const branches = await gitBranches(job.projectId).catch(() => undefined)
   // A repository always has a branch, so an empty list is one Git couldn't read.
   if (!branches?.length)
