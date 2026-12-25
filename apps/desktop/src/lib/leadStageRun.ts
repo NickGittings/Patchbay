@@ -136,7 +136,8 @@ export function followedAutoRuns(
  * the sessions it adopted, and the worktrees its running Auto runs work in, including runs it
  * follows after they paused for the user (`followedAutoRuns`, given `runOf`). A settled request's
  * result is its outcome text, so only stages and Auto runs still under way count. `autoRuns` holds
- * the ids of every Auto run it started, ended ones included, for `leadReview`.
+ * the ids of every Auto run it started, ended ones included, and `autoSince` when it asked for the
+ * one each worktree has now, both for `leadReview`.
  */
 export function leadLaunches(
   team: ChatTeam | undefined,
@@ -145,6 +146,7 @@ export function leadLaunches(
   const sessions = new Set(Object.keys(team?.scopes ?? {}))
   const tasks = new Set<string | null>()
   const autoRuns = new Set<string>()
+  const autoSince = new Map<string | null, number>()
   for (const request of team?.requests ?? []) {
     const stage = LEAD_STAGE_ACTIONS.includes(request.action) ? savedStage(request.result) : null
     if (stage) sessions.add(stage.sessionId)
@@ -160,11 +162,13 @@ export function leadLaunches(
     // Launches logged by earlier builds name the runId of the time, not the lasting ownership id.
     const task = auto ? auto.task : follow?.task
     const run = task === undefined ? undefined : runOf?.(task)
-    if (run && (ids.includes(run.ownershipId ?? run.runId) || ids.includes(run.runId)))
-      for (const id of [run.runId, run.ownershipId]) if (id) autoRuns.add(id)
+    if (!run || !(ids.includes(run.ownershipId ?? run.runId) || ids.includes(run.runId))) continue
+    for (const id of [run.runId, run.ownershipId]) if (id) autoRuns.add(id)
+    if (task !== undefined && request.createdMs !== undefined)
+      autoSince.set(task, request.createdMs)
   }
   if (runOf) for (const { task } of followedAutoRuns(team?.requests, runOf)) tasks.add(task)
-  return { sessions, tasks, autoRuns }
+  return { sessions, tasks, autoRuns, autoSince }
 }
 
 /**
@@ -172,13 +176,17 @@ export function leadLaunches(
  * Review sessions are reused, so an older launch says nothing about who started the current one.
  * Council members come from the team's requests, every other review from the worktrees' chat logs
  * (`simples`), which outlive the request, the Auto run and a restart. `autoRuns` are the lead's
- * (`leadLaunches`). Generations are not compared: resuming a reviewer keeps its launch.
+ * (`leadLaunches`). `autoSince` is when it asked for the run the session's worktree has now: a
+ * worktree has one run at a time, so Auto's later launches there are that run's, even logged by an
+ * earlier build under an id from a resume in between. Generations are not compared: resuming a
+ * reviewer keeps its launch.
  */
 export function leadReview(
   sessionId: string,
   team: ChatTeam | undefined,
   autoRuns: ReadonlySet<string>,
   simples: readonly (SimpleState | null | undefined)[],
+  autoSince?: number,
 ): boolean | undefined {
   let newest: { atMs: number; lead: boolean } | undefined
   const launched = (atMs: number, lead: boolean) => {
@@ -198,7 +206,9 @@ export function leadReview(
         launched(
           entry.atMs,
           origin === 'lead' ||
-            (origin === 'auto' && !!entry.autoRunId && autoRuns.has(entry.autoRunId)),
+            (origin === 'auto' &&
+              ((!!entry.autoRunId && autoRuns.has(entry.autoRunId)) ||
+                (autoSince !== undefined && entry.atMs >= autoSince))),
         )
       }
   return newest?.lead

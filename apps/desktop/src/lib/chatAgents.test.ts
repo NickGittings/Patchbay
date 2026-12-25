@@ -4,6 +4,7 @@ import {
   PLAN_SCOPE,
   REVIEW_SCOPE,
   WORKER_SCOPE,
+  type AutoRun,
   type SessionRecord,
   type SessionState,
   type Task,
@@ -372,7 +373,13 @@ const reviewerLed = (
     scopes = {},
     generation = 1,
     state,
-  }: { scopes?: object; generation?: number; state?: SimpleState | null } = {},
+    autoOf,
+  }: {
+    scopes?: object
+    generation?: number
+    state?: SimpleState | null
+    autoOf?: Parameters<typeof chatAgentCards>[0]['autoOf']
+  } = {},
 ) => {
   const led = { ...team, scopes, requests } as unknown as ChatTeam
   return chatAgentCards({
@@ -388,6 +395,7 @@ const reviewerLed = (
     jobs: [],
     allJobs: [],
     project: true,
+    autoOf,
   }).find((c) => c.sessionId === 'reviewer')?.led
 }
 
@@ -424,6 +432,29 @@ test('a lead’s reviewer keeps its line after a restart resumes it', () => {
   }
   const state = restoredSimple(JSON.parse(JSON.stringify(saved)))
   expect(reviewerLed([], [leadAuto()], { state, generation: 2 })).toBe(true)
+})
+
+test('an Auto reviewer an earlier build logged under a resumed id keeps its line', () => {
+  const run = (ownershipId: string) => (task: string | null) =>
+    task === 'auto'
+      ? ({ runId: 'third', ownershipId, status: 'running', stage: 'review' } as AutoRun)
+      : undefined
+  const requests = [
+    leadAuto({
+      state: 'running',
+      result: JSON.stringify({ task: 'auto', runId: 'first' }),
+      follow: undefined,
+      createdMs: 5,
+    }),
+  ]
+  const log = [reviewed(6, 'auto', { autoRunId: 'second' })]
+  expect(reviewerLed(log, requests, { autoOf: run('first') })).toBe(true)
+  // Left by the user's run before the lead's, or launched by the user's run that replaced it.
+  const earlier = [reviewed(4, 'auto', { autoRunId: 'mine' })]
+  expect(reviewerLed(earlier, requests, { autoOf: run('first') })).toBe(false)
+  expect(reviewerLed(log, requests, { autoOf: run('mine') })).toBe(false)
+  // The user's own review during the lead's run.
+  expect(reviewerLed([reviewed(6, 'chat')], requests, { autoOf: run('first') })).toBe(false)
 })
 
 test('a reviewer the user started has no line, whatever the lead did before or around it', () => {

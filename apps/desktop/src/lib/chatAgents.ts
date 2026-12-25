@@ -116,7 +116,7 @@ export function chatAgentCards({
     // By scope, not role: a reviewer the lead messaged is adopted and reads as a Sub-builder.
     const review =
       record.metadata.componentId === REVIEW_SCOPE
-        ? leadReview(record.id, team, launches.autoRuns, simples)
+        ? leadReview(record.id, team, launches.autoRuns, simples, launches.autoSince.get(task))
         : undefined
     return {
       worktree: task,

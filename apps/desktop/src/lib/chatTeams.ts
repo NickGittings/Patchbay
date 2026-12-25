@@ -119,6 +119,8 @@ export interface ChatTeam {
     council?: [CouncilSettings, TerminalSpec[]]
     /** A settled `startAuto`'s run, which `followLeadAuto` follows; kept once it ends. */
     follow?: unknown
+    /** Unix milliseconds; missing on requests older builds saved. */
+    createdMs?: number
     /** The open chat that owns a `startTask` request. */
     chatId?: string | null
     /** Display title of the owning chat, for cross-chat summaries. */

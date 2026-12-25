@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { useStore } from '../store'
 import { RECOVERY_NOTICE, retryOnAgent, type ChatTeam } from '../lib/chatTeams'
+import { ROLE_LABELS } from '../lib/chatIdentity'
 import { useClockNow } from '../lib/clock'
 import { planTerminals } from '../lib/plan'
 import { presetExhausted, useUsage } from '../lib/usage'
@@ -188,7 +189,7 @@ export function useCoordinationTrayRows(
       content: <>{job.terminal.name} · awaiting input</>,
       actions: (
         <button disabled={!record} onClick={() => record && openTerminal(record)}>
-          View Sub-builder terminal
+          View {job.resultKind === 'task' ? ROLE_LABELS.task : ROLE_LABELS.subBuilder} terminal
         </button>
       ),
     })

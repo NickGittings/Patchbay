@@ -11,9 +11,10 @@ const state = vi.hoisted(() => ({
   jobs: [] as ProviderJob[],
   dismissed: [] as string[],
   runState: 'running',
+  sessions: {} as Record<string, unknown>,
 }))
 vi.mock('../store', () => {
-  const store = { sessions: {}, sessionRecords: [], devices: [] }
+  const store = { sessions: state.sessions, sessionRecords: [], devices: [] }
   return {
     useStore: Object.assign((select: (s: unknown) => unknown) => select(store), {
       getState: () => store,
@@ -100,6 +101,30 @@ test.each([
   } else {
     expect(alerts).toBe('')
   }
+})
+
+test.each([
+  ['task', 'View Task terminal'],
+  ['code', 'View Sub-builder terminal'],
+] as const)('a waiting %s assignment names its terminal %s', (resultKind, label) => {
+  state.jobs = [
+    {
+      id: 'waiting',
+      terminal: { name: 'Codex' },
+      state: 'running',
+      sessionId: 'worker',
+      resultKind,
+    } as ProviderJob,
+  ]
+  state.sessions.worker = { running: true, status: { agent: { state: 'needsInput' } } }
+  const html = renderToStaticMarkup(
+    createElement(Alerts, {
+      openTerminal: vi.fn(),
+      team: { id: 'team', projectId: 'p', state: 'running', messages: [] } as unknown as ChatTeam,
+    }),
+  )
+  delete state.sessions.worker
+  expect(html).toContain(label)
 })
 
 test('a report reads as labelled sections and leaves out empty ones', () => {
