@@ -4,18 +4,25 @@ import { projectRelink } from '../lib/ipc'
 import { reloadSavedMap, saveMapNow } from '../lib/mapSave'
 import { closeProjectTab } from '../lib/project'
 import { forgetMainWorktree, refreshMainWorktree } from '../lib/mainWorktree'
+import { DRIVEN_ELSEWHERE } from '../lib/orchestration'
 import DamagedFileNotice from './DamagedFileNotice'
 import ServiceBanner from './ServiceBanner'
 
 /** Recovery and map-save failures stay visible even with utility panels closed. */
 export default function RecoveryBanners() {
   const damage = useStore((s) => s.orchestrationDamage[s.activeProjectId ?? ''])
+  const elsewhere = useStore((s) => s.drivenElsewhere[s.activeProjectId ?? ''])
   const active = useStore((s) => s.projects[s.activeProjectId ?? ''])
   return (
     <>
       <ServiceBanner />
       {active && damage && (
         <DamagedFileNotice key={active.id} projectId={active.id} damage={damage} />
+      )}
+      {active && elsewhere && (
+        <div className="recovery-banner" role="status">
+          <span>{DRIVEN_ELSEWHERE} Its agent teams and runs can’t be shown here until then.</span>
+        </div>
       )}
       {active?.mapSave?.status === 'error' && (
         <div className="recovery-banner" role="alert">

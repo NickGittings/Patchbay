@@ -1,9 +1,9 @@
 //! Session transport for chat coordination. All durable scheduling decisions live in core.
-use crate::orchestration::RESTORED;
+use crate::orchestration::{RESTORED, drive};
 use crate::{AppState, CmdResult, blocking, err, task_repo};
 use patchbay_core::{
     orchestration::{
-        self, Restoring,
+        self,
         chat::{self, Control, Team},
     },
     session::{Record, Request},
@@ -31,20 +31,19 @@ pub async fn chat_teams(
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<Team>> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
     blocking(move || {
+        let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
-        let mut restored = RESTORED.lock().unwrap();
-        let restoring = !restored.contains(&project_id);
-        let mode = Restoring::from(restoring);
-        orchestration::reconcile_at(&root, &project_id, &records, mode, sampled_ms).map_err(err)?;
-        let teams = chat::reconcile(&root, &project_id, &records, mode).map_err(err)?;
-        restored.insert(project_id.clone());
-        drop(restored);
-        if !restoring {
+        let (teams, first) =
+            RESTORED
+                .lock()
+                .unwrap()
+                .reconcile_chat(&root, &project_id, &records, sampled_ms)?;
+        if !first {
             for team in &teams {
                 let mut call = |mut request: Request| {
                     if let Request::NewConversation { spec, metadata, .. } = &mut request {
@@ -106,22 +105,15 @@ pub async fn chat_team_initialize(
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
+        let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         let mut restored = RESTORED.lock().unwrap();
-        if !restored.contains(&project_id) {
-            orchestration::reconcile_at(
-                &root,
-                &project_id,
-                &records,
-                Restoring::Interrupted,
-                sampled_ms,
-            )
-            .map_err(err)?;
-            restored.insert(project_id.clone());
+        if !restored.is_paused(&project_id) {
+            restored.reconcile(&root, &project_id, &records, sampled_ms)?;
         }
         drop(restored);
         let target = target(&root, seed.task.as_deref())?;
@@ -141,9 +133,10 @@ pub async fn chat_team_control(
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
+        let _driver = drive(&scoped, &root, &project_id)?;
         apply_control(&root, &project_id, &id, control, &|| bridge.list(), &|id| {
             bridge.call(Request::Stop { id })
         })
@@ -331,7 +324,7 @@ pub async fn chat_history_read(
     window: WebviewWindow,
     project_id: String,
     state: State<'_, AppState>,
-) -> CmdResult<Option<serde_json::Value>> {
+) -> CmdResult<patchbay_core::chat_history::Saved> {
     crate::main_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     blocking(move || patchbay_core::chat_history::read(&root, &project_id).map_err(err)).await
@@ -341,12 +334,15 @@ pub async fn chat_history_write(
     window: WebviewWindow,
     project_id: String,
     document: serde_json::Value,
+    revision: String,
     state: State<'_, AppState>,
-) -> CmdResult<()> {
+) -> CmdResult<bool> {
     crate::main_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
-    blocking(move || patchbay_core::chat_history::write(&root, &project_id, &document).map_err(err))
-        .await
+    blocking(move || {
+        patchbay_core::chat_history::write(&root, &project_id, &document, &revision).map_err(err)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn chat_team_message(
@@ -359,8 +355,9 @@ pub async fn chat_team_message(
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     blocking(move || {
+        let _driver = drive(&scoped, &root, &project_id)?;
         chat::side_message(&root, &project_id, &id, &assignment, message_id, text).map_err(err)
     })
     .await
@@ -375,8 +372,9 @@ pub async fn auto_worktree_ownership(
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
     crate::main_only(&window)?;
-    let (root, _) = task_repo(&state, &project_id)?;
+    let (root, scoped) = task_repo(&state, &project_id)?;
     blocking(move || {
+        let _driver = drive(&scoped, &root, &project_id)?;
         let tree = if acquire {
             target(&root, task.as_deref())?
         } else {
@@ -402,6 +400,7 @@ pub async fn chat_team_new_lead(
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
     blocking(move || {
+        let _driver = drive(&scoped, &root, &project_id)?;
         let project = access.restrict(project, &[]).map_err(err)?;
         let records: Vec<Record> = bridge.list()?;
         chat::new_lead(
@@ -436,6 +435,7 @@ pub async fn chat_team_delegate_shared(
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
     blocking(move || {
+        let _driver = drive(&scoped, &root, &project_id)?;
         let project = access.restrict(project, &[]).map_err(err)?;
         let team = chat::list(&root, &project_id)
             .map_err(err)?
@@ -484,6 +484,8 @@ pub async fn chat_continue(
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<chat::Continuation> {
+        let _driver = drive(&scoped, &root, &project_id)
+            .map_err(|e| ContinuationFailure::new(FailureKind::Configuration, e))?;
         let project = access
             .restrict(project, &[])
             .map_err(|e| ContinuationFailure::new(FailureKind::Access, e.to_string()))?;
@@ -582,9 +584,11 @@ mod tests {
 
     /// A team with one round, whose failed assignment `a` still has a live agent.
     fn team_with_failed_job(sibling: JobState) -> (Repo, String, Vec<Record>) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "patchbay-control-{}-{sibling:?}",
-            std::process::id()
+            "patchbay-control-{}-{}-{sibling:?}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -724,5 +728,190 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*stopped.borrow(), ["worker"]);
+    }
+
+    #[test]
+    fn provider_runs_restoring_first_still_defers_the_first_chat_pass() {
+        let (repo, _, records) = team_with_failed_job(JobState::Failed);
+        let file = patchbay_core::tasks::store_dir(&repo.0)
+            .unwrap()
+            .join("orchestration.json");
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        store["teams"][0]["requests"] = serde_json::json!([{
+            "id": "req-1", "action": "startPlan", "settings": {"goal": "Plan"},
+            "state": "starting", "result": null, "council": null, "councilRun": null
+        }]);
+        std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+
+        let mut restored = crate::orchestration::Restored::default();
+        restored
+            .reconcile(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(restored.is_paused("p"));
+        let teams = chat::list(&repo.0, "p").unwrap();
+        assert_eq!(teams[0].requests[0].state, chat::WorkflowState::Uncertain);
+
+        let (teams, first) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(first);
+        assert_eq!(teams[0].requests[0].state, chat::WorkflowState::Uncertain);
+
+        let (_, second) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(!second);
+    }
+
+    #[test]
+    fn a_failed_chat_pass_does_not_pause_again() {
+        let (repo, _, records) = team_with_failed_job(JobState::Failed);
+        let file = patchbay_core::tasks::store_dir(&repo.0)
+            .unwrap()
+            .join("orchestration.json");
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        store["runs"] = serde_json::json!([]);
+        store["teams"][0]["informationRequests"] = serde_json::json!([{
+            "id": "q", "recipient": "missing-session", "generation": 1,
+            "question": "Status?", "response": null, "error": null
+        }]);
+        store["teams"][0]["messages"] = serde_json::json!([{
+            "id": "ask-failed-q", "sequence": 1, "sender": "patchbay",
+            "recipient": "lead", "assignment": null, "text": "conflicting text",
+            "state": "delivered", "generation": null, "passive": false
+        }]);
+        std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+
+        let mut restored = crate::orchestration::Restored::default();
+        assert!(
+            restored
+                .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+                .is_err()
+        );
+        assert!(restored.is_paused("p"));
+        let paused = chat::list(&repo.0, "p").unwrap();
+        assert_eq!(paused[0].state, orchestration::State::Paused);
+        assert_eq!(
+            paused[0].error.as_deref(),
+            Some(orchestration::RESTART_NOTICE)
+        );
+
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        store["teams"][0]["messages"] = serde_json::json!([]);
+        store["teams"][0]["state"] = serde_json::json!("running");
+        store["teams"][0]["error"] = serde_json::Value::Null;
+        std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+
+        let (teams, first) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(first);
+        assert_eq!(teams[0].state, orchestration::State::Running);
+        assert!(teams[0].information_requests[0].error.is_some());
+    }
+
+    #[test]
+    fn recovering_state_restores_the_project_again() {
+        let (repo, _, records) = team_with_failed_job(JobState::Failed);
+        let mut restored = crate::orchestration::Restored::default();
+        let (_, first) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(first);
+        assert!(restored.is_paused("p"));
+
+        restored.forget("p");
+        assert!(!restored.is_paused("p"));
+        let (_, again) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(again);
+    }
+
+    #[test]
+    fn reopening_a_project_reuses_the_driver_a_running_command_holds() {
+        let (repo, _, _) = team_with_failed_job(JobState::Failed);
+        let mut restored = crate::orchestration::Restored::default();
+        let running = restored.drive(&repo.0, "p").unwrap();
+        restored.release("p");
+        let reopened = restored.drive(&repo.0, "p").unwrap();
+        assert!(std::sync::Arc::ptr_eq(&running, &reopened));
+
+        // Closed for good, the last command gives the lock up.
+        restored.release("p");
+        drop((running, reopened));
+        assert!(
+            orchestration::drive_as(&repo.0, "p", "other-process")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_command_cannot_drive_a_project_closed_since_it_started() {
+        let (repo, _, _) = team_with_failed_job(JobState::Failed);
+        let scoped = crate::ProjectAccess::default();
+        drop(drive(&scoped, &repo.0, "closing").unwrap());
+        scoped
+            .closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        RESTORED.lock().unwrap().release("closing");
+        assert!(drive(&scoped, &repo.0, "closing").is_err());
+        assert!(
+            orchestration::drive_as(&repo.0, "closing", "other-process")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn driver_takeover_forgets_project_but_same_process_release_does_not() {
+        let (repo, _, records) = team_with_failed_job(JobState::Failed);
+        let mut restored = crate::orchestration::Restored::default();
+        let d1 = restored.drive(&repo.0, "p").unwrap();
+        assert!(d1.taken_over());
+        let (_, first) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(first);
+        assert!(restored.is_paused("p"));
+        let (_, second) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(!second);
+
+        // Releasing and re-acquiring in the same process preserves restore state.
+        drop(d1);
+        restored.release("p");
+        let d2 = restored.drive(&repo.0, "p").unwrap();
+        assert!(!d2.taken_over());
+        assert!(restored.is_paused("p"));
+        let (_, after_reopen) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(!after_reopen);
+
+        // Another process taking over while released causes the next drive here to forget state.
+        drop(d2);
+        restored.release("p");
+        let other = orchestration::drive_as(&repo.0, "p", "other-process")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            restored.drive(&repo.0, "p").unwrap_err(),
+            orchestration::DRIVEN_ELSEWHERE
+        );
+        drop(other);
+
+        let d3 = restored.drive(&repo.0, "p").unwrap();
+        assert!(d3.taken_over());
+        assert!(!restored.is_paused("p"));
+        let (_, after_takeover) = restored
+            .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+            .unwrap();
+        assert!(after_takeover);
     }
 }

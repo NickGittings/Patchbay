@@ -1,10 +1,11 @@
 //! Machine-local identities and recovery state; never written into patchbay.json.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 pub const VERSION: u32 = 1;
 /// Patchbay's machine-local state folder (`$PATCHBAY_STATE_DIR` or `~/.patchbay`).
@@ -155,6 +156,88 @@ pub fn lock(path: &Path) -> Result<File> {
         options.mode(0o600);
     }
     Ok(options.open(path)?)
+}
+
+/// Open the lock file at `path`, protecting its folder the first time this process uses it.
+/// Polls take these locks constantly, and [`private_dir`] starts two processes on Windows.
+///
+/// # Errors
+/// Fails if the parent directory cannot be prepared or the lock file cannot be opened.
+pub(crate) fn private_lock(path: &Path) -> Result<File> {
+    static PROTECTED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+    let parent = path.parent().context("Missing parent directory")?;
+    let known = PROTECTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|dirs| dirs.contains(parent));
+    // A folder deleted since is created and protected again.
+    if known && parent.is_dir() {
+        return lock(path);
+    }
+    private_dir(parent)?;
+    PROTECTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .insert(parent.to_path_buf());
+    lock(path)
+}
+
+/// Whether the filesystem has no working file locks, as on some network and mounted volumes.
+/// macOS reports `ENOTSUP`, and network volumes `ENOLCK`, without a stable [`std::io::ErrorKind`].
+pub(crate) fn locks_unsupported(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use rustix::io::Errno;
+        Errno::from_io_error(error)
+            .is_some_and(|e| e == Errno::NOTSUP || e == Errno::OPNOTSUPP || e == Errno::NOLCK)
+    }
+    #[cfg(not(unix))]
+    false
+}
+
+/// Holds a cross-process file lock and an in-process mutex for a shared store.
+/// The file lock is released before the in-process mutex on drop.
+pub struct StoreGuard {
+    file: Option<File>,
+    _process: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for StoreGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
+/// Acquire an in-process mutex and a cross-process file lock at `path`.
+///
+/// Falls back to in-process locking when the filesystem has no working file locks.
+///
+/// # Errors
+/// Fails if the parent directory cannot be prepared, the lock file cannot be opened, or
+/// locking fails although the filesystem supports it.
+pub fn store_lock(process: &'static std::sync::Mutex<()>, path: &Path) -> Result<StoreGuard> {
+    let guard = process
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let file = private_lock(path)?;
+    match file.lock() {
+        Ok(()) => Ok(StoreGuard {
+            file: Some(file),
+            _process: guard,
+        }),
+        Err(error) if locks_unsupported(&error) => Ok(StoreGuard {
+            file: None,
+            _process: guard,
+        }),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Write then rename, owner-only, synced to disk.
@@ -412,6 +495,85 @@ pub fn relink_project(workspace: &Workspace, id: &str, chosen: &Loaded) -> Resul
     relink(&home()?.join("workspaces"), id, &chosen.root)
 }
 
+/// Re-run `test_name` across `writers` child processes released together via a start file.
+///
+/// In a child process, waits for the start file, executes `child`, and returns without running
+/// `setup` or `verify`. In the parent process, runs `setup`, spawns all children, releases them
+/// together once ready, waits for success, and runs `verify`.
+#[cfg(test)]
+pub(crate) fn run_concurrent_writers(
+    test_name: &str,
+    writers: usize,
+    setup: impl FnOnce() -> PathBuf,
+    child: impl FnOnce(&Path, usize),
+    verify: impl FnOnce(&Path),
+) {
+    const ROOT_ENV: &str = "PATCHBAY_CONCURRENT_WRITER_ROOT";
+    const ID_ENV: &str = "PATCHBAY_CONCURRENT_WRITER_ID";
+    const START_ENV: &str = "PATCHBAY_CONCURRENT_WRITER_START";
+    const READY_ENV: &str = "PATCHBAY_CONCURRENT_WRITER_READY";
+    if let (Some(child_root), Some(id), Some(start), Some(ready)) = (
+        std::env::var_os(ROOT_ENV),
+        std::env::var_os(ID_ENV),
+        std::env::var_os(START_ENV),
+        std::env::var_os(READY_ENV),
+    ) {
+        let id: usize = id.to_string_lossy().parse().unwrap();
+        std::fs::write(PathBuf::from(ready).join(format!("ready-{id}")), b"1").unwrap();
+        let start = PathBuf::from(start);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !start.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            start.exists(),
+            "Timed out waiting for concurrent writer start"
+        );
+        child(Path::new(&child_root), id);
+        return;
+    }
+    let root = setup();
+    let sync_dir = std::env::temp_dir().join(format!("patchbay-sync-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&sync_dir).unwrap();
+    let start = sync_dir.join("start");
+    let exe = std::env::current_exe().unwrap();
+    let mut children = Vec::with_capacity(writers);
+    for id in 0..writers {
+        children.push(
+            std::process::Command::new(&exe)
+                .args(["--exact", test_name, "--nocapture"])
+                .env(ROOT_ENV, &root)
+                .env(ID_ENV, id.to_string())
+                .env(START_ENV, &start)
+                .env(READY_ENV, &sync_dir)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if (0..writers).all(|id| sync_dir.join(format!("ready-{id}")).exists()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::fs::write(&start, b"go").unwrap();
+    for (id, child) in children.into_iter().enumerate() {
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "concurrent writer {id} failed ({:?}):\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+    let _ = std::fs::remove_dir_all(&sync_dir);
+    verify(&root);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,6 +608,40 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         private_dir(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn volumes_without_file_locks_are_recognized() {
+        use rustix::io::Errno;
+        for errno in [Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOLCK] {
+            assert!(locks_unsupported(&errno.into()), "{errno:?}");
+        }
+        for errno in [Errno::WOULDBLOCK, Errno::ACCESS, Errno::IO] {
+            assert!(!locks_unsupported(&errno.into()), "{errno:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_locks_protect_their_folder_only_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch().join("store");
+        let path = dir.join("store.lock");
+        let mode = || std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_lock(&path).unwrap();
+        assert_eq!(mode(), 0o700);
+        // Left as changed: a later lock doesn't pay for protecting the folder again.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_lock(&path).unwrap();
+        assert_eq!(mode(), 0o755);
+        // A deleted folder comes back protected.
+        std::fs::remove_dir_all(&dir).unwrap();
+        private_lock(&path).unwrap();
+        assert_eq!(mode(), 0o700);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]

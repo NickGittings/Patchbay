@@ -202,9 +202,8 @@ fn read(root: &Path) -> Result<Vec<Story>> {
 }
 
 fn modify<T>(root: &Path, change: impl FnOnce(&mut Vec<Story>) -> Result<T>) -> Result<T> {
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tasks::store_dir(root)?;
+    let _guard = workspace::store_lock(&LOCK, &dir.join("stories.lock"))?;
     let mut stories = read(root)?;
     let previous = stories.clone();
     let out = change(&mut stories)?;
@@ -212,7 +211,7 @@ fn modify<T>(root: &Path, change: impl FnOnce(&mut Vec<Story>) -> Result<T>) -> 
         return Ok(out);
     }
     workspace::atomic_write(
-        &tasks::store_dir(root)?.join("stories.json"),
+        &dir.join("stories.json"),
         &serde_json::to_vec_pretty(&Store {
             version: 1,
             stories,
@@ -2059,5 +2058,44 @@ mod tests {
             .is_err()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_writers_do_not_lose_story_updates() {
+        workspace::run_concurrent_writers(
+            "stories::tests::concurrent_writers_do_not_lose_story_updates",
+            4,
+            repo,
+            |root, writer| {
+                for i in 0..25 {
+                    create(
+                        root,
+                        StoryDraft {
+                            kind: StoryKind::Story,
+                            title: format!("Story {writer}-{i}"),
+                            parent: None,
+                            description: String::new(),
+                            acceptance: vec![],
+                            components: vec![],
+                        },
+                    )
+                    .unwrap();
+                }
+            },
+            |root| {
+                let stories = load(root).unwrap();
+                assert_eq!(stories.len(), 100);
+                for writer in 0..4 {
+                    for i in 0..25 {
+                        let title = format!("Story {writer}-{i}");
+                        assert!(
+                            stories.iter().any(|s| s.title == title),
+                            "missing story {title}"
+                        );
+                    }
+                }
+                let _ = std::fs::remove_dir_all(root);
+            },
+        );
     }
 }

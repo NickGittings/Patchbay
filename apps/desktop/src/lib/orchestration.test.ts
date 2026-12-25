@@ -15,6 +15,7 @@ import { restoredAuto } from './autoRestore'
 import {
   controlProviderRun,
   createProviderRun,
+  DRIVEN_ELSEWHERE,
   driveProviderRuns,
   readyJobs,
   type ProviderJob,
@@ -302,6 +303,35 @@ test('the watcher checks for damage only on failure and clears it after recovery
     expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === 'orchestration_damage')).toHaveLength(
       1,
     )
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
+})
+
+test('the watcher reports a project another Patchbay coordinates until it can drive it', async () => {
+  // Mirrors orchestration::DRIVEN_ELSEWHERE.
+  expect(DRIVEN_ELSEWHERE).toBe(
+    'Another Patchbay is coordinating this project. Continue there, or close the project there first.',
+  )
+  const { watchProviderRuns } = await import('./orchestration')
+  setup()
+  useStore.setState({ serviceConnected: true })
+  let elsewhere = true
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (elsewhere && (command === 'provider_runs' || command === 'chat_teams'))
+      throw DRIVEN_ELSEWHERE
+    return [] as never
+  })
+  vi.useFakeTimers()
+  const stop = watchProviderRuns()
+  try {
+    await vi.advanceTimersByTimeAsync(1)
+    expect(useStore.getState().drivenElsewhere.p).toBe(true)
+    expect(vi.mocked(invoke).mock.calls.some(([c]) => c === 'orchestration_damage')).toBe(false)
+    elsewhere = false
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(useStore.getState().drivenElsewhere.p).toBeUndefined()
   } finally {
     stop()
     vi.useRealTimers()

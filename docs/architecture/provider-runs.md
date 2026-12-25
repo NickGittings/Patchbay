@@ -59,6 +59,29 @@ and verdicts. The desktop exposes typed run creation, inspection, control and la
 bridge fixes project, run membership and role from the authenticated session; agents cannot select
 another run in command arguments.
 
+Slow orchestration operations (merges, job launches, lead continuation, lead replacement, delivery,
+destructive controls such as Stop/Cancel/Discard/Retry, and retiring a deleted task's team) serialize per
+project under a cross-process work lock (`work-<key>.lock`) while releasing `orchestration.lock` around
+Git mutations, hooks, cleanliness/revision checks, and session service calls. Integration saves
+`JobState::Integrating` and `integration_base` before writing the integration journal and running `git
+merge`, then settles on freshly loaded state. It holds a second per-project lock (`merge-<key>.lock`)
+throughout, and `load` skips adopting a matching `Integrating` journal only while that lock is held
+(`merging`), so concurrent polls do not pause an active merge, and one a crash cut off pauses its run
+even while other work holds the work lock; the next write saves that pause. A launch saves its new worker
+worktree on the job at once, and is deferred if the job's model changed while it was prepared. Also,
+non-restoring reconciles leave `Launching` jobs and resets alone while `work_busy` is true. Polled
+`replace_lead` and `deliver` try the work lock and defer when busy.
+
+Only one Patchbay process drives a project's orchestration at a time, enforced by a per-project driver
+lock (`driver-<key>.lock`) holding the last driver's per-process token. The desktop acquires and retains
+the `Driver` handle in `Restored` for orchestration and Chat commands (returning `DRIVEN_ELSEWHERE` to
+any second process, which the watcher keeps in `drivenElsewhere` for a banner) and releases it on
+`project_close`; a command that resolved the project before the close can't drive it again, and a project
+reopened while one still runs reuses its driver. Filesystems without file locks can't exclude another
+process, so every one drives there. Reopening in the same process keeps its restore state; another
+process taking over sets `taken_over` so the next drive forgets prior restore state and pauses
+interrupted work like a restart.
+
 Run `npm run smoke:providers` from `apps/desktop` for the fake-provider scan, plan, sub-builder,
 integration, validation and review flow. `npm run smoke:auto` retains coverage of the single-agent
 Auto path. Unit coverage includes ownership, staleness, dependencies, worktree isolation, clean

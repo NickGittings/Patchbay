@@ -1062,9 +1062,12 @@ pub fn initialize(
 /// with it. Returns the team's agent sessions, wherever they run, for the caller to close.
 /// Isolated worker worktrees stay, since they can hold unintegrated commits.
 ///
+/// Waits for a launch, lead replacement or merge under way, so the sessions it returns exist.
+///
 /// # Errors
 /// Fails when the orchestration store can't be read or saved.
 pub fn retire_task(root: &Path, project: &str, task: Option<&str>) -> Result<Vec<String>> {
+    let _work = work_lock(root, project)?;
     modify(root, |s| {
         let Some(index) = s
             .teams
@@ -1198,13 +1201,16 @@ pub(crate) fn add_lead_worktree(
     )
 }
 pub fn list(root: &Path, project: &str) -> Result<Vec<Team>> {
-    modify(root, |s| {
-        Ok(s.teams
-            .iter()
-            .filter(|t| t.project_id == project)
-            .cloned()
-            .collect())
-    })
+    let path = file(root)?;
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(vec![]);
+    }
+    let _guard = store_lock(root)?;
+    Ok(load(root)?
+        .teams
+        .into_iter()
+        .filter(|t| t.project_id == project)
+        .collect())
 }
 // Generated inbox keys include a prefix in addition to the caller's full ID.
 const MESSAGE_ID_LIMIT: usize = ID_LIMIT + 32;
@@ -1419,12 +1425,161 @@ pub(crate) fn with_lead<T>(
     refusal: &'static str,
     edit: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    let _guard = super::LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = store_lock(root)?;
     let (_, who) = actor(&load(root)?, launch, records)?;
     ensure!(who == LEAD_RECIPIENT, refusal);
     edit()
+}
+
+fn integrate_command(
+    root: &Path,
+    launch: &LaunchContext,
+    records: &[Record],
+    assignment: &str,
+) -> Result<Team> {
+    let _work = work_lock(root, &launch.project_id)?;
+    let _merge = merge_lock(root, &launch.project_id)?;
+    let inspected = {
+        let tree = {
+            let _guard = store_lock(root)?;
+            let store = load(root)?;
+            actor(&store, launch, records).ok().and_then(|(index, _)| {
+                let team_id = &store.teams[index].id;
+                store
+                    .runs
+                    .iter()
+                    .find(|r| {
+                        r.chat_team.as_deref() == Some(team_id)
+                            && r.jobs.iter().any(|j| j.id == assignment)
+                    })
+                    .map(|r| PathBuf::from(&r.target))
+            })
+        };
+        tree.map(|tree| {
+            let res = clean(&tree);
+            (tree, res)
+        })
+    };
+    enum Step {
+        Done(Box<Team>),
+        Merge {
+            team_id: String,
+            run_id: String,
+            tree: PathBuf,
+            commit: String,
+            intent: Box<Job>,
+        },
+    }
+    let step = modify(root, |s| {
+        let (index, who) = actor(s, launch, records)?;
+        let mut t = s.teams[index].clone();
+        let lead = who == LEAD_RECIPIENT;
+        ensure!(
+            lead || member(s, &t, &who).is_some(),
+            "Existing agents may inspect and coordinate messages only"
+        );
+        ensure!(
+            lead && t.state == State::Running && t.reset.is_none(),
+            "Integration is paused"
+        );
+        let r = s
+            .runs
+            .iter_mut()
+            .find(|r| {
+                r.chat_team.as_deref() == Some(&t.id) && r.jobs.iter().any(|j| j.id == assignment)
+            })
+            .ok_or_else(|| anyhow!("Unknown assignment"))?;
+        if r.jobs
+            .iter()
+            .any(|j| j.id == assignment && j.state == JobState::Integrated)
+        {
+            return Ok(Step::Done(Box::new(t)));
+        }
+        ensure!(r.state != State::Stopped, "Round was stopped");
+        // Resolution of a journalled merge is allowed after explicit Resume.
+        r.state = State::Running;
+        match prepare_integrate(
+            r,
+            assignment,
+            inspected.as_ref().map(|(tree, res)| (tree.as_path(), res)),
+        ) {
+            Ok(IntegratePlan::AlreadyDone) => Ok(Step::Done(Box::new(t))),
+            Ok(IntegratePlan::Adopted) => {
+                settle_round(r);
+                t.checkpoint_required = true;
+                s.teams[index] = t.clone();
+                Ok(Step::Done(Box::new(t)))
+            }
+            Ok(IntegratePlan::Merge {
+                run_id,
+                tree,
+                commit,
+                intent,
+            }) => {
+                let team_id = t.id.clone();
+                s.teams[index] = t;
+                Ok(Step::Merge {
+                    team_id,
+                    run_id,
+                    tree,
+                    commit,
+                    intent,
+                })
+            }
+            Err(e) => {
+                t.state = State::Paused;
+                hold_requests(&mut t);
+                t.error = r.error.clone().or_else(|| Some(e.to_string()));
+                s.teams[index] = t;
+                Err(e)
+            }
+        }
+    })?;
+    let Step::Merge {
+        team_id,
+        run_id,
+        tree,
+        commit,
+        intent,
+    } = step
+    else {
+        let Step::Done(t) = step else { unreachable!() };
+        return Ok(*t);
+    };
+    let merge_result = write_journal_and_merge(&tree, &run_id, assignment, &commit, &intent);
+    modify(root, |s| {
+        let r = get(s, &run_id)?;
+        let job_index = r
+            .jobs
+            .iter()
+            .position(|j| j.id == assignment)
+            .ok_or_else(|| anyhow!("Unknown assignment"))?;
+        match merge_result {
+            Ok(Ok(())) => {
+                finish_integrate(r, job_index, &tree)?;
+                settle_round(r);
+                let t = team(s, &launch.project_id, &team_id)?;
+                t.checkpoint_required = true;
+                Ok(t.clone())
+            }
+            Ok(Err(error)) => {
+                fail_integrate(r, job_index, assignment, &error);
+                let r_error = r.error.clone();
+                let t = team(s, &launch.project_id, &team_id)?;
+                t.state = State::Paused;
+                hold_requests(t);
+                t.error = r_error.or_else(|| Some(error.to_string()));
+                Err(error)
+            }
+            Err(error) => {
+                let t = team(s, &launch.project_id, &team_id)?;
+                t.state = State::Paused;
+                hold_requests(t);
+                t.error = Some(error.to_string());
+                Err(error)
+            }
+        }
+    })
 }
 
 /// Authenticated members derive their own team and task; caller-supplied team IDs are forbidden.
@@ -1435,6 +1590,67 @@ pub fn command(
     records: &[Record],
     command: Command,
 ) -> Result<Team> {
+    if let Command::Integrate { assignment } = command {
+        return integrate_command(root, launch, records, &assignment);
+    }
+    let delegate_clean = match &command {
+        Command::Delegate { id, assignments }
+            if assignments
+                .iter()
+                .any(|a| a.result_kind == ResultKind::Code) =>
+        {
+            let snap = {
+                let _guard = store_lock(root)?;
+                let store = load(root)?;
+                // Cheap refusals first: `modify` reports them without reading the worktree.
+                actor(&store, launch, records)
+                    .ok()
+                    .filter(|(index, who)| {
+                        let t = &store.teams[*index];
+                        who == LEAD_RECIPIENT
+                            && t.state == State::Running
+                            && t.reset.is_none()
+                            && !t.checkpoint.goal.trim().is_empty()
+                            && sub_builders_enabled(t)
+                            && !store.runs.iter().any(|r| {
+                                r.id == *id
+                                    || (r.chat_team.as_deref() == Some(&t.id)
+                                        && !matches!(r.state, State::Complete | State::Stopped))
+                            })
+                    })
+                    .map(|(index, _)| {
+                        let t = &store.teams[index];
+                        (t.id.clone(), t.target.clone())
+                    })
+            };
+            snap.map(|(team_id, target)| {
+                let res = clean(Path::new(&target));
+                (team_id, target, res)
+            })
+        }
+        _ => None,
+    };
+    let result_check = if matches!(command, Command::Result { .. }) {
+        let snap = {
+            let _guard = store_lock(root)?;
+            let store = load(root)?;
+            actor(&store, launch, records)
+                .ok()
+                .and_then(|(index, who)| {
+                    let t = &store.teams[index];
+                    member(&store, t, &who)
+                        .map(|j| (j.request_id.clone(), j.task.clone(), j.base.clone()))
+                })
+        };
+        snap.and_then(|(request_id, task_id, base)| {
+            let id = task_id.as_deref()?;
+            let task = tasks::find(root, id);
+            let clean_res = task.as_ref().ok().map(|t| clean(Path::new(&t.worktree)));
+            Some((request_id, task_id, base, task, clean_res))
+        })
+    } else {
+        None
+    };
     modify(root, |s| {
         let (index, who) = actor(s, launch, records)?;
         let mut t = s.teams[index].clone();
@@ -1938,7 +2154,14 @@ pub fn command(
                         .iter()
                         .any(|a| a.result_kind == ResultKind::Code)
                 {
-                    clean(tree)?;
+                    match delegate_clean {
+                        Some((team_id, target, res)) if team_id == t.id && target == run_target => {
+                            res?;
+                        }
+                        _ => {
+                            anyhow::bail!("Team target changed while checking worktree cleanliness")
+                        }
+                    }
                 }
                 let mut coordinator = Job::new(t.lead.preset.clone());
                 coordinator.session_id = Some(t.lead.session_id.clone());
@@ -2204,14 +2427,20 @@ pub fn command(
                         "Result already submitted"
                     );
                 }
-                let task = tasks::find(
-                    root,
-                    j.task
-                        .as_deref()
-                        .ok_or_else(|| anyhow!("No worker checkout"))?,
-                )?;
+                let _task_id = j
+                    .task
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("No worker checkout"))?;
+                let (task, clean_res) = match result_check {
+                    Some((request_id, task_id, base, task_res, clean_res))
+                        if j.request_id == request_id && j.task == task_id && j.base == base =>
+                    {
+                        (task_res?, clean_res)
+                    }
+                    _ => anyhow::bail!("Worker assignment changed while checking worktree"),
+                };
                 let tree = Path::new(&task.worktree);
-                clean(tree)?;
+                clean_res.unwrap_or_else(|| clean(tree))?;
                 ensure!(
                     commit.chars().all(|c| c.is_ascii_hexdigit())
                         && commit == head(tree)?
@@ -2251,39 +2480,7 @@ pub fn command(
                 }
                 resume_after_submission(r);
             }
-            Command::Integrate { assignment } => {
-                ensure!(
-                    lead && t.state == State::Running && t.reset.is_none(),
-                    "Integration is paused"
-                );
-                let r = s
-                    .runs
-                    .iter_mut()
-                    .find(|r| {
-                        r.chat_team.as_deref() == Some(&t.id)
-                            && r.jobs.iter().any(|j| j.id == assignment)
-                    })
-                    .ok_or_else(|| anyhow!("Unknown assignment"))?;
-                if r.jobs
-                    .iter()
-                    .any(|j| j.id == assignment && j.state == JobState::Integrated)
-                {
-                    return Ok(t);
-                }
-                ensure!(r.state != State::Stopped, "Round was stopped");
-                // Resolution of a journalled merge is allowed after explicit Resume.
-                r.state = State::Running;
-                let result = integrate(r, &assignment);
-                if let Err(e) = result {
-                    t.state = State::Paused;
-                    hold_requests(&mut t);
-                    t.error = r.error.clone().or_else(|| Some(e.to_string()));
-                    s.teams[index] = t;
-                    return Err(e);
-                }
-                settle_round(r);
-                t.checkpoint_required = true;
-            }
+            Command::Integrate { .. } => unreachable!(),
             Command::Finish { validation } => {
                 ensure!(
                     lead && t.state == State::Running
@@ -2777,6 +2974,14 @@ pub fn control(
     control: Control,
     records: &[Record],
 ) -> Result<Team> {
+    let _work = if matches!(
+        control,
+        Control::Catalog { .. } | Control::Settings { .. } | Control::RequestState { .. }
+    ) {
+        None
+    } else {
+        Some(work_lock(root, project)?)
+    };
     modify(root, |s| {
         let mut t = team(s, project, id)?.clone();
         match control {
@@ -4557,9 +4762,20 @@ pub fn reconcile(
     records: &[Record],
     restoring: impl Into<Restoring>,
 ) -> Result<Vec<Team>> {
-    let mode = restoring.into();
+    reconcile_inner(root, project, records, restoring.into(), true)
+}
+
+fn reconcile_inner(
+    root: &Path,
+    project: &str,
+    records: &[Record],
+    mode: Restoring,
+    check_work_busy: bool,
+) -> Result<Vec<Team>> {
     let restoring = mode != Restoring::No;
     modify(root, |s| {
+        let mut busy: Option<bool> = None;
+        let mut is_busy = || *busy.get_or_insert_with(|| work_busy(root, project));
         for index in 0..s.teams.len() {
             let mut t = s.teams[index].clone();
             if t.project_id != project {
@@ -4687,7 +4903,13 @@ pub fn reconcile(
                 }
             }
             if let Some(reset) = t.reset.clone() {
-                if let Some(r) = records.iter().find(|r| {
+                if !restoring
+                    && check_work_busy
+                    && reset.phase == ResetPhase::Launching
+                    && is_busy()
+                {
+                    // A replacement is actively running under the work lock; leave it alone.
+                } else if let Some(r) = records.iter().find(|r| {
                     r.id == reset.next_session
                         && r.metadata.project_id == project
                         && r.request_ids.last() == Some(&reset.id)
@@ -5157,10 +5379,15 @@ pub fn continue_lead(
     mut call: impl FnMut(Request) -> Result<serde_json::Value>,
 ) -> Result<Continuation> {
     use crate::session::ChatResume;
-    // Reserve and submit under the durable store lock. A second caller samples sessions only
-    // after the first caller's launch decision, so stale frontend snapshots cannot launch twice.
-    let (outcome, records) = modify(root, |s| {
-        let records: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
+    // Hold the project work lock throughout so a second caller samples sessions only after
+    // this caller's launch decision, without holding the store lock across service calls.
+    let _work = work_lock(root, project_id)?;
+    let records: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
+    enum Step {
+        Done(ContinuationOutcome),
+        Resume { sid: String, request_id: String },
+    }
+    let step = modify(root, |s| {
         let t = team(s, project_id, id)?;
         if targets_forgotten_lead(t, project_id, &records) {
             let clear_history = t.reset.as_ref().is_some_and(|r| r.clear_history);
@@ -5179,13 +5406,13 @@ pub fn continue_lead(
         // Leave a pending explicit conversation change's saved_context untouched (e.g. an
         // OpenChat fallback waiting to retry must not receive the previous chat's transcript).
         if t.reset.as_ref().is_some_and(|r| r.clear_history) {
-            return Ok((ContinuationOutcome::Reconstructed, records));
+            return Ok(Step::Done(ContinuationOutcome::Reconstructed));
         }
         let plan = crate::plans::read(root, t.task.as_deref())?;
         t.saved_context = excerpt(saved_context, 16000);
         t.current_plan = excerpt(&plan.text, 8000);
         if t.reset.is_some() {
-            return Ok((ContinuationOutcome::Reconstructed, records));
+            return Ok(Step::Done(ContinuationOutcome::Reconstructed));
         }
         let current = records
             .iter()
@@ -5206,23 +5433,34 @@ pub fn continue_lead(
                 } else {
                     ContinuationOutcome::Connected
                 };
-                return Ok((outcome, records));
+                return Ok(Step::Done(outcome));
             }
             let request_id = t.continuation_request.get_or_insert_with(new_id).clone();
             let sid = t.lead.session_id.clone();
-            save(root, s)?;
+            return Ok(Step::Resume { sid, request_id });
+        }
+        Ok(Step::Done(ContinuationOutcome::Reconstructed))
+    })?;
+    let outcome = match step {
+        Step::Done(outcome) => outcome,
+        Step::Resume { sid, request_id } => {
             // A transport failure leaves the same request reserved for reconciliation/retry.
             // The person's message asked for it, like a manual resume.
             match serde_json::from_value::<ChatResume>(call(Request::ChatResume {
                 id: sid,
-                request_id,
+                request_id: request_id.clone(),
                 manual: true,
             })?)? {
-                ChatResume::Resumed => return Ok((ContinuationOutcome::Resumed, records)),
-                ChatResume::HistoryUnavailable { .. } => {}
+                ChatResume::Resumed => ContinuationOutcome::Resumed,
+                ChatResume::HistoryUnavailable { .. } => ContinuationOutcome::Reconstructed,
                 ChatResume::Failed { error, failure } => {
-                    team(s, project_id, id)?.continuation_request = None;
-                    save(root, s)?;
+                    modify(root, |s| {
+                        let t = team(s, project_id, id)?;
+                        if t.continuation_request.as_deref() == Some(request_id.as_str()) {
+                            t.continuation_request = None;
+                        }
+                        Ok(())
+                    })?;
                     let kind = match failure {
                         crate::session::ResumeFailure::Authentication => {
                             FailureKind::Authentication
@@ -5238,9 +5476,8 @@ pub fn continue_lead(
                 }
             }
         }
-        Ok((ContinuationOutcome::Reconstructed, records))
-    })?;
-    reconcile(root, project_id, &records, false)?;
+    };
+    reconcile_inner(root, project_id, &records, Restoring::No, false)?;
     if outcome == ContinuationOutcome::Reconstructed {
         let t = list(root, project_id)?
             .into_iter()
@@ -5276,7 +5513,7 @@ pub fn continue_lead(
         }
         // Reconcile a possibly accepted launch before retrying its durable identity.
         let fresh: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
-        reconcile(root, project_id, &fresh, false)?;
+        reconcile_inner(root, project_id, &fresh, Restoring::No, false)?;
         modify(root, |s| {
             let t = team(s, project_id, id)?;
             // Retries a picked agent too: the forgotten lead it replaces can't take the message.
@@ -5306,7 +5543,7 @@ pub fn continue_lead(
         replace_lead_for(root, project_id, id, &fresh, true, &mut call)?;
     }
     let records: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
-    reconcile(root, project_id, &records, false)?;
+    reconcile_inner(root, project_id, &records, Restoring::No, false)?;
     let t = list(root, project_id)?
         .into_iter()
         .find(|t| t.id == id)
@@ -5345,10 +5582,13 @@ pub fn replace_lead(
     records: &[Record],
     call: impl FnMut(Request) -> Result<serde_json::Value>,
 ) -> Result<()> {
+    let Some(_work) = try_work_lock(root, project)? else {
+        return Ok(());
+    };
     replace_lead_for(root, project, id, records, false, call)
 }
 /// As [`replace_lead`]; `by_message` also runs a change that paused work holds, since the user's
-/// message is waiting for the lead.
+/// message is waiting for the lead. Caller holds the project work lock.
 fn replace_lead_for(
     root: &Path,
     project: &str,
@@ -5357,10 +5597,16 @@ fn replace_lead_for(
     by_message: bool,
     mut call: impl FnMut(Request) -> Result<serde_json::Value>,
 ) -> Result<()> {
-    modify(root, |s| {
+    struct ReservedReset {
+        reset_id: String,
+        stop_session: Option<String>,
+        request: Request,
+        fallback: Option<Request>,
+    }
+    let reserved = modify(root, |s| {
         let t = team(s, project, id)?.clone();
         let Some(reset) = t.reset.clone() else {
-            return Ok(());
+            return Ok(None);
         };
         let current = record(records, project, &t.lead.session_id);
         // Pausing holds a queued change, not the user's own choice: only picking an agent, or
@@ -5369,13 +5615,13 @@ fn replace_lead_for(
         if (t.state != State::Running && reset.clear_history && !chosen && !by_message)
             || reset.phase != ResetPhase::Queued
         {
-            return Ok(());
+            return Ok(None);
         }
         if let Ok(current) = current
             && (generation(current)? != t.lead.generation
                 || (!reset.interrupt_current && !replaceable(current)))
         {
-            return Ok(());
+            return Ok(None);
         }
         let request = if let Some(launch) = &reset.launch {
             let mut spec = launch.spec.clone();
@@ -5392,11 +5638,11 @@ fn replace_lead_for(
         } else {
             // Only a continuation, which has the project, can rebuild a forgotten lead.
             if targets_forgotten_lead(&t, project, records) {
-                return Ok(());
+                return Ok(None);
             }
             let next = record(records, project, &reset.next_session)?;
             if !replaceable(next) {
-                return Ok(());
+                return Ok(None);
             }
             match &reset.conversation {
                 Some(conversation) => Request::ResumeConversation {
@@ -5414,18 +5660,6 @@ fn replace_lead_for(
                 },
             }
         };
-        // The next ready prompt receives recovery; the launch never pastes into a busy turn.
-        team(s, project, id)?.reset.as_mut().unwrap().phase = ResetPhase::Launching;
-        save(root, s)?;
-        let stop = if reset.next_session != t.lead.session_id
-            && record(records, project, &t.lead.session_id).is_ok()
-        {
-            call(Request::Stop {
-                id: t.lead.session_id.clone(),
-            })
-        } else {
-            Ok(serde_json::Value::Null)
-        };
         let fallback = match &request {
             Request::ResumeConversation {
                 id: session,
@@ -5441,41 +5675,86 @@ fn replace_lead_for(
             }),
             _ => None,
         };
-        let result = stop.and_then(|_| call(request)).and_then(|value| {
-            let Some(fallback) = fallback else {
-                return Ok(value);
-            };
-            match serde_json::from_value::<crate::session::ChatResume>(value)? {
-                crate::session::ChatResume::Resumed => {
-                    team(s, project, id)?.reset.as_mut().unwrap().resumed = true;
-                    Ok(serde_json::Value::Null)
-                }
-                // Refused before the identity was recorded: start fresh under it instead,
-                // with the chat's saved text as reference.
-                crate::session::ChatResume::HistoryUnavailable { .. } => {
-                    let reset = team(s, project, id)?.reset.as_mut().unwrap();
-                    reset.conversation = None;
-                    reset.resumed = false;
-                    call(fallback)
-                }
-                crate::session::ChatResume::Failed { error, .. } => Err(anyhow!(error)),
+        let stop_session = (reset.next_session != t.lead.session_id
+            && record(records, project, &t.lead.session_id).is_ok())
+        .then(|| t.lead.session_id.clone());
+        // The next ready prompt receives recovery; the launch never pastes into a busy turn.
+        team(s, project, id)?.reset.as_mut().unwrap().phase = ResetPhase::Launching;
+        Ok(Some(ReservedReset {
+            reset_id: reset.id,
+            stop_session,
+            request,
+            fallback,
+        }))
+    })?;
+    let Some(ReservedReset {
+        reset_id,
+        stop_session,
+        request,
+        fallback,
+    }) = reserved
+    else {
+        return Ok(());
+    };
+    let stop = match stop_session {
+        Some(sid) => call(Request::Stop { id: sid }),
+        None => Ok(serde_json::Value::Null),
+    };
+    let result = stop.and_then(|_| call(request)).and_then(|value| {
+        let Some(fallback) = fallback else {
+            return Ok(value);
+        };
+        match serde_json::from_value::<crate::session::ChatResume>(value)? {
+            crate::session::ChatResume::Resumed => {
+                modify(root, |s| {
+                    if let Ok(t) = team(s, project, id)
+                        && let Some(reset) = &mut t.reset
+                        && reset.id == reset_id
+                    {
+                        reset.resumed = true;
+                    }
+                    Ok(())
+                })?;
+                Ok(serde_json::Value::Null)
             }
-        });
-        if let Err(e) = result {
-            let t = team(s, project, id)?;
-            let reset = t.reset.as_mut().unwrap();
-            reset.phase = ResetPhase::Failed;
-            reset.error = Some(e.to_string());
-            if t.state == State::Running {
-                t.state = State::Paused;
-                hold_requests(t);
+            // Refused before the identity was recorded: save cleared conversation, then start
+            // fresh under it instead, with the chat's saved text as reference.
+            crate::session::ChatResume::HistoryUnavailable { .. } => {
+                modify(root, |s| {
+                    if let Ok(t) = team(s, project, id)
+                        && let Some(reset) = &mut t.reset
+                        && reset.id == reset_id
+                    {
+                        reset.conversation = None;
+                        reset.resumed = false;
+                    }
+                    Ok(())
+                })?;
+                call(fallback)
             }
-            t.error = Some(format!(
-                "Lead replacement unconfirmed: {e}. History and sub-builders are preserved. Resume reconciles the same launch."
-            ));
+            crate::session::ChatResume::Failed { error, .. } => Err(anyhow!(error)),
         }
-        Ok(())
-    })
+    });
+    if let Err(e) = result {
+        modify(root, |s| {
+            if let Ok(t) = team(s, project, id)
+                && let Some(reset) = &mut t.reset
+                && reset.id == reset_id
+            {
+                reset.phase = ResetPhase::Failed;
+                reset.error = Some(e.to_string());
+                if t.state == State::Running {
+                    t.state = State::Paused;
+                    hold_requests(t);
+                }
+                t.error = Some(format!(
+                    "Lead replacement unconfirmed: {e}. History and sub-builders are preserved. Resume reconciles the same launch."
+                ));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 /// One batch per recipient and ready turn. Uncertain writes are never automatically resent.
 pub fn deliver(
@@ -5485,6 +5764,9 @@ pub fn deliver(
     records: &[Record],
     call: impl FnMut(Request) -> Result<serde_json::Value>,
 ) -> Result<()> {
+    let Some(_work) = try_work_lock(root, project)? else {
+        return Ok(());
+    };
     let now_ms = crate::pty::now_ms();
     // Check only providers with a limit-stopped session past its retry delay, outside the store lock.
     let mut exhausted = std::collections::BTreeMap::new();
@@ -5536,10 +5818,10 @@ fn deliver_at(
     mut exhausted: impl FnMut(crate::adapters::Adapter) -> bool,
     mut call: impl FnMut(Request) -> Result<serde_json::Value>,
 ) -> Result<()> {
-    modify(root, |s| {
+    let proceed = modify(root, |s| {
         let mut t = team(s, project, id)?.clone();
         if t.reset.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let lead = record(records, project, &t.lead.session_id).ok();
         if t.recovery
@@ -5602,182 +5884,252 @@ fn deliver_at(
             t.recovery = false;
         }
         retire_closed_questions(&mut t);
-        let recipients: HashSet<_> = t
-            .messages
-            .iter()
-            .filter(|m| m.state == DeliveryState::Pending && !m.passive)
-            .map(|m| m.recipient.clone())
-            .collect();
-        // The durable reserve blocks another desktop drive even if the transport loses its reply.
-        for recipient in recipients {
-            if recipient != LEAD_RECIPIENT && t.state != State::Running {
-                continue;
+        *team(s, project, id)? = t;
+        Ok(true)
+    })?;
+    if !proceed {
+        return Ok(());
+    }
+    struct ReservedDelivery {
+        team_id: String,
+        recipient: String,
+        session_id: String,
+        generation: u64,
+        ids: Vec<String>,
+        text: String,
+    }
+    let mut attempted = HashSet::new();
+    loop {
+        // Reserve one recipient's batch under the store lock so a lost reply stays durable,
+        // then run transport calls unlocked.
+        let reserved = modify(root, |s| {
+            let mut t = team(s, project, id)?.clone();
+            if t.reset.is_some() {
+                return Ok(None);
             }
-            if t.messages.iter().any(|m| {
-                m.recipient == recipient
-                    && matches!(m.state, DeliveryState::Sending | DeliveryState::Uncertain)
-            }) {
-                continue;
-            }
-            let sid = if recipient == LEAD_RECIPIENT {
-                Some(t.lead.session_id.clone())
-            } else {
-                member(s, &t, &recipient)
-                    .and_then(|j| j.session_id.clone())
-                    .or_else(|| {
-                        record(records, project, &recipient)
-                            .ok()
-                            .filter(|r| reaches(&t, r))
-                            .map(|r| r.id.clone())
-                    })
-            };
-            let Some(r) = sid
-                .as_deref()
-                .and_then(|sid| record(records, project, sid).ok())
-            else {
-                continue;
-            };
-            if !ready(r) || limit_held(r, now_ms, &mut exhausted) {
-                continue;
-            }
-            if recipient != LEAD_RECIPIENT
-                && member(s, &t, &recipient)
-                    .is_some_and(|j| r.request_ids.last() != Some(&j.request_id))
-            {
-                continue;
-            }
-            let generation = generation(r)?;
-            if recipient != LEAD_RECIPIENT
-                && member(s, &t, &recipient).is_none()
-                && t.scopes
-                    .get(&recipient)
-                    .is_none_or(|scope| scope.generation != generation)
-            {
-                continue;
-            }
-            if recipient == LEAD_RECIPIENT && generation != t.lead.generation {
-                continue;
-            }
-            let ready_since = r
-                .snapshot
-                .as_ref()
-                .unwrap()
-                .status
-                .agent
-                .as_ref()
-                .unwrap()
-                .since_ms;
-            if t.deliveries.iter().any(|d| {
-                d.recipient == recipient
-                    && d.generation == generation
-                    && d.ready_since >= ready_since
-            }) {
-                continue;
-            }
-            let can_answer = can_reply_to(s, &t, r, generation)
-                && member(s, &t, &recipient).is_none_or(|j| !j.discarded);
-            let mut messages: Vec<_> = t
+            retire_closed_questions(&mut t);
+            let recipients: std::collections::BTreeSet<_> = t
                 .messages
                 .iter()
                 .filter(|m| {
-                    m.recipient == recipient
-                        && m.state == DeliveryState::Pending
-                        && message_question(&t.information_requests, m)
-                            .is_none_or(|q| q.generation == generation && can_answer)
+                    m.state == DeliveryState::Pending
+                        && !m.passive
+                        && !attempted.contains(&m.recipient)
                 })
+                .map(|m| m.recipient.clone())
                 .collect();
-            if messages.is_empty() {
-                continue;
-            }
-            // A lead reads its handoff before the messages that piled up while it was replaced.
-            messages.sort_by_key(|m| !is_handoff(m));
-            let messages: Vec<_> = messages.into_iter().take(32).cloned().collect();
-            let ids: Vec<_> = messages.iter().map(|m| m.id.clone()).collect();
-            let text = messages
-                .iter()
-                .map(|m| {
-                    format!(
-                        "[Patchbay message {} from {}{}]\n{}",
-                        m.sequence,
-                        m.sender,
-                        m.assignment
-                            .as_ref()
-                            .map(|a| format!(" / {a}"))
-                            .unwrap_or_default(),
-                        m.text
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            for m in &mut t.messages {
-                if ids.contains(&m.id) {
-                    m.state = DeliveryState::Sending;
-                    m.generation = Some(generation);
-                }
-            }
-            let delivery = Delivery {
-                recipient: recipient.clone(),
-                generation,
-                ready_since,
-                ids: ids.clone(),
-                text: text.clone(),
-            };
-            t.deliveries.retain(|d| d.recipient != recipient);
-            t.deliveries.push(delivery);
-            *team(s, project, id)? = t.clone();
-            save(root, s)?;
-            let viewer = format!("chat-team-{}", t.id);
-            let claimed = call(Request::Claim {
-                id: r.id.clone(),
-                viewer: viewer.clone(),
-                claim: true,
-            });
-            let result = match claimed {
-                Ok(_) => call(Request::Prompt {
-                    id: r.id.clone(),
-                    viewer: viewer.clone(),
-                    generation,
-                    text,
-                    force: false,
-                }),
-                Err(e) => {
-                    for m in &mut t.messages {
-                        if ids.contains(&m.id) {
-                            m.state = DeliveryState::Pending;
-                        }
-                    }
-                    t.deliveries.retain(|d| d.recipient != recipient);
-                    t.error = Some(e.to_string());
+            for recipient in recipients {
+                if recipient != LEAD_RECIPIENT && t.state != State::Running {
                     continue;
                 }
+                if t.messages.iter().any(|m| {
+                    m.recipient == recipient
+                        && matches!(m.state, DeliveryState::Sending | DeliveryState::Uncertain)
+                }) {
+                    continue;
+                }
+                let sid = if recipient == LEAD_RECIPIENT {
+                    Some(t.lead.session_id.clone())
+                } else {
+                    member(s, &t, &recipient)
+                        .and_then(|j| j.session_id.clone())
+                        .or_else(|| {
+                            record(records, project, &recipient)
+                                .ok()
+                                .filter(|r| reaches(&t, r))
+                                .map(|r| r.id.clone())
+                        })
+                };
+                let Some(r) = sid
+                    .as_deref()
+                    .and_then(|sid| record(records, project, sid).ok())
+                else {
+                    continue;
+                };
+                if !ready(r) || limit_held(r, now_ms, &mut exhausted) {
+                    continue;
+                }
+                if recipient != LEAD_RECIPIENT
+                    && member(s, &t, &recipient)
+                        .is_some_and(|j| r.request_ids.last() != Some(&j.request_id))
+                {
+                    continue;
+                }
+                let generation = generation(r)?;
+                if recipient != LEAD_RECIPIENT
+                    && member(s, &t, &recipient).is_none()
+                    && t.scopes
+                        .get(&recipient)
+                        .is_none_or(|scope| scope.generation != generation)
+                {
+                    continue;
+                }
+                if recipient == LEAD_RECIPIENT && generation != t.lead.generation {
+                    continue;
+                }
+                let ready_since = r
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .status
+                    .agent
+                    .as_ref()
+                    .unwrap()
+                    .since_ms;
+                if t.deliveries.iter().any(|d| {
+                    d.recipient == recipient
+                        && d.generation == generation
+                        && d.ready_since >= ready_since
+                }) {
+                    continue;
+                }
+                let can_answer = can_reply_to(s, &t, r, generation)
+                    && member(s, &t, &recipient).is_none_or(|j| !j.discarded);
+                let mut messages: Vec<_> = t
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        m.recipient == recipient
+                            && m.state == DeliveryState::Pending
+                            && message_question(&t.information_requests, m)
+                                .is_none_or(|q| q.generation == generation && can_answer)
+                    })
+                    .collect();
+                if messages.is_empty() {
+                    continue;
+                }
+                // A lead reads its handoff before the messages that piled up while it was replaced.
+                messages.sort_by_key(|m| !is_handoff(m));
+                let messages: Vec<_> = messages.into_iter().take(32).cloned().collect();
+                let ids: Vec<_> = messages.iter().map(|m| m.id.clone()).collect();
+                let text = messages
+                    .iter()
+                    .map(|m| {
+                        format!(
+                            "[Patchbay message {} from {}{}]\n{}",
+                            m.sequence,
+                            m.sender,
+                            m.assignment
+                                .as_ref()
+                                .map(|a| format!(" / {a}"))
+                                .unwrap_or_default(),
+                            m.text
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                for m in &mut t.messages {
+                    if ids.contains(&m.id) {
+                        m.state = DeliveryState::Sending;
+                        m.generation = Some(generation);
+                    }
+                }
+                let delivery = Delivery {
+                    recipient: recipient.clone(),
+                    generation,
+                    ready_since,
+                    ids: ids.clone(),
+                    text: text.clone(),
+                };
+                t.deliveries.retain(|d| d.recipient != recipient);
+                t.deliveries.push(delivery);
+                let team_id = t.id.clone();
+                *team(s, project, id)? = t;
+                return Ok(Some(ReservedDelivery {
+                    team_id,
+                    recipient,
+                    session_id: r.id.clone(),
+                    generation,
+                    ids,
+                    text,
+                }));
+            }
+            *team(s, project, id)? = t;
+            Ok(None)
+        })?;
+        let Some(reserved) = reserved else {
+            break;
+        };
+        attempted.insert(reserved.recipient.clone());
+        let viewer = format!("chat-team-{}", reserved.team_id);
+        let claimed = call(Request::Claim {
+            id: reserved.session_id.clone(),
+            viewer: viewer.clone(),
+            claim: true,
+        });
+        enum Outcome {
+            ClaimFailed(anyhow::Error),
+            Prompt(Result<serde_json::Value>),
+        }
+        let outcome = match claimed {
+            Ok(_) => {
+                let prompt = call(Request::Prompt {
+                    id: reserved.session_id.clone(),
+                    viewer: viewer.clone(),
+                    generation: reserved.generation,
+                    text: reserved.text,
+                    force: false,
+                });
+                let _ = call(Request::Detach {
+                    id: reserved.session_id.clone(),
+                    viewer,
+                });
+                Outcome::Prompt(prompt)
+            }
+            Err(e) => Outcome::ClaimFailed(e),
+        };
+        modify(root, |s| {
+            let Ok(t) = team(s, project, id) else {
+                return Ok(());
             };
-            let _ = call(Request::Detach {
-                id: r.id.clone(),
-                viewer,
-            });
-            for m in &mut t.messages {
-                if ids.contains(&m.id) {
-                    m.state = match &result {
-                        Ok(_) => DeliveryState::Delivered,
-                        Err(error) if error.is::<DeliveryRefused>() => DeliveryState::Pending,
-                        Err(_) => DeliveryState::Uncertain,
-                    };
+            match outcome {
+                Outcome::ClaimFailed(e) => {
+                    let mut any = false;
+                    for m in &mut t.messages {
+                        if m.state == DeliveryState::Sending && reserved.ids.contains(&m.id) {
+                            m.state = DeliveryState::Pending;
+                            any = true;
+                        }
+                    }
+                    if any {
+                        t.deliveries.retain(|d| {
+                            !(d.recipient == reserved.recipient && d.ids == reserved.ids)
+                        });
+                        t.error = Some(e.to_string());
+                    }
+                }
+                Outcome::Prompt(result) => {
+                    let mut settled = Vec::new();
+                    for m in &mut t.messages {
+                        if m.state == DeliveryState::Sending && reserved.ids.contains(&m.id) {
+                            m.state = match &result {
+                                Ok(_) => DeliveryState::Delivered,
+                                Err(error) if error.is::<DeliveryRefused>() => {
+                                    DeliveryState::Pending
+                                }
+                                Err(_) => DeliveryState::Uncertain,
+                            };
+                            settled.push(m.id.clone());
+                        }
+                    }
+                    if result.is_ok() && reserved.recipient == LEAD_RECIPIENT && !settled.is_empty()
+                    {
+                        record_lead_deliveries(t, &settled);
+                    }
+                    if let Err(e) = result
+                        && !e.is::<DeliveryRefused>()
+                        && !settled.is_empty()
+                    {
+                        t.error = Some(format!(
+                            "Delivery unconfirmed: {e}. Inspect the recipient’s terminal in Sessions, then resolve delivery inline in Chat."
+                        ));
+                    }
                 }
             }
-            if result.is_ok() && recipient == LEAD_RECIPIENT {
-                record_lead_deliveries(&mut t, &ids);
-            }
-            if let Err(e) = result
-                && !e.is::<DeliveryRefused>()
-            {
-                t.error = Some(format!(
-                    "Delivery unconfirmed: {e}. Inspect the recipient’s terminal in Sessions, then resolve delivery inline in Chat."
-                ));
-            }
-        }
-        *team(s, project, id)? = t;
-        Ok(())
-    })
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -8580,6 +8932,101 @@ mod tests {
 
         // A new worktree at the reused path starts clean.
         implementation_available(&f.dir, "p", &f.dir, false, None).unwrap();
+    }
+
+    #[test]
+    fn retiring_a_task_waits_for_its_launching_agent() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Report, &[])]);
+        std::thread::scope(|scope| {
+            let mut retiring = None;
+            super::super::launch(&f.dir, "p", "round1", "a", &f.project, |l| {
+                let retire = scope.spawn(|| retire_task(&f.dir, "p", None).unwrap());
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                assert!(!retire.is_finished(), "retired during the launch");
+                retiring = Some(retire);
+                if let Some(path) = context::owned_briefing(&l.spec) {
+                    context::remove_owned_briefing_file(&path);
+                }
+                Ok("settled-session".into())
+            })
+            .unwrap();
+            let sessions = retiring.unwrap().join().unwrap();
+            assert!(sessions.contains(&"settled-session".to_string()));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_model_changed_during_preparation_defers_the_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Code, &[])]);
+        // Creating the worker's worktree runs this hook, holding the launch in preparation.
+        let (started, release) = (
+            f.dir.join(".git/hook-started"),
+            f.dir.join(".git/hook-release"),
+        );
+        let hook = f.dir.join(".git/hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done\n",
+                started.display(),
+                release.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::thread::scope(|scope| {
+            let launch = scope.spawn(|| {
+                super::super::launch(&f.dir, "p", "round1", "a", &f.project, |_| {
+                    panic!("launched on the replaced model")
+                })
+                .map(|_| ())
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !started.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(started.exists(), "post-checkout hook did not start");
+            control(
+                &f.dir,
+                "p",
+                &f.team.id,
+                Control::Catalog {
+                    models: BTreeMap::from([(
+                        WORKER_ROLE.into(),
+                        BTreeMap::from([(preset().id, "new-model".into())]),
+                    )]),
+                    presets: vec![preset()],
+                    roles: BTreeMap::from([(WORKER_ROLE.into(), vec![preset().id])]),
+                    council: CouncilSettings::default(),
+                    workflow: Some(false),
+                    auto_worktree_cleanup: false,
+                    auto_catalog: serde_json::Value::Null,
+                },
+                std::slice::from_ref(&f.lead),
+            )
+            .unwrap();
+            std::fs::write(&release, b"go").unwrap();
+            let refused = launch.join().unwrap().unwrap_err();
+            assert!(refused.to_string().contains("the model changed"));
+        });
+        // Still waiting, and it names the worktree the refused launch made.
+        let waiting = super::super::read(&f.dir, "p", "round1").unwrap();
+        assert_eq!(waiting.state, State::Running);
+        assert_eq!(waiting.jobs[0].state, JobState::Pending);
+        assert!(waiting.jobs[0].task.is_some() && waiting.jobs[0].base.is_some());
+
+        let (launched, _) = f.launch("a");
+        assert_eq!(launched.jobs[0].state, JobState::Running);
+        assert_eq!(launched.jobs[0].task, waiting.jobs[0].task);
+        assert_eq!(
+            launched.jobs[0].terminal.model.as_deref(),
+            Some("new-model")
+        );
     }
 
     #[test]
@@ -14053,5 +14500,89 @@ mod tests {
             .unwrap()
             .message = Some("upstream timeout".into());
         assert!(replaceable(&pending));
+    }
+
+    #[test]
+    fn deliver_and_replace_lead_do_not_hold_the_store_lock() {
+        let f = Fixture::new();
+        // Queue a message for the lead and verify deliver runs its transport call unlocked.
+        f.send("msg-1", "Hello lead");
+        let mut saw_sending = false;
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |request| {
+                if matches!(request, Request::Prompt { .. }) {
+                    let teams = list(&f.dir, "p").unwrap();
+                    assert_eq!(teams[0].messages[0].state, DeliveryState::Sending);
+                    reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+                    modify(&f.dir, |store| {
+                        store.owners.push(Owner {
+                            project_id: "p2".into(),
+                            target: "/other-project-worktree".into(),
+                            kind: OwnerKind::Auto,
+                            id: "other".into(),
+                        });
+                        Ok(())
+                    })
+                    .unwrap();
+                    saw_sending = true;
+                }
+                Ok(serde_json::Value::Null)
+            },
+        )
+        .unwrap();
+        assert!(saw_sending);
+        assert_eq!(f.state().messages[0].state, DeliveryState::Delivered);
+
+        // Queue a lead replacement and verify replace_lead runs its transport call unlocked.
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Reset {
+                id: "reset-1".into(),
+                session: f.lead.id.clone(),
+                clear_history: false,
+            },
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        let mut saw_launching = false;
+        replace_lead(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |request| {
+                if matches!(request, Request::ResetConversation { .. }) {
+                    let teams = list(&f.dir, "p").unwrap();
+                    assert_eq!(
+                        teams[0].reset.as_ref().unwrap().phase,
+                        ResetPhase::Launching
+                    );
+                    // Even if the session record already shows reset-1, reconcile skips Launching
+                    // resets while work_busy is true.
+                    let mut adopted = f.lead.clone();
+                    adopted.request_ids = vec!["reset-1".into()];
+                    let reconciled = reconcile(&f.dir, "p", &[adopted], false).unwrap();
+                    assert_eq!(
+                        reconciled[0].reset.as_ref().unwrap().phase,
+                        ResetPhase::Launching
+                    );
+                    modify(&f.dir, |store| {
+                        store.owners.retain(|o| o.project_id != "p2");
+                        Ok(())
+                    })
+                    .unwrap();
+                    saw_launching = true;
+                }
+                Ok(serde_json::Value::Null)
+            },
+        )
+        .unwrap();
+        assert!(saw_launching);
     }
 }

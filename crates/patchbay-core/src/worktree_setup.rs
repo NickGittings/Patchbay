@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
 
 static LOCK: Mutex<()> = Mutex::new(());
+
+fn store_lock(root: &Path) -> Result<crate::workspace::StoreGuard> {
+    crate::workspace::store_lock(&LOCK, &tasks::store_dir(root)?.join("setup.lock"))
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
@@ -133,9 +137,7 @@ pub fn read(
     id: &str,
     call: &mut impl FnMut(Request) -> Result<serde_json::Value>,
 ) -> Result<Option<Setup>> {
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = store_lock(root)?;
     reconcile(root, id, call)
 }
 fn reconcile(
@@ -238,9 +240,7 @@ pub fn action(
     if !matches!(action, "start" | "stop" | "skip") {
         bail!("Unknown setup action");
     }
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = store_lock(Path::new(&project.root))?;
     act(project, project_id, id, action, call, true)
 }
 
@@ -379,9 +379,7 @@ pub fn run_now(
 ) -> Result<Setup> {
     let root = Path::new(&project.root);
     {
-        let _guard = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = store_lock(root)?;
         let current = tasks::stored(root, id)?.setup;
         if let Some(done) = current
             .as_ref()
@@ -399,9 +397,7 @@ pub fn run_now(
     let deadline = std::time::Instant::now() + wait;
     // The command it was given, not the project's as saved: detection may not have saved yet.
     let mut setup = {
-        let _guard = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = store_lock(root)?;
         act(project, project_id, id, "start", call, false)?
     }
     .ok_or_else(|| anyhow::anyhow!("Worktree setup is unavailable"))?;
