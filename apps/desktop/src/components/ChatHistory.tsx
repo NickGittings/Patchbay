@@ -12,6 +12,7 @@ import {
   useChatHistory,
   type SavedChat,
 } from '../lib/chatHistory'
+import { useChatTeams } from '../lib/chatTeams'
 import { ago } from '../lib/review'
 import { useClockNow } from '../lib/clock'
 import { isMac } from '../lib/platform'
@@ -158,6 +159,7 @@ export default function ChatHistoryPanel({
     >
       {previewed ? (
         <ChatPreview
+          projectId={projectId}
           chat={previewed}
           blocked={blocked}
           back={() => setPreview(undefined)}
@@ -408,6 +410,7 @@ function ChatList({
 
 /** A saved chat's transcript, read-only, until the user continues it. */
 function ChatPreview({
+  projectId,
   chat,
   blocked,
   back,
@@ -416,6 +419,7 @@ function ChatPreview({
   open,
   openDiff,
 }: {
+  projectId: string
   chat: SavedChat
   blocked: string | undefined
   back: () => void
@@ -425,7 +429,8 @@ function ChatPreview({
   openDiff: (file: SimpleDiff) => void
 }) {
   const records = useStore((s) => s.sessionRecords)
-  const items = savedItems(chat)
+  const runs = useChatTeams((s) => s.runs[projectId])
+  const items = savedItems(chat, runs)
   return (
     <>
       <header className="chat-history-header">

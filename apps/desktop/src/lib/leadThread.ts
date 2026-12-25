@@ -25,7 +25,7 @@ function liveTaskFiles({
     for (const job of run.jobs) {
       if (job.resultKind !== 'task' || job.state !== 'complete') continue
       const outputs = job.outputs ?? []
-      if (!outputs.length) continue
+      if (!outputs.length && !job.summary?.trim()) continue
       const req = team.requests?.find((r) => r.action === 'startTask' && r.id === job.id)
       if (req?.chatId && openChatId && req.chatId !== openChatId) continue
       const atMs = job.reportedMs ?? 0

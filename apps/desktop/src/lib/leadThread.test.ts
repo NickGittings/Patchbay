@@ -328,3 +328,21 @@ test('explicit Auto control changes appear in the project conversation', () => {
   }
   expect(leadThread({ conversation: [line], leads: new Set() })).toEqual([line])
 })
+
+test('a text-only result appears once, live or saved, and a blank one stays hidden', () => {
+  const input = { conversation: [], leads: new Set(['L']), team: taskTeam(), openChatId: 'chat-a' }
+  const runs = [taskRun({ outputs: [], summary: 'It is 42.' })]
+  const simple: SimpleState = { startedMs: 0, chatId: 'chat-a', log: [] }
+  const saved = savedItems({
+    id: 'chat-a',
+    createdMs: 1,
+    updatedMs: 20,
+    archivedFor: [],
+    entries: liveEntries(simple, {}, new Set(['L']), input.team, runs),
+  })
+  expect(saved).toMatchObject([{ kind: 'files', paths: [], summary: 'It is 42.' }])
+  expect(leadThread({ ...input, saved, runs })).toMatchObject([
+    { id: 'files:t1', paths: [], summary: 'It is 42.' },
+  ])
+  expect(leadThread({ ...input, runs: [taskRun({ outputs: [], summary: ' ' })] })).toEqual([])
+})

@@ -81,6 +81,7 @@ import {
   resetLead,
   retryOnAgent,
   routeCompletedTaskResults,
+  saveProjectChat,
   sendWorkerMessage,
   updateTeamSettings,
   useChatTeams,
@@ -1858,6 +1859,83 @@ test('a completed task result for a non-open chat lands in that SavedChat with u
     taskId: 'qt-clip',
     paths: ['/repo/.git/patchbay/outputs/qt-clip/clip.mp4'],
     summary: 'Recorded 5s clip',
+  })
+})
+
+const textTask = (id: string, chatId: string) => ({
+  request: {
+    id,
+    action: 'startTask' as const,
+    settings: { instructions: 'Answer' },
+    state: 'completed' as const,
+    result: 'Task accepted',
+    chatId,
+  },
+  run: {
+    chatTeam: 'team',
+    jobs: [
+      {
+        id,
+        resultKind: 'task',
+        state: 'complete',
+        reportedMs: 99,
+        outputs: [],
+        summary: 'It is 42.',
+      },
+    ],
+  } as unknown as ProviderRun,
+})
+test('a failed routed save is shown once across polls, then retried and cleared', async () => {
+  const simple = useStore.getState().simple!
+  useStore.getState().patchTask('p', null, { simple: { ...simple, chatId: 'chat-current' } })
+  const saved: { document: unknown } = {
+    document: {
+      version: 1,
+      chats: [{ id: 'other', title: 'Other', createdMs: 1, updatedMs: 1, entries: [] }],
+    },
+  }
+  // The second task's chat was deleted, so its pass reads history and writes nothing.
+  const tasks = [textTask('qt-1', 'other'), textTask('qt-2', 'deleted')]
+  const t = team({ requests: tasks.map((x) => x.request) })
+  const poll = () =>
+    routeCompletedTaskResults(
+      'p',
+      [t],
+      tasks.map((x) => x.run),
+    )
+  historyBackend(saved, t, true)
+  await poll()
+  const { message, messageId } = useStore.getState()
+  expect(message).toContain('Couldn’t save a task result to Chat history')
+  expect(message).toContain('disk full')
+  await poll()
+  await poll()
+  expect(useStore.getState().messageId).toBe(messageId)
+  expect(useChatHistory.getState().errors.p).toBe(message)
+
+  historyBackend(saved, t)
+  await poll()
+  expect(useChatHistory.getState().errors.p).toBeUndefined()
+  expect(saved.document).toMatchObject({
+    chats: [{ id: 'other', unread: { count: 1 }, entries: [{ taskId: 'qt-1' }] }],
+  })
+})
+test('saving the project chat keeps visible task results and shows a failure', async () => {
+  const simple = useStore.getState().simple!
+  useStore.getState().patchTask('p', null, { simple: { ...simple, chatId: 'chat-current' } })
+  const { request, run } = textTask('qt-1', 'chat-current')
+  const t = team({ requests: [request] })
+  useChatTeams.setState({ teams: { p: [t] }, runs: { p: [run] } })
+  const saved: { document: unknown } = { document: null }
+  historyBackend(saved, t, true)
+  expect(await saveProjectChat('p', 'merge')).toBeTruthy()
+  expect(useStore.getState().message).toContain('disk full')
+  expect(useChatHistory.getState().errors.p).toContain('disk full')
+
+  historyBackend(saved, t)
+  await saveProjectChat('p', 'merge')
+  expect(saved.document).toMatchObject({
+    chats: [{ entries: [{ kind: 'prompt' }, { taskId: 'qt-1', summary: 'It is 42.' }] }],
   })
 })
 

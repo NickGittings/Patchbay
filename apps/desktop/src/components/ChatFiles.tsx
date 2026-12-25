@@ -324,7 +324,9 @@ type OutputProps = { atMs: number; summary?: string; entryId?: string }
 
 export default function ChatFiles({ paths, ...props }: OutputProps & { paths: readonly string[] }) {
   const files = useOutputFiles(paths)
-  return files.length ? <TaskResponse files={files} {...props} /> : null
+  // A text-only result has no paths to wait for.
+  const ready = files.length || (!paths.length && props.summary?.trim())
+  return ready ? <TaskResponse files={files} {...props} /> : null
 }
 
 export function TaskResponse({

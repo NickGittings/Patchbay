@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import type { ChatOutputFile } from '../types'
-import { TaskResponse } from './ChatFiles'
+import ChatFiles, { TaskResponse } from './ChatFiles'
 
 vi.mock('../store', () => ({ useStore: vi.fn() }))
 vi.mock('./Dialog', () => ({ default: () => null }))
@@ -81,4 +81,15 @@ test('40-line text with trailing newline stays uncollapsed, fenced markdown trun
   const single = render([output('mov', 'video')])
   expect(single).not.toContain('chat-media-bundle')
   expect(single).toContain('Larger preview')
+})
+
+test('a text-only response shows its summary, and unloaded or blank ones show nothing', () => {
+  const chatFiles = (paths: string[], summary?: string) =>
+    renderToStaticMarkup(createElement(ChatFiles, { paths, summary, atMs: 1000 }))
+  const html = chatFiles([], 'The answer is **42**.')
+  expect(html).toContain('aria-label="Task response"')
+  expect(html).toContain('<strong>42</strong>')
+  expect(html).not.toContain('chat-output')
+  expect(chatFiles([], '  ')).toBe('')
+  expect(chatFiles(['/tmp/result.png'], 'Loading')).toBe('')
 })
