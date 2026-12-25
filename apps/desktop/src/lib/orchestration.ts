@@ -77,6 +77,9 @@ export type ProviderControl =
   | { kind: 'pause' | 'resume' | 'stop' | 'continueScan' }
   | { kind: 'retry'; job: string; terminal?: TerminalSpec }
   | { kind: 'continueJob'; job: string; requestId: string }
+/** Whether a job of `run` still needs a retry, which keeps core from resuming the run. */
+export const hasFailedJob = (run: Pick<ProviderRun, 'coordinator' | 'jobs'>) =>
+  [run.coordinator, ...run.jobs].some((job) => job?.state === 'failed')
 export const providerRuns = (projectId: string) =>
   invoke<ProviderRun[]>('provider_runs', { projectId })
 export const controlProviderRun = (projectId: string, id: string, control: ProviderControl) =>

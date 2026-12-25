@@ -81,15 +81,20 @@ function rollbackTerminal(projectId: string, task: string | null, terminalId: st
 
 const launches = new Map<string, Promise<import('../types').SessionRecord>>()
 /** One startup per worktree; callers own message delivery and navigation checks. */
-export function startChatAgent(projectId: string, task: string | null) {
+export function startChatAgent(
+  projectId: string,
+  task: string | null,
+  /** The model matched to a backup, used while Chat has none chosen for the preset. */
+  backupModel?: string,
+) {
   const key = simpleKey(projectId, task)
   const existing = launches.get(key)
   if (existing) return existing
-  const launch = launchChatAgent(projectId, task).finally(() => launches.delete(key))
+  const launch = launchChatAgent(projectId, task, backupModel).finally(() => launches.delete(key))
   launches.set(key, launch)
   return launch
 }
-async function launchChatAgent(projectId: string, task: string | null) {
+async function launchChatAgent(projectId: string, task: string | null, backupModel?: string) {
   if (teamFor(projectId, task))
     throw new Error(
       'Reconnect the existing lead before starting another agent. Your draft was kept.',
@@ -98,7 +103,10 @@ async function launchChatAgent(projectId: string, task: string | null) {
   const preset = chatPreset(projectId, task)
   if (!preset) throw new Error('Choose an available Chat agent in Settings → Agent roles.')
   const base = planTerminals(s.devices).find((t) => t.id === preset.id)!
-  const terminal = { ...withModel(base, 'chat'), id: `chat-${crypto.randomUUID()}` }
+  const terminal = {
+    ...withModel({ ...base, ...(backupModel ? { backupModel } : {}) }, 'chat'),
+    id: `chat-${crypto.randomUUID()}`,
+  }
   const project = projectStateOf(projectId)
   const mapped = projectOf(projectId)
   if (!project || !mapped)
@@ -192,7 +200,7 @@ export async function switchChatAgent(
   // recipient, and coordination starts with it where it can.
   if (!team) {
     useSimpleUi.getState().patch(simpleKey(projectId, task), { chatPreset: presetId })
-    await startChatAgent(projectId, task)
+    await startChatAgent(projectId, task, backupModel)
     return
   }
   const terminal = {

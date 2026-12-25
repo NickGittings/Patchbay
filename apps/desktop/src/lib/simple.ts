@@ -98,8 +98,12 @@ export type SimpleEntry = EntryBase &
         request?: import('../types').MergeRequest
         /** What the lead asked a planner for, so a replacement plans the same request. */
         goal?: string
+        /** The components the lead named for a planner. */
+        components?: string[]
         /** The branch a review compares with, so a replacement reviews the same range. */
         base?: string
+        /** The review round, which tells reviewers that belong together from a later review. */
+        round?: string
       }
   )
 export interface SimpleState {
@@ -391,7 +395,7 @@ function withLegacyGenerations(log: SimpleEntry[]): SimpleEntry[] {
 
 /** An action's origin as this build writes it: `byLead` becomes `lead`, unknown values drop. */
 function restoredAction(entry: Extract<SimpleEntry, { kind: 'action' }>): SimpleEntry {
-  const { byLead, origin, autoRunId, base, goal, ...rest } = entry
+  const { byLead, origin, autoRunId, base, goal, components, round, ...rest } = entry
   const known = SIMPLE_ORIGINS.includes(origin as SimpleOrigin) ? origin : undefined
   const restored = known ?? (byLead === true ? 'lead' : undefined)
   return {
@@ -400,6 +404,10 @@ function restoredAction(entry: Extract<SimpleEntry, { kind: 'action' }>): Simple
     ...(typeof autoRunId === 'string' ? { autoRunId } : {}),
     ...(typeof base === 'string' ? { base } : {}),
     ...(typeof goal === 'string' ? { goal } : {}),
+    ...(typeof round === 'string' ? { round } : {}),
+    ...(Array.isArray(components) && components.every((id) => typeof id === 'string')
+      ? { components }
+      : {}),
   }
 }
 

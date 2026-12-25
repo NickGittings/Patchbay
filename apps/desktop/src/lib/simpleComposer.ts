@@ -319,7 +319,7 @@ export const interruptSession = (sid: string, generation: number, checkTurn?: ()
  * message stored without one) confirms nothing. The prompt may run on into notes sent after the
  * message (`leadNotes`).
  */
-const normalizeLines = (text: string) => text.replace(/\r\n?/g, '\n').trim()
+export const normalizeLines = (text: string) => text.replace(/\r\n?/g, '\n').trim()
 
 export function deliveryConfirmed(
   message: { generation: number; text: string; atMs: number; previousTurnId?: string | null },

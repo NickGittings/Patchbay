@@ -11,7 +11,7 @@ use crate::pty::SessionSpec;
 use crate::session::Record;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -861,18 +861,34 @@ pub fn source_changes(
     status_entries(Path::new(&source.path))
 }
 
-/// The files `git status --porcelain` entries name, both sides of a rename, whatever is staged.
-fn entry_paths(entries: &[String]) -> BTreeSet<String> {
-    entries
-        .iter()
-        .filter_map(|entry| entry.get(3..))
-        .flat_map(|paths| paths.split(" -> "))
-        .map(|path| path.trim_matches('"').to_owned())
-        .collect()
+/// The files `git status --porcelain` entries name, both sides of a rename, and whether each is
+/// gone from the worktree. Staging changes neither.
+fn entry_paths(entries: &[String]) -> BTreeMap<String, bool> {
+    let mut paths = BTreeMap::new();
+    for entry in entries {
+        let (Some(code), Some(names)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        // A rename removes its first path.
+        let (old, name) = match names.split_once(" -> ") {
+            Some((old, new)) if code.contains('R') => (Some(old), new),
+            _ => (None, names),
+        };
+        let gone = code.ends_with('D') || code == "D ";
+        for (path, gone) in old.map(|old| (old, true)).into_iter().chain([(name, gone)]) {
+            // Deleted in the index but written again: the file is there.
+            paths
+                .entry(path.trim_matches('"').to_owned())
+                .and_modify(|known| *known &= gone)
+                .or_insert(gone);
+        }
+    }
+    paths
 }
 
 /// As `pending_commit`, after an agent asked to commit `confirmed` stopped: it may have staged
-/// those files already, which changes their status codes but not which files they are.
+/// those files already, which changes their status codes but not which files they are, or whether
+/// each was deleted.
 fn continued_commit(
     source: &mut Worktree,
     expected_branch: &str,
@@ -899,15 +915,16 @@ fn committed_confirmed(source: &Worktree, reviewed: &str, confirmed: &[String]) 
     }
     let changed = git::run(git::git(root).args([
         "diff",
-        "--name-only",
+        "--name-status",
         "--no-renames",
         reviewed,
         &source.head,
     ]))?;
     Ok(changed
         .lines()
-        .map(|path| path.trim_matches('"').to_owned())
-        .collect::<BTreeSet<_>>()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(code, path)| (path.trim_matches('"').to_owned(), code == "D"))
+        .collect::<BTreeMap<_, _>>()
         == entry_paths(confirmed))
 }
 
@@ -2515,6 +2532,36 @@ mod tests {
                 .to_string()
                 .contains("changed since review")
         );
+    }
+
+    #[test]
+    fn a_replacement_refuses_a_confirmed_edit_that_became_a_deletion() {
+        let mut f = Fixture::new();
+        let source = PathBuf::from(&f.request.source);
+        let reviewed = git::run(git::git(&source).args(["rev-parse", "HEAD"])).unwrap();
+        f.request.expected_source_head = Some(reviewed.trim().into());
+        f.request.commit_source = Some(dirty_source(&f));
+        fs::remove_file(source.join("file.txt")).unwrap();
+        let refused = |f: &Fixture| replacement(f).unwrap_err().to_string();
+        assert!(refused(&f).contains("review them"));
+        git::run(git::git(&source).args(["add", "-A"])).unwrap();
+        assert!(refused(&f).contains("review them"));
+        git::run(git::git(&source).args(["commit", "-qm", "deleted"])).unwrap();
+        assert!(refused(&f).contains("changed since review"));
+    }
+
+    #[test]
+    fn staging_changes_neither_the_files_nor_which_are_gone() {
+        let paths = |entries: &[&str]| {
+            entry_paths(&entries.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            paths(&[" M a", "?? b", " D c"]),
+            paths(&["M  a", "A  b", "D  c"])
+        );
+        assert_eq!(paths(&[" D old", "?? new"]), paths(&["R  old -> new"]));
+        assert_eq!(paths(&["D  a", "?? a"]), paths(&[" M a"]));
+        assert_ne!(paths(&[" M a"]), paths(&[" D a"]));
     }
 
     #[test]

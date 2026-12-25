@@ -31,8 +31,10 @@ export default function BackupButton({
   // `stoppedPreset` finds the agent that stopped through these.
   useStore((s) => s.sessions)
   useStore((s) => s.sessionRecords)
-  // Both decide which backup is offered; `backupContext` reads them from their stores.
+  // These decide which backup is offered; `backupContext` reads them from their stores.
   useUsage((s) => s.usage)
+  useStore((s) => s.usageSettings)
+  useStore((s) => s.workspaceSettings)
   useModelLists()
   const now = useClockNow(run.usageWait ? [run.usageWait.atMs] : [])
   useEffect(() => {

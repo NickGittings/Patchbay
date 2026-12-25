@@ -32,19 +32,26 @@ export function backupLabel(preset: DeviceManifest, role: ModelRole) {
  * Every agent that stopped at its limit in `task`'s worktree, for the regular views, or in any of
  * the project's worktrees, for Chat.
  */
-export function useLimitedWork(task?: string | null): LimitNoticeState[] {
+export function useLimitedWork(
+  task?: string | null,
+  /** Also the jobs the user stopped or discarded, for a retry they ask for. */
+  { dismissed = false } = {},
+): LimitNoticeState[] {
   const projectId = useStore((s) => s.project?.id)
   const sessions = useStore((s) => s.sessions)
   const records = useStore((s) => s.sessionRecords)
   const devices = useStore((s) => s.devices)
   const simple = useStore((s) => s.simple)
   const auto = useStore((s) => s.auto)
+  const taskWorkspaces = useStore((s) => s.taskWorkspaces)
+  const tasks = useStore((s) => s.tasks)
   const usageSettings = useStore((s) => s.usageSettings)
   const setting = useStore((s) => s.workspaceSettings[AGENT_BACKUPS])
   const runs = useChatTeams((s) => s.runs[projectId ?? ''])
+  const teams = useChatTeams((s) => s.teams[projectId ?? ''])
   const usage = useUsage((s) => s.usage)
   const lists = useModelLists()
-  const { busy, waits, failed, done } = useLimits()
+  const { busy, waits, failed, done, reserved } = useLimits()
   const now = useClockNow([
     ...USAGE_PROVIDERS.flatMap((p) => exhaustedWindows(usage, p, 0)).map(
       (w) => w.window.resetsAtMs,
@@ -53,10 +60,26 @@ export function useLimitedWork(task?: string | null): LimitNoticeState[] {
   ])
   const work = useMemo(
     () =>
-      projectId ? limitedWork(projectId).filter((w) => task === undefined || w.task === task) : [],
+      projectId
+        ? limitedWork(projectId, { dismissed }).filter((w) => task === undefined || w.task === task)
+        : [],
     // `limitedWork` reads these from the stores.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId, task, sessions, records, devices, simple, auto, runs, done],
+    [
+      projectId,
+      task,
+      dismissed,
+      sessions,
+      records,
+      devices,
+      simple,
+      auto,
+      taskWorkspaces,
+      runs,
+      teams,
+      done,
+      reserved,
+    ],
   )
   const any = work.length > 0
   useEffect(() => {
@@ -69,7 +92,7 @@ export function useLimitedWork(task?: string | null): LimitNoticeState[] {
       const waitMs = waits[w.key]
       const where =
         task === undefined && w.task !== null
-          ? ` in ${worktreeName(useStore.getState().tasks.find((t) => t.id === w.task))}`
+          ? ` in ${worktreeName(tasks.find((t) => t.id === w.task))}`
           : ''
       const resetMs = presetResetMs(w.preset, { usage, usageSettings, now })
       const reset = resetMs
@@ -87,7 +110,7 @@ export function useLimitedWork(task?: string | null): LimitNoticeState[] {
     })
     // `setting` and `lists` are read through the stores.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [work, task, usage, usageSettings, now, busy, waits, failed, setting, lists])
+  }, [work, task, tasks, usage, usageSettings, now, busy, waits, failed, setting, lists])
 }
 
 /** Turn on automatic switching from a notice. */

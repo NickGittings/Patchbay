@@ -69,11 +69,18 @@ export function useRoleDraft() {
     ),
   )
   const modelsChanged = !sameAgentModels(base.models, models)
-  const nextBackups = restoredBackups({ ...backups, waitMinutes: wait })
+  // A field the chosen mode hides can't be corrected there, so an invalid value in it is dropped.
+  const waitValid = Number.isInteger(wait) && wait >= 0 && wait <= MAX_BACKUP_WAIT_MINUTES
+  const waitDropped = !waitValid && backups.mode !== 'auto'
+  const percentDropped = percent === null && backups.mode === 'off'
+  const nextBackups = restoredBackups({
+    ...backups,
+    waitMinutes: waitDropped ? base.backups.waitMinutes : wait,
+  })
   const backupsChanged =
-    waitMinutes !== String(base.backups.waitMinutes) ||
+    (!waitDropped && waitMinutes !== String(base.backups.waitMinutes)) ||
     JSON.stringify(nextBackups) !== JSON.stringify(base.backups)
-  const percentChanged = switchPercent !== String(base.switchPercent)
+  const percentChanged = !percentDropped && switchPercent !== String(base.switchPercent)
   const workspaceChanged = !!(
     rolesChanged.length ||
     Object.keys(changes).length ||
@@ -83,10 +90,8 @@ export function useRoleDraft() {
   )
   const dirty = !!(limitChanged || workspaceChanged)
   const invalid =
-    percent === null ||
-    !Number.isInteger(wait) ||
-    wait < 0 ||
-    wait > MAX_BACKUP_WAIT_MINUTES ||
+    (percent === null && !percentDropped) ||
+    (!waitValid && !waitDropped) ||
     (!!base.team &&
       (!limit.trim() ||
         !Number.isInteger(Number(limit)) ||

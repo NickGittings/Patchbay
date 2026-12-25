@@ -122,6 +122,10 @@ test('automatic mode waits for a near reset, else switches, else has nothing', (
   )
   // An unknown reset can't be waited for.
   expect(decideBackup(request, context()).kind).toBe('switch')
+  // An agent that exited can't be prompted on, so it doesn't wait.
+  expect(
+    decideBackup(request, context({ usage: usage(used('claude', 100, soon)) }), false).kind,
+  ).toBe('switch')
   expect(decideBackup(request, context({ devices: [claude, claude2] }))).toEqual({ kind: 'none' })
 })
 

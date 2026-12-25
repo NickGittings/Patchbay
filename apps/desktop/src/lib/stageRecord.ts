@@ -47,8 +47,12 @@ export interface StageLaunch {
   request?: MergeRequest
   /** What the lead asked a planner for. */
   goal?: string
+  /** The components the lead named for a planner. */
+  components?: string[]
   /** The branch a review compares with. */
   base?: string
+  /** The review round its reviewers share. */
+  round?: string
   /** What the lead hears it as, e.g. `a review of feature`; the lead's own launches tell it. */
   what?: string
   autoRunId?: string
@@ -87,6 +91,8 @@ export async function recordStageLaunch(launch: StageLaunch) {
           ...(request ? { request } : {}),
           ...(launch.base ? { base: launch.base } : {}),
           ...(launch.goal ? { goal: launch.goal } : {}),
+          ...(launch.components?.length ? { components: launch.components } : {}),
+          ...(launch.round ? { round: launch.round } : {}),
           ...(launch.text ? { text: launch.text } : {}),
           ...(launch.atMs !== undefined ? { atMs: launch.atMs } : {}),
         },

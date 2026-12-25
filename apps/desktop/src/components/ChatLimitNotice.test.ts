@@ -18,6 +18,7 @@ vi.mock('../lib/limitState', async (original) => ({
 vi.mock('./LimitNotice', () => ({
   LimitPrimary: ({ state }: { state: LimitNoticeState }) => `Continue ${state.work.label}`,
   LimitMenuItems: () => null,
+  AlwaysSwitchItem: () => 'Always switch automatically',
 }))
 vi.mock('../lib/useLimitedWork', () => ({
   useLimitedWork: () => state.stages,

@@ -4541,7 +4541,6 @@ kbd {
   gap: 8px 16px;
   line-height: 1.5;
 }
-.role-models,
 .limit-notice {
   margin: 8px;
 }
@@ -4574,6 +4573,7 @@ kbd {
   gap: 4px;
   min-width: 0;
 }
+.role-models,
 .role-pair,
 .role-stack {
   display: grid;

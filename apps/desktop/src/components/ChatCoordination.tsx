@@ -35,7 +35,9 @@ export const showSessions = () => selectPanel('sessions')
 function useRetryOptions(job: ProviderJob) {
   const devices = useStore((s) => s.devices)
   const usage = useUsage((s) => s.usage)
-  const limit = useLimitedWork().find(({ work }) => work.job?.job.id === job.id)
+  const limit = useLimitedWork(undefined, { dismissed: true }).find(
+    ({ work }) => work.job?.job.id === job.id,
+  )
   const presets = agentDevices(devices).filter((d) => d.command !== job.terminal.command)
   const now = useClockNow(
     presets.flatMap((d) => presetExhausted(usage, d, 0)).map((w) => w.window.resetsAtMs),

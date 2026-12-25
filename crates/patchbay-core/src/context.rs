@@ -1705,7 +1705,10 @@ pub fn job_agent_spec(
         policy,
     )?;
     let mut briefing = text.to_string();
-    if let Some(from) = &terminal.continuation {
+    // Reviewers judge the changes afresh: told to finish them, one could edit the branch.
+    if let Some(from) = &terminal.continuation
+        && scope != crate::model::REVIEW_SCOPE
+    {
         append_sections(
             &mut briefing,
             &[continuation_section(Path::new(&project.root), from)],
@@ -2677,6 +2680,7 @@ pub fn root_handoff(
     })
 }
 
+// The desktop recognizes these three by how they begin (`PLAN_KICKOFF` in `limitSwitch.ts`).
 /// The first prompt of a story planner.
 const STORY_PROMPT: &str = "Plan the story in the Story section of your briefing. Write a nonempty plan to PATCHBAY_PLAN_FILE and propose component assignments using Patchbay. Finish the plan without implementing it.";
 
@@ -4231,6 +4235,25 @@ mod tests {
         )
         .unwrap();
         assert!(job.command.contains(wanted));
+        // A replacement reviewer judges the changes; any other job is told to finish them.
+        let mut backup = linked.clone();
+        backup.continuation = Some(Box::new(crate::model::Continuation {
+            agent: "Codex".into(),
+            stage: "Review".into(),
+            since_ms: None,
+        }));
+        for (scope, told) in [
+            (crate::model::SCAN_SCOPE, true),
+            (crate::model::REVIEW_SCOPE, false),
+        ] {
+            let env = BTreeMap::new();
+            let spec =
+                job_agent_spec(&p, &backup, "brief", vec![], scope, "go", env, &AllowAll).unwrap();
+            let file = spec.env.get(CONTEXT_ENV).unwrap();
+            let body = std::fs::read_to_string(file).unwrap();
+            assert_eq!(body.contains("Continuing earlier work"), told, "{scope}");
+            let _ = std::fs::remove_file(file);
+        }
         for spec in [regular, root, chat, job] {
             let _ = std::fs::remove_file(spec.env.get(CONTEXT_ENV).unwrap());
         }

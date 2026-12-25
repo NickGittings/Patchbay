@@ -33,18 +33,24 @@ export function LimitMenuItems({ state }: { state: LimitNoticeState }) {
           Continue with {backupLabel(preset, state.work.role)}
         </MenuItem>
       ))}
-      {savedBackups().mode === 'ask' && (
-        <MenuItem
-          onClick={() =>
-            void switchAutomatically().catch((e) =>
-              useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
-            )
-          }
-        >
-          Always switch automatically
-        </MenuItem>
-      )}
+      <AlwaysSwitchItem />
     </>
+  )
+}
+
+/** Turns on automatic switching, while Patchbay still asks. */
+export function AlwaysSwitchItem() {
+  if (savedBackups().mode !== 'ask') return null
+  return (
+    <MenuItem
+      onClick={() =>
+        void switchAutomatically().catch((e) =>
+          useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+        )
+      }
+    >
+      Always switch automatically
+    </MenuItem>
   )
 }
 

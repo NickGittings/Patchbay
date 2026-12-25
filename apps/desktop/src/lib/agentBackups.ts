@@ -184,11 +184,25 @@ export function backupPresets(request: BackupRequest, context: BackupContext): D
 export type BackupDecision =
   { kind: 'switch'; presets: DeviceManifest[] } | { kind: 'wait'; atMs: number } | { kind: 'none' }
 
-/** What automatic mode does about a preset that ran out. */
-export function decideBackup(request: BackupRequest, context: BackupContext): BackupDecision {
-  const atMs = presetResetMs(request.stopped, context)
-  if (atMs !== undefined && atMs - context.now <= context.backups.waitMinutes * 60_000)
-    return { kind: 'wait', atMs }
+/** When `preset` resets, if that is near enough for automatic mode to wait for it. */
+export function nearResetMs(preset: DeviceManifest, context: BackupContext) {
+  const atMs = presetResetMs(preset, context)
+  return atMs !== undefined && atMs - context.now <= context.backups.waitMinutes * 60_000
+    ? atMs
+    : undefined
+}
+
+/**
+ * What automatic mode does about a preset that ran out. Without `canWait`, as when the stopped
+ * agent has exited and has no turn to continue, a near reset doesn't hold back a backup.
+ */
+export function decideBackup(
+  request: BackupRequest,
+  context: BackupContext,
+  canWait = true,
+): BackupDecision {
+  const atMs = canWait ? nearResetMs(request.stopped, context) : undefined
+  if (atMs !== undefined) return { kind: 'wait', atMs }
   const presets = backupPresets(request, context)
   return presets.length ? { kind: 'switch', presets } : { kind: 'none' }
 }

@@ -11,6 +11,7 @@ import {
 import { listsModels, modelProvider, useModelLists } from '../lib/agentModels'
 import { AGENT_PROVIDERS, providerLabel } from '../lib/providers'
 import { presetProvider } from '../lib/usage'
+import { useStore } from '../store'
 import type { AgentProvider, DeviceManifest } from '../types'
 import { useRoleSettings } from './RoleDraft'
 import { SettingsSection } from './SettingsDialog'
@@ -36,6 +37,7 @@ const STRENGTH_LABELS: Record<ModelStrength, string> = {
 export default function BackupSettings({ agents }: { agents: DeviceManifest[] }) {
   const { backups, setBackups, waitMinutes, setWaitMinutes, switchPercent, setSwitchPercent } =
     useRoleSettings()
+  const gateAuto = useStore((s) => s.usageSettings.gateAuto)
   const patch = (next: Partial<AgentBackups>) => setBackups({ ...backups, ...next })
   const automatic = agents.filter((a) => !!presetProvider(a))
   const providers = AGENT_PROVIDERS.filter((provider) =>
@@ -99,6 +101,8 @@ export default function BackupSettings({ agents }: { agents: DeviceManifest[] })
           <p className="hint">
             Shared with the Usage panel. An agent that is already working continues until its limit
             stops it.
+            {!gateAuto &&
+              ' The Usage panel’s option to switch or pause at this threshold is off, so this has no effect until you turn it on.'}
           </p>
           {backups.mode === 'auto' && (
             <label className="settings-field">

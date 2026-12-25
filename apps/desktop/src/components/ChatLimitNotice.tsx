@@ -1,11 +1,17 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useStore } from '../store'
 import type { DeviceManifest, SessionRecord } from '../types'
-import { backupContext, backupPresets, recordPreset, savedBackups } from '../lib/agentBackups'
-import { recordedModel } from '../lib/agentModels'
+import {
+  backupContext,
+  backupPresets,
+  loadBackupModels,
+  recordPreset,
+  savedBackups,
+} from '../lib/agentBackups'
+import { recordedModel, useModelLists } from '../lib/agentModels'
 import { limitKey, useLimits } from '../lib/limitState'
 import { backupLabel, useLimitedWork, type LimitNoticeState } from '../lib/useLimitedWork'
-import { LimitMenuItems, LimitPrimary } from './LimitNotice'
+import { AlwaysSwitchItem, LimitMenuItems, LimitPrimary } from './LimitNotice'
 import { agentDevices } from '../lib/plan'
 import { chatAutoActive, chatRecipient, limitStopped, recipientProvider } from '../lib/chat'
 import { changeChatAgent } from '../lib/chatAgent'
@@ -45,6 +51,12 @@ export function useLimitTrayRows(
   const { mode } = savedBackups()
   const provider = recipient ? recipientProvider(recipient) : null
   const presets = agentDevices(s.devices)
+  // The lead isn't limited work, so its backups' model lists load here.
+  useModelLists()
+  const leadLimited = limitStopped(session) && team?.lead.sessionId === recipient?.id
+  useEffect(() => {
+    if (leadLimited) void loadBackupModels(agentDevices(s.devices))
+  }, [leadLimited, s.devices])
   const now = useClockNow(
     [
       ...exhaustedWindows(usage, provider, 0),
@@ -157,7 +169,7 @@ export function useLimitTrayRows(
       overflowLabel: 'More agents to continue with',
       overflow: recipientStage?.backups.length ? (
         <LimitMenuItems state={recipientStage} />
-      ) : overflowPresets.length ? (
+      ) : alternatives.length && (overflowPresets.length || mode === 'ask') ? (
         <>
           {overflowPresets.map((preset) => {
             const blocked = presetExhausted(usage, preset, now).length > 0
@@ -172,6 +184,7 @@ export function useLimitTrayRows(
               </MenuItem>
             )
           })}
+          <AlwaysSwitchItem />
         </>
       ) : undefined,
     },

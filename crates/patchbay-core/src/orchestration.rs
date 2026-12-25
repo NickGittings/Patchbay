@@ -1072,6 +1072,8 @@ pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Res
                 // The Builder's model is its own role's; scanners and sub-builders share theirs.
                 if let Some(terminal) = terminal
                     && r.coordinator.as_ref().is_none_or(|c| c.id != job)
+                    // A model matched to a backup replaces only the job that ran out.
+                    && (terminal.model.is_none() || terminal.model != terminal.backup_model)
                 {
                     share_model(r, &terminal);
                 }
@@ -1545,6 +1547,17 @@ pub fn launch(
         };
         let mut terminal = j.terminal.clone();
         terminal.id = j.request_id.clone();
+        // The continuation section calls every change in the checkout the stopped agent's. That
+        // holds only in a checkout of the job's own, for a job that edits it.
+        let report_only = scope == SCAN_SCOPE || j.result_kind != ResultKind::Code;
+        let shared_from = if report_only {
+            terminal.continuation = None;
+            None
+        } else if j.shared_worktree {
+            terminal.continuation.take()
+        } else {
+            None
+        };
         let body = if j.result_kind == ResultKind::Task {
             format!(
                 "Do only this task in this folder. You may run tools and create files. Don't edit tracked source or Git state unless the task asks you to. Save files you create under {} unless the task names a place. Finish with {} (repeat --output for each file the user should see; omit --output when there are no files). For iOS simulator work, you can use `xcrun simctl io booted screenshot <path>` or `xcrun simctl io booted recordVideo <path>`. Contact the lead using {}. A final reply or process exit is not completion. Do not use provider-native subagents.",
@@ -1629,6 +1642,12 @@ pub fn launch(
         );
         if j.shared_worktree && j.result_kind != ResultKind::Task {
             text.push_str(&format!("\nReserved paths (empty means component scope): {}. Do not expand this scope without the lead's agreement.\n", j.paths.join(", ")));
+        }
+        if let Some(from) = shared_from {
+            text.push_str(&format!(
+                "\n{} had this assignment and stopped at its usage limit before finishing. Its conversation isn't available. Changes inside your assigned scope may be its unfinished work: check them before continuing. Every other change in this worktree belongs to another agent.\n",
+                from.agent.replace(['\n', '\r', '`'], " "),
+            ));
         }
         if let Some(auto) = &r.auto {
             text.push_str(&auto.markdown(if scope == SCAN_SCOPE {
@@ -2461,6 +2480,77 @@ mod tests {
                 .iter()
                 .all(|w| w.model.as_deref() != Some("builder"))
         );
+    }
+    #[test]
+    fn only_a_job_with_its_own_checkout_is_told_the_changes_there_are_its_work() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Implementation);
+        let (r, launch_context) = f.coordinator(&r);
+        let r = f.assignments(&r, &launch_context, vec![]);
+        let briefing = |shared: bool, kind: ResultKind| {
+            modify(&f.root, |store| {
+                let job = &mut get(store, &r.id)?.jobs[0];
+                job.state = JobState::Pending;
+                job.shared_worktree = shared;
+                job.result_kind = kind;
+                job.terminal.continuation = Some(Box::new(crate::model::Continuation {
+                    agent: "Codex".into(),
+                    stage: "Build".into(),
+                    since_ms: None,
+                }));
+                Ok(())
+            })
+            .unwrap();
+            let mut body = String::new();
+            launch(&f.root, "p", &r.id, "a", &f.project, |l| {
+                let file = context::owned_briefing(&l.spec).unwrap();
+                body = std::fs::read_to_string(&file).unwrap();
+                context::remove_owned_briefing_file(&file);
+                Ok("session".into())
+            })
+            .unwrap();
+            body
+        };
+        let shared = briefing(true, ResultKind::Code);
+        assert!(!shared.contains("Continuing earlier work"));
+        assert!(shared.contains("Codex had this assignment"));
+        assert!(shared.contains("belongs to another agent"));
+        let report = briefing(true, ResultKind::Report);
+        assert!(!report.contains("Continuing earlier work"));
+        assert!(!report.contains("had this assignment"));
+        let own = briefing(false, ResultKind::Code);
+        assert!(own.contains("Continuing earlier work"));
+        assert!(!own.contains("belongs to another agent"));
+    }
+    #[test]
+    fn a_backups_matched_model_stays_with_the_job_it_took_over() {
+        let f = Fixture::new();
+        let r = f.create(Kind::Scan);
+        let r = f.launch(&r, &r.jobs[0].id);
+        let job = r.jobs[0].id.clone();
+        let backup = r.jobs[1].terminal.clone();
+        modify(&f.root, |store| {
+            get(store, &r.id)?.jobs[0].state = JobState::Failed;
+            Ok(())
+        })
+        .unwrap();
+        let r = control(
+            &f.root,
+            "p",
+            &r.id,
+            Control::Retry {
+                job,
+                terminal: Some(TerminalSpec {
+                    model: Some("matched".into()),
+                    backup_model: Some("matched".into()),
+                    command: "codex".into(),
+                    ..backup
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.jobs[0].terminal.model.as_deref(), Some("matched"));
+        assert_eq!(r.jobs[1].terminal.model, None);
     }
     #[test]
     fn creation_and_submission_do_not_accept_a_foreign_session() {

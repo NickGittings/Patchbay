@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 const pending = vi.hoisted(() => vi.fn(() => false))
-vi.mock('./limitState', () => ({ limitPending: pending }))
+vi.mock('./limitSwitch', () => ({ switchPending: pending }))
 const mergeRequest = vi.hoisted(() => ({
   source: '/p',
   sourceBranch: 'feature',

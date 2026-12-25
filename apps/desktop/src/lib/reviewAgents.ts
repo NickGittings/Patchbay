@@ -224,6 +224,10 @@ export type MergeOptions = MergeLaunch &
     | {
         /** A request already pinned by its caller, such as Auto's reviewed head. */
         request: MergeRequest
+        /** Set when a backup continues a merge the lead started. */
+        lead?: boolean
+        /** Recheck ownership immediately before starting the agent. */
+        beforeLaunch?: (request: MergeRequest) => void
         auto?: { brief: AutoBrief; cleanup?: MergeCleanup; ownershipId?: string }
       }
   )
@@ -286,11 +290,11 @@ async function launchMerge(options: MergeOptions, request: MergeRequest, request
   await listenForTerminals()
   const origin = auto
     ? { auto: true as const, autoOwnershipId: auto.ownershipId }
-    : 'source' in options && options.lead
+    : options.lead
       ? { lead: true as const }
       : undefined
   const snapshot = origin ? await captureCleanupStories(project, request, origin) : undefined
-  if ('source' in options) options.beforeLaunch?.(request)
+  options.beforeLaunch?.(request)
   const sid = await launchJob(
     mergeAgentStart,
     project,
@@ -369,7 +373,7 @@ export async function startReviewAgents(
       started.push({
         sessionId: result.status === 'fulfilled' ? result.value : recovered!,
         requestId: requests[index],
-        lane: devices.length > 1 ? devices[index].id : null,
+        lane: replacing ? (replacing.lane ?? null) : devices.length > 1 ? devices[index].id : null,
       })
     } else errors.push(`${devices[index].name}: ${String(result.reason)}`)
   })

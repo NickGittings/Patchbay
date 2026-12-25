@@ -1,4 +1,4 @@
-import { projectOf, projectStateOf, useStore } from '../store'
+import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import {
   PLAN_SCOPE,
   plannerSessionId,
@@ -15,6 +15,8 @@ import {
   firstUsable,
   loadBackupModels,
   matchedPreset,
+  nearResetMs,
+  presetResetMs,
   recordPreset,
   savedBackups,
   switchText,
@@ -28,9 +30,23 @@ import { autoRuns } from './autoState'
 import { notifyUsage, recordSwitch } from './backupNotice'
 import { limitStopped } from './chat'
 import { changeChatAgent } from './chatAgent'
-import { controlTeam, projectTeam, retryOnAgent, useChatTeams, type ChatTeam } from './chatTeams'
-import { agentProvider, gitWorktrees, mergeOutcome, reviewRead, terminalPrompt } from './ipc'
-import { planningAgent } from './launchStage'
+import {
+  controlTeam,
+  projectTeam,
+  requestWorktree,
+  retryOnAgent,
+  useChatTeams,
+  type ChatTeam,
+} from './chatTeams'
+import {
+  agentProvider,
+  gitWorktrees,
+  mergeOutcome,
+  planRead,
+  reviewRead,
+  terminalPrompt,
+} from './ipc'
+import { planningAgent, taskOfWorktree } from './launchStage'
 import {
   CONTINUE_PROMPT,
   limitClosed,
@@ -41,6 +57,7 @@ import {
 } from './limitState'
 import {
   controlProviderRun,
+  hasFailedJob,
   providerRuns,
   type ProviderJob,
   type ProviderRun,
@@ -53,13 +70,11 @@ import { reviewRecordForFix } from './reviewGate'
 import { fixReviewFindings } from './reviewHandoff'
 import { startTerminal } from './sessions'
 import { launchOrigin, workflowLog, type SimpleEntry, type SimpleStage } from './simple'
-import { withTerminalAuthority } from './simpleComposer'
+import { normalizeLines, withTerminalAuthority } from './simpleComposer'
 import { recordStageLaunch, refuseWhileAutoRuns, type StageAction } from './stageRecord'
 import { stopAndWait } from './stopAndWait'
 import { refreshUsage } from './usage'
 
-/** Marks Patchbay's own kickoff prompts, which mean nothing outside their briefing. */
-const KICKOFF = 'of your briefing'
 type ActionEntry = Extract<SimpleEntry, { kind: 'action' }>
 const STAGE_ROLES: Record<StageAction, { role: ModelRole; label: string; stage: SimpleStage }> = {
   plan: { role: 'plan', label: 'Plan', stage: 'plan' },
@@ -118,7 +133,7 @@ function stageEntry(log: SimpleEntry[], sid: string, generation: number | undefi
   )
 }
 
-/** Whether another stage has started in the worktree since `entry`. */
+/** Whether another stage, or another review round, has started in the worktree since `entry`. */
 const superseded = (log: SimpleEntry[], entry: ActionEntry) =>
   log.some(
     (e) =>
@@ -127,8 +142,47 @@ const superseded = (log: SimpleEntry[], entry: ActionEntry) =>
       e.sessionId !== entry.sessionId &&
       e.atMs > entry.atMs &&
       // Reviewers of one round start together, and a replacement keeps its lane's session.
-      !(e.action === 'review' && entry.action === 'review'),
+      // One recorded without a round can't be told to belong with another.
+      !(e.action === 'review' && entry.action === 'review' && !!e.round && e.round === entry.round),
   )
+
+/**
+ * The lead's review or council that `record`'s launch is a member of. While a backup is to take
+ * its lane, and if that fails to start, the member still names the stopped launch.
+ */
+function councilMember(projectId: string, record: SessionRecord) {
+  const team = projectTeam(projectId)
+  const launch = record.requestIds?.at(-1)
+  for (const request of team?.requests ?? []) {
+    const run = request.councilRun
+    const member = run?.members.find(
+      (m) => m.sessionId === record.id && (m.replacing ?? m.requestId) === launch,
+    )
+    if (team && run && member) return { team, request, run, member }
+  }
+  return undefined
+}
+
+/**
+ * How a council member's review began. The timeline shows a council by its request, not by its
+ * members, so its own run says what each was asked.
+ */
+function councilEntry(found: ReturnType<typeof councilMember>, record: SessionRecord) {
+  if (found?.request.action !== 'startCouncilReview') return undefined
+  const { team, request, run: councilRun, member } = found
+  const entry: ActionEntry = {
+    id: member.requestId,
+    kind: 'action',
+    action: 'review',
+    stage: 'review',
+    sessionId: record.id,
+    atMs: member.startedMs ?? 0,
+    origin: 'lead',
+    base: councilRun.base,
+    round: councilRun.round,
+  }
+  return { task: requestWorktree(team, request), entry }
+}
 
 /**
  * The work stopped at a usage limit that no Auto run owns. Auto handles its own, and an agent the
@@ -139,17 +193,20 @@ export function limitedWork(projectId: string, { dismissed = false } = {}): Limi
   const state = projectStateOf(projectId)
   if (!state) return []
   const { sessions, sessionRecords } = useStore.getState()
+  const { done, reserved } = useLimits.getState()
   const runs = useChatTeams.getState().runs[projectId] ?? []
   const owned = new Set(
     autoRuns(state).flatMap(({ run }) => [...autoSessions(run), ...autoJobSessions(run, runs)]),
   )
   const jobs = new Map(
     runs
-      .filter((run) => !['stopped', 'complete'].includes(run.state))
+      .filter((run) => run.state !== 'complete')
       .flatMap((run) =>
         [run.coordinator, ...run.jobs].flatMap((job) =>
           job?.sessionId &&
           job.state === 'failed' &&
+          // Stopping its last open job stops a team's round, which a retry of that job reopens.
+          (run.state !== 'stopped' || (dismissed && !!run.chatTeam && job.stopped)) &&
           (dismissed || (!job.stopped && !job.discarded))
             ? [[job.sessionId, { run, job }] as const]
             : [],
@@ -168,7 +225,7 @@ export function limitedWork(projectId: string, { dismissed = false } = {}): Limi
       record.metadata.projectId !== projectId ||
       !session ||
       !limitStopped(session) ||
-      useLimits.getState().done[limitKey(record.id, session)] ||
+      done[limitKey(record.id, session)] ||
       owned.has(record.id) ||
       session.status?.agent?.approvalPending ||
       session.status?.agent?.backgroundWork
@@ -201,8 +258,20 @@ export function limitedWork(projectId: string, { dismissed = false } = {}): Limi
         },
       ]
     }
+    const member = councilMember(projectId, record)
+    // Cancelling a review also answers its members' stops.
+    if (member?.run.cancelled) return []
+    const council = councilEntry(member, record)
+    // Members still waiting to start have no session to be found by.
+    const unlaunched = (member?.run.members ?? []).flatMap((m) =>
+      m !== member?.member && (m.state === 'queued' || m.state === 'launching')
+        ? [m.preset.device ?? m.preset.id]
+        : [],
+    )
     for (const { task, log } of worktrees) {
-      const entry = stageEntry(log, record.id, session.generation)
+      const entry =
+        stageEntry(log, record.id, session.generation) ??
+        (council?.task === task ? council.entry : undefined)
       if (!entry || superseded(log, entry) || launchOrigin(entry) === 'auto') continue
       const { label, role, stage } = STAGE_ROLES[entry.action as StageAction]
       // Reviewers together are different agents on purpose.
@@ -213,12 +282,16 @@ export function limitedWork(projectId: string, { dismissed = false } = {}): Limi
                 (r) =>
                   r.id !== record.id &&
                   r.spec.cwd === record.spec.cwd &&
-                  r.metadata.componentId === record.metadata.componentId &&
-                  sessions[r.id]?.running,
+                  r.metadata.componentId === record.metadata.componentId,
               )
-              .map((r) => recordPreset(r).id)
+              .flatMap((r) => [
+                ...(sessions[r.id]?.running ? [recordPreset(r).id] : []),
+                ...(reserved[r.id] ? [reserved[r.id]] : []),
+              ])
           : []
-      return [{ ...base, task, label, role, stage, exclude: [...used, ...beside], entry }]
+      return [
+        { ...base, task, label, role, stage, exclude: [...used, ...beside, ...unlaunched], entry },
+      ]
     }
     return []
   })
@@ -242,6 +315,21 @@ async function checkUnattended(
     throw new Error(`Set up status integration for ${preset.name}`)
 }
 
+/**
+ * The first of `presets` an automatic switch of `work` can start. It is reserved before its checks,
+ * so reviewers that stop together never settle on the same one.
+ */
+async function reserveUsable(work: LimitedWork, presets: readonly DeviceManifest[]) {
+  const preset = await firstUsable(presets, async (p) => {
+    const now = limitedWork(work.projectId).find((w) => w.key === work.key)
+    if (now?.exclude.includes(p.id)) throw new Error(`${p.name} is already used beside it`)
+    reserve(work.sid, p.id)
+    await checkUnattended(p, work)
+  })
+  if (!preset) reserve(work.sid, undefined)
+  return preset
+}
+
 /** What the lead asked for, when it started `sid`'s stage. */
 const leadRequest = (projectId: string, sid: string) =>
   projectTeam(projectId)?.requests?.find(
@@ -260,6 +348,7 @@ export async function continueStage(
   const { busy, done } = useLimits.getState()
   if (busy[work.key] || done[work.key]) return
   setBusy(work.key, true)
+  reserve(work.sid, device.id)
   try {
     await switchWork(work, device, automatic)
     fail(work.key, undefined)
@@ -268,6 +357,7 @@ export async function continueStage(
     fail(work.key, error instanceof Error ? error.message : String(error))
     throw error
   } finally {
+    reserve(work.sid, undefined)
     setBusy(work.key, false)
   }
 }
@@ -290,10 +380,16 @@ export async function retryJobOnAgent(team: ChatTeam, job: string, device: Devic
 
 async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: boolean) {
   const { projectId, task, record, entry } = work
-  const current = () => {
+  /** `ours`: Patchbay stopped the agent for this switch, so that isn't the user's answer. */
+  const current = (ours = false) => {
     const session = useStore.getState().sessions[work.sid]
     if (session && limitKey(work.sid, session) !== work.key)
       throw new Error(`${work.preset.name} is working again, so nothing was switched.`)
+    if (!automatic) return
+    if (savedBackups().mode !== 'auto')
+      throw new Error('Automatic switching was turned off, so no backup was started.')
+    if (!ours && session && limitClosed(session))
+      throw new Error(`${work.preset.name} was stopped, so nothing was switched.`)
   }
   await requireDeviceAuth(device, projectId, task, undefined, !automatic)
   current()
@@ -309,6 +405,7 @@ async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: 
   if (work.job) {
     const { run, job } = work.job
     await stopAndWait(work.sid, `${work.preset.name} is still stopping. Try again.`)
+    current(true)
     const team = run.chatTeam && projectTeam(projectId)
     if (run.chatTeam && !team) throw new Error('The lead’s team is no longer available.')
     if (team) await retryOnAgent(team, job.id, agentTerminal(preset))
@@ -319,7 +416,8 @@ async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: 
         terminal: jobTerminal(run, job, agentTerminal(preset)),
       })
       const latest = (await providerRuns(projectId)).find((r) => r.id === run.id)
-      if (latest?.state === 'paused')
+      // Core keeps the run paused, and refuses to resume it, until every failed job is retried.
+      if (latest?.state === 'paused' && !hasFailedJob(latest))
         await controlProviderRun(projectId, run.id, { kind: 'resume' })
     }
     tried.set(job.id, used)
@@ -328,9 +426,15 @@ async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: 
   }
   if (!entry) throw new Error('This agent’s stage is no longer known.')
   refuseWhileAutoRuns(projectId, task)
-  const launched = await relaunch(work, entry, preset, () => {
-    current()
+  // Taken before the replacement starts, so a turn it ends at once still counts as its own.
+  let startedMs = Date.now()
+  const launched = await relaunch(work, entry, preset, (ours) => {
+    current(ours)
     refuseWhileAutoRuns(projectId, task)
+    // The merge agent works in the destination, which Auto may own too.
+    if (entry.request)
+      refuseWhileAutoRuns(projectId, taskOfWorktree({ path: entry.request.destination }, projectId))
+    if (ours) startedMs = Date.now()
   })
   if (!launched) return
   if (launched.requestId) tried.set(launched.requestId, used)
@@ -346,9 +450,11 @@ async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: 
     launched: [launched],
     ...(entry.request ? { request: entry.request } : {}),
     ...(entry.base ? { base: entry.base } : {}),
-    ...(entry.goal ? { goal: entry.goal } : {}),
+    ...(launched.goal ? { goal: launched.goal } : {}),
+    ...(entry.components ? { components: entry.components } : {}),
+    ...(launched.round ? { round: launched.round } : {}),
   }).catch(() => {})
-  await followLeadStage(projectId, work.sid, launched, text)
+  await followLeadStage(projectId, work.sid, launched, startedMs, text)
 }
 
 /** A lead's running stage goes on under its new agent, so the lead still hears how it ends. */
@@ -356,6 +462,7 @@ async function followLeadStage(
   projectId: string,
   previous: string,
   launched: { sessionId: string; requestId?: string },
+  startedMs: number,
   text: string,
 ) {
   const team = projectTeam(projectId)
@@ -366,7 +473,7 @@ async function followLeadStage(
     kind: 'requestState',
     id: request.id,
     state: 'running',
-    result: JSON.stringify({ ...run, sessionId: launched.sessionId, startedMs: Date.now() }),
+    result: JSON.stringify({ ...run, sessionId: launched.sessionId, startedMs }),
   })
   await controlTeam(team, {
     kind: 'note',
@@ -376,13 +483,65 @@ async function followLeadStage(
   }).catch(() => {})
 }
 
+/**
+ * Everything the user asked the planner `work` stopped, from Chat's log. Its status report holds
+ * only the latest prompt, cut short, which is no request to plan from. Undefined when Chat didn't
+ * see all of it: the latest prompt, a reply before the first, or an earlier run that this one may
+ * have resumed.
+ */
+function plannerPrompts(work: LimitedWork, log: SimpleEntry[]) {
+  const { sid, session } = work
+  if (session.generation === undefined) return undefined
+  const own = log.filter((e) => e.sessionId === sid)
+  const run = own.filter((e) => e.generation === session.generation)
+  const prompts = run.flatMap((e) => (e.kind === 'prompt' ? [e] : []))
+  const latest = session.status?.agent?.prompt?.trim()
+  if (
+    !prompts.length ||
+    !latest ||
+    !prompts.every((e) => e.text?.trim()) ||
+    !normalizeLines(prompts.at(-1)!.text).startsWith(normalizeLines(latest)) ||
+    run.some((e) => e.kind === 'reply' && e.atMs < prompts[0].atMs) ||
+    own.some((e) => e.generation !== undefined && e.generation < session.generation!)
+  )
+    return undefined
+  return prompts.map((e) => e.text.trim()).join('\n\n')
+}
+
+/** How Patchbay's own first prompt to a planner begins (`context.rs`): its briefing says the rest. */
+const PLAN_KICKOFF = /^Plan the (story|goal|request) in the .+ section of your briefing\./
+
+/**
+ * What a replacement for the planner `work` stopped is asked: how it was started (`goal`, or a
+ * story) and what Chat sent it since, or for one started by hand its whole conversation. Undefined
+ * when its latest prompt was typed in its terminal, or Chat otherwise didn't see all of it.
+ */
+function plannerRequest(
+  work: LimitedWork,
+  entry: ActionEntry,
+  log: SimpleEntry[],
+  story: boolean,
+): string | undefined {
+  if (!entry.goal && !story) return plannerPrompts(work, log)
+  const { sid, session } = work
+  const later = log.flatMap((e) =>
+    e.kind === 'prompt' && e.sessionId === sid && e.generation === session.generation
+      ? [normalizeLines(e.text)]
+      : [],
+  )
+  const latest = normalizeLines(session.status?.agent?.prompt ?? '')
+  if (latest && !PLAN_KICKOFF.test(latest) && !later.at(-1)?.startsWith(latest)) return undefined
+  return [entry.goal ?? '', ...later].filter(Boolean).join('\n\n')
+}
+
 /** Stop the limited agent, then start its stage again as that stage always starts. */
 async function relaunch(
   work: LimitedWork,
   entry: ActionEntry,
   preset: DeviceManifest,
-  check: () => void,
-): Promise<{ sessionId: string; requestId?: string } | undefined> {
+  /** Throws once the switch is no longer wanted; `ours` after the old agent was stopped for it. */
+  check: (ours: boolean) => void,
+): Promise<{ sessionId: string; requestId?: string; round?: string; goal?: string } | undefined> {
   const { projectId, task, record, sid } = work
   const project = projectOf(projectId)
   if (!project) throw new Error('Open the project first')
@@ -391,8 +550,9 @@ async function relaunch(
   const lead = launchOrigin(entry) === 'lead' ? projectTeam(projectId)?.id : undefined
   const target = { projectId, task, takeover, ...(lead ? { chatTeam: lead } : {}) }
   const stop = async () => {
-    check()
+    check(false)
     await stopAndWait(sid, `${work.preset.name} is still stopping. Try again.`)
+    check(true)
   }
   switch (entry.action) {
     case 'plan': {
@@ -400,26 +560,39 @@ async function relaunch(
       if (useStore.getState().sessions[next]?.running)
         throw new Error(`${preset.name} already has a planner open here. Continue in its terminal.`)
       const state = projectStateOf(projectId)
+      const workspace = state && workspaceOf(state, task)
       const story =
-        state && record.metadata.terminalId === state.planStoryTerminal && state.activeTask === task
-          ? state.planStory
-          : state?.taskWorkspaces[task ?? '']?.planStory
-      // A planner started by hand has only the user's own words to go on.
-      const prompt = work.session.status?.agent?.prompt
-      const asked = entry.goal ?? (prompt && !prompt.includes(KICKOFF) ? prompt : undefined)
-      if (!story && !asked && prompt)
-        throw new Error('What this planner was asked is no longer known. Start planning again.')
+        workspace && workspace.planStoryTerminal === record.metadata.terminalId
+          ? workspace.planStory
+          : undefined
+      const log = workflowLog(workspace?.simple)
+      const asked = plannerRequest(work, entry, log, !!story)
+      if (asked === undefined || (!story && !asked))
+        throw new Error(
+          'Patchbay doesn’t have everything this planner was asked. If its saved plan covers it, go on to Build; otherwise start planning again with another agent.',
+        )
+      // It saved its plan before the limit, and was asked for nothing since: planning is done.
+      const askedMs = Math.max(
+        entry.atMs,
+        ...log.flatMap((e) => (e.kind === 'prompt' && e.sessionId === sid ? [e.atMs] : [])),
+      )
+      const saved = await planRead(projectId, task ?? undefined).catch(() => null)
+      if (saved?.text.trim() && (saved.savedMs ?? 0) >= askedMs) return undefined
       await stop()
       const requestId = await startTerminal(PLAN_SCOPE, preset.id, task, projectId, {
         ...(story
-          ? { kickoff: { kind: 'planStory' as const }, story }
-          : asked
-            ? { kickoff: { kind: 'planRequest' as const }, planRequest: asked }
-            : {}),
+          ? {
+              kickoff: { kind: 'planStory' as const },
+              story,
+              ...(asked ? { planRequest: asked } : {}),
+            }
+          : { kickoff: { kind: 'planRequest' as const }, planRequest: asked }),
+        ...(entry.components ? { components: entry.components } : {}),
         takeover,
       })
       if (!requestId) throw new Error(`${preset.name} did not start.`)
-      return { sessionId: next, requestId }
+      // Kept with the new launch, so a backup that also runs out can be replaced.
+      return { sessionId: next, requestId, ...(asked ? { goal: asked } : {}) }
     }
     case 'implement': {
       const planner = planningAgent(projectId, task)
@@ -438,6 +611,8 @@ async function relaunch(
       const branch = record.metadata.branch
       if (!branch) throw new Error('The reviewed branch is unknown. Start the review again.')
       const findings = await reviewRead(projectId, branch)
+      if (entry.round && findings?.round && findings.round !== entry.round)
+        throw new Error('A newer review of this branch replaced this one.')
       const base = entry.base ?? findings?.base
       if (!base) throw new Error('The review base is unknown. Start the review again.')
       const lane = record.metadata.lane ?? undefined
@@ -445,14 +620,14 @@ async function relaunch(
       // It wrote its findings before the limit, so its part of the round is done.
       if (member?.finished) return undefined
       await stop()
-      const { started } = await startReviewAgents(
+      const { started, round } = await startReviewAgents(
         project,
         { worktree: record.spec.cwd, branch, base },
         [preset],
         undefined,
         member && findings ? { round: findings.round, lane } : undefined,
       )
-      return started[0]
+      return { ...started[0], round }
     }
     case 'merge': {
       const request: MergeRequest | undefined = entry.request
@@ -460,7 +635,14 @@ async function relaunch(
       const outcome = await mergeOutcome(project, request)
       if (outcome === 'merged' || outcome === 'alreadyIntegrated') return undefined
       await stop()
-      const started = await startMerge({ project, device: preset, request })
+      const started = await startMerge({
+        project,
+        device: preset,
+        request,
+        // The lead's merges keep their own cleanup setting.
+        lead: launchOrigin(entry) === 'lead',
+        beforeLaunch: () => check(true),
+      })
       if (started.kind !== 'started') throw new Error('The merge did not start')
       return started
     }
@@ -484,7 +666,21 @@ function fail(key: string, reason: string | undefined) {
     return { failed: reason ? { ...rest, [key]: reason } : rest }
   })
 }
+function reserve(sid: string, preset: string | undefined) {
+  useLimits.setState(({ reserved }) => {
+    const { [sid]: _, ...rest } = reserved
+    return { reserved: preset ? { ...rest, [sid]: preset } : rest }
+  })
+}
+/** The session each wait continues, by its limit key. */
+const waiting = new Map<string, string>()
+/** Keep `sid` waiting for its reset at `atMs`. */
+function waitFor(key: string, sid: string, atMs: number) {
+  waiting.set(key, sid)
+  wait(key, atMs)
+}
 function wait(key: string, atMs: number | undefined) {
+  if (atMs === undefined) waiting.delete(key)
   useLimits.setState(({ waits }) => {
     const { [key]: _, ...rest } = waits
     return { waits: atMs === undefined ? rest : { ...rest, [key]: atMs } }
@@ -497,6 +693,9 @@ const stillAutomatic = (work: LimitedWork) =>
   limitedWork(work.projectId).some(
     (w) => w.key === work.key && !limitClosed(w.session) && limitPending(w.sid, w.session),
   )
+
+/** Whether `sid` still has a turn to continue after its reset: one that exited can't be prompted. */
+const canWait = (sid: string) => !!useStore.getState().sessions[sid]?.running
 
 const NO_BACKUP = 'No backup agent has usage left.'
 /** Automatic mode's answer to one stop. Whatever it can't do is left for the user, with why. */
@@ -512,12 +711,15 @@ async function handle(work: LimitedWork) {
     const decision = decideBackup(
       { role: work.role, stopped: work.preset, model: work.model, exclude: work.exclude },
       backupContext(),
+      // A failed job has no turn to continue, so only stage agents wait.
+      !work.job && canWait(work.sid),
     )
-    // A failed job has no turn to continue, so only stage agents wait.
-    if (decision.kind === 'wait' && !work.job) return wait(work.key, decision.atMs)
-    const presets = decision.kind === 'switch' ? decision.presets : work.job ? backupsFor(work) : []
-    preset = await firstUsable(presets, (p) => checkUnattended(p, work))
-    if (!stillAutomatic(work)) return
+    if (decision.kind === 'wait') return waitFor(work.key, work.sid, decision.atMs)
+    preset = await reserveUsable(work, decision.kind === 'switch' ? decision.presets : [])
+    if (!stillAutomatic(work)) {
+      reserve(work.sid, undefined)
+      return
+    }
     if (!preset) {
       fail(work.key, NO_BACKUP)
       notifyUsage(`${work.label}: ${work.preset.name} is at its usage limit. ${NO_BACKUP}`)
@@ -541,10 +743,26 @@ const RESUME_MS = 30_000
  */
 async function finishWait(sid: string, key: string) {
   setBusy(key, true)
+  let extendedMs: number | undefined
   try {
+    const record = useStore.getState().sessionRecords.find((r) => r.id === sid)
+    await refreshUsage({ force: record?.metadata.adapter === 'antigravity' })
+    // Automatic mode may have been turned off, or the user may have answered, meanwhile.
+    if (savedBackups().mode !== 'auto') return
     const session = useStore.getState().sessions[sid]
     if (!session || limitKey(sid, session) !== key) return
-    if (!session.running || session.generation === undefined) return fail(key, CLOSED)
+    if (limitClosed(session)) return fail(key, CLOSED)
+    // It exited by itself: judged again as a new stop, which a backup can take over.
+    if (!session.running) return
+    if (session.generation === undefined)
+      return fail(key, 'Could not continue after the reset. Continue in its terminal.')
+    const preset = record && recordPreset(record)
+    const context = backupContext()
+    if (preset && presetResetMs(preset, context) !== undefined) {
+      // The provider moved its reset. One no longer near is judged again as a new stop.
+      extendedMs = nearResetMs(preset, context)
+      return
+    }
     await withTerminalAuthority(
       sid,
       () => terminalPrompt(sid, session.generation!, CONTINUE_PROMPT),
@@ -563,7 +781,8 @@ async function finishWait(sid: string, key: string) {
   } catch (error) {
     fail(key, `Could not continue after the reset: ${String(error)}`)
   } finally {
-    wait(key, undefined)
+    if (extendedMs === undefined) wait(key, undefined)
+    else waitFor(key, sid, extendedMs)
     setBusy(key, false)
   }
 }
@@ -608,8 +827,9 @@ async function handleLead(projectId: string, session: SessionState) {
         exclude: earlier,
       },
       backupContext(),
+      canWait(record.id),
     )
-    if (decision.kind === 'wait') return wait(key, decision.atMs)
+    if (decision.kind === 'wait') return waitFor(key, record.id, decision.atMs)
     const preset =
       decision.kind === 'switch'
         ? await firstUsable(decision.presets, (p) =>
@@ -632,8 +852,6 @@ async function handleLead(projectId: string, session: SessionState) {
 }
 
 const TICK_MS = 15_000
-/** The session each wait continues, by its limit key. */
-const waiting = new Map<string, string>()
 /** The main window answers each new stop once, in automatic mode, and ends waits at their reset. */
 export function followLimits() {
   let disposed = false
@@ -642,25 +860,30 @@ export function followLimits() {
     const state = useStore.getState()
     if (disposed || state.restoring || !state.serviceConnected) return
     const now = Date.now()
+    for (const handover of handovers.values())
+      if (!leadReviewer(handover.projectId, handover.sid))
+        handover.failed('Its review ended before a backup started.')
     const { busy, waits } = useLimits.getState()
+    const automatic = savedBackups().mode === 'auto'
     for (const [key, atMs] of Object.entries(waits)) {
       const sid = waiting.get(key)
       const session = sid && state.sessions[sid]
       if (!sid || !session || limitKey(sid, session) !== key) {
         // The user prompted or closed it meanwhile.
-        waiting.delete(key)
+        wait(key, undefined)
+      } else if (!automatic && !busy[key]) {
+        // Waiting is automatic mode's; without it the user decides what happens at the reset.
         wait(key, undefined)
       } else if (!session.running && !busy[key]) {
-        // Closing it cancels the wait: the work is the user's to hand over, or to leave.
-        waiting.delete(key)
+        // Closing it cancels the wait: the work is the user's to hand over, or to leave. One that
+        // exited by itself is judged again below, now that it can't be prompted.
         wait(key, undefined)
-        if (!useLimits.getState().done[key]) fail(key, CLOSED)
+        if (limitClosed(session) && !useLimits.getState().done[key]) fail(key, CLOSED)
       } else if (atMs <= now && !busy[key]) {
-        waiting.delete(key)
         void finishWait(sid, key)
       }
     }
-    if (savedBackups().mode !== 'auto') return
+    if (!automatic) return
     const fresh = (sid: string, session: SessionState) =>
       limitPending(sid, session) &&
       !useLimits.getState().busy[limitKey(sid, session)] &&
@@ -668,16 +891,11 @@ export function followLimits() {
     for (const projectId of state.projectOrder) {
       const lead = projectTeam(projectId)?.lead.sessionId
       const session = lead ? state.sessions[lead] : undefined
-      if (lead && session && limitStopped(session) && fresh(lead, session)) {
-        waiting.set(limitKey(lead, session), lead)
+      if (lead && session && limitStopped(session) && fresh(lead, session))
         void handleLead(projectId, session)
-      }
       for (const work of limitedWork(projectId))
         // The lead's reviews replace their own members (`council.ts`).
-        if (fresh(work.sid, work.session) && !leadReviewer(projectId, work.sid)) {
-          waiting.set(work.key, work.sid)
-          void handle(work)
-        }
+        if (fresh(work.sid, work.session) && !leadReviewer(projectId, work.sid)) void handle(work)
     }
   }
   const stop = useStore.subscribe((s, previous) => {
@@ -701,6 +919,37 @@ export const leadReviewer = (projectId: string, sid: string) =>
     (r) => r.state === 'running' && r.councilRun?.members.some((m) => m.sessionId === sid),
   )
 
+/** A review member's chosen backup, until the review starts it or gives up. */
+interface Handover {
+  projectId: string
+  sid: string
+  preset: DeviceManifest
+  /** It runs, launched as `requestId`. */
+  launched: (requestId: string) => void
+  /** It never started, so the stop is the user's to answer. */
+  failed: (reason: string) => void
+}
+const handovers = new Map<string, Handover>()
+
+/**
+ * Whether automatic mode will still answer the stop of `sid`'s stage. `limitPending` knows only the
+ * stop: one whose stage was superseded is never switched, so nobody should wait for it.
+ */
+export function switchPending(projectId: string, sid: string, session: SessionState) {
+  if (!limitPending(sid, session)) return false
+  const { busy, waits } = useLimits.getState()
+  const key = limitKey(sid, session)
+  const agent = session.status?.agent
+  return !!(
+    busy[key] ||
+    waits[key] ||
+    // `limitedWork` leaves these out only until they settle.
+    agent?.approvalPending ||
+    agent?.backgroundWork ||
+    limitedWork(projectId).some((w) => w.key === key)
+  )
+}
+
 /**
  * Who replaces a member of the lead's review that ran out, in automatic mode. `pending` while it
  * waits for its reset; undefined leaves the member failed, and the user the notice.
@@ -722,17 +971,17 @@ export async function reviewerBackup(projectId: string, sid: string) {
     const decision = decideBackup(
       { role: 'review', stopped: work.preset, model: work.model, exclude: work.exclude },
       backupContext(),
+      canWait(sid),
     )
     if (decision.kind === 'wait') {
-      waiting.set(work.key, sid)
-      wait(work.key, decision.atMs)
+      waitFor(work.key, sid, decision.atMs)
       return 'pending' as const
     }
-    preset =
-      decision.kind === 'switch'
-        ? await firstUsable(decision.presets, (p) => checkUnattended(p, work))
-        : undefined
-    if (!stillAutomatic(work)) return 'pending' as const
+    preset = decision.kind === 'switch' ? await reserveUsable(work, decision.presets) : undefined
+    if (!stillAutomatic(work)) {
+      reserve(sid, undefined)
+      return 'pending' as const
+    }
   } finally {
     setBusy(work.key, false)
   }
@@ -740,14 +989,32 @@ export async function reviewerBackup(projectId: string, sid: string) {
     fail(work.key, NO_BACKUP)
     return undefined
   }
-  return {
+  const { name } = preset
+  // The stop stays busy until the review settles it, so nothing else starts a second replacement.
+  setBusy(work.key, true)
+  const settle = () => {
+    handovers.delete(work.key)
+    reserve(sid, undefined)
+    setBusy(work.key, false)
+  }
+  const handover: Handover = {
+    projectId,
+    sid,
     preset,
-    /** Record the replacement, launched as `requestId`. */
-    switched: (requestId: string) => {
+    launched: (requestId) => {
+      settle()
+      fail(work.key, undefined)
+      finish(work.key)
       const used = tried.get(launchOf(work.record)) ?? []
       tried.set(requestId, [...new Set([...used, work.preset.id])])
-      const text = switchText(work.label, work.preset.name, preset.name)
+      const text = switchText(work.label, work.preset.name, name)
       recordSwitch(projectId, work.task, work.stage, text, true)
     },
+    failed: (reason) => {
+      settle()
+      fail(work.key, reason)
+    },
   }
+  handovers.set(work.key, handover)
+  return handover
 }

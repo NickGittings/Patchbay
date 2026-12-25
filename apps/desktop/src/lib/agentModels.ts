@@ -209,9 +209,18 @@ interface ModelList {
 /** Each provider's models, read once until Patchbay restarts or the user refreshes. */
 export const useModelLists = create<Partial<Record<AgentProvider, ModelList>>>(() => ({}))
 
-export async function loadModels(provider: AgentProvider, refresh = false) {
+const loading = new Map<AgentProvider, Promise<void>>()
+/** Resolves once the list is known or failed to load, also when another caller is loading it. */
+export function loadModels(provider: AgentProvider, refresh = false): Promise<void> {
+  const current = loading.get(provider)
+  if (current) return current
+  if (useModelLists.getState()[provider] && !refresh) return Promise.resolve()
+  const load = readList(provider, refresh).finally(() => loading.delete(provider))
+  loading.set(provider, load)
+  return load
+}
+async function readList(provider: AgentProvider, refresh: boolean) {
   const known = useModelLists.getState()[provider]
-  if (known?.loading || (known && !refresh)) return
   useModelLists.setState({ [provider]: { models: known?.models, loading: true } })
   try {
     const auth = await checkProviderAuth({ provider }, refresh)

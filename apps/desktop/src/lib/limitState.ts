@@ -16,7 +16,9 @@ export const useLimits = create<{
   failed: Record<string, string>
   /** Stops already answered, whose stopped session may stay listed. */
   done: Record<string, true>
-}>(() => ({ busy: {}, waits: {}, failed: {}, done: {} }))
+  /** The preset taking over from each session, until it runs, so no reviewer beside it does too. */
+  reserved: Record<string, string>
+}>(() => ({ busy: {}, waits: {}, failed: {}, done: {}, reserved: {} }))
 
 /** One stop of one run of a session, so each is handled once. */
 export const limitKey = (sid: string, session: Pick<SessionState, 'generation' | 'status'>) =>

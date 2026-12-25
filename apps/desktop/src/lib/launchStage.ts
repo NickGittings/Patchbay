@@ -104,6 +104,7 @@ export async function launchReview(
     action: 'review',
     launched: result.started,
     base: request.base,
+    round: result.round,
     what: `a review of ${request.branch}`,
   })
   return result

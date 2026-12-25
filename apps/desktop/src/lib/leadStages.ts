@@ -12,7 +12,6 @@ import {
   terminalSnapshot,
   terminalStop,
 } from './ipc'
-import { limitPending } from './limitState'
 import { savedStage, type StageRun } from './leadStageRun'
 import { stageWhere } from './worktreeLabel'
 import { implementPlannerPlan, type HandoffTarget } from './planHandoff'
@@ -66,7 +65,7 @@ const recordLead = (
   action: StageAction,
   launched: LaunchedAgent,
   request?: MergeRequest,
-  goal?: string,
+  asked: { goal?: string; components?: string[] } = {},
 ) =>
   recordStageLaunch({
     projectId: team.projectId,
@@ -75,7 +74,7 @@ const recordLead = (
     action,
     launched: [launched],
     ...(request ? { request } : {}),
-    ...(goal ? { goal } : {}),
+    ...asked,
   })
 
 async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
@@ -93,6 +92,12 @@ async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<Launche
   if (sessions[sessionId]?.running)
     throw new Error('A planner is already running in this worktree. Ask the user how to proceed.')
   const components = leadComponents(team, request.settings.components)
+  // The story's own components unless the lead named some.
+  const scope =
+    components ??
+    (stories && story
+      ? stories.storyComponents(projectStateOf(team.projectId)?.stories ?? [], story)
+      : undefined)
   const requestId =
     stories && story
       ? // The same briefing and status as the board's Plan, in the team's worktree.
@@ -101,18 +106,19 @@ async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<Launche
           team.task,
           device.id,
           story,
-          components?.length
-            ? components
-            : stories.storyComponents(projectStateOf(team.projectId)?.stories ?? [], story),
+          scope,
           typeof goal === 'string' ? goal : undefined,
         )
       : await startTerminal(PLAN_SCOPE, device.id, team.task, team.projectId, {
           kickoff: { kind: 'planRequest' },
           planRequest: goal as string,
-          components,
+          components: scope,
         })
   const launched = { sessionId, requestId }
-  await recordLead(team, 'plan', launched, undefined, typeof goal === 'string' ? goal : undefined)
+  await recordLead(team, 'plan', launched, undefined, {
+    ...(typeof goal === 'string' && goal.trim() ? { goal } : {}),
+    ...(scope?.length ? { components: scope } : {}),
+  })
   return launched
 }
 
@@ -370,7 +376,9 @@ export async function settleLeadStage(team: ChatTeam, request: Workflow, closed?
     }
     if (request.action === 'startPlan') await settlePlan(team, run, done, undefined, true)
     if (request.action === 'startMerge') await settleMerge(team, run, done, undefined, true)
-    if (settled || limitPending(run.sessionId, live)) return
+    if (settled) return
+    const { switchPending } = await import('./limitSwitch')
+    if (switchPending(team.projectId, run.sessionId, live)) return
     return finish('failed', `${name} agent ${LIMITED}`)
   }
   const ended = agentTurnEnded(live, run.startedMs)
