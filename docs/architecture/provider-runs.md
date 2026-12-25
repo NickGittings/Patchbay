@@ -93,7 +93,9 @@ checks, partial failures, launch reconciliation, cancellation, restoration and m
 
 A job whose agent stops at a usage limit fails with that reason during reconcile, whether or not it
 was seen working. `Control::Retry` accepts an optional `terminal` that replaces a failed job's agent;
-an unconfirmed launch keeps its original agent because it may still be live.
+an unconfirmed launch keeps its original agent because it may still be live. A terminal's `backupModel`
+stands while its role has no chosen model, so a catalog sync doesn't clear it from a pending job. Unlike a
+chosen model, a matched one is not shared with the preset's other jobs (`share_model`).
 
 ### Damaged coordination state
 

@@ -25,6 +25,7 @@ import { revealTerminal } from '../../lib/attention'
 import { useClockNow } from '../../lib/clock'
 import { agentDevices } from '../../lib/plan'
 import { presetExhausted, useUsage } from '../../lib/usage'
+import BackupButton from './BackupButton'
 import { UsageWake, WakePreferenceHint } from './UsageWake'
 import AutoDialog from './AutoDialog'
 import type { HookProvider } from '../../lib/agentHooks'
@@ -574,6 +575,13 @@ export default function AutoPanel({
                     disabled={blocked('resumeAuto') || stopping}
                   />
                 )}
+                <BackupButton
+                  run={run}
+                  disabled={blocked('resumeAuto') || stopping}
+                  onChoose={(device) =>
+                    act('resumeAuto', (id, task) => resumeAutoWithAgent(id, task, device))
+                  }
+                />
                 <ResumeOnAgent
                   disabled={blocked('resumeAuto') || stopping}
                   onChoose={(device) =>

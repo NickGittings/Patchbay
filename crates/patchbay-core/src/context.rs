@@ -94,6 +94,70 @@ fn append_sections(out: &mut String, sections: &[ContextSection]) {
     }
 }
 
+const CONTINUED_FILES: usize = 60;
+const CONTINUED_COMMITS: usize = 20;
+
+/// What an agent taking over from a stopped one needs to know: the work it finds in the checkout
+/// at `root` is unfinished, not someone else's. Nothing of the other conversation is available.
+fn continuation_section(root: &Path, from: &crate::model::Continuation) -> ContextSection {
+    let line = |text: &str| text.replace(['\n', '\r', '`'], " ");
+    let capped = |lines: &[&str], limit: usize| {
+        let mut out = lines[..lines.len().min(limit)].join("\n");
+        if lines.len() > limit {
+            let _ = write!(out, "\n… and {} more", lines.len() - limit);
+        }
+        out.replace('`', "'")
+    };
+    let mut body = format!(
+        "{} was doing this {} and stopped at its usage limit before finishing. You are taking \
+         over in the same worktree. Its conversation isn't available. Before changing anything, \
+         read the uncommitted changes and recent commits, compare them with your task, and \
+         continue from there. Treat its edits as unfinished work to check and complete: don't \
+         redo or revert them without a reason.\n",
+        line(&from.agent),
+        line(&from.stage).to_lowercase(),
+    );
+    let changed = crate::git::run(crate::git::git(root).args([
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+    ]));
+    match changed {
+        Ok(changed) if changed.is_empty() => {
+            body.push_str("\nThere were no uncommitted changes when you started.\n");
+        }
+        Ok(changed) => {
+            let _ = writeln!(
+                body,
+                "\nUncommitted changes when you started:\n\n```\n{}\n```",
+                capped(&changed.lines().collect::<Vec<_>>(), CONTINUED_FILES)
+            );
+        }
+        // Not a repository, or Git failed: the agent looks for itself.
+        Err(_) => {}
+    }
+    if let Some(since) = from.since_ms {
+        let commits = crate::git::run(crate::git::git(root).args([
+            "log",
+            "--format=%h %s",
+            &format!("--since=@{}", since / 1000),
+        ]))
+        .unwrap_or_default();
+        if !commits.is_empty() {
+            let _ = writeln!(
+                body,
+                "\nCommits made since it started:\n\n```\n{}\n```",
+                capped(&commits.lines().collect::<Vec<_>>(), CONTINUED_COMMITS)
+            );
+        }
+    }
+    ContextSection {
+        source: None,
+        title: "Continuing earlier work".into(),
+        body,
+    }
+}
+
 /// Backend-owned instructions for an Auto launch.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1640,6 +1704,17 @@ pub fn job_agent_spec(
         Scope::Plan(&project.components.iter().collect::<Vec<_>>()),
         policy,
     )?;
+    let mut briefing = text.to_string();
+    // Reviewers judge the changes afresh: told to finish them, one could edit the branch.
+    if let Some(from) = &terminal.continuation
+        && scope != crate::model::REVIEW_SCOPE
+    {
+        append_sections(
+            &mut briefing,
+            &[continuation_section(Path::new(&project.root), from)],
+        );
+    }
+    let text = briefing.as_str();
     build_job_agent_spec(
         project,
         terminal,
@@ -2605,6 +2680,7 @@ pub fn root_handoff(
     })
 }
 
+// The desktop recognizes these three by how they begin (`PLAN_KICKOFF` in `limitSwitch.ts`).
 /// The first prompt of a story planner.
 const STORY_PROMPT: &str = "Plan the story in the Story section of your briefing. Write a nonempty plan to PATCHBAY_PLAN_FILE and propose component assignments using Patchbay. Finish the plan without implementing it.";
 
@@ -2659,6 +2735,17 @@ fn root_session_spec(
     let mut resume_command = None;
     let mut context_dirs: Vec<PathBuf> = Vec::new();
     if terminal.kind == TerminalKind::Agent {
+        let continued: Vec<_> = sections
+            .iter()
+            .cloned()
+            .chain(
+                terminal
+                    .continuation
+                    .as_ref()
+                    .map(|from| continuation_section(Path::new(&project.root), from)),
+            )
+            .collect();
+        let sections = &continued[..];
         let briefing = if planning {
             plan_context(project, component_ids, sections)
         } else if purpose == crate::pty::LaunchPurpose::Chat {
@@ -3628,6 +3715,8 @@ mod tests {
     fn extra_terminals_launch_in_the_component_and_replace_same_ids() {
         let terminal = TerminalSpec {
             model: None,
+            backup_model: None,
+            continuation: None,
             device: None,
             stop_command: String::new(),
             adapter: None,
@@ -3648,6 +3737,8 @@ mod tests {
         assert!(!spec.env.contains_key(CONTEXT_ENV));
         let missing = TerminalSpec {
             model: None,
+            backup_model: None,
+            continuation: None,
             device: None,
             stop_command: String::new(),
             adapter: None,
@@ -3687,6 +3778,8 @@ mod tests {
                     "services/api",
                     vec![TerminalSpec {
                         model: None,
+                        backup_model: None,
+                        continuation: None,
                         device: None,
                         stop_command: String::new(),
                         adapter: None,
@@ -3858,6 +3951,8 @@ mod tests {
     fn planner() -> TerminalSpec {
         TerminalSpec {
             model: None,
+            backup_model: None,
+            continuation: None,
             device: None,
             stop_command: String::new(),
             adapter: None,
@@ -3941,6 +4036,39 @@ mod tests {
         assert!(!text.contains("UNRELATED"));
         assert_eq!(nearby.matches("**DB**").count(), 1);
         assert!(text.contains("don't edit project files unless asked"));
+    }
+
+    #[test]
+    fn a_continued_agent_hears_what_the_stopped_one_left() {
+        let dir = std::env::temp_dir().join(format!("patchbay-continue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.as_path();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "T"],
+            &["commit", "-q", "--allow-empty", "-m", "Half the login form"],
+        ] {
+            crate::git::run(crate::git::git(root).args(args)).unwrap();
+        }
+        std::fs::write(root.join("login.rs"), "x").unwrap();
+        let from = crate::model::Continuation {
+            agent: "Claude".into(),
+            stage: "Build".into(),
+            since_ms: Some(1000),
+        };
+        let section = continuation_section(root, &from);
+        assert_eq!(section.title, "Continuing earlier work");
+        for text in [
+            "Claude was doing this build",
+            "?? login.rs",
+            "Half the login form",
+            "don't redo or revert",
+        ] {
+            assert!(section.body.contains(text), "{text}: {}", section.body);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -4073,6 +4201,8 @@ mod tests {
         set_window(64_000);
         let linked = TerminalSpec {
             model: None,
+            backup_model: None,
+            continuation: None,
             device: Some("lm".into()),
             stop_command: String::new(),
             adapter: None,
@@ -4105,6 +4235,25 @@ mod tests {
         )
         .unwrap();
         assert!(job.command.contains(wanted));
+        // A replacement reviewer judges the changes; any other job is told to finish them.
+        let mut backup = linked.clone();
+        backup.continuation = Some(Box::new(crate::model::Continuation {
+            agent: "Codex".into(),
+            stage: "Review".into(),
+            since_ms: None,
+        }));
+        for (scope, told) in [
+            (crate::model::SCAN_SCOPE, true),
+            (crate::model::REVIEW_SCOPE, false),
+        ] {
+            let env = BTreeMap::new();
+            let spec =
+                job_agent_spec(&p, &backup, "brief", vec![], scope, "go", env, &AllowAll).unwrap();
+            let file = spec.env.get(CONTEXT_ENV).unwrap();
+            let body = std::fs::read_to_string(file).unwrap();
+            assert_eq!(body.contains("Continuing earlier work"), told, "{scope}");
+            let _ = std::fs::remove_file(file);
+        }
         for spec in [regular, root, chat, job] {
             let _ = std::fs::remove_file(spec.env.get(CONTEXT_ENV).unwrap());
         }

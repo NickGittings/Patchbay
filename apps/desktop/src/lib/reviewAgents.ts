@@ -224,6 +224,10 @@ export type MergeOptions = MergeLaunch &
     | {
         /** A request already pinned by its caller, such as Auto's reviewed head. */
         request: MergeRequest
+        /** Set when a backup continues a merge the lead started. */
+        lead?: boolean
+        /** Recheck ownership immediately before starting the agent. */
+        beforeLaunch?: (request: MergeRequest) => void
         auto?: { brief: AutoBrief; cleanup?: MergeCleanup; ownershipId?: string }
       }
   )
@@ -286,11 +290,11 @@ async function launchMerge(options: MergeOptions, request: MergeRequest, request
   await listenForTerminals()
   const origin = auto
     ? { auto: true as const, autoOwnershipId: auto.ownershipId }
-    : 'source' in options && options.lead
+    : options.lead
       ? { lead: true as const }
       : undefined
   const snapshot = origin ? await captureCleanupStories(project, request, origin) : undefined
-  if ('source' in options) options.beforeLaunch?.(request)
+  options.beforeLaunch?.(request)
   const sid = await launchJob(
     mergeAgentStart,
     project,
@@ -327,6 +331,8 @@ export async function startReviewAgents(
   request: ReviewRequest,
   devices: DeviceManifest[],
   auto?: import('../types').AutoBrief,
+  /** Take over one lane of a round already under way, instead of starting a round. */
+  replacing?: { round: string; lane?: string },
 ): Promise<{
   started: { sessionId: string; requestId: string; lane: string | null }[]
   round: string
@@ -334,14 +340,18 @@ export async function startReviewAgents(
 }> {
   if (!devices.length) throw new Error('Choose at least one agent')
   await listenForTerminals()
-  const round = crypto.randomUUID()
+  const round = replacing?.round ?? crypto.randomUUID()
   const requests = devices.map(() => crypto.randomUUID())
   const results = await Promise.allSettled(
     devices.map((device, index) =>
       launchJob(
         reviewAgentStart,
         project,
-        devices.length > 1 ? { ...request, lane: device.id, round } : { ...request, round },
+        replacing
+          ? { ...request, ...(replacing.lane ? { lane: replacing.lane } : {}), round }
+          : devices.length > 1
+            ? { ...request, lane: device.id, round }
+            : { ...request, round },
         withModel(device, 'review'),
         requests[index],
         auto,
@@ -363,7 +373,7 @@ export async function startReviewAgents(
       started.push({
         sessionId: result.status === 'fulfilled' ? result.value : recovered!,
         requestId: requests[index],
-        lane: devices.length > 1 ? devices[index].id : null,
+        lane: replacing ? (replacing.lane ?? null) : devices.length > 1 ? devices[index].id : null,
       })
     } else errors.push(`${devices[index].name}: ${String(result.reason)}`)
   })

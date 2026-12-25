@@ -51,6 +51,7 @@ test('portable settings match the Rust list', () => {
   expect(PORTABLE_SETTINGS).toEqual([
     'agentRoles',
     'agentModels',
+    'agentBackups',
     'notifications',
     'usage',
     'chatAgent',

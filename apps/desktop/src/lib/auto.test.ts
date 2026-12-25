@@ -35,7 +35,8 @@ import {
   type SessionState,
   type Worktree,
 } from '../types'
-vi.mock('./orchestration', () => ({
+vi.mock('./orchestration', async (original) => ({
+  hasFailedJob: (await original<typeof import('./orchestration')>()).hasFailedJob,
   createProviderRun: vi.fn(),
   controlProviderRun: vi.fn(),
   driveProviderRuns: vi.fn(),
@@ -131,6 +132,7 @@ const {
   PAUSED_BY_LEAD,
   resumeAuto,
   resumeAutoWithAgent,
+  stoppedPreset,
   mergeNow,
   skipStage,
   autoRun,
@@ -6724,6 +6726,383 @@ test('a limit reached mid-turn pauses for usage, stops the agent and schedules t
   expect(ipc.terminalStop).toHaveBeenCalledWith('s')
 })
 
+/** Claude's build stopped by its limit, with Codex free to take over in automatic mode. */
+function backupRun(patch: Partial<AutoRun> = {}) {
+  vi.stubGlobal('document', { hasFocus: () => true })
+  loadLimitPresets()
+  vi.mocked(ipc.usageRead).mockResolvedValue({ ...limitUsage(0), codex: null } as never)
+  useStore.setState({
+    workspaceSettings: { agentBackups: { mode: 'auto' } },
+    sessionRecords: [
+      {
+        id: 's',
+        spec: { cwd: '/p', command: 'codex' },
+        metadata: { projectId: 'p', task: 't', name: 'Codex', device: 'codex', command: 'codex' },
+        snapshot: { startedMs: 1000 },
+      } as never,
+    ],
+  })
+  setRun({
+    stage: 'implement',
+    device: 'codex',
+    agents: {},
+    sessionId: 's',
+    sessionOwned: true,
+    sessionStartedMs: 1000,
+    turnSince: 1000,
+    ...patch,
+  })
+}
+
+test('automatic mode restarts the interrupted stage on a backup without pausing', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun()
+  const { implementPlannerPlan } = await import('./planHandoff')
+  let atLaunch: AutoRun | null | undefined
+  vi.mocked(implementPlannerPlan).mockImplementationOnce(async () => {
+    atLaunch = autoRun('p', 't')
+    return { sessionId: 'next', requestId: 'launch', implementationRun: undefined }
+  })
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(implementPlannerPlan).toHaveBeenCalled())
+  })
+  expect(ipc.terminalStop).toHaveBeenCalledWith('s')
+  // The run keeps its own agent; only this stage's launch uses the backup.
+  expect(atLaunch).toMatchObject({
+    status: 'running',
+    stage: 'implement',
+    device: 'codex',
+    backup: { agents: { codex: { device: 'claude' } }, tried: ['codex'] },
+  })
+  const call = vi.mocked(implementPlannerPlan).mock.calls[0]
+  expect(call[0]).toBe('codex')
+  expect(call[2]).toBe('claude')
+  expect(call[4]).toMatchObject({
+    takeover: { continuation: { stage: 'Build', sinceMs: 1000 } },
+  })
+})
+
+test('Resume after a limit goes back to the interrupted build, not past it', async () => {
+  backupRun({ status: 'paused', pauseKind: 'usage', limitedProviders: ['codex'] })
+  useStore.setState({ sessions: {} })
+  await resumeAuto('p', 't')
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running', stage: 'implement' })
+})
+
+test('Resume on the same agent after its limit says the changes are its own stage’s', async () => {
+  backupRun({ status: 'paused', pauseKind: 'usage', limitedProviders: ['codex'] })
+  limitStoppedAgent(1200)
+  await resumeAuto('p', 't')
+  expect(ipc.terminalStop).toHaveBeenCalledWith('s')
+  expect(autoRun('p', 't')).toMatchObject({
+    status: 'running',
+    stage: 'implement',
+    backup: {
+      agents: {
+        codex: {
+          device: 'codex',
+          continuation: { agent: 'Codex', stage: 'Build', sinceMs: 1000 },
+        },
+      },
+      tried: [],
+    },
+  })
+})
+
+test('a preset with no usage left is swapped before its stage launches', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({ sessionId: undefined, sessionOwned: undefined })
+  vi.mocked(ipc.usageRead).mockResolvedValue(limitUsage(7_200_000) as never)
+  vi.mocked(ipc.agentProvider).mockImplementation(async (d) => d.adapter ?? 'codex')
+  const { implementPlannerPlan } = await import('./planHandoff')
+  vi.mocked(implementPlannerPlan).mockResolvedValue({ sessionId: 'next', requestId: 'launch' })
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(implementPlannerPlan).toHaveBeenCalled())
+  })
+  expect(implementPlannerPlan).toHaveBeenCalledTimes(1)
+  const call = vi.mocked(implementPlannerPlan).mock.calls[0]
+  expect(call[2]).toBe('claude')
+  // Nothing was cut short, so there is no work to continue.
+  expect(call[4]?.takeover?.continuation).toBeUndefined()
+})
+
+/** Two reviewers of one round, each in the lane named after its preset. */
+function backupReview(limited: string[], reviewers = ['codex', 'custom']) {
+  backupRun({
+    stage: 'review',
+    reviewers,
+    reviewRound: 'round',
+    launchAtMs: 1000,
+    sessionLane: reviewers[0],
+    laneSessions: [{ sessionId: 'lane', startedMs: 1000, lane: reviewers[1], turnSince: 1000 }],
+  })
+  const [record] = useStore.getState().sessionRecords
+  const { devices } = useStore.getState()
+  const records = ['s', 'lane'].map((id, i) => {
+    const { command, name } = devices.find((d) => d.id === reviewers[i])!
+    return {
+      ...record,
+      id,
+      metadata: { ...record.metadata, device: reviewers[i], command, name, lane: reviewers[i] },
+    }
+  })
+  const session = (id: string) => {
+    const s = reviewSession(limited.includes(id) ? 'idle' : 'working')
+    if (limited.includes(id))
+      Object.assign(s.status!.agent!, { limitStoppedMs: 1200, provider: 'codex' })
+    return s
+  }
+  useStore.setState({
+    sessionRecords: records,
+    sessions: { s: session('s'), lane: session('lane') },
+  })
+}
+
+test('only the reviewer at its limit is replaced, in its lane of the same round', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(2000)
+  backupReview(['s'], ['codex', 'other'])
+  vi.mocked(jobs.startReviewAgent).mockResolvedValue('new-s')
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(autoRun('p', 't')?.sessionId).toBe('new-s'))
+  })
+  expect(jobs.startReviewAgent).toHaveBeenCalledTimes(1)
+  const [, request, device] = vi.mocked(jobs.startReviewAgent).mock.calls[0]
+  expect(request).toMatchObject({ lane: 'codex', round: 'round' })
+  expect(device.id).toBe('claude')
+  expect(ipc.terminalStop).toHaveBeenCalledTimes(1)
+  expect(ipc.terminalStop).toHaveBeenCalledWith('s')
+  expect(autoRun('p', 't')).toMatchObject({
+    status: 'running',
+    stage: 'review',
+    reviewRound: 'round',
+    sessionLane: 'codex',
+    laneSessions: [{ sessionId: 'lane' }],
+    reviewers: ['codex', 'other'],
+  })
+})
+
+test('a replacement reviewer that fails to start leaves none of the others running', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(2000)
+  backupReview(['s', 'lane'])
+  vi.mocked(jobs.startReviewAgent)
+    .mockResolvedValueOnce('new-s')
+    .mockRejectedValueOnce(new Error('No terminal'))
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(autoRun('p', 't')?.status).not.toBe('running'))
+  })
+  expect(ipc.terminalStop).toHaveBeenCalledWith('new-s')
+  expect(autoRun('p', 't')?.reason).toContain('No terminal')
+  expect(autoRun('p', 't')?.backup).toBeUndefined()
+  // It is still a usage pause: the reset and the choice of another agent stay available.
+  expect(autoRun('p', 't')).toMatchObject({
+    status: 'paused',
+    pauseKind: 'usage',
+    limitedProviders: ['codex'],
+  })
+})
+
+test('continuing on another agent reviews again with it, not with the other reviewer alone', async () => {
+  backupReview(['s'], ['codex', 'other'])
+  setRun({
+    ...autoRun('p', 't'),
+    status: 'paused',
+    pauseKind: 'usage',
+    limitedProviders: ['codex'],
+  })
+  await resumeAutoWithAgent('p', 't', 'claude')
+  const run = autoRun('p', 't')
+  expect(run).toMatchObject({ status: 'running', reviewers: ['claude', 'other'] })
+  // The round can't finish without its stopped reviewer, so a new one launches both.
+  expect(run?.sessionId).toBeUndefined()
+  expect(run?.reviewRound).toBeUndefined()
+  expect(ipc.terminalStop).toHaveBeenCalledWith('lane')
+})
+
+test('a fix resumed after its limit takes its round again even when it changed nothing', async () => {
+  backupRun({
+    stage: 'fix',
+    round: 2,
+    status: 'paused',
+    pauseKind: 'usage',
+    limitedProviders: ['codex'],
+  })
+  limitStoppedAgent(1200)
+  vi.mocked(ipc.reviewRead).mockResolvedValue(findings({ high: 1 }))
+  await resumeAuto('p', 't')
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running', stage: 'fix', round: 1 })
+})
+
+test('a stand-in reviewer that runs out is the one replaced, beside the other stand-in', async () => {
+  backupReview(['s'], ['codex', 'other'])
+  const antigravity = {
+    ...useStore.getState().devices[0],
+    id: 'antigravity',
+    name: 'Antigravity',
+    command: 'agy',
+    adapter: 'antigravity' as const,
+  }
+  useStore.setState((s) => ({
+    devices: [...s.devices, antigravity],
+    sessionRecords: s.sessionRecords.map((r) =>
+      r.id === 's'
+        ? { ...r, metadata: { ...r.metadata, device: 'antigravity', command: 'agy' } }
+        : r,
+    ),
+  }))
+  setRun({
+    ...autoRun('p', 't'),
+    status: 'paused',
+    pauseKind: 'usage',
+    limitedProviders: ['antigravity'],
+    backup: {
+      agents: { codex: { device: 'antigravity' }, other: { device: 'custom' } },
+      tried: ['codex', 'other'],
+    },
+  })
+  expect(stoppedPreset(autoRun('p', 't')!, [])).toMatchObject({
+    own: 'codex',
+    preset: { id: 'antigravity' },
+    role: 'review',
+    beside: ['custom'],
+  })
+  // The work was validated before this review and hasn't changed, so it isn't validated again.
+  const { workMark } = await autoSnapshot('p', 't', autoRun('p', 't')!)
+  setRun({
+    ...autoRun('p', 't'),
+    validation: [],
+    validationHead: tree.head,
+    validationMark: workMark,
+  })
+  await resumeAutoWithAgent('p', 't', 'claude')
+  expect(autoRun('p', 't')).toMatchObject({
+    status: 'running',
+    stage: 'review',
+    // The stand-in ran out, not the run's own reviewer, which later stages still use.
+    device: 'codex',
+    agents: {},
+    reviewers: ['codex', 'other'],
+    backup: { tried: ['codex', 'other', 'antigravity'] },
+  })
+  expect(autoRun('p', 't')?.backup?.agents).toMatchObject({
+    codex: { device: 'claude' },
+    other: { device: 'custom' },
+  })
+  expect(autoRun('p', 't')?.backup?.agents).not.toHaveProperty('claude')
+})
+
+test('a merge moved to a backup continues in the checkout as it was left', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({
+    stage: 'merge',
+    effort: 'light',
+    sessionId: undefined,
+    sessionOwned: undefined,
+    merge: { mode: 'auto', destinationBranch: 'main', cleanup: 'keep' },
+    reviewedHead: 'abc',
+    backup: {
+      agents: {
+        codex: { device: 'claude', continuation: { agent: 'Codex', stage: 'Merge' } },
+      },
+      tried: ['codex'],
+    },
+  })
+  vi.mocked(ipc.reviewRead).mockResolvedValue(findings())
+  vi.mocked(ipc.gitWorktrees).mockResolvedValue([
+    tree,
+    { ...tree, path: '/main', branch: 'main', main: true },
+  ])
+  vi.mocked(jobs.startMerge).mockResolvedValue({
+    ...started('merge-s'),
+    request: {} as never,
+  } as never)
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(jobs.startMerge).toHaveBeenCalled())
+  })
+  expect(ipc.mergeDestinationResolve).not.toHaveBeenCalled()
+  expect(vi.mocked(jobs.startMerge).mock.calls[0][0]).toMatchObject({
+    device: { id: 'claude', continuation: { agent: 'Codex' } },
+    request: { destination: '/main', destinationBranch: 'main', expectedSourceHead: 'abc' },
+  })
+})
+
+test('work changed since its validation is validated again after a reviewer’s limit', async () => {
+  backupReview(['s'], ['codex', 'other'])
+  setRun({
+    ...autoRun('p', 't'),
+    status: 'paused',
+    pauseKind: 'usage',
+    limitedProviders: ['codex'],
+    validation: [],
+    validationHead: tree.head,
+    validationMark: 'earlier work',
+  })
+  await resumeAuto('p', 't')
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running', stage: 'validate' })
+})
+
+test('an agent kept open for its reset is prompted on once', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun()
+  vi.mocked(ipc.usageRead).mockResolvedValue(limitUsage(61_000) as never)
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    useStore.setState((s) => ({ sessions: { s: { ...s.sessions.s, generation: 1 } } }))
+    await vi.waitFor(() => expect(autoRun('p', 't')?.usageWait?.keep).toBe(true))
+    vi.mocked(ipc.usageRead).mockResolvedValue({ ...limitUsage(0), codex: null } as never)
+    await vi.advanceTimersByTimeAsync(90_000)
+  })
+  expect(ipc.terminalPrompt).toHaveBeenCalledTimes(1)
+  expect(ipc.terminalPrompt).toHaveBeenCalledWith('s', 1, expect.stringContaining('Continue'))
+  expect(ipc.terminalStop).not.toHaveBeenCalled()
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running', sessionId: 's' })
+})
+
+test('a fix moved to a backup keeps its round', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({ stage: 'fix', round: 2 })
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(autoRun('p', 't')?.backup).toBeDefined())
+    expect(autoRun('p', 't')).toMatchObject({ stage: 'fix', round: 1 })
+  })
+})
+
+test('automatic mode waits for a near reset with the agent still open', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun()
+  vi.mocked(ipc.usageRead).mockResolvedValue(limitUsage(61_000) as never)
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(autoRun('p', 't')?.status).toBe('paused'))
+  })
+  expect(autoRun('p', 't')).toMatchObject({
+    pauseKind: 'usage',
+    usageWait: { atMs: 61_000, keep: true },
+    resumeTrigger: { kind: 'usage', atMs: 61_000 },
+  })
+  expect(ipc.terminalStop).not.toHaveBeenCalled()
+})
+
+test('with every backup tried, automatic mode pauses for the user', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({ backup: { agents: {}, tried: ['claude', 'other'] } })
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(autoRun('p', 't')?.status).toBe('paused'))
+  })
+  expect(autoRun('p', 't')).toMatchObject({ pauseKind: 'usage', limitedProviders: ['codex'] })
+})
+
 test('a limit from before the tracked turn does not pause the run', async () => {
   vi.useFakeTimers()
   vi.setSystemTime(2000)
@@ -6775,6 +7154,40 @@ test.each<[string, Partial<AutoRun>]>([
     expect(next.workers).toEqual(['claude'])
   },
 )
+
+test('a preset sharing only this stage’s stand-in keeps its role in later stages', async () => {
+  loadLimitPresets()
+  setRun({
+    ...usagePause,
+    limitedProviders: ['claude'],
+    agents: {},
+    reviewers: ['codex', 'claude'],
+    workers: ['codex', 'claude'],
+    backup: { agents: { codex: { device: 'claude' } }, tried: ['codex'] },
+  })
+  await resumeAutoWithAgent('p', 't', 'custom').catch(() => {})
+  const next = autoRun('p', 't')!
+  expect(next.reviewers).toEqual(['codex', 'custom'])
+  expect(next.workers).toEqual(['codex', 'custom'])
+})
+
+test('two reviewers standing on one agent launch it once', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({
+    stage: 'review',
+    sessionId: undefined,
+    sessionOwned: undefined,
+    effort: 'light',
+    reviewers: ['codex', 'claude'],
+    backup: { agents: { codex: { device: 'claude' } }, tried: ['codex'] },
+  })
+  vi.mocked(jobs.startReviewAgents).mockClear()
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(jobs.startReviewAgents).toHaveBeenCalled())
+  })
+  expect(vi.mocked(jobs.startReviewAgents).mock.calls[0][2].map((d) => d.id)).toEqual(['claude'])
+})
 
 test('an agent without status hooks is refused before the run changes', async () => {
   loadLimitPresets()
@@ -7225,7 +7638,11 @@ test('Resume after a usage limit retries a provider job on the model chosen sinc
   vi.mocked(providers.controlProviderRun).mockResolvedValue(limited)
   useStore.setState({
     sessions: {
-      worker: { running: true, status: { agent: { limitStoppedMs: 1200 } } } as SessionState,
+      worker: {
+        running: true,
+        startedMs: 1000,
+        status: { agent: { limitStoppedMs: 1200 } },
+      } as SessionState,
     },
     workspaceSettings: { agentModels: { worker: { codex: 'gpt-5' } } },
   })
@@ -7240,7 +7657,11 @@ test('Resume after a usage limit retries a provider job on the model chosen sinc
   expect(providers.controlProviderRun).toHaveBeenCalledWith('p', 'build', {
     kind: 'retry',
     job: 'job',
-    terminal: expect.objectContaining({ id: 'codex', model: 'gpt-5' }),
+    terminal: expect.objectContaining({
+      id: 'codex',
+      model: 'gpt-5',
+      continuation: { agent: 'Codex', stage: 'Build', sinceMs: 1000 },
+    }),
   })
 })
 
@@ -8192,4 +8613,235 @@ test('Fix can use a recorded check failure when the summary is missing', async (
     stage: 'fix',
     validationFindings: expect.stringContaining('a:x'),
   })
+})
+
+/** An Auto build whose sub-builders `presets` all stopped at their limit. */
+async function limitedBuild(presets: ('codex' | 'claude')[]) {
+  backupRun({ sessionId: undefined, sessionOwned: undefined, implementationRun: 'build' })
+  const providers = await import('./orchestration')
+  const { devices, sessionRecords } = useStore.getState()
+  const preset = (id: string) => devices.find((d) => d.id === id)!
+  const build = {
+    id: 'build',
+    state: 'paused',
+    kind: 'implementation',
+    coordinator: null,
+    jobs: presets.map((id, i) => ({
+      id: `job${i}`,
+      state: 'failed',
+      sessionId: `w${i}`,
+      requestId: `launch${i}`,
+      terminal: { id, name: id, command: preset(id).command, kind: 'agent' },
+    })),
+  } as unknown as import('./orchestration').ProviderRun
+  vi.mocked(providers.providerRuns).mockResolvedValue([build])
+  vi.mocked(providers.driveProviderRuns).mockResolvedValue([build])
+  // As core does: a retried job waits to launch again.
+  vi.mocked(providers.controlProviderRun)
+    .mockReset()
+    .mockImplementation(async (_project, _run, control) => {
+      if (control.kind === 'retry')
+        Object.assign(
+          build.jobs.find((j) => j.id === control.job)!,
+          {
+            state: 'pending',
+            sessionId: null,
+          },
+        )
+      if (control.kind === 'resume') build.state = 'running'
+      return build
+    })
+  useStore.setState({
+    sessionRecords: presets.map((id, i) => ({
+      ...sessionRecords[0],
+      id: `w${i}`,
+      requestIds: [`launch${i}`],
+      metadata: {
+        ...sessionRecords[0].metadata,
+        device: id,
+        name: id,
+        command: preset(id).command,
+      },
+    })),
+    sessions: Object.fromEntries(
+      presets.map((id, i) => [
+        `w${i}`,
+        {
+          running: true,
+          startedMs: 1000,
+          status: { agent: { state: 'idle', provider: id, limitStoppedMs: 1200 } },
+        } as SessionState,
+      ]),
+    ),
+  })
+  const retries = () =>
+    vi
+      .mocked(providers.controlProviderRun)
+      .mock.calls.flatMap(([, , c]) => (c.kind === 'retry' ? [[c.job, c.terminal?.device]] : []))
+  return { retries }
+}
+
+test('jobs that stop together can move to the same backup', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(2000)
+  const { retries } = await limitedBuild(['codex', 'codex'])
+  // Claude is the only other subscription, with two presets; both jobs take the first.
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(retries()).toHaveLength(2))
+  })
+  expect(retries()).toEqual([
+    ['job0', 'claude'],
+    ['job1', 'claude'],
+  ])
+  expect(autoRun('p', 't')?.status).toBe('running')
+})
+
+test('one agent’s near reset does not hold back another whose reset is days away', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(2000)
+  const near = 2000 + 600_000
+  const far = 2000 + 3 * 86_400_000
+  const { retries } = await limitedBuild(['codex', 'claude'])
+  const antigravity = {
+    ...useStore.getState().devices[0],
+    id: 'antigravity',
+    name: 'Antigravity',
+    command: 'agy',
+    adapter: 'antigravity' as const,
+  }
+  useStore.setState((s) => ({ devices: [...s.devices, antigravity] }))
+  const usage = limitUsage(near)
+  const spent = {
+    ...usage,
+    claude: {
+      ...usage.codex,
+      provider: 'claude',
+      fiveHour: { ...usage.codex.fiveHour, resetsAtMs: far },
+    },
+  }
+  useUsage.setState({ usage: spent as never })
+  vi.mocked(ipc.usageRead).mockResolvedValue(spent as never)
+  vi.mocked(ipc.agentProvider).mockImplementation(async (d) => d.adapter ?? 'codex')
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(retries()).toHaveLength(1))
+  })
+  expect(retries()).toEqual([['job1', 'antigravity']])
+})
+
+test('stopping Auto while its limited jobs stop retries none of them', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(2000)
+  const { retries } = await limitedBuild(['codex'])
+  vi.mocked(ipc.terminalStop).mockImplementationOnce(async () => {
+    void pauseAuto('p', 't', 'Paused')
+  })
+  await withFollower(async () => {
+    await vi.waitFor(() => expect(autoRun('p', 't')?.status).toBe('paused'))
+    await flush()
+  })
+  expect(retries()).toEqual([])
+})
+
+test('a planner that saved its plan before its limit goes on to the build', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(2000)
+  backupRun({ stage: 'plan', planMark: 'old', plannerTurn: true, turnSince: 1100 })
+  vi.mocked(ipc.planRead).mockResolvedValue({ text: '# Finished plan', cut: false })
+  const stages: string[] = []
+  const unsubscribe = useStore.subscribe(() => {
+    const run = autoRun('p', 't')
+    if (run) stages.push(`${run.stage}:${run.status}`)
+  })
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(autoRun('p', 't')?.stage).toBe('implement'))
+  })
+  unsubscribe()
+  expect(stages).not.toContain('plan:paused')
+  expect(autoRun('p', 't')?.handoffPlanner?.sessionId).toBe('s')
+})
+
+test.each([
+  ['starts', false],
+  ['can not start', true],
+])('a reviewer at its limit beside one waiting for input: its backup %s', async (_, refused) => {
+  vi.useFakeTimers()
+  vi.setSystemTime(2000)
+  backupReview(['lane'], ['other', 'codex'])
+  const asking = reviewSession('needsInput')
+  useStore.setState((s) => ({ sessions: { ...s.sessions, s: asking } }))
+  setRun({
+    ...autoRun('p', 't'),
+    status: 'waitingOnYou',
+    waitingFor: 'agentInput',
+    inputSessionId: 's',
+    observedWorking: true,
+  })
+  vi.mocked(jobs.startReviewAgent).mockReset()
+  if (refused) vi.mocked(jobs.startReviewAgent).mockRejectedValue(new Error('No terminal'))
+  else vi.mocked(jobs.startReviewAgent).mockResolvedValue('new-lane')
+  await withFollower(async () => {
+    await vi.waitFor(() =>
+      expect(autoRun('p', 't')).toMatchObject(
+        refused
+          ? { status: 'paused', pauseKind: 'usage', limitedProviders: ['codex'] }
+          : { laneSessions: [{ sessionId: 'new-lane' }] },
+      ),
+    )
+  })
+  if (refused) expect(autoRun('p', 't')?.reason).toContain('No terminal')
+  else {
+    // The other reviewer's question stays open, and the backup keeps running.
+    expect(autoRun('p', 't')).toMatchObject({
+      status: 'waitingOnYou',
+      waitingFor: 'agentInput',
+      inputSessionId: 's',
+    })
+    expect(ipc.terminalStop).not.toHaveBeenCalledWith('new-lane')
+  }
+})
+
+test('an agent at its limit right after an answer is replaced, not waited on', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  backupRun({
+    status: 'waitingOnYou',
+    waitingFor: 'agentInput',
+    inputSessionId: 's',
+    observedWorking: true,
+  })
+  const { implementPlannerPlan } = await import('./planHandoff')
+  vi.mocked(implementPlannerPlan).mockReset()
+  let atLaunch: AutoRun | null | undefined
+  vi.mocked(implementPlannerPlan).mockImplementationOnce(async () => {
+    atLaunch = autoRun('p', 't')
+    return { sessionId: 'next', requestId: 'launch' }
+  })
+  await withFollower(async () => {
+    limitStoppedAgent(1200)
+    await vi.waitFor(() => expect(implementPlannerPlan).toHaveBeenCalled())
+  })
+  expect(vi.mocked(implementPlannerPlan).mock.calls[0][2]).toBe('claude')
+  expect(atLaunch).toMatchObject({ status: 'running', stage: 'implement' })
+  expect(atLaunch?.inputSessionId).toBeUndefined()
+})
+
+test.each([
+  ['a stand-in', 'claude', 'custom'],
+  ['the run’s own agent', 'codex', 'claude'],
+])('changing %s held before launch keeps whose work it continues', async (_, held, next) => {
+  const continuation = { agent: 'Codex', stage: 'Build', sinceMs: 1000 }
+  backupRun({
+    status: 'paused',
+    pauseKind: 'usage',
+    sessionId: undefined,
+    sessionOwned: undefined,
+    usageWait: { providers: [held as 'claude' | 'codex'], atMs: 9000 },
+    backup: { agents: { codex: { device: held, continuation } }, tried: ['codex'] },
+  })
+  await resumeAutoWithAgent('p', 't', next)
+  // The partial build isn't taken for a finished one either.
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running', stage: 'implement' })
+  const { backup } = autoRun('p', 't')!
+  expect(Object.values(backup!.agents)).toEqual([{ device: next, continuation }])
 })

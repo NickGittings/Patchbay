@@ -940,6 +940,8 @@ pub fn apply_map_changes(
                 });
                 component.terminals.push(TerminalSpec {
                     model: None,
+                    backup_model: None,
+                    continuation: None,
                     device: None,
                     stop_command: String::new(),
                     adapter: None,
@@ -1585,6 +1587,8 @@ pub fn command_terminal(registry: &Registry, command_id: &str) -> Result<Termina
         .context("code command must be executed in the extension host")?;
     Ok(TerminalSpec {
         model: None,
+        backup_model: None,
+        continuation: None,
         device: None,
         stop_command: String::new(),
         adapter: None,
@@ -1611,6 +1615,8 @@ pub fn run_terminal(extension_id: &str, command: String, key: &str) -> Result<Te
     }
     Ok(TerminalSpec {
         model: None,
+        backup_model: None,
+        continuation: None,
         device: None,
         stop_command: String::new(),
         adapter: None,

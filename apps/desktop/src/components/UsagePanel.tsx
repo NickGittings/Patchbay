@@ -292,7 +292,7 @@ export default function UsagePanel() {
           {(
             [
               ['warnPercent', 'Warn at'],
-              ['pausePercent', 'Pause Auto at'],
+              ['pausePercent', 'Switch or pause at'],
             ] as const
           ).map(([key, label]) => (
             <label key={key}>
@@ -316,10 +316,11 @@ export default function UsagePanel() {
                 setSettings({ ...useStore.getState().usageSettings, gateAuto: e.target.checked })
               }
             />{' '}
-            Pause Auto before a stage when a provider reaches its limit threshold
+            Switch agent or pause before a stage when a provider reaches this threshold
           </label>
           <p className="usage-note">
-            Missing or expired windows allow Auto to continue. Resume checks usage again.
+            Missing or expired windows allow work to continue. Working agents are never interrupted.
+            Choose what happens in Settings → Agent roles → Backups.
           </p>
         </section>
       </PanelDetails>

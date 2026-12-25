@@ -8,6 +8,7 @@ import { watchProviderRuns } from '../lib/orchestration'
 import { watchTeamAutoResume } from '../lib/teamAutoResume'
 import { storyProgressPoll } from '../lib/storyProgress'
 import { followNotifications } from '../lib/notifications'
+import { followLimits } from '../lib/limitSwitch'
 import { followUsage } from '../lib/usage'
 import { initializeWorkspace } from '../lib/workspace'
 import { initializeDependencyDetection } from '../lib/dependencies'
@@ -124,6 +125,7 @@ export default function AppDrivers() {
     const stopQueues = followQueuedPrompts()
     const stopNotifications = followNotifications()
     const stopUsage = followUsage()
+    const stopLimits = followLimits()
     const stopDependencies = initializeDependencyDetection()
     const stopValidation = initializeValidationProposals()
     const stopStack = initializeStackProposals()
@@ -139,6 +141,7 @@ export default function AppDrivers() {
       stopQueues()
       stopNotifications()
       stopUsage()
+      stopLimits()
       stopDependencies()
       stopStack()
       stopValidation()

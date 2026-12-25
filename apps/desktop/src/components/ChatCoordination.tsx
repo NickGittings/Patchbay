@@ -1,15 +1,17 @@
 import type { ReactNode } from 'react'
 import { useStore } from '../store'
-import { RECOVERY_NOTICE, retryOnAgent, type ChatTeam } from '../lib/chatTeams'
+import { RECOVERY_NOTICE, type ChatTeam } from '../lib/chatTeams'
 import { ROLE_LABELS } from '../lib/chatIdentity'
 import { useClockNow } from '../lib/clock'
-import { planTerminals } from '../lib/plan'
+import { retryJobOnAgent } from '../lib/limitSwitch'
+import { agentDevices } from '../lib/plan'
 import { presetExhausted, useUsage } from '../lib/usage'
 import type { ProviderJob, ScanReport } from '../lib/orchestration'
 import { selectPanel, useRail } from '../lib/rail'
 import type { SessionRecord } from '../types'
 import { DISCARD_JOB_HINT, workerSession } from '../lib/chatProgress'
 import { discardJob } from '../lib/discardJob'
+import { backupLabel, useLimitedWork } from '../lib/useLimitedWork'
 import { useTeamAction, useTeamWork } from '../lib/useTeamWork'
 import { MenuItem } from './Menu'
 
@@ -30,6 +32,33 @@ export interface CoordinationTrayRow {
 export const showSettings = () => useRail.setState({ settings: 'roles' })
 export const showSessions = () => selectPanel('sessions')
 
+/** The agents a failed job can move to: at a usage limit, the backups on offer come first. */
+function useRetryOptions(job: ProviderJob) {
+  const devices = useStore((s) => s.devices)
+  const usage = useUsage((s) => s.usage)
+  const limit = useLimitedWork(undefined, { dismissed: true }).find(
+    ({ work }) => work.job?.job.id === job.id,
+  )
+  const presets = agentDevices(devices).filter((d) => d.command !== job.terminal.command)
+  const now = useClockNow(
+    presets.flatMap((d) => presetExhausted(usage, d, 0)).map((w) => w.window.resetsAtMs),
+  )
+  const backups = limit?.backups ?? []
+  return {
+    /** Patchbay is already moving this job. */
+    switching: !!limit?.busy,
+    options: [
+      ...backups.map((device) => ({ device, label: backupLabel(device, limit!.work.role) })),
+      ...presets
+        .filter((d) => !backups.some((b) => b.id === d.id))
+        .map((device) => ({ device, label: device.name })),
+    ].map((option) => ({
+      ...option,
+      exhausted: presetExhausted(usage, option.device, now).length > 0,
+    })),
+  }
+}
+
 /** Offers the other agent presets for a failed assignment (used by Agents canvas). */
 export function RetryOnAgent({
   team,
@@ -42,29 +71,24 @@ export function RetryOnAgent({
   busy: boolean
   run: (action: () => Promise<unknown>) => Promise<void>
 }) {
-  const devices = useStore((s) => s.devices)
-  const usage = useUsage((s) => s.usage)
-  const presets = planTerminals(devices).filter((t) => t.command !== job.terminal.command)
-  const now = useClockNow(
-    presets.flatMap((t) => presetExhausted(usage, t, 0)).map((w) => w.window.resetsAtMs),
-  )
-  if (job.state !== 'failed' || !presets.length) return null
+  const { options, switching } = useRetryOptions(job)
+  if (job.state !== 'failed' || !options.length) return null
   return (
     <select
       aria-label={`Retry ${job.terminal.name} on another agent`}
       value=""
-      disabled={busy}
+      disabled={busy || switching}
       onChange={(e) => {
-        const terminal = presets.find((t) => t.id === e.target.value)
-        if (terminal) void run(() => retryOnAgent(team, job.id, terminal))
+        const option = options.find((o) => o.device.id === e.target.value)
+        if (option) void run(() => retryJobOnAgent(team, job.id, option.device))
       }}
     >
       <option value="" disabled>
         Retry with…
       </option>
-      {presets.map((t) => (
-        <option value={t.id} key={t.id} disabled={presetExhausted(usage, t, now).length > 0}>
-          {t.name}
+      {options.map(({ device, label, exhausted }) => (
+        <option value={device.id} key={device.id} disabled={exhausted}>
+          {label}
         </option>
       ))}
     </select>
@@ -83,28 +107,20 @@ function RetryOnAgentMenuItems({
   busy: boolean
   run: (action: () => Promise<unknown>) => Promise<void>
 }) {
-  const devices = useStore((s) => s.devices)
-  const usage = useUsage((s) => s.usage)
-  const presets = planTerminals(devices).filter((t) => t.command !== job.terminal.command)
-  const now = useClockNow(
-    presets.flatMap((t) => presetExhausted(usage, t, 0)).map((w) => w.window.resetsAtMs),
-  )
-  if (job.state !== 'failed' || !presets.length) return null
+  const { options, switching } = useRetryOptions(job)
+  if (job.state !== 'failed' || !options.length) return null
   return (
     <>
-      {presets.map((t) => {
-        const exhausted = presetExhausted(usage, t, now).length > 0
-        return (
-          <MenuItem
-            key={t.id}
-            disabled={busy || exhausted}
-            title={exhausted ? `${t.name} is at its usage limit` : undefined}
-            onClick={() => void run(() => retryOnAgent(team, job.id, t))}
-          >
-            Retry with {t.name}
-          </MenuItem>
-        )
-      })}
+      {options.map(({ device, label, exhausted }) => (
+        <MenuItem
+          key={device.id}
+          disabled={busy || switching || exhausted}
+          title={exhausted ? `${device.name} is at its usage limit` : undefined}
+          onClick={() => void run(() => retryJobOnAgent(team, job.id, device))}
+        >
+          Retry with {label}
+        </MenuItem>
+      ))}
     </>
   )
 }
@@ -120,6 +136,7 @@ export function useCoordinationTrayRows(
 ) {
   const records = useStore((s) => s.sessionRecords)
   const work = useTeamWork(team)
+  const limits = useLimitedWork()
   const { act, run, busy, error } = useTeamAction(team, conversationScope)
   const { teamError, integrations, requests, messages } = work.issues
   const terminal = (job: ProviderJob) =>
@@ -142,6 +159,7 @@ export function useCoordinationTrayRows(
     })
   }
   for (const job of work.failures) {
+    const limit = limits.find((l) => l.work.job?.job.id === job.id)
     rows.push({
       id: `coord-failure:${job.id}`,
       priority: 20,
@@ -150,12 +168,13 @@ export function useCoordinationTrayRows(
       content: (
         <>
           {job.terminal.name} · failed{job.error && <> · {job.error}</>}
+          {limit?.error && <> · {limit.error}</>}
         </>
       ),
       actions: (
         <button
           id={job.id}
-          disabled={busy}
+          disabled={busy || limit?.busy}
           onClick={() => void act({ kind: 'retry', assignment: job.id })}
         >
           Retry work

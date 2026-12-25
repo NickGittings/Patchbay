@@ -40,6 +40,7 @@ import { useCollapsed } from '../lib/useCollapsed'
 import PlanDocument from './PlanDocument'
 import PlanSteps from './PlanSteps'
 import PlannerPicker from './PlannerPicker'
+import LimitNotice from './LimitNotice'
 import ProviderRunsPanel from './ProviderRunsPanel'
 import StatusLabel from './status/StatusLabel'
 import TerminalControl from './TerminalControl'
@@ -513,6 +514,7 @@ export default function PlanView() {
           <PersistedGroup layoutId="PlanView-side" orientation="vertical">
             <Panel id="PlanView-inspector" defaultSize="45" minSize="15">
               <aside className="plan-inspector" ref={inspectorRef}>
+                <LimitNotice stages={['plan']} />
                 <ProviderRunsPanel kind="scan" />
 
                 <section className="plan-card plan-header-card">

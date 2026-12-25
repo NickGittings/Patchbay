@@ -1,6 +1,7 @@
 import { LEAD_REDIRECT } from '../lib/autoSettings'
 import { discardSettings } from '../lib/confirm'
 import { RoleDraft, useRoleDraft } from './RoleDraft'
+import BackupSettings from './BackupSettings'
 import CouncilSettings from './CouncilSettings'
 import ChatWorkerSettings from './ChatWorkerSettings'
 import { useRail } from '../lib/rail'
@@ -102,7 +103,9 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
         onClose={onClose}
       >
         {draft.invalid && (
-          <p role="alert">Check model IDs and the sub-builder limit before saving.</p>
+          <p role="alert">
+            Check model IDs, backup limits and the sub-builder limit before saving.
+          </p>
         )}
         <div className="settings-actions">
           <button
@@ -311,6 +314,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
             )
           })}
         </SettingsSection>
+        <BackupSettings agents={agents} />
         <ChatWorkerSettings />
         <CouncilSettings agents={councilAgents} value={council} />
       </SettingsDialog>

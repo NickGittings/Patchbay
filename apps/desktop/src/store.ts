@@ -728,6 +728,7 @@ const createState: StateCreator<State> = (set, get) => ({
       kind: device?.kind ?? 'shell',
       ...(device?.adapter ? { adapter: device.adapter } : {}),
       ...(device ? { device: device.id } : {}),
+      ...(device?.backupModel ? { backupModel: device.backupModel } : {}),
       ...(role ? { role } : {}),
     }
     if (target) {

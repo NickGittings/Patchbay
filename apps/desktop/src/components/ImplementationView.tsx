@@ -1,3 +1,4 @@
+import LimitNotice from './LimitNotice'
 import ProviderRunsPanel from './ProviderRunsPanel'
 import { retainedTerminal, taskTerminals } from '../lib/taskTerminals'
 import { BUILD_PANEL_ID, buildTabId, entryTab } from '../lib/buildTabs'
@@ -42,6 +43,7 @@ export default function ImplementationView() {
   return (
     <div className="workspace implementation-view">
       <BuildTabs entries={tabbed} />
+      <LimitNotice stages={['build']} />
       <ActivityStatus />
       <ProviderRunsPanel kind="implementation" />
       <div

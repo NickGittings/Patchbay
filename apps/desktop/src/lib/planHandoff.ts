@@ -11,7 +11,7 @@ import { createProviderRun, providerRuns, startProviderJob } from './orchestrati
 import { roleDevice, roleDevices } from './agentRoles'
 import { findStory, startedStatus, updateStory } from './stories'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
-import { TASK_ROOT_SCOPE, plannerSessionId, sessionId } from '../types'
+import { TASK_ROOT_SCOPE, plannerSessionId, sessionId, type Takeover } from '../types'
 import { buildControl, planRead, proposalApply, proposalRead, finishPlanning } from './ipc'
 import { agentDevices, plannerDevice } from './plan'
 import { savePlanDraft } from './planDrafts'
@@ -32,6 +32,8 @@ export type HandoffTarget = {
   continueReview?: boolean
   autoRunId?: string
   providerRunId?: string
+  /** Set when the agent takes over from one that ran out of usage. */
+  takeover?: Takeover
   /** The chat team that owns this worktree. Its lead coordinates workers, so one agent starts. */
   chatTeam?: string
 }
@@ -67,14 +69,16 @@ async function handoffPlannerPlan(
     ? (workspace.auto?.buildRequest ?? `build-${workspace.auto?.ownershipId ?? target.autoRunId}`)
     : undefined
   const story = workspace.planStoryTerminal === plannerId ? workspace.planStory : null
-  const device =
-    (deviceId && agentDevices(initial.devices).find((d) => d.id === deviceId)) ||
-    roleDevice(
-      initial.devices,
-      initial.agentRoles,
-      'implement',
-      plannerDevice(initial.devices, plannerId),
-    )
+  const device = {
+    ...((deviceId && agentDevices(initial.devices).find((d) => d.id === deviceId)) ||
+      roleDevice(
+        initial.devices,
+        initial.agentRoles,
+        'implement',
+        plannerDevice(initial.devices, plannerId),
+      )),
+    ...target?.takeover,
+  }
   const current = () => {
     const s = useStore.getState()
     if (!target && (s.project?.id !== projectId || s.activeTask !== task))
@@ -355,6 +359,7 @@ async function handoffPlannerPlan(
         beforeBuild: current,
         buildRequest: requestId,
         auto,
+        ...(target?.takeover ? { takeover: target.takeover } : {}),
         chatTeam: target?.chatTeam,
       })
     } catch (e) {

@@ -12,9 +12,16 @@ const state = vi.hoisted(() => ({
   dismissed: [] as string[],
   runState: 'running',
   sessions: {} as Record<string, unknown>,
+  limits: [] as unknown[],
+}))
+vi.mock('../lib/limitSwitch', () => ({ retryJobOnAgent: vi.fn() }))
+vi.mock('../lib/useLimitedWork', () => ({
+  useLimitedWork: () => state.limits,
+  backupLabel: (d: { name: string; backupModel?: string }) => `${d.name} · ${d.backupModel}`,
 }))
 vi.mock('../store', () => {
-  const store = { sessions: state.sessions, sessionRecords: [], devices: [] }
+  const claude = { id: 'claude', name: 'Claude', kind: 'agent', command: 'claude' }
+  const store = { sessions: state.sessions, sessionRecords: [], devices: [claude] }
   return {
     useStore: Object.assign((select: (s: unknown) => unknown) => select(store), {
       getState: () => store,
@@ -146,6 +153,34 @@ test('a report reads as labelled sections and leaves out empty ones', () => {
     expect(html).toContain(`<dt>${label}</dt><dd>${text}</dd>`)
   const partial = render({ references: [], uncertainties: ' ' })
   expect(partial.match(/<dt>[^<]*/g)).toEqual(['<dt>Findings', '<dt>Suggested work'])
+})
+
+test('a sub-builder at its limit offers its matched backup first, and why a switch failed', () => {
+  const job = {
+    id: 'assignment',
+    terminal: { name: 'Codex', command: 'codex' },
+    state: 'failed',
+    error: 'Usage limit reached',
+  } as ProviderJob
+  state.jobs = [job]
+  state.limits = [
+    {
+      work: { job: { job }, role: 'worker' },
+      backups: [{ id: 'gemini', name: 'Gemini', command: 'gemini', backupModel: 'pro' }],
+      error: 'No backup agent has usage left.',
+    },
+  ]
+  const html = renderToStaticMarkup(
+    createElement(Alerts, {
+      openTerminal: vi.fn(),
+      team: { id: 'team', projectId: 'p', state: 'running', messages: [] } as unknown as ChatTeam,
+    }),
+  )
+  state.limits = []
+  expect(html).toContain('No backup agent has usage left.')
+  expect(html.indexOf('Retry with Gemini · pro')).toBeGreaterThan(0)
+  // The other presets stay available after it.
+  expect(html.indexOf('Retry with Claude')).toBeGreaterThan(html.indexOf('Retry with Gemini'))
 })
 
 test('the tab flags team errors and treats the restart notice as informational', () => {

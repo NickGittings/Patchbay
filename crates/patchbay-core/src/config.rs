@@ -620,6 +620,8 @@ mod tests {
         config.local_models[0].context_window = Some(128_000);
         let terminal = |command: &str, device: Option<&str>| TerminalSpec {
             model: None,
+            backup_model: None,
+            continuation: None,
             adapter: None,
             id: "t".into(),
             name: "T".into(),

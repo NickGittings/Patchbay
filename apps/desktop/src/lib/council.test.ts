@@ -12,6 +12,8 @@ vi.mock('./simpleReview', () => ({
   retireReviewSlots: vi.fn(async () => {}),
   adoptLaunchedGenerations: vi.fn(async () => {}),
 }))
+const reviewerBackup = vi.hoisted(() => vi.fn())
+vi.mock('./limitSwitch', () => ({ reviewerBackup }))
 vi.mock('./reviewAgents', () => ({ reviewWorktreeBusy: vi.fn(() => false) }))
 vi.mock('./reviewGate', () => ({
   reviewBase: vi.fn(() => 'main'),
@@ -29,6 +31,7 @@ vi.mock('./sessions', () => ({
 vi.mock('./chatTeams', () => ({
   controlTeam: vi.fn(async () => {}),
   requireTeamPreset: vi.fn(async () => {}),
+  readChatTeams: vi.fn(async () => []),
   useChatTeams: { getState: () => ({ teams: {} }) },
 }))
 vi.mock('../store', () => ({
@@ -202,6 +205,8 @@ test('a lead review launches the regular reviewer and appears as its stage', asy
     // The lead started it, so the lead decides what follows.
     origin: 'lead',
     launched: [expect.objectContaining({ sessionId: 'review-session' })],
+    base: 'main',
+    round: request.round,
   })
   expect(controlTeam).toHaveBeenCalledWith(
     expect.anything(),
@@ -436,4 +441,96 @@ test('settings show active reviews and retryable councils without completed hist
   expect(showReviewInSettings({ ...lead, state: 'failed' })).toBe(false)
   expect(showReviewInSettings({ ...council, state: 'failed' })).toBe(true)
   expect(showReviewInSettings({ ...lead, action: 'startBuild' })).toBe(false)
+})
+
+test.each([
+  ['starts', undefined],
+  ['can not sign in', 'Signed out'],
+])('a member at its limit has switched only once its backup %s', async (_, refused) => {
+  const handover = { preset: { id: 'claude', name: 'claude' }, launched: vi.fn(), failed: vi.fn() }
+  reviewerBackup.mockResolvedValue(handover)
+  const agent = { state: 'idle', authoritative: true, sinceMs: 5, limitStoppedMs: 5 }
+  vi.mocked(useStore.getState).mockReturnValue({
+    sessionRecords: [],
+    sessions: { old: { running: true, status: { agent } } },
+    workspaceSettings: {},
+  } as unknown as ReturnType<typeof useStore.getState>)
+  if (refused) vi.mocked(requireTeamPreset).mockRejectedValueOnce(new Error(refused))
+  vi.mocked(reviewAgentStart).mockImplementationOnce(async () => {
+    expect(handover.launched).not.toHaveBeenCalled()
+    return 'review-session'
+  })
+  const r = request()
+  r.state = 'running'
+  r.councilRun = {
+    round: 'round',
+    branch: 'feature',
+    base: 'main',
+    members: [
+      { preset: presets[0], requestId: 'old', sessionId: 'old', startedMs: 1, state: 'running' },
+    ],
+  }
+  await driveCouncil(team, r)
+  expect(handover.launched).toHaveBeenCalledTimes(refused ? 0 : 1)
+  expect(handover.failed).toHaveBeenCalledTimes(refused ? 1 : 0)
+  if (refused) expect(handover.failed).toHaveBeenCalledWith(expect.stringContaining(refused))
+  // A failed backup leaves the member naming the launch that stopped, so it can still be offered.
+  const saved = vi
+    .mocked(controlTeam)
+    .mock.calls.map((call) => call[1])
+    .findLast((c) => c.kind === 'requestState' && c.state === 'running') as { result: string }
+  expect(JSON.parse(saved.result).members[0].replacing).toBe(refused ? 'old' : undefined)
+  vi.mocked(reviewAgentStart).mockReset().mockResolvedValue('review-session')
+})
+
+test('cancelling stops the reviewer a queued backup was to replace', async () => {
+  const r = request()
+  r.state = 'running'
+  r.councilRun = {
+    round: 'round',
+    branch: 'feature',
+    base: 'main',
+    members: [
+      { preset: presets[0], requestId: 'new', replacing: 'old', sessionId: 's', state: 'queued' },
+      { preset: presets[1], requestId: 'q', state: 'queued' },
+    ],
+  }
+  vi.mocked(terminalStop).mockClear()
+  vi.mocked(controlTeam).mockClear()
+  await cancelCouncil(team, r)
+  expect(vi.mocked(terminalStop).mock.calls).toEqual([['s']])
+  const saved = vi.mocked(controlTeam).mock.calls[0][1] as { result: string }
+  expect(JSON.parse(saved.result)).toMatchObject({ cancelled: true })
+})
+
+test('a backup stopped again because its review ended is not reported as a switch', async () => {
+  const handover = { preset: { id: 'claude', name: 'claude' }, launched: vi.fn(), failed: vi.fn() }
+  reviewerBackup.mockResolvedValue(handover)
+  const agent = { state: 'idle', authoritative: true, sinceMs: 5, limitStoppedMs: 5 }
+  vi.mocked(useStore.getState).mockReturnValue({
+    sessionRecords: [],
+    sessions: { old: { running: true, status: { agent } } },
+    workspaceSettings: {},
+  } as unknown as ReturnType<typeof useStore.getState>)
+  const r = request()
+  r.state = 'running'
+  r.councilRun = {
+    round: 'round',
+    branch: 'feature',
+    base: 'main',
+    members: [
+      { preset: presets[0], requestId: 'old', sessionId: 'old', startedMs: 1, state: 'running' },
+    ],
+  }
+  // Stop work fails the request while the backup launches, so saving the launch is refused.
+  vi.mocked(controlTeam).mockImplementation(async (_, control) => {
+    if ('result' in control && control.result?.includes('"state":"running"'))
+      throw new Error('This request ended')
+    return team
+  })
+  vi.mocked(terminalStop).mockClear()
+  await expect(driveCouncil(team, r)).rejects.toThrow('This request ended')
+  expect(terminalStop).toHaveBeenCalledWith('review-session')
+  expect(handover.launched).not.toHaveBeenCalled()
+  expect(handover.failed).toHaveBeenCalledTimes(1)
 })

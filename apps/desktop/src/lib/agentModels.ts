@@ -77,6 +77,8 @@ export interface ModelPreset {
   adapter?: AgentProvider | null
   source?: string
   device?: string
+  /** The model matched to a backup, used while its role has no chosen one. */
+  backupModel?: string
 }
 
 /** The provider behind `preset`; none for a local model or an unknown program. */
@@ -156,16 +158,16 @@ export function setModel(role: ModelRole, presetId: string, model: string) {
   })
 }
 
-/** `preset` as `role` launches it: carrying the chosen model, or none. */
+/** `preset` as `role` launches it: carrying the chosen model, else a backup's matched one. */
 export function withModel<T extends ModelPreset>(preset: T, role: ModelRole): T {
   const { model: _, ...rest } = preset as T & { model?: string }
-  const model = modelFor(role, preset)
+  const model = modelFor(role, preset) ?? preset.backupModel
   return { ...rest, ...(model ? { model } : {}) } as unknown as T
 }
 
 /** `preset`'s name and the model `role` launches it with, when one is named. */
 export function presetLabel(preset: ModelPreset & { name: string }, role: ModelRole) {
-  const model = modelFor(role, preset) ?? ownModel(preset)
+  const model = modelFor(role, preset) ?? preset.backupModel ?? ownModel(preset)
   return model ? `${preset.name} · ${model}` : preset.name
 }
 
@@ -173,22 +175,25 @@ export function presetLabel(preset: ModelPreset & { name: string }, role: ModelR
 export const recordedModel = (metadata: { model?: string | null; command?: string | null }) =>
   metadata.model ?? ownModel({ command: metadata.command ?? '' })
 
+/** The role whose model `job` launches with. */
+export const jobRole = (
+  run: Pick<ProviderRun, 'kind' | 'coordinator'>,
+  job: Pick<ProviderJob, 'id' | 'resultKind'>,
+): Extract<ModelRole, 'scan' | 'implement' | 'task' | 'worker'> =>
+  run.kind === 'scan'
+    ? 'scan'
+    : run.coordinator?.id === job.id
+      ? 'implement'
+      : job.resultKind === 'task'
+        ? 'task'
+        : 'worker'
+
 /** `job`'s terminal (or `terminal`, its new agent) on the model its role has now, for a retry. */
 export const jobTerminal = (
   run: Pick<ProviderRun, 'kind' | 'coordinator'>,
   job: ProviderJob,
   terminal: TerminalSpec = job.terminal,
-) =>
-  withModel(
-    terminal,
-    run.kind === 'scan'
-      ? 'scan'
-      : run.coordinator?.id === job.id
-        ? 'implement'
-        : job.resultKind === 'task'
-          ? 'task'
-          : 'worker',
-  )
+) => withModel(terminal, jobRole(run, job))
 
 /** The terminal a manual retry of `job` sends, if any: a failed job's, on its role's model now. An
  * unconfirmed launch keeps its own agent, and one with no known provider has no model to change
@@ -204,9 +209,18 @@ interface ModelList {
 /** Each provider's models, read once until Patchbay restarts or the user refreshes. */
 export const useModelLists = create<Partial<Record<AgentProvider, ModelList>>>(() => ({}))
 
-export async function loadModels(provider: AgentProvider, refresh = false) {
+const loading = new Map<AgentProvider, Promise<void>>()
+/** Resolves once the list is known or failed to load, also when another caller is loading it. */
+export function loadModels(provider: AgentProvider, refresh = false): Promise<void> {
+  const current = loading.get(provider)
+  if (current) return current
+  if (useModelLists.getState()[provider] && !refresh) return Promise.resolve()
+  const load = readList(provider, refresh).finally(() => loading.delete(provider))
+  loading.set(provider, load)
+  return load
+}
+async function readList(provider: AgentProvider, refresh: boolean) {
   const known = useModelLists.getState()[provider]
-  if (known?.loading || (known && !refresh)) return
   useModelLists.setState({ [provider]: { models: known?.models, loading: true } })
   try {
     const auth = await checkProviderAuth({ provider }, refresh)

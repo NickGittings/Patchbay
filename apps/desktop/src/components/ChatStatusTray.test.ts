@@ -13,6 +13,12 @@ const state = vi.hoisted(() => ({
   ui: {} as Partial<SimpleUi>,
 }))
 
+vi.mock('./LimitNotice', () => ({
+  default: () => null,
+  LimitPrimary: () => null,
+  LimitMenuItems: () => null,
+}))
+vi.mock('../lib/useLimitedWork', () => ({ useLimitedWork: () => [], backupLabel: () => '' }))
 vi.mock('../store', () => {
   const store = {
     project: { id: 'p', root: '/repo', name: 'Repo', components: [] },

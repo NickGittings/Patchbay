@@ -202,6 +202,28 @@ pub struct TerminalSpec {
     /// never stored on a map component.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The model matched to a backup agent, used when its role has no chosen `model`. The
+    /// frontend settles it into `model` at launch; it stays here so a later role-model sync
+    /// (`chat::set_role_model`) keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_model: Option<String>,
+    /// The agent this launch takes over from, for its briefing. Launch payloads only, like `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<Box<Continuation>>,
+}
+
+/// An agent that stopped before finishing, whose work a replacement continues.
+/// Mirrored in desktop `types.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Continuation {
+    /// The agent that stopped, such as `Claude`.
+    pub agent: String,
+    /// What it was doing, such as `Build`.
+    pub stage: String,
+    /// When it started, to tell its commits from earlier ones; Unix ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
 }
 
 /// `source` depends on `target`.

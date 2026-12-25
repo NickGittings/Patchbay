@@ -62,6 +62,20 @@ sign-in and status hooks, moves every stage, reviewer, scanner and worker on the
 it, and resumes. If that resume fails, the original agents and reset trigger return. Resume retries
 limited provider jobs.
 
+Resume after a mid-turn limit returns to the interrupted Build, Fix or approved Merge (`interruptedStage`): partial changes would otherwise read as finished work and go to review. The fix takes its round again.
+
+### Backup agents
+
+`workspaceSettings.agentBackups` (`lib/backupSettings.ts`, edited in Settings → Agent roles → Backups) is one policy for every role: `mode` (`ask` by default, `auto`, `off`), an optional preset `order`, `waitMinutes`, and per-provider `models` by strength. `lib/agentBackups.ts` decides. Without an order it offers presets on other subscriptions in preset order; local models and pay-per-use profiles need a custom order. A backup must be under **Switch or pause at** (`pausePercent`, while `gateAuto` is on) and have no spent window.
+
+The backup's model is the one chosen for its role, else the provider's model of the same strength as the stopped one (`matchedModel`), else its preset's default. Strength comes from the user's correction, or a model name that states it; list order never decides. The match travels as `TerminalSpec.backupModel`, so a later role choice still wins.
+
+In `auto` mode, `applyBackups` handles a mid-turn limit before Auto pauses. It relaunches the same stage on the backup, retries limited provider jobs, or replaces only the unfinished reviewers in their lanes of the same round. `AutoRun.backup` maps this stage's presets to their stand-ins and lists those already tried; it clears when the stage changes, so the next stage uses the run's own agents. `backupBeforeLaunch` makes the same decision at the launch gate. A reset within `waitMinutes` pauses with `usageWait.keep`: the agent stays open and is prompted on after the reset. When several agents stop together, those without a near reset move first and only the rest are waited for; reviewers get different backups, while provider jobs can share one. A planner that already saved a new plan is not replaced: the run goes on to Build. With no usable backup the run pauses as in the other modes. `backup` and `keep` are not restored after an app restart; the user then chooses. If one replacement reviewer fails to start, those already started are stopped before the run pauses. A switch goes ahead while the run waits for your input: another reviewer's question stays open, and a replaced agent's own wait ends. A backup that can't start leaves the usual usage pause, with the reason, so its reset and the choice of another agent remain.
+
+`stoppedPreset` finds which preset ran out, resolving stand-ins through `AutoRun.backup`. The Auto panel's backup button and `resumeAutoWithAgent` share it: the offer excludes the round's other reviewers, and their stand-ins survive the change. When a stand-in is what ran out, the chosen agent replaces it for this stage only, and takes over a `continuation` whose launch was still held; the run's own agents change only when they ran out themselves. Resume goes back to the interrupted stage; a review interrupted after validation isn't validated again unless the work changed. Resuming on the same preset, or retrying its limited provider jobs, also carries a `Continuation`, so the new session knows whose partial changes it finds.
+
+Agents outside Auto are handled by `lib/limitSwitch.ts` (see [Chat mode](chat-mode.md#usage-limits)).
+
 Paused runs without a needs-user issue can choose a future local date/time. This records a
 `scheduled` pause and a `time` trigger, replacing a pending usage trigger. Only one trigger exists
 per run. At the chosen time the normal launch gate still applies; if usage blocks again, the

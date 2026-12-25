@@ -17,6 +17,7 @@ import {
   type ChatTeam,
 } from './chatTeams'
 import { roleDevices } from './agentRoles'
+import { limitStopped } from './chat'
 import { agentTerminal } from './plan'
 import { rejectionText, withModel } from './agentModels'
 import { requireProviderAuth } from './providerAuth'
@@ -49,9 +50,16 @@ export interface CouncilRun {
   round: string
   branch: string
   base: string
+  /** The user cancelled it, so its stopped reviewers are not offered a backup. */
+  cancelled?: boolean
   members: {
     preset: TerminalSpec
     requestId: string
+    /**
+     * The launch that stopped at its limit, until the backup taking its lane runs: `sessionId`
+     * is still that launch's session.
+     */
+    replacing?: string
     sessionId?: string
     /** When its launch began, so only turns of this launch count as its finish. */
     startedMs?: number
@@ -67,6 +75,22 @@ export const reviewRoundOpen = (teams: readonly ChatTeam[], round: string) =>
     ),
   )
 const active = new Set<string>()
+type Handover = Exclude<
+  Awaited<ReturnType<typeof import('./limitSwitch').reviewerBackup>>,
+  'pending' | undefined
+>
+/** Backups taking over from a member at its limit, by the launch request each was queued under. */
+const handovers = new Map<string, Handover>()
+/** Report how each backup's launch ended: only one that runs has switched the reviewer. */
+function settleHandovers(run: CouncilRun) {
+  for (const { requestId, state, error } of run.members) {
+    const handover = handovers.get(requestId)
+    if (!handover || state === 'queued' || state === 'launching') continue
+    handovers.delete(requestId)
+    if (state === 'failed') handover.failed(error ?? 'The backup did not start')
+    else handover.launched(requestId)
+  }
+}
 const driving = new Map<string, Promise<void>>()
 type Workflow = NonNullable<ChatTeam['requests']>[number]
 export function showReviewInSettings(request: Workflow) {
@@ -77,6 +101,9 @@ export function showReviewInSettings(request: Workflow) {
   )
 }
 type Member = CouncilRun['members'][number]
+/** Whether the member has a session to stop, including one a queued backup is to replace. */
+const holdsSession = (member: Member): member is Member & { sessionId: string } =>
+  !!member.sessionId && (member.state === 'running' || member.state === 'queued')
 /** A lead's `startReview`: the regular review, using role presets and the worktree’s review base. */
 const leadReview = (request: Workflow) => request.action === 'startReview'
 /** Like `startReviewAgents`, a lone reviewer has no lane and several get one each. */
@@ -114,7 +141,12 @@ function memberRejection(member: Member) {
   return rejectionText(record, state.sessions[member.sessionId!] ?? record?.snapshot)
 }
 /** Show a lead's reviewer like a launched stage; only its workflow result wakes the lead. */
-async function recordLeadReviewer(team: ChatTeam, request: Workflow, member: Member) {
+async function recordLeadReviewer(
+  team: ChatTeam,
+  request: Workflow,
+  run: CouncilRun,
+  member: Member,
+) {
   if (!leadReview(request) || !member.sessionId) return
   const launched = { sessionId: member.sessionId, requestId: member.requestId }
   await recordStageLaunch({
@@ -123,6 +155,8 @@ async function recordLeadReviewer(team: ChatTeam, request: Workflow, member: Mem
     origin: 'lead',
     action: 'review',
     launched: [launched],
+    base: run.base,
+    round: run.round,
   }).catch(() => {})
   await controlTeam(team, {
     kind: 'note',
@@ -155,8 +189,12 @@ async function save(team: ChatTeam, request: Workflow, run: CouncilRun) {
       ?.requests?.find((r) => r.id === request.id)
     if (fresh?.state !== 'running' && fresh?.state !== 'completed')
       for (const member of run.members)
-        if (member.sessionId && member.state === 'running')
+        if (holdsSession(member)) {
           await terminalStop(member.sessionId).catch(() => {})
+          const handover = handovers.get(member.requestId)
+          handovers.delete(member.requestId)
+          handover?.failed('Its review ended before the backup started.')
+        }
     throw error
   }
 }
@@ -171,15 +209,17 @@ export async function cancelCouncil(team: ChatTeam, request: Workflow) {
   const run = savedCouncil(fresh)
   const noun = leadReview(fresh) ? 'Review' : 'Council'
   for (const member of run?.members ?? []) {
-    if (member.sessionId && member.state === 'running') await terminalStop(member.sessionId)
+    if (holdsSession(member)) await terminalStop(member.sessionId)
   }
   if (run) {
+    run.cancelled = true
     for (const member of run.members) {
       if (member.state !== 'done' && member.state !== 'failed') {
         member.state = 'failed'
         member.error = `${noun} cancelled; findings may be partial`
       }
     }
+    settleHandovers(run)
     await save(team, request, run)
   }
   await controlTeam(team, {
@@ -270,7 +310,8 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
       if (recovered) {
         member.sessionId = recovered.id
         member.state = 'running'
-        await recordLeadReviewer(team, request, member)
+        delete member.replacing
+        await recordLeadReviewer(team, request, run, member)
       } else {
         member.state = 'failed'
         member.error = `Launch interrupted; request a new ${noun} to retry. No automatic relaunch.`
@@ -301,6 +342,25 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
     } else if (memberRejection(member)) {
       member.state = 'failed'
       member.error = memberRejection(member)
+    } else if (limitStopped(session)) {
+      const { reviewerBackup } = await import('./limitSwitch')
+      const backup = await reviewerBackup(team.projectId, member.sessionId!)
+      if (backup === 'pending') continue
+      if (backup) {
+        // Its lane keeps the id, so the round still expects the same reviewers.
+        member.preset = {
+          ...withModel(agentTerminal(backup.preset), 'review'),
+          id: member.preset.id,
+        }
+        member.replacing = member.requestId
+        member.requestId = crypto.randomUUID()
+        member.state = 'queued'
+        active.add(request.id)
+        handovers.set(member.requestId, backup)
+      } else {
+        member.state = 'failed'
+        member.error = 'Stopped at its usage limit before finishing'
+      }
     } else if (session?.running === false || lane?.error) {
       member.state = 'failed'
       member.error = lane?.error ?? 'Reviewer exited without complete findings'
@@ -372,11 +432,12 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
         member.requestId,
       )
       member.state = 'running'
+      delete member.replacing
       // The reviewer is running now, so a failed refresh must not report it as failed.
       await reconcileFreshSessions().catch(() => {})
       // As for the user's reviews: a reused slot's settled generation must not read as finished.
       await adoptLaunchedGenerations([member.sessionId], before.sessions, before.sessionRecords)
-      await recordLeadReviewer(team, request, member)
+      await recordLeadReviewer(team, request, run, member)
     } catch (error) {
       // A lost reply can hide a successful launch. Reconcile before declaring failure.
       await reconcileFreshSessions().catch(() => {})
@@ -386,16 +447,20 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
       if (recovered) {
         member.sessionId = recovered.id
         member.state = 'running'
-        await recordLeadReviewer(team, request, member)
+        delete member.replacing
+        await recordLeadReviewer(team, request, run, member)
       } else {
         member.state = 'failed'
         member.error = String(error)
       }
     }
+    // A failed save may stop the backup again, so only a saved launch counts as a switch.
     await save(team, request, run)
+    settleHandovers(run)
   }
   if (run.members.every((m) => m.state === 'done' || m.state === 'failed')) {
     await save(team, request, run)
+    settleHandovers(run)
     const current = await reviewRead(team.projectId, run.branch)
     const source = (await gitWorktrees(team.projectId)).find((w) => w.path === team.target)
     const complete =
@@ -421,5 +486,8 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
       result: text,
     })
     active.delete(request.id)
-  } else await save(team, request, run)
+  } else {
+    await save(team, request, run)
+    settleHandovers(run)
+  }
 }

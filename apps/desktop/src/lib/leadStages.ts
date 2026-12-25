@@ -65,6 +65,7 @@ const recordLead = (
   action: StageAction,
   launched: LaunchedAgent,
   request?: MergeRequest,
+  asked: { goal?: string; components?: string[] } = {},
 ) =>
   recordStageLaunch({
     projectId: team.projectId,
@@ -73,6 +74,7 @@ const recordLead = (
     action,
     launched: [launched],
     ...(request ? { request } : {}),
+    ...asked,
   })
 
 async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
@@ -90,6 +92,12 @@ async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<Launche
   if (sessions[sessionId]?.running)
     throw new Error('A planner is already running in this worktree. Ask the user how to proceed.')
   const components = leadComponents(team, request.settings.components)
+  // The story's own components unless the lead named some.
+  const scope =
+    components ??
+    (stories && story
+      ? stories.storyComponents(projectStateOf(team.projectId)?.stories ?? [], story)
+      : undefined)
   const requestId =
     stories && story
       ? // The same briefing and status as the board's Plan, in the team's worktree.
@@ -98,18 +106,19 @@ async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<Launche
           team.task,
           device.id,
           story,
-          components?.length
-            ? components
-            : stories.storyComponents(projectStateOf(team.projectId)?.stories ?? [], story),
+          scope,
           typeof goal === 'string' ? goal : undefined,
         )
       : await startTerminal(PLAN_SCOPE, device.id, team.task, team.projectId, {
           kickoff: { kind: 'planRequest' },
           planRequest: goal as string,
-          components,
+          components: scope,
         })
   const launched = { sessionId, requestId }
-  await recordLead(team, 'plan', launched)
+  await recordLead(team, 'plan', launched, undefined, {
+    ...(typeof goal === 'string' && goal.trim() ? { goal } : {}),
+    ...(scope?.length ? { components: scope } : {}),
+  })
   return launched
 }
 
@@ -262,6 +271,8 @@ export async function startLeadStage(team: ChatTeam, request: Workflow) {
   })
 }
 
+const LIMITED =
+  'stopped at its usage limit before finishing. Its changes are kept in the worktree. Patchbay shows the user the limit and any backup agent they can continue with: tell them, and don’t start a replacement unless they ask.'
 type Finish = (state: 'completed' | 'failed', result: string, passive?: boolean) => Promise<unknown>
 
 /**
@@ -354,6 +365,22 @@ export async function settleLeadStage(team: ChatTeam, request: Workflow, closed?
     live,
   )
   if (rejected && !closed) return finish('failed', `${rejected} Tell the user.`)
+  // A limit ends the turn idle too. The plan or merge may be done already; otherwise automatic
+  // mode may still move the stage to a backup, which points this request at its agent.
+  const limitedMs = live?.status?.agent?.limitStoppedMs
+  if (!closed && live && limitedMs != null && limitedMs >= run.startedMs) {
+    let settled = false
+    const done: Finish = (...outcome) => {
+      settled = true
+      return finish(...outcome)
+    }
+    if (request.action === 'startPlan') await settlePlan(team, run, done, undefined, true)
+    if (request.action === 'startMerge') await settleMerge(team, run, done, undefined, true)
+    if (settled) return
+    const { switchPending } = await import('./limitSwitch')
+    if (switchPending(team.projectId, run.sessionId, live)) return
+    return finish('failed', `${name} agent ${LIMITED}`)
+  }
   const ended = agentTurnEnded(live, run.startedMs)
   if (!closed && !ended && live?.running !== false) {
     if (waitingOnBackground(live)) {
