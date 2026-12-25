@@ -31,6 +31,7 @@ pub const PORTABLE_SETTINGS: &[&str] = &[
     "continueReview",
     "reviewCouncil",
     "chatWorkflow",
+    "readOnlyLead",
 ];
 const FILE_LIMIT: u64 = 4 * 1024 * 1024;
 

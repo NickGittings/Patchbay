@@ -9,7 +9,9 @@ import { settleLeadStage } from './leadStages'
 import type { ProviderRun } from './orchestration'
 import { agentTurnEnded } from './review'
 import { sessionLive } from './sessionList'
-import { launchOrigin, workflowLog, type SimpleState } from './simple'
+import { launchOrigin, workflowLog, AUTO_CONTROL, type SimpleState } from './simple'
+import { logSimple } from './simpleActions'
+import { verifyLeadConsent } from './leadConsent'
 import { stopAndWait } from './stopAndWait'
 import { stageWhere, worktreeChip } from './worktreeLabel'
 
@@ -73,7 +75,7 @@ export function leadStarted(
  */
 export async function closeLeadAgent(team: ChatTeam, request: Workflow) {
   const { projectId } = team
-  const { session: sid, userAsked } = request.settings
+  const { session: sid, instruction } = request.settings
   // Sentences add their own full stop.
   const given = String(request.settings.reason ?? '')
     .trim()
@@ -103,16 +105,17 @@ export async function closeLeadAgent(team: ChatTeam, request: Workflow) {
     throw new Error(
       'This agent belongs to an unfinished Auto run. Use pauseAuto or stopAuto for that run instead.',
     )
+  let cited: string | undefined
   if (
-    userAsked !== true &&
     !leadStarted(
       team,
       record,
       projectRuns,
       workspaces.map((w) => w.simple),
     )
-  )
-    throw new Error('The user started this agent. Ask them before closing it.')
+  ) {
+    cited = verifyLeadConsent(team, instruction, 'Closing a user-started agent').cited
+  }
 
   const worktrees = await gitWorktrees(projectId).catch(() => [])
   const task = recordWorktree(record, state.tasks, worktrees)
@@ -155,5 +158,15 @@ export async function closeLeadAgent(team: ChatTeam, request: Workflow) {
       'info',
       'Agent closed',
     )
+  if (cited) {
+    logSimple(projectId, null, {
+      kind: 'action',
+      action: AUTO_CONTROL,
+      stage: 'build',
+      origin: 'lead',
+      text: `Lead closed ${agent} in ${place}: ${shorten(reason, NOTICE_REASON_LIMIT)}`,
+      cited,
+    })
+  }
   return `Closed ${agent}${where}: ${reason}. Its worktree, commits and uncommitted changes were kept. Tell the user.`
 }

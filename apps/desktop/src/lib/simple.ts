@@ -106,6 +106,8 @@ export type SimpleEntry = EntryBase &
         base?: string
         /** The review round, which tells reviewers that belong together from a later review. */
         round?: string
+        /** Excerpt of the user message cited as consent for this sensitive lead action. */
+        cited?: string
       }
   )
 export interface SimpleState {
@@ -400,7 +402,7 @@ function withLegacyGenerations(log: SimpleEntry[]): SimpleEntry[] {
 
 /** An action's origin as this build writes it: `byLead` becomes `lead`, unknown values drop. */
 function restoredAction(entry: Extract<SimpleEntry, { kind: 'action' }>): SimpleEntry {
-  const { byLead, origin, autoRunId, base, goal, components, round, ...rest } = entry
+  const { byLead, origin, autoRunId, base, goal, components, round, cited, ...rest } = entry
   const known = SIMPLE_ORIGINS.includes(origin as SimpleOrigin) ? origin : undefined
   const restored = known ?? (byLead === true ? 'lead' : undefined)
   return {
@@ -410,6 +412,7 @@ function restoredAction(entry: Extract<SimpleEntry, { kind: 'action' }>): Simple
     ...(typeof base === 'string' ? { base } : {}),
     ...(typeof goal === 'string' ? { goal } : {}),
     ...(typeof round === 'string' ? { round } : {}),
+    ...(typeof cited === 'string' ? { cited } : {}),
     ...(Array.isArray(components) && components.every((id) => typeof id === 'string')
       ? { components }
       : {}),
@@ -710,6 +713,8 @@ export type TimelineItem =
       id: string
       atMs: number
       text: string
+      /** Excerpt of the user message cited as consent for this action. */
+      cited?: string
       action?: SimpleAction
       stage?: SimpleStage
     }
@@ -927,6 +932,7 @@ export function thread(snapshot: SimpleSnapshot, worktree: SimpleWorktree) {
         id: entry.id,
         atMs: entry.atMs,
         text: actionText(entry),
+        ...(entry.cited ? { cited: entry.cited } : {}),
         action: entry.action,
         stage: entry.stage,
       })

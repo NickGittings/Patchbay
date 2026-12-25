@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { LEAD_REDIRECT } from '../lib/autoSettings'
 import { discardSettings } from '../lib/confirm'
 import { RoleDraft, useRoleDraft } from './RoleDraft'
@@ -16,6 +17,12 @@ import { AGENT_PROVIDERS } from '../lib/providers'
 import { defaultChatPreset } from '../lib/chatAgent'
 import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
+import {
+  READ_ONLY_LEAD,
+  loadReadOnlyLeadCapabilities,
+  readOnlySupportFor,
+} from '../lib/leadReadOnly'
+import type { ReadOnlyLeadSupport } from '../lib/ipc'
 import { DANGEROUSLY_APPROVE_PERMISSIONS } from '../lib/agentPermissions'
 import { CONTINUE_REVIEW } from '../lib/fixOwner'
 import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
@@ -44,6 +51,17 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
   const council = councilSettings(settings.reviewCouncil, roles.review)
   const { chatAgent, chatWorkflow, autoWorktreeCleanup: worktreeCleanup } = settings
   const chatDefault = defaultChatPreset(devices, roles, chatAgent)
+  const [readOnlyCaps, setReadOnlyCaps] = useState<Record<string, ReadOnlyLeadSupport> | null>(null)
+  useEffect(() => {
+    let active = true
+    void loadReadOnlyLeadCapabilities().then((caps) => {
+      if (active) setReadOnlyCaps(caps)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+  const readOnlySupport = readOnlySupportFor(chatDefault?.adapter, readOnlyCaps)
   const projectId = useStore((s) => s.project?.id ?? '')
   const lead = useChatTeams(
     (s) => s.teams[projectId]?.find((t) => t.task === LEAD_HOME_TASK)?.lead.preset,
@@ -161,6 +179,21 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
           <p className="hint">
             Let the lead coordinate planning, building and review. Turn off for direct answers and
             delegated changes. Applies with your next message.
+          </p>
+          <label className="settings-toggle">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={settings[READ_ONLY_LEAD]}
+              onChange={(e) => setSettings({ ...settings, [READ_ONLY_LEAD]: e.target.checked })}
+            />
+            Read-only lead
+          </label>
+          <p className="hint">
+            Discourages and restricts the lead from editing project files while allowing Patchbay
+            commands. Takes effect when the lead next starts or restarts.
+            {chatDefault ? ` ${chatDefault.name} (${readOnlySupport.enforcement}): ` : ' '}
+            {readOnlySupport.note}
           </p>
           <label className="settings-toggle">
             <input

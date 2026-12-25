@@ -20,6 +20,7 @@ import { roleDevices } from './agentRoles'
 import { limitStopped } from './chat'
 import { agentTerminal } from './plan'
 import { rejectionText, withModel } from './agentModels'
+import { resolveStageReviewers } from './leadStageAgents'
 import { requireProviderAuth } from './providerAuth'
 import { recordStageLaunch, refuseWhileAutoRuns } from './stageRecord'
 import type { TerminalSpec, Worktree, ReviewFindings } from '../types'
@@ -50,6 +51,8 @@ export interface CouncilRun {
   round: string
   branch: string
   base: string
+  /** Human-readable list of reviewers/models used for this round. */
+  reviewersLabel?: string
   /** The user cancelled it, so its stopped reviewers are not offered a backup. */
   cancelled?: boolean
   members: {
@@ -281,16 +284,51 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
     if (reviewWorktreeBusy(store.sessionRecords, store.sessions, team.target))
       throw new Error('Another review is still active in this worktree')
     const snapshot = request.council
-    if (!leadReview(request) && (!snapshot?.[0].enabled || snapshot[1].length < 2))
+    const hasOverride =
+      request.settings.reviewers !== undefined && request.settings.reviewers !== null
+    if (!leadReview(request) && !snapshot?.[0].enabled)
       throw new Error('Council is disabled or has fewer than two reviewers')
-    const reviewers = leadReview(request) ? leadReviewers() : snapshot![1]
+    if (!leadReview(request) && !hasOverride && snapshot![1].length < 2)
+      throw new Error('Council is disabled or has fewer than two reviewers')
+    let reviewers: TerminalSpec[]
+    let reviewersLabel: string
+    if (leadReview(request)) {
+      if (hasOverride) {
+        const resolved = resolveStageReviewers(request.settings)
+        reviewers = resolved.devices.map(agentTerminal)
+        reviewersLabel = resolved.label
+      } else {
+        reviewers = leadReviewers()
+        reviewersLabel = reviewers
+          .map((preset) => {
+            const withDefault = withModel(preset, 'review')
+            return withDefault.model ? `${withDefault.name} (${withDefault.model})` : withDefault.name
+          })
+          .join(', ')
+      }
+    } else if (hasOverride) {
+      const resolved = resolveStageReviewers(request.settings)
+      if (resolved.devices.length < 2)
+        throw new Error('Council review requires at least two reviewers')
+      reviewers = resolved.devices.map(agentTerminal)
+      reviewersLabel = resolved.label
+    } else {
+      reviewers = snapshot![1]
+      reviewersLabel = reviewers
+        .map((preset) => {
+          const withDefault = withModel(preset, 'review')
+          return withDefault.model ? `${withDefault.name} (${withDefault.model})` : withDefault.name
+        })
+        .join(', ')
+    }
     if (!reviewers.length) throw new Error('Choose an agent for the review role first')
     run = {
       round: crypto.randomUUID(),
       branch: source.branch,
       base,
+      ...(reviewersLabel ? { reviewersLabel } : {}),
       members: reviewers.map((preset) => ({
-        preset: withModel(preset, 'review'),
+        preset: preset.modelOverride ? preset : withModel(preset, 'review'),
         requestId: crypto.randomUUID(),
         state: 'queued',
       })),
@@ -475,9 +513,10 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
     const summary = run.members
       .map((m) => `${m.preset.name}: ${m.state}${m.error ? ' — ' + m.error : ''}`)
       .join('\n')
+    const using = run.reviewersLabel ? ` (${run.reviewersLabel})` : ''
     const heading = leadReview(request)
-      ? `Review ${run.round} of ${run.branch} against ${run.base}. ${complete ? 'All reviewers completed.' : 'INCOMPLETE OR STALE: do not report a clean verdict.'}\n${summary}\nChat and Review show the findings, where the user can fix them or merge.`
-      : `Council ${run.round} against ${run.base}. ${complete ? 'All members completed.' : 'INCOMPLETE OR STALE: do not report a clean council verdict.'}\n${summary}\nConsolidate duplicate findings with attribution and explain disagreements.`
+      ? `Review ${run.round} of ${run.branch} against ${run.base}${using}. ${complete ? 'All reviewers completed.' : 'INCOMPLETE OR STALE: do not report a clean verdict.'}\n${summary}\nChat and Review show the findings, where the user can fix them or merge.`
+      : `Council ${run.round} against ${run.base}${using}. ${complete ? 'All members completed.' : 'INCOMPLETE OR STALE: do not report a clean council verdict.'}\n${summary}\nConsolidate duplicate findings with attribution and explain disagreements.`
     const text = `${heading}\n${roundExcerpt(current, run.round, source?.head)}`
     await controlTeam(team, {
       kind: 'requestState',

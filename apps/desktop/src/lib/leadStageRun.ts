@@ -17,6 +17,8 @@ export interface StageRun {
   startedMs: number
   /** What a merge stage asked for, to check its outcome. */
   merge?: MergeRequest
+  /** Human-readable agent/model used for this stage run, shown in results. */
+  agentLabel?: string
 }
 
 export function savedStage(result: string | null | undefined): StageRun | null {

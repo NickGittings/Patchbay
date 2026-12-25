@@ -545,43 +545,13 @@ pub fn dispatch(app: &impl Host, launch: &LaunchContext, action: Action) -> Resu
         Action::ChatTeam { command } => {
             let project = scoped.project()?;
             let records: Vec<Record> = call(app, Request::List)?;
-            let team = crate::orchestration::chat::command(
+            crate::orchestration::chat::command_response(
                 Path::new(&project.root),
                 &project,
                 launch,
                 &records,
                 command,
-            )?;
-            let rounds: Vec<_> =
-                crate::orchestration::list(Path::new(&project.root), &launch.project_id)?
-                    .into_iter()
-                    .filter(|r| r.chat_team.as_deref() == Some(&team.id))
-                    .collect();
-            let root = Path::new(&project.root);
-            // The project's lead works in every worktree; a legacy worktree team sees its own.
-            let sessions: Vec<_> = records
-                .iter()
-                .filter(|r| {
-                    r.metadata.project_id == launch.project_id
-                        && (team.task.is_none() || r.metadata.task == team.task)
-                })
-                .collect();
-            let worktrees = if team.task.is_none() {
-                crate::orchestration::chat::lead_worktrees(root)
-            } else {
-                crate::orchestration::chat::LeadWorktrees::default()
-            };
-            let mut view = json!({
-                "team": team,
-                "rounds": rounds,
-                "worktrees": worktrees.open,
-                "worktreesNotAdded": worktrees.not_added,
-                "sessions": sessions,
-            });
-            if let Some(error) = worktrees.error {
-                view["worktreesError"] = json!(error);
-            }
-            Ok(view)
+            )
         }
         Action::ProviderRun { command } => {
             let project = scoped.project()?;
@@ -1273,6 +1243,7 @@ mod tests {
                     paused: false,
                     checkpoint: Checkpoint::default(),
                     workflow: false,
+                    read_only_lead: false,
                 },
                 &sessions,
             ).unwrap();
@@ -1294,7 +1265,10 @@ mod tests {
                 &host,
                 &launch,
                 Action::ChatTeam {
-                    command: Command::Inspect,
+                    command: Command::Inspect {
+                        full: false,
+                        item: None,
+                    },
                 },
             )
             .unwrap();
@@ -1559,6 +1533,7 @@ mod tests {
             paused: false,
             checkpoint: Checkpoint::default(),
             workflow: false,
+            read_only_lead: false,
         }, &records).unwrap();
         let host = Fixture {
             calls: Mutex::default(),
@@ -1599,7 +1574,10 @@ mod tests {
         git(&["worktree", "add", "-q", "-b", "gone", &gone]);
         std::fs::remove_dir_all(&gone).unwrap();
         let inspect = || {
-            let command = crate::orchestration::chat::Command::Inspect;
+            let command = crate::orchestration::chat::Command::Inspect {
+                full: false,
+                item: None,
+            };
             dispatch(&host, &lead, Action::ChatTeam { command }).unwrap()
         };
         let add = |launch: &LaunchContext, path: &str| {
@@ -1610,8 +1588,10 @@ mod tests {
             dispatch(&host, launch, action)
         };
         // Neither the main checkout nor a missing worktree is offered, and nothing is added yet.
+        // The project folder itself appears as id "main".
         let before = inspect();
-        assert_eq!(before["worktrees"], json!([]));
+        assert_eq!(before["worktrees"].as_array().unwrap().len(), 1);
+        assert_eq!(before["worktrees"][0]["id"], "main");
         let offered = before["worktreesNotAdded"].as_array().unwrap();
         assert_eq!(offered.len(), 2, "{offered:?}");
         assert!(offered.contains(&json!({"path": side, "branch": "side"})));
@@ -1645,7 +1625,8 @@ mod tests {
         assert_eq!(*host.saves.lock().unwrap(), 1);
         assert_eq!(add(&lead, &side).unwrap()["id"], added["id"]);
         let after = inspect();
-        assert_eq!(after["worktrees"][0]["id"], added["id"]);
+        assert_eq!(after["worktrees"][0]["id"], "main");
+        assert_eq!(after["worktrees"][1]["id"], added["id"]);
         assert_eq!(
             after["worktreesNotAdded"],
             json!([{"path": detached, "branch": null}])
@@ -1669,9 +1650,13 @@ mod tests {
         let (root, host, lead) = lead_host();
         let store = tasks::store_dir(&root).unwrap().join("tasks.json");
         std::fs::write(store, "not json").unwrap();
-        let command = crate::orchestration::chat::Command::Inspect;
+        let command = crate::orchestration::chat::Command::Inspect {
+            full: false,
+            item: None,
+        };
         let view = dispatch(&host, &lead, Action::ChatTeam { command }).unwrap();
-        assert_eq!(view["worktrees"], json!([]));
+        assert_eq!(view["worktrees"].as_array().unwrap().len(), 1);
+        assert_eq!(view["worktrees"][0]["id"], "main");
         let error = view["worktreesError"].as_str().unwrap();
         assert!(error.contains("tasks.json"), "{error}");
         std::fs::remove_dir_all(root).unwrap();

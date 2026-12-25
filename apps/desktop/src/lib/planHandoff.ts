@@ -11,7 +11,13 @@ import { createProviderRun, providerRuns, startProviderJob } from './orchestrati
 import { roleDevice, roleDevices } from './agentRoles'
 import { findStory, startedStatus, updateStory } from './stories'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
-import { TASK_ROOT_SCOPE, plannerSessionId, sessionId, type Takeover } from '../types'
+import {
+  TASK_ROOT_SCOPE,
+  plannerSessionId,
+  sessionId,
+  type DeviceManifest,
+  type Takeover,
+} from '../types'
 import { buildControl, planRead, proposalApply, proposalRead, finishPlanning } from './ipc'
 import { agentDevices, plannerDevice } from './plan'
 import { savePlanDraft } from './planDrafts'
@@ -49,6 +55,7 @@ async function handoffPlannerPlan(
   presentation: 'stay' | 'follow' = 'follow',
   target?: HandoffTarget,
   workerIds?: string[],
+  agentOverride?: DeviceManifest,
 ) {
   const approvedMs = Date.now()
   const initial = useStore.getState()
@@ -69,16 +76,20 @@ async function handoffPlannerPlan(
     ? (workspace.auto?.buildRequest ?? `build-${workspace.auto?.ownershipId ?? target.autoRunId}`)
     : undefined
   const story = workspace.planStoryTerminal === plannerId ? workspace.planStory : null
-  const device = {
-    ...((deviceId && agentDevices(initial.devices).find((d) => d.id === deviceId)) ||
+  const baseDevice =
+    agentOverride ??
+    ((deviceId && agentDevices(initial.devices).find((d) => d.id === deviceId)) ||
       roleDevice(
         initial.devices,
         initial.agentRoles,
         'implement',
         plannerDevice(initial.devices, plannerId),
-      )),
+      ))
+  const device = {
+    ...baseDevice,
     ...target?.takeover,
   }
+  if (target?.takeover?.model) delete device.modelOverride
   const current = () => {
     const s = useStore.getState()
     if (!target && (s.project?.id !== projectId || s.activeTask !== task))
@@ -409,6 +420,7 @@ export async function implementPlannerPlan(
   presentation: 'stay' | 'follow' = 'follow',
   target?: HandoffTarget,
   workerIds?: string[],
+  agentOverride?: DeviceManifest,
 ) {
   const projectId = target?.projectId ?? useStore.getState().project?.id
   if (!projectId) throw new Error('Open a project first')
@@ -416,7 +428,15 @@ export async function implementPlannerPlan(
   if (handingOff.has(key)) throw new Error('This plan is already being implemented')
   handingOff.add(key)
   try {
-    return await handoffPlannerPlan(plannerId, auto, deviceId, presentation, target, workerIds)
+    return await handoffPlannerPlan(
+      plannerId,
+      auto,
+      deviceId,
+      presentation,
+      target,
+      workerIds,
+      agentOverride,
+    )
   } finally {
     handingOff.delete(key)
   }

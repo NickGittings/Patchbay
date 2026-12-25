@@ -1596,6 +1596,38 @@ async fn git_branches(project_id: String, state: State<'_, AppState>) -> CmdResu
     .await
 }
 
+/// Snapshot of the project folder's `HEAD` and working-tree entries, or null outside Git.
+#[tauri::command]
+async fn git_worktree_fingerprint(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> CmdResult<Option<git::WorktreeFingerprint>> {
+    let scoped = state.project(&project_id)?;
+    let access = scoped.access.snapshot();
+    blocking(move || {
+        let Some(root) = access.root() else {
+            return Ok(None);
+        };
+        git::worktree_fingerprint(&root).map_err(err)
+    })
+    .await
+}
+
+/// Provider support level and limitation notes for optional read-only Chat lead mode.
+#[tauri::command]
+fn read_only_lead_capabilities() -> std::collections::BTreeMap<String, context::ReadOnlyLeadSupport>
+{
+    let mut out = std::collections::BTreeMap::new();
+    for adapter in patchbay_core::adapters::Adapter::ALL {
+        out.insert(
+            adapter.name().to_owned(),
+            context::read_only_lead_support(Some(adapter)),
+        );
+    }
+    out.insert("custom".into(), context::read_only_lead_support(None));
+    out
+}
+
 /// Branch management is scoped to registered worktrees of the project repository.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -2432,6 +2464,7 @@ struct RootLaunch {
     chat_team: Option<String>,
     manual: Option<bool>,
     build: Option<patchbay_core::build::Approval>,
+    read_only_lead: Option<bool>,
 }
 struct PreparedRoot {
     spec: patchbay_core::pty::SessionSpec,
@@ -2465,6 +2498,7 @@ impl RootLaunch {
             chat_team,
             manual,
             build,
+            read_only_lead,
         } = self;
         // The agent this launch may stop, and what to say while it waits for an answer.
         let source = match (&build, reviewer) {
@@ -2572,6 +2606,7 @@ impl RootLaunch {
                 task.as_deref(),
                 &AllowAll,
                 &sections,
+                read_only_lead.unwrap_or(false),
             )
         } else {
             context::task_root_session_spec(
@@ -2646,6 +2681,7 @@ async fn task_root_start(
     manual: Option<bool>,
     build: Option<patchbay_core::build::Approval>,
     fix: Option<patchbay_core::fix::Handoff>,
+    read_only_lead: Option<bool>,
 ) -> CmdResult<String> {
     // The findings and the conversation come from one recorded review.
     if fix.as_ref().is_some_and(|f| {
@@ -2691,6 +2727,7 @@ async fn task_root_start(
             chat_team,
             manual,
             build,
+            read_only_lead,
         }
         .prepare(
             &scoped,
@@ -4490,6 +4527,8 @@ pub fn run() {
                 git_discard_change,
                 git_worktrees,
                 git_branches,
+                git_worktree_fingerprint,
+                read_only_lead_capabilities,
                 git_branch_action,
                 chat_teams::chat_teams,
                 chat_teams::chat_team_initialize,

@@ -218,6 +218,25 @@ export const gitWorktrees = (projectId = useStore.getState().project?.id) =>
   invoke<Worktree[]>('git_worktrees', { projectId })
 export const gitBranches = (projectId = useStore.getState().project?.id) =>
   invoke<string[]>('git_branches', { projectId })
+
+export interface WorktreeFingerprint {
+  head: string | null
+  entries: string[]
+}
+
+/** Snapshot of the project folder's `HEAD` and working-tree status, or null outside Git. */
+export const gitWorktreeFingerprint = (projectId = useStore.getState().project?.id) =>
+  invoke<WorktreeFingerprint | null>('git_worktree_fingerprint', { projectId })
+
+export interface ReadOnlyLeadSupport {
+  supported: boolean
+  enforcement: 'native' | 'hook' | 'unsupported'
+  note: string
+}
+
+/** Provider capability matrix and limitation notes for optional read-only Chat lead mode. */
+export const readOnlyLeadCapabilities = () =>
+  invoke<Record<string, ReadOnlyLeadSupport>>('read_only_lead_capabilities')
 /** Preview the selected worktree or project draft briefing. */
 export const planContext = async (
   project: Project,
@@ -758,6 +777,7 @@ export const taskRootStart = async (
   manual = false,
   handoff?: { approval: import('./buildTransition').BuildApproval; beforeBuild?: () => void },
   fix?: import('./fixOwner').FixHandoff,
+  readOnlyLead?: boolean,
 ) => {
   const context =
     terminal.kind === 'agent' ? await extraContext(project, componentIds, undefined, task) : []
@@ -765,6 +785,7 @@ export const taskRootStart = async (
   return invoke<string>('task_root_start', {
     ...(handoff ? { build: handoff.approval } : {}),
     ...(fix ? { fix } : {}),
+    ...(readOnlyLead !== undefined ? { readOnlyLead } : {}),
     projectId: project.projectId,
     project,
     componentIds,

@@ -299,7 +299,7 @@ async function launchMerge(options: MergeOptions, request: MergeRequest, request
     mergeAgentStart,
     project,
     request,
-    withModel(device, 'merge'),
+    device.modelOverride ? device : withModel(device, 'merge'),
     requestId,
     auto?.brief,
   )
@@ -315,7 +315,15 @@ export const startReviewAgent = (
   device: DeviceManifest,
   requestId: string,
   auto?: import('../types').AutoBrief,
-) => startJobAgent(reviewAgentStart, project, request, withModel(device, 'review'), requestId, auto)
+) =>
+  startJobAgent(
+    reviewAgentStart,
+    project,
+    request,
+    device.modelOverride ? device : withModel(device, 'review'),
+    requestId,
+    auto,
+  )
 
 /**
  * Start one review, or several reviewers at once, each in its own lane of one round so their
@@ -352,7 +360,7 @@ export async function startReviewAgents(
           : devices.length > 1
             ? { ...request, lane: device.id, round }
             : { ...request, round },
-        withModel(device, 'review'),
+        device.modelOverride ? device : withModel(device, 'review'),
         requests[index],
         auto,
       ),

@@ -1,6 +1,7 @@
 import { preparingBuilds, BUILD_UNCERTAIN } from './buildTransition'
 import { buildControl } from './ipc'
 import { teamFor, resetLead, useChatTeams } from './chatTeams'
+import { readOnlyLeadEnabled } from './leadReadOnly'
 import { beginAgentChat, claimAgentChat, endAgentChat } from './agentChats'
 import { leadTileClosed, withClosedLead } from './simple'
 import { leadStageSessions } from './leadStageRun'
@@ -334,6 +335,8 @@ interface Launch {
   kickoff?: Kickoff
   /** What a planner the chat lead started should plan. */
   planRequest?: string
+  /** Explicit one-off model for a planner launch. */
+  modelOverride?: string
   /** Auto launches report every failure, like a kickoff. */
   auto?: AutoBrief
   /** The chat team that owns this worktree and asked for this stage. */
@@ -349,10 +352,11 @@ interface Launch {
   started?: boolean
 }
 
-/** A root agent added for a role launches on the model that role has now. */
+/** A root agent added for a role launches on the model that role has now unless overridden. */
 const roleModel = (terminal: TerminalSpec | undefined) => {
   if (!terminal?.role) return terminal
   const { role, ...spec } = terminal
+  if (spec.modelOverride) return spec
   return withModel(spec, role)
 }
 
@@ -423,6 +427,8 @@ export interface StartTerminalOptions {
   kickoff?: Kickoff
   /** What a planner the chat lead started should plan. */
   planRequest?: string
+  /** Explicit one-off model for a planner launch. */
+  modelOverride?: string
   /** The components this launch covers, instead of the worktree's highlighted ones. */
   components?: string[]
   /** Auto's instructions for this launch, in the backend-owned briefing. */
@@ -456,6 +462,7 @@ export function startTerminal(
     launch.fix = options.fix
     launch.kickoff = options.kickoff
     launch.planRequest = options.planRequest
+    launch.modelOverride = options.modelOverride
     launch.takeover = options.takeover
     if (launch.rootTerminal && options.takeover?.continuation)
       launch.rootTerminal = {
@@ -733,6 +740,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         const purpose =
           launch.purpose ??
           useStore.getState().sessionRecords.find((r) => r.id === sid)?.spec?.purpose
+        const [handoff, fix] = handoffArgs(launch)
         await taskRootStart(
           project,
           fix ? [] : launch.highlighted,
@@ -746,7 +754,9 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           purpose,
           launch.chatTeam,
           manual(launch),
-          ...handoffArgs(launch),
+          handoff,
+          fix,
+          ...(purpose === 'chat' ? [readOnlyLeadEnabled()] : []),
         )
         if (fix) fixSessions.add(sid)
       } else if (runtime?.commandId)
@@ -776,10 +786,19 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         const terminal = planTerminals(useStore.getState().devices).find((t) => t.id === terminalId)
         if (!terminal) throw new Error(`Unknown planner terminal ${terminalId}`)
         const ids = launch.highlighted
+        const savedPlanModel = projectStateOf(launch.projectId)
+          ? workspaceOf(projectStateOf(launch.projectId)!, launch.task).planModels?.[terminalId]
+          : undefined
+        const explicitPlanModel =
+          launch.modelOverride ??
+          (!launch.takeover?.model && launch.restart ? savedPlanModel : undefined)
+        const planTerminal = explicitPlanModel
+          ? { ...terminal, ...launch.takeover, model: explicitPlanModel, modelOverride: true }
+          : withModel({ ...terminal, ...launch.takeover }, 'plan')
         await planStart(
           project,
           ids,
-          withModel({ ...terminal, ...launch.takeover }, 'plan'),
+          planTerminal,
           requestId,
           !!launch.restart,
           kickoff,
@@ -866,6 +885,20 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         .sessionRecords.find((r) => r.id === sid && r.requestIds?.at(-1) === requestId)
       if (record ? !record.conversationBriefing?.outdated : !launch.restart)
         markPlanStarted(launch.projectId, sid, launch.highlighted)
+      if (!launch.restart) {
+        const ws = workspaceOf(projectStateOf(launch.projectId)!, launch.task)
+        if (launch.modelOverride) {
+          useStore.getState().patchTask(launch.projectId, launch.task, {
+            planModels: { ...(ws.planModels ?? {}), [terminalId]: launch.modelOverride },
+          })
+        } else if (ws.planModels?.[terminalId]) {
+          const nextModels = { ...ws.planModels }
+          delete nextModels[terminalId]
+          useStore.getState().patchTask(launch.projectId, launch.task, {
+            planModels: Object.keys(nextModels).length ? nextModels : undefined,
+          })
+        }
+      }
     }
     if (launch.started && !launch.freshConversation && componentId === PLAN_SCOPE) {
       if (

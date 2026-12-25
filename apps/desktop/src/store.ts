@@ -157,6 +157,8 @@ export interface TaskWorkspace {
   implementationComponents: ImplementationComponent[] | null
   activeSession: string | null
   planActive: string | null
+  /** One-off model overrides for planner launches, kept so restarts preserve them. */
+  planModels?: Record<string, string>
   panels: Record<string, Record<string, number>>
   rootTerminals: TerminalSpec[]
   /** Saved component terminals the user added to this task, in order. */
@@ -198,6 +200,7 @@ export function taskWorkspace(s: TaskWorkspace): TaskWorkspace {
     implementationComponents,
     activeSession,
     planActive,
+    planModels,
     panels,
     rootTerminals,
     componentTerminals,
@@ -216,6 +219,7 @@ export function taskWorkspace(s: TaskWorkspace): TaskWorkspace {
     implementationComponents,
     activeSession,
     planActive,
+    ...(planModels ? { planModels } : {}),
     panels,
     rootTerminals,
     componentTerminals,
@@ -728,6 +732,9 @@ const createState: StateCreator<State> = (set, get) => ({
       kind: device?.kind ?? 'shell',
       ...(device?.adapter ? { adapter: device.adapter } : {}),
       ...(device ? { device: device.id } : {}),
+      ...(device?.modelOverride && device.model
+        ? { model: device.model, modelOverride: true }
+        : {}),
       ...(device?.backupModel ? { backupModel: device.backupModel } : {}),
       ...(role ? { role } : {}),
     }

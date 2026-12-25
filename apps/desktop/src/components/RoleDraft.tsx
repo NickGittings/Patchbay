@@ -11,6 +11,7 @@ import {
 } from '../lib/agentModels'
 import { LEAD_HOME_TASK, updateTeamSettings, useChatTeams } from '../lib/chatTeams'
 import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
+import { READ_ONLY_LEAD, readOnlyLeadEnabled } from '../lib/leadReadOnly'
 import { approvePermissionsEnabled, DANGEROUSLY_APPROVE_PERMISSIONS } from '../lib/agentPermissions'
 import { CONTINUE_REVIEW, continueReview } from '../lib/fixOwner'
 import { AUTO_WORKTREE_CLEANUP } from '../lib/worktreeCleanup'
@@ -37,6 +38,7 @@ export function useRoleDraft() {
         reviewCouncil: settings.reviewCouncil,
         [DANGEROUSLY_APPROVE_PERMISSIONS]: approvePermissionsEnabled(settings),
         [CHAT_WORKFLOW]: settings[CHAT_WORKFLOW] === true,
+        [READ_ONLY_LEAD]: readOnlyLeadEnabled(settings),
         [LEAD_REDIRECT]: settings[LEAD_REDIRECT] === true,
         [AUTO_WORKTREE_CLEANUP]: settings[AUTO_WORKTREE_CLEANUP] === true,
       },

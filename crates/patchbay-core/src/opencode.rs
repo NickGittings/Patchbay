@@ -186,8 +186,22 @@ fn config(launch: &Launch, spec: &SessionSpec, plugin: &Path, token: Option<&str
             folders.insert(format!("{}/**", dir.display()), "allow".into());
         }
     }
+    let mut permissions = serde_json::Map::new();
     if !folders.is_empty() {
-        config["permission"] = json!({ "external_directory": folders });
+        permissions.insert("external_directory".into(), Value::Object(folders));
+    }
+    if spec
+        .env
+        .get(crate::agent_hooks::READ_ONLY_LEAD_ENV)
+        .map(String::as_str)
+        == Some("1")
+    {
+        permissions.insert("edit".into(), "deny".into());
+        permissions.insert("write".into(), "deny".into());
+        permissions.insert("patch".into(), "deny".into());
+    }
+    if !permissions.is_empty() {
+        config["permission"] = Value::Object(permissions);
     }
     config
 }
@@ -658,6 +672,21 @@ pub(crate) mod tests {
             limit(&configured(&spec)),
             json!({ "context": 8_000, "output": 2_000 })
         );
+    }
+
+    #[test]
+    fn read_only_lead_denies_opencode_edits_while_keeping_external_directory() {
+        let mut spec = spec(&model("http://127.0.0.1:1", "").command());
+        spec.dirs = vec![PathBuf::from("/tmp/plans")];
+        spec.env
+            .insert(crate::agent_hooks::READ_ONLY_LEAD_ENV.into(), "1".into());
+        let config = configured(&spec);
+        assert_eq!(config["permission"]["edit"], "deny");
+        assert_eq!(config["permission"]["write"], "deny");
+        assert_eq!(config["permission"]["patch"], "deny");
+        assert!(config["permission"]["external_directory"].is_object());
+        spec.env.clear();
+        assert!(configured(&spec)["permission"].get("edit").is_none());
     }
 
     #[test]

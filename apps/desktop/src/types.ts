@@ -45,6 +45,8 @@ export type WorkflowState =
   | 'completed'
   | 'uncertain'
   | 'failed'
+  /** An Auto run paused or waits for the user, rather than failing. */
+  | 'needsUser'
   | 'unknown'
 export type OwnerKind = 'chat' | 'auto' | 'unknown'
 
@@ -436,6 +438,8 @@ export interface TerminalSpec {
   device?: string
   /** The model chosen for its role (`model::TerminalSpec::model`); absent keeps the command's. */
   model?: string
+  /** True when `model` is a one-off lead override that restarts must preserve. Frontend only. */
+  modelOverride?: boolean
   /**
    * The model matched to a backup agent (`model::TerminalSpec::backup_model`), used while its role
    * has no chosen one.
@@ -1103,6 +1107,8 @@ export interface SessionRecord {
   id: string
   /** Launch request identities retained by the session service. */
   requestIds?: string[]
+  /** Whether the session's standing instructions held the current Chat lead role when listed. */
+  roleBriefed?: boolean
   /** The fix session that continued this reviewer's conversation, which it can't resume. */
   handedTo?: string | null
   /** Set on a resumed planner; `outdated` when it doesn't follow its latest launch's briefing. */

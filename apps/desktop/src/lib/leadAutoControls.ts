@@ -30,26 +30,16 @@ import {
   autoStopping,
 } from './auto'
 import { logAutoChange } from './simpleActions'
+import { verifyLeadConsent } from './leadConsent'
 
 type Request = NonNullable<ChatTeam['requests']>[number]
 
-export function requireInstruction(team: ChatTeam, instruction: unknown) {
-  const state = projectStateOf(team.projectId)
-  const last =
-    state &&
-    workspaceOf(state, team.task).simple?.log.findLast(
-      (e) =>
-        e.kind === 'prompt' &&
-        e.sessionId === team.lead.sessionId &&
-        e.generation === team.lead.generation,
-    )
-  if (
-    last?.kind !== 'prompt' ||
-    typeof instruction !== 'string' ||
-    !instruction.trim() ||
-    instruction.trim() !== last.text.trim()
-  )
-    throw new Error('A stage change needs the latest explicit user instruction in this Chat.')
+export function requireInstruction(
+  team: ChatTeam,
+  instruction: unknown,
+  actionLabel = 'A stage change',
+) {
+  return verifyLeadConsent(team, instruction, actionLabel)
 }
 
 export async function applyLeadControl(team: ChatTeam, task: string | null, request: Request) {
@@ -90,15 +80,17 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
         (run.reason ?? ''),
     )
   let text: string
+  let cited: string | undefined
   switch (action) {
     case SET_AUTO_STAGE: {
       const stage = REDIRECT_STAGES.find((s) => s === settings.stage)
       if (!stage) throw new Error('Choose a supported Auto stage')
+      let consent: ReturnType<typeof verifyLeadConsent> | undefined
       const check = () => {
         if (settings.autonomous === true) {
           if (!autonomousRedirect(run))
             throw new Error('Autonomous stage changes are disabled for this run.')
-        } else requireInstruction(team, settings.instruction)
+        } else consent = requireInstruction(team, settings.instruction, 'Changing an Auto stage')
       }
       check()
       await redirectAuto(
@@ -109,13 +101,14 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
         'lead',
         typeof settings.reason === 'string' ? settings.reason.slice(0, 300) : '',
         check,
+        consent?.cited,
       )
       return 'Auto moved to ' + STAGE_LABELS[stage] + '.'
     }
     case SKIP_AUTO_STAGE:
-      requireInstruction(team, settings.instruction)
+      cited = requireInstruction(team, settings.instruction, 'Skipping an Auto stage').cited
       if (!options.skipAutoStage) throw unavailable()
-      await skipStage(projectId, task, 'lead', run)
+      await skipStage(projectId, task, 'lead', run, cited)
       text = canOverrideValidation(run)
         ? overrideMessage(run)
         : 'Skipped ' + STAGE_LABELS[run.stage]
@@ -161,6 +154,6 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
     !['running', 'waitingOnYou', 'done'].includes(next.status)
   )
     throw new Error(next.reason ?? 'Auto has not continued.')
-  logAutoChange(projectId, task, next.stage, AUTO_CONTROL, 'lead', 'Lead · ' + text)
+  logAutoChange(projectId, task, next.stage, AUTO_CONTROL, 'lead', 'Lead · ' + text, cited)
   return text
 }

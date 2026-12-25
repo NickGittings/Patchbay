@@ -5,6 +5,7 @@ import { restoredAgentRoles } from './agentRoles'
 import { CONTINUE_REVIEW } from './fixOwner'
 import { AGENT_BACKUPS, restoredBackups } from './backupSettings'
 import { AGENT_MODELS } from './agentModels'
+import { READ_ONLY_LEAD } from './leadReadOnly'
 import { restoredNotifications } from './notificationSettings'
 import { restoredUsage } from './usageSettings'
 import { listDevices } from './ipc'
@@ -25,6 +26,7 @@ export const PORTABLE_SETTINGS = [
   'mergeCleanup',
   'reviewCouncil',
   'chatWorkflow',
+  READ_ONLY_LEAD,
 ] as const
 /** Portable settings kept in their own store fields rather than in `workspaceSettings`. */
 const STORE_FIELDS = new Set<string>(['agentRoles', 'notifications', 'usage'])

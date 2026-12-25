@@ -1,6 +1,12 @@
 import { requireDeviceAuth } from './providerAuth'
 import { projectStateOf, useStore } from '../store'
-import { TASK_ROOT_SCOPE, sessionId, type AutoBrief, type SessionRecord } from '../types'
+import {
+  TASK_ROOT_SCOPE,
+  sessionId,
+  type AutoBrief,
+  type DeviceManifest,
+  type SessionRecord,
+} from '../types'
 import { reviewFixTask, reviewRead } from './ipc'
 import { assigned, roleDevice } from './agentRoles'
 import { chooseFix, continueReview } from './fixOwner'
@@ -25,6 +31,7 @@ export async function fixReviewFindings(
   deviceId?: string,
   presentation: 'stay' | 'follow' = 'follow',
   target?: HandoffTarget,
+  agentOverride?: DeviceManifest,
 ) {
   const projectId = target?.projectId ?? useStore.getState().project?.id
   if (!projectId) throw new Error('Open a project first')
@@ -55,12 +62,15 @@ export async function fixReviewFindings(
         devices: s.devices,
         continues,
         chosen:
-          agents.find((d) => d.id === deviceId) ?? assigned(s.devices, s.agentRoles, 'fix')[0],
+          agentOverride ??
+          agents.find((d) => d.id === deviceId) ??
+          assigned(s.devices, s.agentRoles, 'fix')[0],
       })
   const device = {
     ...(ownDevice ?? roleDevice(s.devices, s.agentRoles, 'fix')),
     ...target?.takeover,
   }
+  if (target?.takeover?.model) delete device.modelOverride
   const selectedTask = s.activeTask
   await requireDeviceAuth(device, projectId, task)
   const current = useStore.getState()

@@ -52,6 +52,7 @@ import {
 import { worktreeLabel } from '../lib/workBlocker'
 import { showSettings, useCoordinationTrayRows, type CoordinationTrayRow } from './ChatCoordination'
 import { useLeftoverTrayRows } from './ChatLeftoverWork'
+import { useLeadEditAlerts } from '../lib/leadEditGuard'
 import { useLimitTrayRows } from './ChatLimitNotice'
 import Menu, { MenuItem } from './Menu'
 import WorkFeedback from './WorkFeedback'
@@ -200,6 +201,7 @@ export default function ChatStatusTray({
   const coordination = useCoordinationTrayRows(team, openTerminal, conversationScope)
   const limitRows = useLimitTrayRows(records, task, conversationScope)
   const leftoverRows = useLeftoverTrayRows(team, projectBranch, conversationScope)
+  const leadEditAlert = useLeadEditAlerts((a) => (task === null ? a.alerts[projectId] : undefined))
   const activityMissing = missingHooks(hookProviders, hooks, reporting)
 
   const activeQuestion = useAgentQuestions((q) =>
@@ -213,6 +215,21 @@ export default function ChatStatusTray({
   const statusSeverity = composerStatusSeverity(activeStatusLabel)
 
   const rows: TrayRow[] = [...extraRows, ...coordination.rows, ...limitRows, ...leftoverRows]
+
+  if (leadEditAlert) {
+    rows.push({
+      id: `lead-edit-alert:${leadEditAlert.id}`,
+      priority: 22,
+      tone: 'warning',
+      role: 'alert',
+      content: leadEditAlert.message,
+      actions: (
+        <button type="button" onClick={() => useLeadEditAlerts.getState().dismiss(projectId)}>
+          Dismiss
+        </button>
+      ),
+    })
+  }
 
   // A forgotten lead's composer already says to send; a held change replaces the conversation.
   if (awaiting && !ui.pendingAction && !awaitsForgottenLead(team, records)) {

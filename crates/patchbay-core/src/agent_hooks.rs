@@ -22,6 +22,9 @@ pub const PROVIDER_ENV: &str = "PATCHBAY_REPORT_PROVIDER";
 /// Set on run & test detection sessions: their `PreToolUse` hook denies reading or
 /// searching secret files ([`secret_path`]).
 pub const SECRET_GUARD_ENV: &str = "PATCHBAY_SECRET_GUARD";
+/// Set on Chat leads when Read-only lead is enabled: their `PreToolUse` hook denies file-edit
+/// tools and best-effort mutating shell commands while allowing Patchbay CLI commands.
+pub const READ_ONLY_LEAD_ENV: &str = "PATCHBAY_READ_ONLY_LEAD";
 pub const JOURNAL_ENV: &str = "PATCHBAY_REPORT_DIR";
 const MARKER: &str = "Patchbay status v1";
 pub(crate) mod hook_event {
@@ -784,6 +787,198 @@ fn secret_guard(input: &Value) -> Option<String> {
     })
 }
 
+/// Why a read-only Chat lead's tool call is refused, while keeping Patchbay CLI commands working.
+fn read_only_guard(input: &Value) -> Option<String> {
+    let tool_name = input.get("tool_name").and_then(Value::as_str).unwrap_or("");
+    let lower = tool_name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "edit"
+            | "write"
+            | "notebookedit"
+            | "multiedit"
+            | "patch"
+            | "apply_patch"
+            | "write_file"
+            | "edit_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "str_replace_editor"
+    ) {
+        return Some(
+            "Read-only lead is enabled: delegate edits to an agent (startTask, startBuild, startFix, or workers) instead of editing project files directly."
+                .into(),
+        );
+    }
+    if !matches!(
+        lower.as_str(),
+        "bash" | "shell" | "run_command" | "exec_command"
+    ) {
+        return None;
+    }
+    let tool = input.get("tool_input")?;
+    let command = match tool.get("command").or_else(|| tool.get("cmd")) {
+        Some(Value::String(c)) => c.clone(),
+        Some(Value::Array(words)) => words
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => return None,
+    };
+    read_only_command_blocked(&command).then(|| {
+        "Read-only lead is enabled: mutating shell/Git commands are blocked. Use read-only inspection or delegate changes to an agent; Patchbay CLI commands remain allowed."
+            .into()
+    })
+}
+
+fn is_patchbay_cli_segment(segment: &str) -> bool {
+    let mut words = segment.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let clean = first.trim_matches(|c| matches!(c, '"' | '\''));
+    let is_cli = clean == "patchbay-cli"
+        || clean == "$PATCHBAY_CLI"
+        || clean == "${PATCHBAY_CLI}"
+        || clean == "%PATCHBAY_CLI%"
+        || clean.ends_with("/patchbay-cli")
+        || clean.ends_with("\\patchbay-cli.exe");
+    is_cli && words.next() == Some("agent")
+}
+
+fn read_only_command_blocked(command: &str) -> bool {
+    // Split chained commands so a Patchbay CLI call cannot hide a mutating command beside it.
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        if escaped {
+            current.push(c);
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && !in_single {
+            current.push(c);
+            escaped = true;
+            continue;
+        }
+        if c == '\'' && !in_double {
+            in_single = !in_single;
+            current.push(c);
+            continue;
+        }
+        if c == '"' && !in_single {
+            in_double = !in_double;
+            current.push(c);
+            continue;
+        }
+        if !in_single && !in_double {
+            if c == ';' || c == '\n' {
+                segments.push(std::mem::take(&mut current));
+                continue;
+            }
+            if (c == '&' || c == '|') && chars.peek() == Some(&c) {
+                chars.next();
+                segments.push(std::mem::take(&mut current));
+                continue;
+            }
+            if c == '|' {
+                segments.push(std::mem::take(&mut current));
+                continue;
+            }
+        }
+        current.push(c);
+    }
+    if !current.trim().is_empty() {
+        segments.push(current);
+    }
+    for segment in segments {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() || is_patchbay_cli_segment(trimmed) {
+            continue;
+        }
+        let words: Vec<&str> = trimmed.split_whitespace().collect();
+        let Some(raw_cmd) = words.first().copied() else {
+            continue;
+        };
+        let cmd = Path::new(raw_cmd)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(raw_cmd);
+        if cmd == "git" {
+            let mut idx = 1;
+            while idx < words.len() {
+                let w = words[idx];
+                if matches!(w, "-C" | "-c" | "--git-dir" | "--work-tree") {
+                    idx += 2;
+                } else if w.starts_with('-') {
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
+            if let Some(sub) = words.get(idx).copied()
+                && matches!(
+                    sub,
+                    "add"
+                        | "commit"
+                        | "push"
+                        | "reset"
+                        | "clean"
+                        | "checkout"
+                        | "switch"
+                        | "restore"
+                        | "merge"
+                        | "rebase"
+                        | "cherry-pick"
+                        | "revert"
+                        | "stash"
+                        | "apply"
+                        | "am"
+                        | "rm"
+                        | "mv"
+                )
+            {
+                return true;
+            }
+        }
+        if matches!(
+            cmd,
+            "rm" | "mv" | "cp" | "touch" | "truncate" | "chmod" | "chown" | "tee" | "mkdir"
+        ) {
+            return true;
+        }
+        if matches!(cmd, "sed" | "perl" | "ruby")
+            && words
+                .iter()
+                .any(|w| *w == "-i" || w.starts_with("-i.") || *w == "--in-place")
+        {
+            return true;
+        }
+        // Best-effort check for output redirection outside /tmp and /dev/null.
+        if let Some(pos) = trimmed.find('>') {
+            let after = trimmed[pos + 1..].trim_start_matches('>').trim_start();
+            let target = after
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c| matches!(c, '"' | '\''));
+            if !target.is_empty()
+                && !target.starts_with('&')
+                && target != "/dev/null"
+                && !target.starts_with("/tmp/")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// A `PreToolUse` refusal with `reason`, which both providers take.
 fn deny_output(reason: &str) -> Value {
     json!({"hookSpecificOutput":{
@@ -1105,6 +1300,7 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
         };
         let invoked_ms = crate::pty::now_ms();
         let env_guarded = std::env::var(SECRET_GUARD_ENV).ok().as_deref() == Some("1");
+        let env_read_only = std::env::var(READ_ONLY_LEAD_ENV).ok().as_deref() == Some("1");
         let env_ours = std::env::var(PROVIDER_ENV).ok().as_deref() == Some(provider_name(provider));
         let muse_record = if provider == Adapter::Muse && !env_ours {
             let launches = extra_dir
@@ -1115,8 +1311,10 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
             None
         };
         let guarded = env_guarded || muse_record.as_ref().is_some_and(|r| r.secret_guard);
+        let read_only_lead =
+            env_read_only || muse_record.as_ref().is_some_and(|r| r.read_only_lead);
         let ours = env_ours || muse_record.as_ref().is_some_and(|r| r.report_dir.is_some());
-        if !ours && !guarded {
+        if !ours && !guarded && !read_only_lead {
             return Ok(());
         }
         let mut bytes = Vec::new();
@@ -1155,6 +1353,12 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
         if guarded
             && input.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse")
             && let Some(reason) = secret_guard(&input)
+        {
+            return respond(provider, deny_output(&reason));
+        }
+        if read_only_lead
+            && input.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse")
+            && let Some(reason) = read_only_guard(&input)
         {
             return respond(provider, deny_output(&reason));
         }
@@ -3206,5 +3410,57 @@ mod tests {
             "tool_input": {"command": "ls"},
         });
         assert_eq!(permission_question(&long_tool, None), None);
+    }
+
+    #[test]
+    fn read_only_guard_blocks_edits_and_allows_patchbay_cli_and_reads() {
+        for tool in [
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "apply_patch",
+            "edit_file",
+            "write_file",
+        ] {
+            assert!(
+                read_only_guard(
+                    &json!({"hook_event_name":"PreToolUse","tool_name":tool,"tool_input":{}})
+                )
+                .is_some(),
+                "{tool}"
+            );
+        }
+        for allowed in [
+            r#""$PATCHBAY_CLI" agent team"#,
+            r#""$PATCHBAY_CLI" agent team-request --id r1 --action startPlan --file /tmp/plan.json"#,
+            "echo '{}' | \"$PATCHBAY_CLI\" agent team-checkpoint --file -",
+            "git status -sb",
+            "git diff HEAD",
+            "ls -la src/",
+            "echo ok > /tmp/patchbay-test.json",
+        ] {
+            assert!(
+                read_only_guard(&json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":allowed}}))
+                    .is_none(),
+                "should allow: {allowed}"
+            );
+        }
+        for blocked in [
+            "git commit -m 'oops'",
+            "/usr/bin/git commit -m 'oops'",
+            "git reset --hard HEAD",
+            "rm src/main.rs",
+            "/bin/rm src/main.rs",
+            "cp src/a.rs src/b.rs",
+            "sed -i '' 's/a/b/' src/main.rs",
+            "echo bad > src/main.rs",
+            r#""$PATCHBAY_CLI" agent team && rm src/main.rs"#,
+        ] {
+            assert!(
+                read_only_guard(&json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":blocked}}))
+                    .is_some(),
+                "should block: {blocked}"
+            );
+        }
     }
 }

@@ -285,7 +285,12 @@ export async function decideCleanup(job: CleanupJob): Promise<CleanupDecision> {
       linked = null
     }
   }
-  return decideWorktreeCleanup({ ...job, task }, enabled, linked, projectOf(job.projectId)?.root)
+  return decideWorktreeCleanup(
+    { ...job, task, intoMain: mergeEndsTask(job.request) },
+    enabled,
+    linked,
+    projectOf(job.projectId)?.root,
+  )
 }
 
 /** Carry out a decision Patchbay made itself, then report it. It never prompts or retries. */

@@ -35,6 +35,52 @@ test('lead cleanup follows the setting and requires an identified worktree', () 
   expect(decide(lead, true, null)).toMatchObject({ decided: true, action: 'keep' })
 })
 
+test('a Chat lead merge into main deletes a single-story worktree once its story finishes', () => {
+  const s1 = { id: 's1', title: 'Only story' }
+  const s2 = { id: 's2', title: 'Other story' }
+  const leadMain = {
+    auto: false,
+    lead: true,
+    intoMain: true,
+    choice: 'ask' as const,
+    request: { source: '/feature', destinationBranch: 'main' },
+  }
+  // Single unfinished story at launch, now Done on the board -> delete worktree and branch.
+  expect(decide({ ...leadMain, openStories: [s1] }, true, [])).toEqual({
+    decided: true,
+    action: 'delete',
+  })
+  // Another unfinished story at launch -> keep and name the other story.
+  expect(decide({ ...leadMain, openStories: [s1, s2] }, true, [s2])).toMatchObject({
+    decided: true,
+    action: 'keep',
+    reason: 'story "Other story" is still unfinished there',
+  })
+  // A story still unfinished at cleanup -> keep and name it.
+  expect(decide({ ...leadMain, openStories: [s1] }, true, [s1])).toMatchObject({
+    decided: true,
+    action: 'keep',
+    reason: 'story "Only story" is still unfinished there',
+  })
+  // Merging into a non-main branch keeps the worktree when a story was unfinished at launch.
+  expect(
+    decide(
+      {
+        ...leadMain,
+        intoMain: false,
+        request: { source: '/feature', destinationBranch: 'dev' },
+        openStories: [s1],
+      },
+      true,
+      [],
+    ),
+  ).toMatchObject({
+    decided: true,
+    action: 'keep',
+    reason: 'story "Only story" is still unfinished there',
+  })
+})
+
 test('a manual or legacy merge, or a failed delete, still asks', () => {
   expect(decide({ auto: false, choice: 'ask' })).toEqual({ action: 'ask' })
   expect(decide({ choice: 'ask', retry: true })).toEqual({ action: 'ask' })
