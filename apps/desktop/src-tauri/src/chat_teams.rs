@@ -1,5 +1,5 @@
 //! Session transport for chat coordination. All durable scheduling decisions live in core.
-use crate::orchestration::{RESTORED, drive};
+use crate::orchestration::{drive, restored};
 use crate::{AppState, CmdResult, blocking, err, task_repo};
 use patchbay_core::{
     orchestration::{
@@ -38,11 +38,12 @@ pub async fn chat_teams(
         let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
-        let (teams, first) =
-            RESTORED
-                .lock()
-                .unwrap()
-                .reconcile_chat(&root, &project_id, &records, sampled_ms)?;
+        let (teams, first) = restored(&project_id).lock().unwrap().reconcile_chat(
+            &root,
+            &project_id,
+            &records,
+            sampled_ms,
+        )?;
         if !first {
             for team in &teams {
                 let mut call = |mut request: Request| {
@@ -111,7 +112,8 @@ pub async fn chat_team_initialize(
         let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
-        let mut restored = RESTORED.lock().unwrap();
+        let slot = restored(&project_id);
+        let mut restored = slot.lock().unwrap();
         if !restored.is_paused(&project_id) {
             restored.reconcile(&root, &project_id, &records, sampled_ms)?;
         }
@@ -869,7 +871,7 @@ mod tests {
         scoped
             .closed
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        RESTORED.lock().unwrap().release("closing");
+        restored("closing").lock().unwrap().release("closing");
         assert!(drive(&scoped, &repo.0, "closing").is_err());
         assert!(
             orchestration::drive_as(&repo.0, "closing", "other-process")

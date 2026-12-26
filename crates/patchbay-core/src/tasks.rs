@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
+#[cfg(test)]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,7 +34,6 @@ pub const PROJECT_ROOT_ENV: &str = "PATCHBAY_PROJECT_ROOT";
 pub const WORKTREE_ROOT_ENV: &str = "PATCHBAY_WORKTREE_ROOT";
 
 /// Serializes read-modify-write cycles of the store within this process.
-static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,11 +112,6 @@ pub struct TaskPatch {
     pub components: Option<Vec<String>>,
 }
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 fn repo_of(root: &Path) -> Result<PathBuf> {
     nearest_repo(root).ok_or_else(|| anyhow!("Tasks need the project to be in a git repo"))
 }
@@ -136,7 +131,7 @@ fn store_file(root: &Path) -> Result<PathBuf> {
 }
 
 fn store_lock(root: &Path) -> Result<crate::workspace::StoreGuard> {
-    crate::workspace::store_lock(&LOCK, &store_dir(root)?.join("tasks.lock"))
+    crate::workspace::store_lock(&store_dir(root)?.join("tasks.lock"))
 }
 
 fn load(file: &Path) -> Result<Store> {
@@ -259,7 +254,7 @@ pub(crate) fn launch_root(root: &str) -> String {
 pub fn list(root: &Path) -> Result<Vec<Task>> {
     let file = store_file(root)?;
     let mut tasks = {
-        let _guard = lock();
+        let _guard = crate::workspace::path_lock(&file.with_file_name("tasks.lock"));
         load(&file)?.tasks
     };
     reconcile(root, &mut tasks)?;
@@ -295,7 +290,7 @@ pub fn prune_components(root: &Path, removed: &[String]) -> Result<()> {
 /// Fails if the store can't be read or there is no such task.
 pub fn stored(root: &Path, id: &str) -> Result<Task> {
     let file = store_file(root)?;
-    let _guard = lock();
+    let _guard = crate::workspace::path_lock(&file.with_file_name("tasks.lock"));
     load(&file)?
         .tasks
         .into_iter()
@@ -310,7 +305,7 @@ pub fn stored(root: &Path, id: &str) -> Result<Task> {
 /// Fails if the store can't be read.
 pub fn stored_at(root: &Path, worktree: &Path) -> Result<Option<Task>> {
     let file = store_file(root)?;
-    let _guard = lock();
+    let _guard = crate::workspace::path_lock(&file.with_file_name("tasks.lock"));
     Ok(load(&file)?
         .tasks
         .into_iter()

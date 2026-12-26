@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 mod agent_commands;
 mod chat_teams;
 mod error_log;
+mod input;
 mod layout;
 mod native_menu;
 mod orchestration;
@@ -5741,7 +5742,10 @@ async fn project_close(state: State<'_, AppState>, project_id: String) -> CmdRes
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
     blocking(move || {
-        orchestration::RESTORED.lock().unwrap().release(&project_id);
+        orchestration::restored(&project_id)
+            .lock()
+            .unwrap()
+            .release(&project_id);
         Ok(())
     })
     .await

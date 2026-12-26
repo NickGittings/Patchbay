@@ -268,38 +268,38 @@ export async function driveProviderRuns(projectId: string): Promise<ProviderRun[
 /** Scheduler outlives individual views, so manual builds progress while another view is open. */
 export function watchProviderRuns() {
   let stopped = false
-  let busy = false
-  const tick = async () => {
-    if (stopped || busy || !useStore.getState().serviceConnected) return
-    busy = true
-    try {
-      for (const id of useStore.getState().projectOrder) {
-        let failed = false
-        let elsewhere = false as boolean
-        const refused = (error: unknown) => {
-          if (String(error).includes(DRIVEN_ELSEWHERE)) elsewhere = true
-          else failed = true
-        }
-        await refreshChatTeams(id).catch(refused)
-        await driveProviderRuns(id).catch(refused)
-        if (elsewhere !== !!useStore.getState().drivenElsewhere[id]) {
-          const next = { ...useStore.getState().drivenElsewhere }
-          if (elsewhere) next[id] = true
-          else delete next[id]
-          useStore.setState({ drivenElsewhere: next })
-        }
-        const damage = failed ? await orchestrationDamage(id).catch(() => undefined) : null
-        if (damage !== undefined && (damage || useStore.getState().orchestrationDamage[id])) {
-          const next = { ...useStore.getState().orchestrationDamage }
-          if (damage) next[id] = damage
-          else delete next[id]
-          useStore.setState({ orchestrationDamage: next })
-        }
-        await retireFinishedReviewers(id).catch(() => {})
-      }
-    } finally {
-      busy = false
+  const busy = new Set<string>()
+  const tick = () => {
+    if (stopped || !useStore.getState().serviceConnected) return
+    for (const id of useStore.getState().projectOrder) {
+      if (busy.has(id)) continue
+      busy.add(id)
+      void poll(id).finally(() => busy.delete(id))
     }
+  }
+  async function poll(id: string) {
+    let failed = false
+    let elsewhere = false as boolean
+    const refused = (error: unknown) => {
+      if (String(error).includes(DRIVEN_ELSEWHERE)) elsewhere = true
+      else failed = true
+    }
+    await refreshChatTeams(id).catch(refused)
+    await driveProviderRuns(id).catch(refused)
+    if (elsewhere !== !!useStore.getState().drivenElsewhere[id]) {
+      const next = { ...useStore.getState().drivenElsewhere }
+      if (elsewhere) next[id] = true
+      else delete next[id]
+      useStore.setState({ drivenElsewhere: next })
+    }
+    const damage = failed ? await orchestrationDamage(id).catch(() => undefined) : null
+    if (damage !== undefined && (damage || useStore.getState().orchestrationDamage[id])) {
+      const next = { ...useStore.getState().orchestrationDamage }
+      if (damage) next[id] = damage
+      else delete next[id]
+      useStore.setState({ orchestrationDamage: next })
+    }
+    await retireFinishedReviewers(id).catch(() => {})
   }
   const timer = setInterval(() => void tick(), 1500)
   void tick()

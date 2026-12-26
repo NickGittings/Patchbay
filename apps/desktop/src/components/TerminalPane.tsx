@@ -63,6 +63,7 @@ export default function TerminalPane({
   const hostRef = useRef<HTMLDivElement>(null)
   const [ready, setReady] = useState(false)
   // Dismissal lasts for one run; a restart shows its own notice again.
+  const failure = useStore((s) => s.inputFailures[sid])
   const noticeRun = sessionRun(sid, session)
   const [dismissed, setDismissed] = useState<string>()
 
@@ -232,6 +233,21 @@ export default function TerminalPane({
             : blocked === 'newer'
               ? 'Disconnected · a newer Patchbay version is running the session service'
               : 'Disconnected · reconnecting to session service…'}
+        </div>
+      )}
+      {failure && (
+        <div className="terminal-notice" role="alert">
+          <span>{failure}</span>
+          <button
+            aria-label="Dismiss input error"
+            onClick={() =>
+              useStore.setState((s) => ({
+                inputFailures: { ...s.inputFailures, [sid]: undefined },
+              }))
+            }
+          >
+            ×
+          </button>
         </div>
       )}
       {session?.interrupted && (

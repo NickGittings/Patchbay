@@ -34,6 +34,7 @@ vi.mock('./ipc', () => ({
   terminalSnapshot: vi.fn(async () => null),
   terminalCloseGuard: vi.fn(async () => 'lease'),
   releaseMapEdit: vi.fn(async () => {}),
+  onInputFailure: vi.fn(async () => () => {}),
   onTerminalEvent: vi.fn(async () => () => {}),
   planStart: vi.fn(),
   mapAgentStart: vi.fn(async () => ''),

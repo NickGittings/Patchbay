@@ -97,3 +97,5 @@ issues in priority. The session wire protocol is unchanged.
 `updates::UpdateCheck` and main-window `check_for_updates` mirror `lib/updates.ts`. `PORTABLE_SETTINGS` on both sides includes `checkForUpdates` and `autoDefaults`.
 
 The paired parser tests use `finding-parity.txt` to pin numbering across blank lines in fences, legends and compact markers. Session metadata carries optional `fixSelection` for restarts. A resolve-only `terminal_open_reference` result includes `isDir` so the frontend can route directories externally.
+
+The desktop sends `patchbay://terminal-input` to the typing window with `{sessionId, message, uncertain}` (input.rs and ipc.ts).

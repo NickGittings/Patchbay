@@ -1,4 +1,5 @@
 //! Desktop lifecycle and event bridge. Only the helper owns PTYs.
+use crate::input::{INPUT_EVENT, Input};
 use patchbay_core::pty::SessionSpec;
 use patchbay_core::session::{
     self, Batch, Client, Envelope, Metadata, POLL_LIMIT, Record, Request,
@@ -6,7 +7,6 @@ use patchbay_core::session::{
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{Sender, channel};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -35,7 +35,8 @@ pub struct Bridge {
     /// The service instance the poller is connected to; `None` while disconnected.
     instance: Mutex<Option<String>>,
     pool: Mutex<Vec<(Client, Instant)>>,
-    writes: Mutex<Option<Sender<Request>>>,
+    writes: Mutex<Arc<Input>>,
+    app: std::sync::OnceLock<AppHandle>,
     /// Session id → the label of the pop-out that shows it.
     routes: Mutex<HashMap<String, String>>,
     stopped: AtomicBool,
@@ -113,6 +114,7 @@ impl Default for Bridge {
             instance: Mutex::default(),
             pool: Mutex::default(),
             writes: Mutex::default(),
+            app: Default::default(),
             routes: Mutex::default(),
             stopped: AtomicBool::new(false),
             retirement: Mutex::default(),
@@ -138,6 +140,13 @@ impl Bridge {
         &self,
         request: Request,
     ) -> Result<T, (String, bool)> {
+        self.call_instance(request, None)
+    }
+    fn call_instance<T: DeserializeOwned>(
+        &self,
+        request: Request,
+        expected: Option<&str>,
+    ) -> Result<T, (String, bool)> {
         session::with_pending_briefing(request, |request| {
             let instance = self
                 .instance
@@ -145,6 +154,9 @@ impl Bridge {
                 .unwrap()
                 .clone()
                 .ok_or_else(|| (DISCONNECTED.to_string(), false))?;
+            if expected.is_some_and(|e| e != instance) {
+                return Err((DISCONNECTED.into(), false));
+            }
             let mut client = self.take(&instance).map_err(|e| (e, false))?;
             let result = client
                 .call(request)
@@ -164,7 +176,7 @@ impl Bridge {
         {
             let mut pool = self.pool.lock().unwrap();
             while let Some((client, used)) = pool.pop() {
-                if used.elapsed() < POOL_IDLE {
+                if client.instance == instance && used.elapsed() < POOL_IDLE {
                     return Ok(client);
                 }
             }
@@ -177,16 +189,28 @@ impl Bridge {
         }
         Ok(client)
     }
-    /// Queue a keystroke or resize. Order is kept; failures are dropped, as the
-    /// session may have exited or another window holds authority.
-    pub fn send(&self, request: Request) -> Result<(), String> {
-        self.writes
-            .lock()
-            .unwrap()
-            .as_ref()
-            .ok_or(DISCONNECTED)?
-            .send(request)
-            .map_err(|_| DISCONNECTED.into())
+    pub fn send(self: &Arc<Self>, request: Request) -> Result<(), String> {
+        let input = self.writes.lock().unwrap();
+        let instance = self.instance.lock().unwrap().clone().ok_or(DISCONNECTED)?;
+        let bridge = Arc::downgrade(self);
+        let app = self.app.get().ok_or(DISCONNECTED)?.clone();
+        input.push(
+            request,
+            instance,
+            Arc::new(move |request, instance| {
+                bridge
+                    .upgrade()
+                    .ok_or_else(|| (DISCONNECTED.to_owned(), false))?
+                    .call_instance(request, Some(instance))
+            }),
+            Arc::new(move |viewer, id, message, uncertain| {
+                let _ = app.emit_to(
+                    viewer,
+                    INPUT_EVENT,
+                    serde_json::json!({"sessionId":id,"message":message,"uncertain":uncertain}),
+                );
+            }),
+        )
     }
     pub fn start(
         &self,
@@ -448,7 +472,10 @@ impl Bridge {
         *self.problem.lock().unwrap() = Problem::default();
     }
     fn disconnected(&self) {
+        let mut input = self.writes.lock().unwrap();
         self.instance.lock().unwrap().take();
+        std::mem::take(&mut *input).clear();
+        drop(input);
         // Whatever replaces it is checked again on connecting.
         self.outdated.store(false, Ordering::Release);
         self.pool.lock().unwrap().clear();
@@ -489,11 +516,7 @@ impl Bridge {
     /// it too.
     pub fn set_stop_on_exit(&self, enabled: bool) {
         self.stop_on_exit_set.store(true, Ordering::Release);
-        if self.stop_on_exit.swap(enabled, Ordering::AcqRel) != enabled
-            && let Some(writes) = self.writes.lock().unwrap().as_ref()
-        {
-            let _ = writes.send(self.owner());
-        }
+        self.stop_on_exit.store(enabled, Ordering::Release);
     }
     /// Before quitting without stopping sessions: tell the service, waiting for its answer,
     /// that this process's exit must not stop them. Stops the poller first so it doesn't
@@ -523,7 +546,7 @@ impl Bridge {
     }
     pub fn disconnect(&self) {
         self.stopped.store(true, Ordering::Release);
-        self.writes.lock().unwrap().take();
+
         self.disconnected();
     }
     fn route(&self, app: &AppHandle, envelope: &Envelope) {
@@ -541,19 +564,7 @@ impl Bridge {
         }
     }
     pub fn run(self: &Arc<Self>, app: AppHandle) {
-        let (tx, rx) = channel::<Request>();
-        *self.writes.lock().unwrap() = Some(tx);
-        let writer = self.clone();
-        std::thread::spawn(move || {
-            while let Ok(request) = rx.recv() {
-                let request = if matches!(request, Request::Owner { .. }) {
-                    writer.owner()
-                } else {
-                    request
-                };
-                let _ = writer.call::<()>(request);
-            }
-        });
+        let _ = self.app.set(app.clone());
         let bridge = self.clone();
         std::thread::spawn(move || {
             bridge.init_stop_on_exit(crate::saved_stop_sessions_on_quit(

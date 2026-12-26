@@ -18,9 +18,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod briefing;
+pub(crate) mod operations;
 mod output;
 pub(crate) use briefing::PendingBriefing;
 pub use briefing::with_pending_briefing;
+use operations::{Reservation, project as project_key, repos};
 
 // Snapshots and live events retain final assistant replies as well as tool activity.
 // Protocol 10 added activity and generation-bound prompt delivery; 12 names each live reply's
@@ -1366,7 +1368,8 @@ pub struct Service {
     /// since a launch holds `operation` throughout. Summaries list that request only once
     /// its spawn succeeded, so a lookup by request id never reports a launch that may
     /// still fail and be rolled back.
-    spawning: Mutex<Option<(String, String)>>,
+    spawning: Mutex<HashMap<String, Reservation>>,
+    spawned: std::sync::Condvar,
     builds: crate::build::Reservations,
     events: Mutex<Events>,
     viewers: Mutex<BTreeMap<String, Vec<Viewer>>>,
@@ -1376,7 +1379,9 @@ pub struct Service {
     exited: Mutex<Vec<String>>,
     confirmed: Mutex<Vec<(String, u64, Adapter, String)>>,
     maintenance: Mutex<HashMap<String, MaintenanceLease>>,
-    operation: Mutex<()>,
+    operation: operations::Keys,
+    inputs: operations::Keys,
+    admission: Mutex<()>,
     submissions: Mutex<HashMap<String, (u64, u64)>>,
     bulk_stop: Mutex<()>,
     persistence: Mutex<output::Files>,
@@ -1539,6 +1544,7 @@ impl Service {
             actions: Mutex::default(),
             records: Mutex::new(records),
             spawning: Mutex::default(),
+            spawned: Default::default(),
             builds: crate::build::Reservations::load(dir),
             events: Mutex::default(),
             viewers: Mutex::default(),
@@ -1546,7 +1552,9 @@ impl Service {
             exited: Mutex::default(),
             confirmed: Mutex::default(),
             maintenance: Mutex::default(),
-            operation: Mutex::new(()),
+            operation: Default::default(),
+            inputs: Default::default(),
+            admission: Mutex::new(()),
             submissions: Mutex::default(),
             bulk_stop: Mutex::new(()),
             persistence: Mutex::new(files),
@@ -1626,10 +1634,15 @@ impl Service {
             self.builds.cancel(None)?;
         }
         {
-            let _operation = self.operation.lock().unwrap();
-            anyhow::ensure!(stop_running || !self.pty.has_running(), SHUTDOWN_REFUSED);
+            let _operation = self.admission.lock().unwrap();
+            anyhow::ensure!(
+                stop_running
+                    || (!self.pty.has_running() && self.spawning.lock().unwrap().is_empty()),
+                SHUTDOWN_REFUSED
+            );
             self.stopping.store(true, Ordering::Release);
         }
+        self.operation.drain();
         // Launches now fail under the operation lock. Never hold that lock (or
         // the registry lock) while acquiring a project's graph lock.
         let actions: Vec<_> = self.actions.lock().unwrap().values().cloned().collect();
@@ -1647,7 +1660,7 @@ impl Service {
             }
             Ok(())
         })();
-        let _operation = self.operation.lock().unwrap();
+        let _operation = self.admission.lock().unwrap();
         self.stopping.store(false, Ordering::Release);
         result
     }
@@ -1744,8 +1757,8 @@ impl Service {
             .map(|r| {
                 let mut request_ids = r.request_ids.clone();
                 if spawning
-                    .as_ref()
-                    .is_some_and(|(id, request)| *id == r.id && request_ids.last() == Some(request))
+                    .get(&r.id)
+                    .is_some_and(|pending| request_ids.last() == Some(&pending.request))
                 {
                     request_ids.pop();
                 }
@@ -2004,7 +2017,15 @@ impl Service {
         self.pty
             .prepare_stop_until(&self.pty.current_runs(&ids, true), deadline);
         // Launches take the operation lock, so none of the task's can start meanwhile.
-        let _operation = self.operation.lock().unwrap();
+        let keys = self
+            .records
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|r| r.metadata.task.as_deref() == Some(task))
+            .map(|r| project_key(&r.metadata.project_id))
+            .collect();
+        let _operation = self.operation(keys)?;
         let ids = task_ids();
         let runs = self.pty.begin_stop(|id| ids.iter().any(|i| i == id));
         self.pty.finish_stop_all(&runs)?;
@@ -2055,7 +2076,10 @@ impl Service {
         // works for resumed conversations, including native review follow-ups.
         let runtime_command =
             crate::context::runtime_command(metadata.kind, &spec.command, &spec.env)?;
-        let _operation = self.operation.lock().unwrap();
+        let mut keys = repos(&spec.cwd)?;
+        keys.push(project_key(&metadata.project_id));
+        let _operation = self.operation(keys)?;
+        let admission = self.admission.lock().unwrap();
         anyhow::ensure!(
             !self.stopping.load(Ordering::Acquire),
             "Sessions are stopping; retry after they finish"
@@ -2125,6 +2149,19 @@ impl Service {
                 .max_by_key(|r| r.spec.exclusive_cwd)
                 .map(|r| (r.metadata.name.clone(), r.spec.exclusive_cwd))
         };
+        let blocker = blocker.or_else(|| {
+            self.spawning
+                .lock()
+                .unwrap()
+                .values()
+                .find(|r| {
+                    (r.exclusive || spec.exclusive_cwd)
+                        && (!spec.manual || spec.exclusive_cwd)
+                        && (r.exclusive || r.purpose != crate::pty::LaunchPurpose::Chat)
+                        && folders_overlap(&cwd, &r.cwd)
+                })
+                .map(|r| (r.name.clone(), r.exclusive))
+        });
         if let Some((name, exclusive)) = blocker {
             if exclusive {
                 bail!("{WORKTREE_BUSY} by “{name}”; stop it there first");
@@ -2143,10 +2180,23 @@ impl Service {
                     && self.pty.is_running(&r.id)
             });
             anyhow::ensure!(
-                !running,
+                !running
+                    && !self
+                        .spawning
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .any(|r| r.adapter == Some(adapter)
+                            && r.conversation.as_ref() == Some(conversation)),
                 "Conversation is already running; reconnect instead"
             );
         }
+        self.spawning
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Reservation::new(&request, &metadata, &spec));
+        let ticket = operations::Ticket(self, id.clone());
+        drop(admission);
         // All validation and briefing preparation precedes stopping. Hold the operation
         // lock through stop/spawn so another window cannot replace the same slot between them.
         if mode.new_conversation()
@@ -2158,6 +2208,7 @@ impl Service {
             // made while it ran applies to it.
             self.pty.refresh_stop_command(&spec);
             if self.pty.stop_command_pending(&id, snapshot.generation) {
+                drop(ticket);
                 drop(_operation);
                 self.pty.prepare_stop(&[(id.clone(), snapshot.generation)]);
                 let result = self.start_with_command(
@@ -2243,7 +2294,7 @@ impl Service {
             .as_ref()
             .map_or_else(Vec::new, |r| r.request_ids.clone());
         // Under the records lock, so no summary sees the request before it is marked spawning.
-        *self.spawning.lock().unwrap() = Some((id.clone(), request.clone()));
+
         requests.push(request);
         // Only recent launches can be retried; older request ids are useless.
         requests.drain(..requests.len().saturating_sub(16));
@@ -2305,7 +2356,7 @@ impl Service {
         if let Err(e) = spawned {
             let mut records = self.records.lock().unwrap();
             let failed = records.remove(&id).unwrap();
-            *self.spawning.lock().unwrap() = None;
+
             if let Some(mut r) = previous {
                 r.history = failed.history;
                 r.history.truncate(previous_history_len);
@@ -2321,7 +2372,7 @@ impl Service {
             }
             return Err(e);
         }
-        *self.spawning.lock().unwrap() = None;
+        drop(ticket);
         // Trim only after success so a rejected launch preserves all of the old history.
         if let Some(r) = self.records.lock().unwrap().get_mut(&id) {
             trim_history(&mut r.history);
@@ -2831,7 +2882,7 @@ impl Service {
         text: String,
         force: bool,
     ) -> Result<()> {
-        let _operation = self.operation.lock().unwrap();
+        let _operation = self.input(&id)?;
         // Force accepts a confirmed working turn as well as a ready prompt; authority,
         // generation and the absence of a pending approval gate both writes.
         let check = |reserved: bool| -> Result<()> {
@@ -2910,7 +2961,7 @@ impl Service {
                 expected_branch,
                 action,
             } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation(repos(Path::new(&root))?)?;
                 serde_json::to_value(crate::branches::apply_if_idle(
                     &root,
                     &expected_head,
@@ -2920,7 +2971,7 @@ impl Service {
                 )?)?
             }
             Request::MergeCleanup { project, request } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation(repos(Path::new(&project.root))?)?;
                 crate::merges::cleanup_if_idle(&project, &request, &self.summaries())?;
                 serde_json::Value::Null
             }
@@ -2948,22 +2999,40 @@ impl Service {
             Request::AgentSession { token } => {
                 // Bind token and generation under the launch lock. A lookup cannot straddle
                 // replacement of a process in the same session slot.
-                let _operation = self.operation.lock().unwrap();
-                let records = self.records.lock().unwrap();
-                let found = records
-                    .values()
-                    .find(|r| {
+                let start = Instant::now();
+                let found = loop {
+                    let records = self.records.lock().unwrap();
+                    let Some(r) = records.values().find(|r| {
                         !token.is_empty()
                             && r.spec.env.get(crate::agent_bridge::TOKEN_ENV) == Some(&token)
-                    })
-                    .and_then(|r| {
-                        let snapshot = self.pty.snapshot_with(&r.id, 0)?;
-                        snapshot.running.then(|| AgentSession {
+                    }) else {
+                        break None;
+                    };
+                    let pending = self.spawning.lock().unwrap();
+                    if pending.contains_key(&r.id) {
+                        drop(records);
+                        drop(
+                            self.spawned
+                                .wait_timeout(
+                                    pending,
+                                    TIMEOUT
+                                        .checked_sub(start.elapsed())
+                                        .context("Agent launch timed out")?,
+                                )
+                                .unwrap(),
+                        );
+                        continue;
+                    }
+                    break self
+                        .pty
+                        .snapshot_with(&r.id, 0)
+                        .filter(|s| s.running)
+                        .map(|s| AgentSession {
                             id: r.id.clone(),
                             metadata: r.metadata.clone(),
-                            generation: snapshot.generation,
-                        })
-                    });
+                            generation: s.generation,
+                        });
+                };
                 serde_json::to_value(found)?
             }
             Request::History { id, incarnation } => {
@@ -2983,7 +3052,7 @@ impl Service {
             } => {
                 control.invalidate(&self.dir, &project_id, task.as_deref())?;
                 let cancel = matches!(*control, crate::build::Control::Cancel { .. });
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation(vec![project_key(&project_id)])?;
                 let status =
                     control.apply(&self.dir, &project_id, task.as_deref(), &self.summaries())?;
                 if let Some(status) = &status {
@@ -3002,7 +3071,11 @@ impl Service {
                 root,
                 transition,
             } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation({
+                    let mut keys = repos(Path::new(&root))?;
+                    keys.push(project_key(&project_id));
+                    keys
+                })?;
                 crate::build::check_idle(&self.dir, &self.summaries(), |r| {
                     r.metadata.project_id == project_id && r.metadata.task == task
                 })?;
@@ -3129,7 +3202,7 @@ impl Service {
                 viewer,
                 generation,
             } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.input(&id)?;
                 anyhow::ensure!(
                     self.owns(client, &id, &viewer),
                     "Viewer does not have terminal authority"
@@ -3201,20 +3274,21 @@ impl Service {
                 let stop = || {
                     // A stop command can take a while; launches elsewhere needn't wait for it.
                     self.pty.prepare_stop(&runs);
-                    let _operation = self.operation.lock().unwrap();
+                    let _operation = self.operation(vec![self.session_key(&id)])?;
                     self.pty.stop(&id);
+                    Ok::<_, anyhow::Error>(())
                 };
                 let actions =
                     project.and_then(|project| self.actions.lock().unwrap().get(&project).cloned());
                 if let Some(actions) = actions {
-                    actions.with_session_stop_guard(&id, stop);
+                    actions.with_session_stop_guard(&id, stop)?;
                     // Its stop command ran, so the stack no longer holds it (or, once empty,
                     // its components' scope).
                     if !self.pty.is_running(&id) {
                         actions.release_stopped(&runs);
                     }
                 } else {
-                    stop();
+                    stop()?;
                 }
                 serde_json::Value::Null
             }
@@ -3300,7 +3374,7 @@ impl Service {
                 self.resume_with_purpose(&id, request_id, None, manual, None)?,
             )?,
             Request::Forget { id } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation(vec![self.session_key(&id)])?;
                 anyhow::ensure!(
                     !self.pty.is_running(&id),
                     "Stop running work before forgetting it"
@@ -3330,7 +3404,7 @@ impl Service {
                 // Match graph launch's lock order: action state before service operation.
                 // Keep graph state held until the lease blocks every affected launch.
                 self.actions_for(&project_id).with_maintenance_guard(&ids, &component_ids, || {
-                    let _operation = self.operation.lock().unwrap();
+                    let _operation = self.operation(vec![project_key(&project_id)])?;
                     self.check_maintenance_block(&project_id, &component_ids)?;
                     anyhow::ensure!(!self.records.lock().unwrap().values().any(|r| r.metadata.project_id == project_id && component_ids.contains(&r.metadata.component_id) && self.pty.is_running(&r.id)), "Stop this component's live sessions in every task before changing its folder or removing it");
                     let token = uuid::Uuid::new_v4().to_string();
@@ -3372,7 +3446,7 @@ impl Service {
                     .collect();
                 self.pty.run_stop_commands_together(&prepared);
                 let result = actions.with_maintenance_guard(&ids, &component_ids, || {
-                    let _operation = self.operation.lock().unwrap();
+                    let _operation = self.operation(vec![project_key(&project_id)])?;
                     self.check_maintenance_block(&project_id, &component_ids)?;
                     let token = uuid::Uuid::new_v4().to_string();
                     self.maintenance.lock().unwrap().insert(
@@ -6158,9 +6232,9 @@ mod tests {
                         id: "unknown".into(),
                     },
                 )
-                .unwrap();
+                .unwrap_err();
             assert!(started.elapsed() < Duration::from_millis(500));
-            assert!(f.service.operation.try_lock().is_ok());
+            assert!(f.service.admission.try_lock().is_ok());
             assert!(f.service.actions.try_lock().is_ok());
             let metadata = f
                 .service
@@ -9368,19 +9442,19 @@ mod tests {
             .unwrap();
         wait_for_exit(&service, &id);
         assert_eq!(listed(&service), ["launch"]);
-        assert!(service.spawning.lock().unwrap().is_none());
+        assert!(service.spawning.lock().unwrap().is_empty());
         // A launch still spawning isn't listed: it may yet fail and be rolled back.
         service
             .spawning
             .lock()
             .unwrap()
-            .replace((id.clone(), "launch".into()));
+            .insert(id.clone(), Reservation::new("launch", &metadata, &spec));
         assert!(listed(&service).is_empty());
-        service.spawning.lock().unwrap().take();
+        service.spawning.lock().unwrap().clear();
         // A launch that spawned is listed last, and nothing stays marked as spawning.
         service.start("next".into(), metadata, spec).unwrap();
         assert_eq!(listed(&service), ["launch", "next"]);
-        assert!(service.spawning.lock().unwrap().is_none());
+        assert!(service.spawning.lock().unwrap().is_empty());
         service.pty.reset();
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -91,12 +91,22 @@ impl Restored {
     }
 }
 
-pub(crate) static RESTORED: LazyLock<Mutex<Restored>> = LazyLock::new(Mutex::default);
+type Projects = HashMap<String, Arc<Mutex<Restored>>>;
+static RESTORED: LazyLock<Mutex<Projects>> = LazyLock::new(Mutex::default);
+pub(crate) fn restored(id: &str) -> Arc<Mutex<Restored>> {
+    RESTORED
+        .lock()
+        .unwrap()
+        .entry(id.into())
+        .or_default()
+        .clone()
+}
 
 /// Drive the project for a command that resolved `scoped`, unless it was closed since: nothing
 /// would release its driver again. `project_close` marks it closed before releasing.
 pub(crate) fn drive(scoped: &ProjectAccess, root: &Path, id: &str) -> CmdResult<Arc<Driver>> {
-    let mut restored = RESTORED.lock().unwrap();
+    let slot = restored(id);
+    let mut restored = slot.lock().unwrap();
     if scoped.closed.load(Ordering::SeqCst) {
         return Err("This project was closed".into());
     }
@@ -111,7 +121,7 @@ pub async fn provider_runs(project_id: String, state: State<'_, AppState>) -> Cm
         let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
-        RESTORED
+        restored(&project_id)
             .lock()
             .unwrap()
             .reconcile(&root, &project_id, &records, sampled_ms)
@@ -135,7 +145,8 @@ pub async fn provider_run_create(
         access.trust(&mut project).map_err(err)?;
         let project = access.restrict(project, &draft.components).map_err(err)?;
         // Existing runs restore paused even when creation is the first operation after restart.
-        let mut restored = RESTORED.lock().unwrap();
+        let slot = restored(&project_id);
+        let mut restored = slot.lock().unwrap();
         if !restored.is_paused(&project_id) {
             let sampled_ms = orchestration::now_ms();
             restored.reconcile(&root, &project_id, &bridge.list()?, sampled_ms)?;
@@ -333,11 +344,13 @@ pub async fn orchestration_recover(
             .filter(|(_, root)| tasks::store_dir(root).is_ok_and(|dir| dir == store))
             .map(|(id, _)| id)
             .collect();
-        let mut restored = RESTORED.lock().unwrap();
+        let mut ids = sharing;
+        ids.push(project_id);
+        ids.sort();
+        ids.dedup();
         orchestration::recover(&root, choice).map_err(err)?;
-        restored.forget(&project_id);
-        for id in &sharing {
-            restored.forget(id);
+        for id in ids {
+            restored(&id).lock().unwrap().forget(&id);
         }
         Ok(())
     })

@@ -200,11 +200,16 @@ pub(crate) fn locks_unsupported(error: &std::io::Error) -> bool {
     false
 }
 
+pub(crate) static PATHS: std::sync::LazyLock<crate::session::operations::Keys> =
+    std::sync::LazyLock::new(Default::default);
+pub(crate) fn path_lock(path: &Path) -> crate::session::operations::Guard<'static> {
+    PATHS.acquire(vec![path.to_owned()], None).unwrap()
+}
 /// Holds a cross-process file lock and an in-process mutex for a shared store.
 /// The file lock is released before the in-process mutex on drop.
 pub struct StoreGuard {
     file: Option<File>,
-    _process: std::sync::MutexGuard<'static, ()>,
+    _process: crate::session::operations::Guard<'static>,
 }
 
 impl Drop for StoreGuard {
@@ -222,10 +227,8 @@ impl Drop for StoreGuard {
 /// # Errors
 /// Fails if the parent directory cannot be prepared, the lock file cannot be opened, or
 /// locking fails although the filesystem supports it.
-pub fn store_lock(process: &'static std::sync::Mutex<()>, path: &Path) -> Result<StoreGuard> {
-    let guard = process
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+pub fn store_lock(path: &Path) -> Result<StoreGuard> {
+    let guard = path_lock(path);
     let file = private_lock(path)?;
     match file.lock() {
         Ok(()) => Ok(StoreGuard {

@@ -620,5 +620,10 @@ fn damaged_history_reports_startup_failure_before_timeout_and_reconnects() {
         .unwrap()
         .call::<()>(Request::Shutdown { stop_running: true })
         .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while dir.join("endpoint.json").exists() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -360,3 +360,27 @@ test('the watcher reports a project another Patchbay coordinates until it can dr
     vi.useRealTimers()
   }
 })
+
+test('an unresolved project does not delay other projects or overlap itself', async () => {
+  const { watchProviderRuns } = await import('./orchestration')
+  setup()
+  useStore.setState({ serviceConnected: true, projectOrder: ['a', 'b'] })
+  const polls: string[] = []
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === 'chat_teams') {
+      const { projectId } = args as { projectId: string }
+      polls.push(projectId)
+      if (projectId === 'a') return new Promise<never>(() => {})
+    }
+    return [] as never
+  })
+  vi.useFakeTimers()
+  const stop = watchProviderRuns()
+  try {
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(polls).toEqual(['a', 'b', 'b'])
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
+})

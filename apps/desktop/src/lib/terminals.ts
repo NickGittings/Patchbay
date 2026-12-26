@@ -7,6 +7,16 @@ import { terminalResize, terminalWrite } from './ipc'
 import { useStore } from '../store'
 import { isMac } from './platform'
 
+export function inputFailure({ sessionId, message, uncertain }: import('./ipc').InputFailure) {
+  useStore.setState((s) => ({
+    inputFailures: {
+      ...s.inputFailures,
+      [sessionId]: uncertain
+        ? 'Input may or may not have arrived. Check the terminal before typing again. ' + message
+        : message,
+    },
+  }))
+}
 interface Entry {
   term: Terminal
   fit: FitAddon
@@ -467,7 +477,9 @@ function entry(sessionId: string): Entry {
         !visibleHost(created)
       )
         return
-      void terminalWrite(sessionId, d).catch(() => {})
+      void terminalWrite(sessionId, d).catch((e) =>
+        inputFailure({ sessionId, message: String(e), uncertain: false }),
+      )
     })
     e = created
     registry.set(sessionId, e)

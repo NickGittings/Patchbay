@@ -429,6 +429,14 @@ export const terminalStart = async (
     ...(manual ? { manual } : {}),
   })
 }
+const INPUT_EVENT = 'patchbay://terminal-input'
+export interface InputFailure {
+  sessionId: string
+  message: string
+  uncertain: boolean
+}
+export const onInputFailure = (handler: (failure: InputFailure) => void) =>
+  listen<InputFailure>(INPUT_EVENT, (e) => handler(e.payload))
 export const terminalWrite = (sessionId: string, data: string) =>
   invoke<void>('terminal_write', { sessionId, data })
 export const terminalResize = (sessionId: string, cols: number, rows: number) =>

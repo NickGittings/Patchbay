@@ -69,9 +69,6 @@ pub(crate) mod chat_settings;
 pub(crate) mod chat_stages;
 pub(crate) mod chat_view;
 
-static LOCK: Mutex<()> = Mutex::new(());
-static WORK_FALLBACK: Mutex<()> = Mutex::new(());
-static MERGE_FALLBACK: Mutex<()> = Mutex::new(());
 static PROCESS_DRIVER_TOKEN: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
@@ -79,12 +76,12 @@ static PROCESS_DRIVER_TOKEN: std::sync::LazyLock<String> =
 pub const DRIVEN_ELSEWHERE: &str = "Another Patchbay is coordinating this project. Continue there, or close the project there first.";
 
 fn store_lock(root: &Path) -> Result<crate::workspace::StoreGuard> {
-    crate::workspace::store_lock(&LOCK, &tasks::store_dir(root)?.join("orchestration.lock"))
+    crate::workspace::store_lock(&tasks::store_dir(root)?.join("orchestration.lock"))
 }
 
 struct WorkGuard {
     file: Option<fs::File>,
-    _fallback: Option<std::sync::MutexGuard<'static, ()>>,
+    _fallback: Option<crate::session::operations::Guard<'static>>,
 }
 
 impl Drop for WorkGuard {
@@ -100,7 +97,7 @@ fn project_lock_path(root: &Path, project_id: &str, name: &str) -> Result<PathBu
     Ok(tasks::store_dir(root)?.join(format!("{name}-{key}.lock")))
 }
 
-fn project_lock(path: &Path, fallback: &'static Mutex<()>) -> Result<WorkGuard> {
+fn project_lock(path: &Path) -> Result<WorkGuard> {
     let file = crate::workspace::private_lock(path)?;
     match file.lock() {
         Ok(()) => Ok(WorkGuard {
@@ -109,18 +106,14 @@ fn project_lock(path: &Path, fallback: &'static Mutex<()>) -> Result<WorkGuard> 
         }),
         Err(error) if crate::workspace::locks_unsupported(&error) => Ok(WorkGuard {
             file: None,
-            _fallback: Some(
-                fallback
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            ),
+            _fallback: Some(crate::workspace::path_lock(path)),
         }),
         Err(error) => Err(error.into()),
     }
 }
 
 /// Whether someone, this process included, holds the lock at `path`.
-fn project_lock_held(path: Result<PathBuf>, fallback: &'static Mutex<()>) -> bool {
+fn project_lock_held(path: Result<PathBuf>) -> bool {
     let Ok(path) = path else {
         return false;
     };
@@ -134,7 +127,9 @@ fn project_lock_held(path: Result<PathBuf>, fallback: &'static Mutex<()>) -> boo
         }
         Err(fs::TryLockError::WouldBlock) => true,
         Err(fs::TryLockError::Error(error)) if crate::workspace::locks_unsupported(&error) => {
-            fallback.try_lock().is_err()
+            crate::workspace::PATHS
+                .acquire(vec![path], Some(std::time::Duration::ZERO))
+                .is_none()
         }
         Err(fs::TryLockError::Error(_)) => false,
     }
@@ -145,7 +140,7 @@ fn work_lock_path(root: &Path, project_id: &str) -> Result<PathBuf> {
 }
 
 fn work_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
-    project_lock(&work_lock_path(root, project_id)?, &WORK_FALLBACK)
+    project_lock(&work_lock_path(root, project_id)?)
 }
 
 fn try_work_lock(root: &Path, project_id: &str) -> Result<Option<WorkGuard>> {
@@ -158,33 +153,29 @@ fn try_work_lock(root: &Path, project_id: &str) -> Result<Option<WorkGuard>> {
         })),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(error)) if crate::workspace::locks_unsupported(&error) => {
-            Ok(WORK_FALLBACK.try_lock().ok().map(|guard| WorkGuard {
-                file: None,
-                _fallback: Some(guard),
-            }))
+            Ok(crate::workspace::PATHS
+                .acquire(vec![path], Some(std::time::Duration::ZERO))
+                .map(|guard| WorkGuard {
+                    file: None,
+                    _fallback: Some(guard),
+                }))
         }
         Err(fs::TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
 fn work_busy(root: &Path, project_id: &str) -> bool {
-    project_lock_held(work_lock_path(root, project_id), &WORK_FALLBACK)
+    project_lock_held(work_lock_path(root, project_id))
 }
 
 /// Held, under the work lock, from before an integration is saved until it settles. Other work
 /// also takes the work lock, so only this one tells a running merge from one a crash cut off.
 fn merge_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
-    project_lock(
-        &project_lock_path(root, project_id, "merge")?,
-        &MERGE_FALLBACK,
-    )
+    project_lock(&project_lock_path(root, project_id, "merge")?)
 }
 
 fn merging(root: &Path, project_id: &str) -> bool {
-    project_lock_held(
-        project_lock_path(root, project_id, "merge"),
-        &MERGE_FALLBACK,
-    )
+    project_lock_held(project_lock_path(root, project_id, "merge"))
 }
 
 /// Exclusive process-level ownership of driving a project's orchestration.

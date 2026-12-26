@@ -3,12 +3,9 @@
 use anyhow::Result;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 /// The largest document stored. The desktop bounds each chat well below this.
 pub const LIMIT: usize = 8 * 1024 * 1024;
-/// Serializes writes from every window of this process.
-static LOCK: Mutex<()> = Mutex::new(());
 
 /// A project's saved chats and the opaque revision of the bytes read (empty when absent).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -44,9 +41,7 @@ fn revision(bytes: &[u8]) -> String {
 /// Fails when the store can't be located, the file can't be read or isn't JSON.
 pub fn read(root: &Path, project_id: &str) -> Result<Saved> {
     let path = file(root, project_id)?;
-    let _lock = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lock = crate::workspace::path_lock(&dir(root)?.join("chats.lock"));
     match std::fs::read(&path) {
         Ok(bytes) => Ok(Saved {
             document: Some(serde_json::from_slice(&bytes)?),
@@ -79,7 +74,7 @@ pub fn write(
         bytes.len()
     );
     let path = file(root, project_id)?;
-    let _guard = crate::workspace::store_lock(&LOCK, &dir(root)?.join("chats.lock"))?;
+    let _guard = crate::workspace::store_lock(&dir(root)?.join("chats.lock"))?;
     let current = match std::fs::read(&path) {
         Ok(existing) => revision(&existing),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),

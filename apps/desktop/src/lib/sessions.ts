@@ -1,3 +1,4 @@
+import { inputFailure } from './terminals'
 import { preparingBuilds, BUILD_UNCERTAIN } from './buildTransition'
 import { buildControl } from './ipc'
 import { teamFor, resetLead, useChatTeams } from './chatTeams'
@@ -47,6 +48,7 @@ import {
   mapAgentStart,
   stackAgentStart,
   onTerminalEvent,
+  onInputFailure,
   taskRootStart,
   planStart,
   terminalSnapshot,
@@ -284,6 +286,7 @@ export function listenForTerminals() {
   })
   listening = Promise.all([
     onTerminalEvent(handleTerminalEvent),
+    onInputFailure(inputFailure),
     listen<ServiceRetirement>(SERVICE_RETIREMENT_EVENT, (e) => applyRetirement(e.payload)),
     listen<{
       connected: boolean

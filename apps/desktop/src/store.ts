@@ -439,6 +439,7 @@ interface State {
   setExtensionsPanelOpen: (open: boolean) => void
   setPaletteOpen: (open: boolean) => void
   devices: DeviceManifest[]
+  inputFailures: Record<string, string | undefined>
   sessions: Record<string, SessionState>
   gitChanges: Record<string, number>
   /** Repo folder name for components outside the project root's repo. */
@@ -979,6 +980,7 @@ const createState: StateCreator<State> = (set, get) => ({
   setExtensionsPanelOpen: (extensionsPanelOpen) => set({ extensionsPanelOpen }),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   devices: [],
+  inputFailures: {},
   sessions: {},
   gitChanges: {},
   repos: {},
@@ -1344,7 +1346,13 @@ const createState: StateCreator<State> = (set, get) => ({
           : s.keptTerminals,
     })),
   setSession: (id, st) => {
-    set((s) => ({ sessions: { ...s.sessions, [id]: st } }))
+    set((s) => ({
+      sessions: { ...s.sessions, [id]: st },
+      inputFailures:
+        s.inputFailures[id] && st.generation !== s.sessions[id]?.generation
+          ? { ...s.inputFailures, [id]: undefined }
+          : s.inputFailures,
+    }))
     if (st.running && id in get().buildPins) get().releaseBuildTile(id)
   },
   setGitChanges: (gitChanges) => set({ gitChanges }),

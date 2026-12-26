@@ -44,10 +44,7 @@ pub fn resolve_destination(
     confirmed_changes: Option<&[String]>,
 ) -> Result<MergeRequest> {
     // Concurrent dialogs in this process must adopt the same checkout and task.
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = crate::workspace::path_lock(&git::common_dir(Path::new(&project.root))?);
     let root = Path::new(&project.root);
     ensure!(
         source_branch != destination_branch,
