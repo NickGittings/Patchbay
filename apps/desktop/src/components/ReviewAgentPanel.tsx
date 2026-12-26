@@ -1,3 +1,4 @@
+import { useFixSelection } from '../lib/fixSelection'
 import { useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { statusTitle, terminalStatus } from '../lib/display'
@@ -53,6 +54,12 @@ export default function ReviewAgentPanel({
     reviewing,
   )
   const loaded = shared ? sourceFindings : own
+  const fixSelection = useFixSelection(
+    selected.metadata.projectId,
+    branch,
+    loaded?.findings?.reviewedHead,
+    loaded?.findings?.round,
+  )
   const [stopping, setStopping] = useState(false)
   const terminal: TerminalSpec = {
     id: selected.metadata.terminalId,
@@ -114,8 +121,28 @@ export default function ReviewAgentPanel({
           Hide
         </button>
       </header>
+      {fixSelection.error && (
+        <div role="alert">
+          Fix selection error — {fixSelection.error}{' '}
+          <button onClick={fixSelection.retry}>Retry</button>
+        </div>
+      )}
       {isReview && findings && (
-        <FindingsPanel loaded={loaded} status={shared ? sourceStatus : undefined} branch={branch} />
+        <FindingsPanel
+          selectionControls={
+            loaded?.findings?.reviewedHead && fixSelection.loaded
+              ? {
+                  selection: fixSelection.selection,
+                  onChangeChoice: fixSelection.setFindingChoice,
+                  onDeleteComment: fixSelection.deleteComment,
+                  onReset: fixSelection.resetSelection,
+                }
+              : undefined
+          }
+          loaded={loaded}
+          status={shared ? sourceStatus : undefined}
+          branch={branch}
+        />
       )}
       {/* Stays mounted while findings show, so toggling never re-hydrates the terminal. */}
       <div className="review-agent-terminal" hidden={isReview && findings}>

@@ -60,7 +60,11 @@ function Inline({
   onOpenPath?: (ref: string) => void
 }) {
   return parseInline(text).map((run, i) => {
-    if (run.kind === 'link') return <WebLink key={i} href={run.href} text={run.text} />
+    if (run.kind === 'link') {
+      const link = <WebLink key={i} href={run.href} text={run.text} />
+      const Tag = run.emphasis
+      return Tag ? <Tag key={i}>{link}</Tag> : link
+    }
     const content = breakPaths ? <BreakablePath text={run.text} /> : run.text
     switch (run.kind) {
       case 'code':

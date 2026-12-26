@@ -2667,7 +2667,7 @@ pub fn root_handoff(
         Some(Fix::Review(review)) => Some(crate::reviews::handoff(root, review, use_selection)?),
         Some(Fix::Again(review)) => review
             .as_ref()
-            .and_then(|r| crate::reviews::handoff(root, r, use_selection).ok()),
+            .and_then(|r| crate::reviews::handoff(root, r, false).ok()),
         None => {
             let plan = crate::plans::section(root, crate::planning::artifact_task(task));
             let proposal =

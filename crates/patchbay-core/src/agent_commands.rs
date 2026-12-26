@@ -632,7 +632,12 @@ pub fn dispatch(app: &impl Host, launch: &LaunchContext, action: Action) -> Resu
         Action::ReviewFindings { worktree } => {
             let project = scoped.project()?;
             let readable = scoped.access.restrict(project, &[])?;
-            let (mapped, _, _) = for_task(readable, worktree.as_deref(), &[], scoped.roots)?;
+            let (mapped, _, _) = for_task(
+                readable,
+                worktree.as_deref().or(launch.task.as_deref()),
+                &[],
+                scoped.roots,
+            )?;
             let root = Path::new(&mapped.root);
             let branch = crate::reviews::current_branch(root)
                 .ok_or_else(|| anyhow::anyhow!("No branch is checked out in this worktree"))?;

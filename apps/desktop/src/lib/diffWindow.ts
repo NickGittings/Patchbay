@@ -103,7 +103,14 @@ export function diffRows(
           }
         }
         if (composer && composer.side === anchor.side && composer.line === anchor.line) {
-          out.push({ kind: 'composer', offset, height: 108, label: '', line: undefined, target: composer })
+          out.push({
+            kind: 'composer',
+            offset,
+            height: 108,
+            label: '',
+            line: undefined,
+            target: composer,
+          })
           offset += 108
         }
       }

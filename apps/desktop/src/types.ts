@@ -410,6 +410,8 @@ export interface ReviewFindings {
   reviewers: ReviewerStatus[]
   /** Numbered findings extracted from `text`, shared across Review and Chat lead. */
   items?: FindingItem[]
+  /** Reports in `text` that aren't clean but tag no findings; Fix always covers them. */
+  untagged?: number
 }
 export interface ReviewerStatus {
   lane: string | null
@@ -1167,6 +1169,7 @@ export interface SessionRecord {
     declared?: { commandId: string; args: Record<string, string> } | null
     /** The branch a review job covers, or a fix agent's reviewed branch; absent otherwise. */
     branch?: string | null
+    fixSelection?: FixSelection
     /** A review job's reviewer lane when several reviewed at once. */
     lane?: string | null
     /** The preset the terminal was linked to at launch (`TerminalSpec::device`). */

@@ -77,3 +77,9 @@ test('unresolvable files report an error without opening an editor', async () =>
   expect(mocks.message).toHaveBeenCalledWith('Error: Outside project')
   expect(mocks.external).not.toHaveBeenCalled()
 })
+
+test('dotted terminal directories use the external opener', async () => {
+  mocks.terminal.mockResolvedValueOnce({ isDir: true })
+  await openTerminalReference('session', 'foo/bar.d', 4)
+  expect(mocks.terminal).toHaveBeenLastCalledWith('session', 4, 'foo/bar.d')
+})

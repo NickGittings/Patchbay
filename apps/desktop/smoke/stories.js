@@ -113,7 +113,10 @@
       [...document.querySelectorAll('.story-tabs [role="tab"]')].find((el) =>
         (el.textContent ?? '').startsWith(label),
       )
-    assert(boardTab('Active')?.getAttribute('aria-selected') === 'true', 'Active tab should be default')
+    assert(
+      boardTab('Active')?.getAttribute('aria-selected') === 'true',
+      'Active tab should be default',
+    )
     const create = async (kind, title, parent) => {
       click(query(`[aria-label="Add ${kind}"]`))
       await until(
@@ -217,7 +220,9 @@
     await closeEditor()
     click(boardTab('Completed'))
     await until('completed story visible', () =>
-      [...document.querySelectorAll('.story-card')].some((b) => b.textContent.includes(story.title)),
+      [...document.querySelectorAll('.story-card')].some((b) =>
+        b.textContent.includes(story.title),
+      ),
     )
     chooseCard(story.title)
     click(await until('Reopen after reopening editor', () => button('.story-editor', 'Reopen')))
@@ -273,8 +278,14 @@
     // Active, Backlog, and Completed tabs separate stories without empty groups.
     click(boardTab('Active'))
     const activeStageFilter = () => query('[aria-label="Stories"] .story-filter')
-    assert(boardTab('Active')?.getAttribute('aria-selected') === 'true', 'Active tab should be selected')
-    assert(document.querySelectorAll('.story-filter').length === 1, 'expected one stage filter on Active')
+    assert(
+      boardTab('Active')?.getAttribute('aria-selected') === 'true',
+      'Active tab should be selected',
+    )
+    assert(
+      document.querySelectorAll('.story-filter').length === 1,
+      'expected one stage filter on Active',
+    )
     assert(activeStageFilter()?.value === 'all', 'Active stage filter did not default to All')
     assert(
       [...activeStageFilter().options].map((o) => o.text).join() ===
@@ -316,9 +327,15 @@
         .join()
     const filteredDirty = state().dirty
     showAll()
-    await until('Active shows planned stories only', () => card(filterStory.title) && !card(filterSibling.title))
+    await until(
+      'Active shows planned stories only',
+      () => card(filterStory.title) && !card(filterSibling.title),
+    )
     edit(activeStageFilter(), 'planned')
-    await until('Active stage narrowed to planned', () => card(filterStory.title) && card(filterUnassigned.title))
+    await until(
+      'Active stage narrowed to planned',
+      () => card(filterStory.title) && card(filterUnassigned.title),
+    )
     assert(card(filterEpic.title)?.querySelector('.story-status.closed'), 'epic badge changed')
     assert(
       card(filterFeature.title)?.querySelector('.story-status.active'),
@@ -326,7 +343,10 @@
     )
     assert(button('.story-column', 'Unassigned stories · 1'), 'Unassigned count was not filtered')
     click(boardTab('Backlog'))
-    await until('Backlog shows backlog stories only', () => card(filterSibling.title) && !card(filterStory.title))
+    await until(
+      'Backlog shows backlog stories only',
+      () => card(filterSibling.title) && !card(filterStory.title),
+    )
     assert(!query('.story-filter'), 'Backlog tab should not show stage filter')
     click(boardTab('Active'))
     await until('Active restored', () => card(filterStory.title))
@@ -732,7 +752,10 @@
     await until('editor closed for Auto', () => !query('.story-editor'))
     chooseCard(story.title)
     click(await until('Mark done after Auto', () => button('.story-editor', 'Mark done')))
-    await until('saved Done status', () => state().stories.find((s) => s.id === story.id)?.status === 'done')
+    await until(
+      'saved Done status',
+      () => state().stories.find((s) => s.id === story.id)?.status === 'done',
+    )
     click(boardTab('Completed'))
     await until(
       'saved Done overrides worktree progress',
@@ -748,7 +771,10 @@
         return reopen && !reopen.matches(':disabled') && reopen
       }),
     )
-    await until('reopened status', () => state().stories.find((s) => s.id === story.id)?.status !== 'done')
+    await until(
+      'reopened status',
+      () => state().stories.find((s) => s.id === story.id)?.status !== 'done',
+    )
     click(boardTab('Active'))
     await until(
       'reopening resumes worktree status',

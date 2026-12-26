@@ -466,7 +466,7 @@ export function terminalOpenReference(
   generation: number,
   reference: string,
   resolveOnly: true,
-): Promise<FileRequest>
+): Promise<FileRequest & { isDir: boolean }>
 export function terminalOpenReference(
   sessionId: string,
   generation: number,
@@ -481,7 +481,7 @@ export function terminalOpenReference(
 ) {
   // The backend always returns the request when `resolveOnly` is set, and nothing otherwise.
   return resolveOnly
-    ? invoke<FileRequest>('terminal_open_reference', {
+    ? invoke<FileRequest & { isDir: boolean }>('terminal_open_reference', {
         sessionId,
         generation,
         reference,
@@ -1006,7 +1006,10 @@ export const reviewFixSelectionWrite = (
 
 export const onFixSelectionChanged = (
   handler: (payload: { projectId: string; branch: string }) => void,
-) => listen<{ projectId: string; branch: string }>(FIX_SELECTION_CHANGED_EVENT, (e) => handler(e.payload))
+) =>
+  listen<{ projectId: string; branch: string }>(FIX_SELECTION_CHANGED_EVENT, (e) =>
+    handler(e.payload),
+  )
 
 export const reviewPrune = (projectId: string) => invoke<void>('review_prune', { projectId })
 

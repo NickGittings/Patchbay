@@ -88,6 +88,7 @@ export async function openTerminalReference(sid: string, reference: string, gene
     const prefs = await editorPreferences()
     if (prefs.fileOpenMode !== 'external') {
       const resolved = await terminalOpenReference(sid, generation, reference, true)
+      if (resolved.isDir) return await terminalOpenReference(sid, generation, reference)
       window.dispatchEvent(new CustomEvent(FILE_EDITOR_EVENT, { detail: resolved }))
     } else await terminalOpenReference(sid, generation, reference)
   } catch (e) {

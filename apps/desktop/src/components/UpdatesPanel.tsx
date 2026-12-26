@@ -61,7 +61,9 @@ export default function UpdatesPanel({ onClose }: { onClose: () => void }) {
               type="button"
               className="link-button"
               title={notesUrl}
-              onClick={() => void openUrl(notesUrl)}
+              onClick={() =>
+                void openUrl(notesUrl).catch((e) => useUpdates.setState({ error: String(e) }))
+              }
             >
               View release notes →
             </button>

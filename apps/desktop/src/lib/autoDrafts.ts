@@ -80,7 +80,11 @@ export function replacementAutoDraft(run: AutoRun, stoppedRunId: string): AutoDr
     replacementEffort: run.effort,
     goal: run.goal,
     ...(run.importedFrom ? { importedFrom: run.importedFrom } : {}),
-    overrides: run.overrides ?? {},
+    overrides: Object.fromEntries(
+      Object.entries(run.overrides ?? {}).filter(
+        ([key]) => !run.defaultOverrides?.some((k) => k === key),
+      ),
+    ),
     mode: run.merge.mode,
     cleanup: defaultKeep ? undefined : cleanup,
     destination: run.merge.destinationBranch || undefined,

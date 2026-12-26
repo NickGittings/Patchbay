@@ -12,10 +12,16 @@ vi.mock('../store', () => ({
   projectStateOf: vi.fn(),
   workspaceOf: vi.fn(() => ({})),
 }))
-vi.mock('./ipc', () => ({ reviewFixTask: vi.fn(), reviewRead: vi.fn(async () => null) }))
+vi.mock('./ipc', () => ({
+  reviewFixSelectionRead: vi.fn(),
+  reviewFixSelectionWrite: vi.fn(async (_p, _b, s) => s),
+  reviewFixTask: vi.fn(),
+  reviewRead: vi.fn(async () => null),
+}))
 vi.mock('./sessions', () => ({ startTerminal: vi.fn() }))
 vi.mock('./tasks', () => ({ refreshTasks: vi.fn() }))
-const { reviewFixTask, reviewRead } = await import('./ipc')
+const { reviewFixSelectionRead, reviewFixSelectionWrite, reviewFixTask, reviewRead } =
+  await import('./ipc')
 const { startTerminal } = await import('./sessions')
 const { refreshTasks } = await import('./tasks')
 const { fixReviewFindings } = await import('./reviewHandoff')
@@ -344,4 +350,25 @@ test('the round’s chosen reviewer hands over its run, and the setting can star
   state.workspaceSettings = { continueReview: false }
   await fixReviewFindings(state.sessionRecords[0])
   expect(vi.mocked(startTerminal).mock.lastCall?.[4]?.fix?.continueReview).toBe(false)
+})
+
+test('a launch failure restores the previous lead selection', async () => {
+  const next = {
+    commit: 'abc',
+    round: 'r',
+    findings: [{ index: 1, skip: false, note: 'fix' }],
+    comments: [],
+  }
+  vi.mocked(reviewRead).mockResolvedValueOnce({ reviewedHead: 'abc', round: 'r' } as NonNullable<
+    Awaited<ReturnType<typeof reviewRead>>
+  >)
+  vi.mocked(reviewFixSelectionRead).mockResolvedValueOnce(null).mockResolvedValueOnce(next)
+  vi.mocked(startTerminal).mockRejectedValueOnce(new Error('launch refused'))
+  await expect(
+    fixReviewFindings(record, undefined, undefined, 'stay', undefined, { previous: null, next }),
+  ).rejects.toThrow('launch refused')
+  expect(reviewFixSelectionWrite).toHaveBeenLastCalledWith('p', 'feature', {
+    ...next,
+    findings: [],
+  })
 })

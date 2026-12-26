@@ -51,3 +51,7 @@ file so the next load sees an empty store. Both actions keep
 `updates.rs` checks `https://api.github.com/repos/NickGittings/Patchbay/releases/latest` with static `Accept` and `User-Agent: Patchbay` headers only, validates semver tags (ignoring drafts and prereleases), validates `html_url` strictly under `https://github.com/NickGittings/Patchbay/releases/`, and never downloads or installs anything.
 
 `navigation::reference_or_path` accepts compiler `path:line[:col]` / `path(line,col)` locations as well as bare file paths (rejecting URL schemes and control characters) while keeping `reference` strict.
+
+Fix briefings retain untagged reports from individual reviewers unless their verdict is clean. `Findings.untagged` counts them; they can't be skipped, so Fix stays available when every tagged finding is skipped. The launch records the selected choices and comments on the Fix session. Restart uses that snapshot only for the same commit and review round. An unscoped Fix stays unscoped even if the live selection changes.
+
+Release notes and API redirects accept only the default HTTPS port. Failed background checks retry after 15 minutes.

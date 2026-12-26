@@ -101,6 +101,7 @@ export default function Popover({
   // Where focus was when the popup opened. The trigger never takes focus on a mouse press, so
   // this is read once at open time.
   const previous = useRef<HTMLElement | null>(null)
+  if (disabled && open) setOpen(false)
   const [opens, setOpens] = useState(0)
   // Where a portalled popup renders, resolved before first paint (undefined until then) so a
   // `keepMounted` popup mounts once, in place.

@@ -1,3 +1,4 @@
+import { flushFixSelection, selectionSummary } from './fixSelection'
 import { projectOf, projectStateOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId, type MergeRequest } from '../types'
 import { roleDevice } from './agentRoles'
@@ -9,7 +10,6 @@ import {
   mergeOutcome,
   planRead,
   reviewFixSelectionRead,
-  reviewFixSelectionWrite,
   reviewRead,
   terminalSnapshot,
   terminalStop,
@@ -180,6 +180,8 @@ async function startLeadFix(team: ChatTeam, request: Workflow): Promise<Launched
   const include = parseFindingNumbers(request.settings.findings, 'findings', total)
   const skip = parseFindingNumbers(request.settings.skip, 'skip', total)
   const notes = parseFindingNotes(request.settings.notes, total)
+  if (source?.branch && loaded?.reviewedHead)
+    await flushFixSelection(team.projectId, source.branch, loaded.reviewedHead, loaded.round)
   const existing =
     source?.branch && loaded?.reviewedHead
       ? await reviewFixSelectionRead(
@@ -187,15 +189,13 @@ async function startLeadFix(team: ChatTeam, request: Workflow): Promise<Launched
           source.branch,
           loaded.reviewedHead,
           loaded.round,
-        ).catch(() => null)
+        )
       : null
   let selection = existing
   if (include !== undefined || skip !== undefined || notes !== undefined) {
     if (!source?.branch || !loaded?.reviewedHead)
       throw new Error('Cannot update finding selection until the review has a reviewed commit')
-    const choiceMap = new Map(
-      (existing?.findings ?? []).map((c) => [c.index, { ...c }]),
-    )
+    const choiceMap = new Map((existing?.findings ?? []).map((c) => [c.index, { ...c }]))
     if (include !== undefined) {
       const keep = new Set(include)
       for (let i = 1; i <= total; i++) {
@@ -216,16 +216,17 @@ async function startLeadFix(team: ChatTeam, request: Workflow): Promise<Launched
         choiceMap.set(i, { ...prev, note: text })
       }
     }
-    selection = await reviewFixSelectionWrite(team.projectId, source.branch, {
+    selection = {
       commit: loaded.reviewedHead,
       round: loaded.round,
       findings: [...choiceMap.values()],
       comments: existing?.comments ?? [],
-    })
+    }
   }
-  const skipped = new Set((selection?.findings ?? []).filter((f) => f.skip).map((f) => f.index))
-  const commentCount = selection?.comments.length ?? 0
-  const allSkipped = total > 0 && skipped.size >= total && commentCount === 0
+  const { comments: commentCount, allSkippedNoComments: allSkipped } = selectionSummary(
+    loaded,
+    selection,
+  )
   const baseRefused = loaded && fixRefusal(loaded)
   const refused = allSkipped
     ? 'All findings are skipped and there are no diff comments to fix'
@@ -233,7 +234,14 @@ async function startLeadFix(team: ChatTeam, request: Workflow): Promise<Launched
       ? undefined
       : baseRefused
   if (refused) throw new Error(`${refused}. Tell the user.`)
-  const launched = await fixReviewFindings(reviewer, undefined, undefined, 'stay', target(team))
+  const launched = await fixReviewFindings(
+    reviewer,
+    undefined,
+    undefined,
+    'stay',
+    target(team),
+    selection && selection !== existing ? { previous: existing, next: selection } : undefined,
+  )
   await recordLead(team, 'fix', launched)
   return launched
 }

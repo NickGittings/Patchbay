@@ -40,6 +40,7 @@ export function safeReleaseNotesUrl(value: string): string {
     if (
       parsed.protocol === 'https:' &&
       parsed.hostname === 'github.com' &&
+      !parsed.port &&
       !parsed.username &&
       !parsed.password &&
       parsed.pathname.startsWith('/NickGittings/Patchbay/releases/')
@@ -166,7 +167,13 @@ export function followUpdates() {
     const now = Date.now()
     const cached = useUpdates.getState().result
     if (isUpdateDue(cached, now, appVersion)) {
-      void runUpdateCheck({ manual: false }).finally(() => schedule(CHECK_INTERVAL_MS))
+      void runUpdateCheck({ manual: false }).finally(() =>
+        schedule(
+          isUpdateDue(useUpdates.getState().result, Date.now(), appVersion)
+            ? 15 * 60_000
+            : CHECK_INTERVAL_MS,
+        ),
+      )
     } else if (cached) {
       schedule(CHECK_INTERVAL_MS - (now - cached.checkedMs))
     }

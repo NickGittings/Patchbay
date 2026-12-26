@@ -6,17 +6,21 @@ const mockFixEvents = vi.hoisted(() => ({
 }))
 
 vi.mock('./ipc', () => ({
-  onFixSelectionChanged: vi.fn(async (cb: (payload: { projectId: string; branch: string }) => void) => {
-    mockFixEvents.listeners.push(cb)
-    const unlisten = vi.fn()
-    mockFixEvents.unlistens.push(unlisten)
-    return unlisten
-  }),
+  onFixSelectionChanged: vi.fn(
+    async (cb: (payload: { projectId: string; branch: string }) => void) => {
+      mockFixEvents.listeners.push(cb)
+      const unlisten = vi.fn()
+      mockFixEvents.unlistens.push(unlisten)
+      return unlisten
+    },
+  ),
   reviewFixSelectionRead: vi.fn(async () => null),
   reviewFixSelectionWrite: vi.fn(async (_p, _b, sel) => sel),
 }))
 
 const {
+  updateFixSelection,
+  flushFixSelection,
   commentableCommit,
   fixButtonLabel,
   normalizeFixSelection,
@@ -116,6 +120,25 @@ test('computes selection summary and fix button labels', () => {
   })
   expect(commentsOnly.allSkippedNoComments).toBe(false)
   expect(fixButtonLabel(commentsOnly, false)).toBe('Fix 1 comment in Build →')
+
+  // A report without tagged findings can't be skipped, so it keeps Fix available.
+  const comments = [{ id: 'c1', path: 'a.ts', side: 'new' as const, line: 1, text: 'Rename' }]
+  const skip = (...indexes: number[]) => ({
+    commit: 'abc',
+    round: 'r1',
+    findings: indexes.map((index) => ({ index, skip: true, note: '' })),
+    comments: [],
+  })
+  const mixed = { ...findings, untagged: 1 }
+  const untaggedOnly = selectionSummary(mixed, skip(1, 2))
+  expect(untaggedOnly.allSkippedNoComments).toBe(false)
+  expect(fixButtonLabel(untaggedOnly, false)).toBe('Fix 1 untagged report in Build →')
+  expect(fixButtonLabel(selectionSummary(mixed, skip(1)), false)).toBe(
+    'Fix 1 of 2 + 1 untagged report in Build →',
+  )
+  expect(fixButtonLabel(selectionSummary(findings, { ...skip(), comments }), false)).toBe(
+    'Fix findings + 1 comment in Build →',
+  )
 })
 
 test('allows diff commenting only on the current unedited reviewed commit', () => {
@@ -136,7 +159,9 @@ test('allows diff commenting only on the current unedited reviewed commit', () =
   expect(commentableCommit(base, { head: 'abc123' }, false)).toBe('abc123')
   expect(commentableCommit(base, { head: 'def456' }, false)).toBeNull()
   expect(commentableCommit({ ...base, reviewedHead: null }, { head: 'abc123' }, false)).toBeNull()
-  expect(commentableCommit({ ...base, editedSinceStart: true }, { head: 'abc123' }, false)).toBeNull()
+  expect(
+    commentableCommit({ ...base, editedSinceStart: true }, { head: 'abc123' }, false),
+  ).toBeNull()
   expect(commentableCommit(base, { head: 'abc123' }, true)).toBeNull()
   expect(commentableCommit(null, { head: 'abc123' }, false)).toBeNull()
 })
@@ -163,4 +188,39 @@ test('shares one listener across concurrent subscribers with the same key', asyn
   expect(reloadB).toHaveBeenCalledTimes(2)
   unsubB()
   expect(mockFixEvents.unlistens[0]).toHaveBeenCalledTimes(1)
+})
+
+test('queued changes include initial choices and survive earlier saves and failures', async () => {
+  const { reviewFixSelectionRead, reviewFixSelectionWrite } = await import('./ipc')
+  vi.mocked(reviewFixSelectionRead).mockResolvedValueOnce({
+    commit: 'abc',
+    round: 'r',
+    findings: [{ index: 1, note: 'original', skip: false }],
+    comments: [],
+  })
+  const change = (index: number) =>
+    updateFixSelection('p', 'branch', 'abc', 'r', (current) =>
+      withFindingChoice(current, 'abc', 'r', index, { skip: true }),
+    )
+  const first = change(2)
+  const second = change(3)
+  await first
+  const third = change(4)
+  await Promise.all([second, third])
+  expect(
+    vi
+      .mocked(reviewFixSelectionWrite)
+      .mock.calls.at(-1)?.[2]
+      .findings.map((f) => f.index),
+  ).toEqual([1, 2, 3, 4])
+  vi.mocked(reviewFixSelectionWrite).mockRejectedValueOnce(new Error('disk full'))
+  void change(5)
+  await expect(flushFixSelection('p', 'branch', 'abc', 'r')).rejects.toThrow('disk full')
+  await change(6)
+  expect(
+    vi
+      .mocked(reviewFixSelectionWrite)
+      .mock.calls.at(-1)?.[2]
+      .findings.map((f) => f.index),
+  ).toEqual([1, 2, 3, 4, 5, 6])
 })

@@ -84,6 +84,9 @@ import { PLAN_SCOPE, TASK_ROOT_SCOPE } from '../types'
 import { controlTeam, readChatTeams, type ChatTeam } from './chatTeams'
 import { roleDevice } from './agentRoles'
 import {
+  reviewRead,
+  reviewFixSelectionRead,
+  reviewFixSelectionWrite,
   gitWorktrees,
   mergeOutcome,
   mergeSourceChanges,
@@ -338,6 +341,33 @@ test('a fix needs this branch reviewed here and something left to fix', async ()
   expect(fixReviewFindings).not.toHaveBeenCalled()
 })
 
+test('refusing an empty Fix scope leaves saved choices untouched', async () => {
+  vi.mocked(reviewRead).mockResolvedValueOnce({
+    reviewedHead: 'abc',
+    round: 'r',
+    items: [{ index: 1 }],
+  } as NonNullable<Awaited<ReturnType<typeof reviewRead>>>)
+  await expect(
+    startLeadStage(team, request('startFix', 'starting', null, { findings: [] })),
+  ).rejects.toThrow('All findings')
+  expect(reviewFixSelectionWrite).not.toHaveBeenCalled()
+  expect(fixReviewFindings).not.toHaveBeenCalled()
+})
+test('a stale skip outside the report does not prevent Fix', async () => {
+  vi.mocked(reviewRead).mockResolvedValueOnce({
+    reviewedHead: 'abc',
+    round: 'r',
+    items: [{ index: 1 }],
+  } as NonNullable<Awaited<ReturnType<typeof reviewRead>>>)
+  vi.mocked(reviewFixSelectionRead).mockResolvedValueOnce({
+    commit: 'abc',
+    round: 'r',
+    findings: [{ index: 2, skip: true, note: '' }],
+    comments: [],
+  })
+  await startLeadStage(team, request('startFix'))
+  expect(fixReviewFindings).toHaveBeenCalledOnce()
+})
 test('a fix waits for a review that may still be writing', async () => {
   vi.mocked(reviewWorktreeBusy).mockReturnValueOnce(true)
   await expect(startLeadStage(team, request('startFix'))).rejects.toThrow('current review')

@@ -67,7 +67,7 @@ function balanceTrailing(raw: string): string {
 /** Find bare `http://` and `https://` URLs with balanced trailing punctuation stripped. */
 export function findWebUrls(text: string): TextLinkMatch[] {
   const out: TextLinkMatch[] = []
-  const pattern = /https?:\/\/[^\s<>'"]+/gi
+  const pattern = /https?:\/\/[^\s<>'"`]+/gi
   for (const m of text.matchAll(pattern)) {
     const start = m.index ?? 0
     const cleaned = balanceTrailing(m[0])
@@ -85,7 +85,15 @@ export interface FileLinkMatch {
 }
 
 const BARE_FILE_PATH =
-  /(?:^|[\s(`'"[\]{}<>,;])((?:[A-Za-z]:\\|\.{1,2}[/\\]|\/)?(?:[\w.@-]+[/\\])+[\w.@-]*\.[A-Za-z0-9]{1,10})(?=$|[\s)`'"[\]{}<>,;:!?])/g
+  /(?:^|[\s(`'"[\]{}<>,;])((?:[A-Za-z]:[/\\]|\.{1,2}[/\\]|\/)?(?:[\w.@-]+[/\\])+[\w.@-]*\.[A-Za-z0-9]{1,10})(?=\.?(?:$|[\s)`'"[\]{}<>,;:!?]))/g
+
+/**
+ * Network addresses that otherwise read as `file:line`: `localhost`, IPv4 addresses and hostnames
+ * whose ending isn't a file extension. `.dev`, `.local` and `.test` also end file names such as
+ * `config.local:12`, so those need a port too large to be a likely line number.
+ */
+const HOST_PORT =
+  /^(?:(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z\d-]+\.)+(?:ai|app|cloud|co|com|edu|gov|internal|io|net|org)):\d+|(?:[a-z\d-]+\.)+(?:dev|local|test):\d{4,5})$/
 
 function overlaps(start: number, end: number, ranges: { start: number; end: number }[]) {
   return ranges.some((r) => start < r.end && end > r.start)
@@ -103,7 +111,8 @@ export function findTerminalFileReferences(
   for (const m of terminalReferences(text)) {
     const start = m.index ?? 0
     const end = start + m[0].length
-    if (!overlaps(start, end, urlRanges)) out.push({ start, end, text: m[0] })
+    if (!HOST_PORT.test(m[0]) && !overlaps(start, end, urlRanges))
+      out.push({ start, end, text: m[0] })
   }
   const taken = [...urlRanges, ...out]
   for (const m of text.matchAll(BARE_FILE_PATH)) {
@@ -119,16 +128,19 @@ export function findTerminalFileReferences(
   return out.sort((a, b) => a.start - b.start)
 }
 
-const MARKDOWN_LOCATED_REF =
-  /^(?:[A-Za-z]:)?[^\s:"'<>()[\]]+(?::\d+(?::\d+)?|\(\d+,\d+\))$/
+const MARKDOWN_LOCATED_REF = /^(?:[A-Za-z]:)?[^\s:"'<>()[\]]+(?::\d+(?::\d+)?|\(\d+,\d+\))$/
 const MARKDOWN_BARE_PATH =
-  /^(?:[A-Za-z]:\\|\.{1,2}[/\\]|\/)?(?:[\w.@-]+[/\\])+[\w.@-]*\.[A-Za-z0-9]{1,10}$/
+  /^(?:[A-Za-z]:[/\\]|\.{1,2}[/\\]|\/)?(?:[\w.@-]+[/\\])+[\w.@-]*\.[A-Za-z0-9]{1,10}$/
 
 /** Whether an inline code span looks like a project file path or `path:line` reference. */
 export function isMarkdownFileRef(text: string): boolean {
   const trimmed = text.trim()
   if (!trimmed || trimmed.includes('://') || /\s/.test(trimmed)) return false
-  return MARKDOWN_LOCATED_REF.test(trimmed) || MARKDOWN_BARE_PATH.test(trimmed)
+  if (HOST_PORT.test(trimmed)) return false
+  return (
+    (MARKDOWN_LOCATED_REF.test(trimmed) && /[/\\]|\.[\w-]+[:(]/.test(trimmed)) ||
+    MARKDOWN_BARE_PATH.test(trimmed)
+  )
 }
 
 /** Open only validated `http://` or `https://` URLs via the cross-platform OS opener. */

@@ -1,15 +1,12 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { parseFindings } from './findings'
-import {
-  onFixSelectionChanged,
-  reviewFixSelectionRead,
-  reviewFixSelectionWrite,
-} from './ipc'
+import { onFixSelectionChanged, reviewFixSelectionRead, reviewFixSelectionWrite } from './ipc'
 import type { DiffComment, FindingChoice, FixSelection, ReviewFindings } from '../types'
 
 interface SelectionEntry {
   selection: FixSelection | null
+  dirty?: boolean
   loaded: boolean
   error: string
 }
@@ -21,8 +18,7 @@ interface SelectionStore {
 
 const useFixSelectionStore = create<SelectionStore>((set) => ({
   entries: {},
-  setEntry: (key, entry) =>
-    set((state) => ({ entries: { ...state.entries, [key]: entry } })),
+  setEntry: (key, entry) => set((state) => ({ entries: { ...state.entries, [key]: entry } })),
 }))
 
 const writeChains = new Map<string, Promise<void>>()
@@ -200,6 +196,8 @@ export interface SelectionSummary {
   total: number
   included: number
   skipped: number
+  /** Reports without tagged findings, which can't be skipped. */
+  untagged: number
   notes: number
   comments: number
   hasSelection: boolean
@@ -224,90 +222,117 @@ export function selectionSummary(
   }
   const included = Math.max(0, total - skipped)
   const comments = selection?.comments.length ?? 0
+  const untagged = findings?.untagged ?? 0
   return {
     total,
     included,
     skipped,
+    untagged,
     notes,
     comments,
     hasSelection: skipped > 0 || notes > 0 || comments > 0,
-    allSkippedNoComments: total > 0 && included === 0 && comments === 0,
+    allSkippedNoComments: total > 0 && included === 0 && untagged === 0 && comments === 0,
   }
 }
 
 export function fixButtonLabel(summary: SelectionSummary, starting: boolean): string {
   if (starting) return 'Starting…'
-  const commentWord = summary.comments === 1 ? 'comment' : 'comments'
-  if (summary.skipped > 0 && summary.included === 0 && summary.comments > 0)
-    return `Fix ${summary.comments} ${commentWord} in Build →`
-  if (summary.total === 0 && summary.comments > 0)
-    return `Fix ${summary.comments} ${commentWord} in Build →`
-  if (summary.skipped > 0 && summary.comments > 0)
-    return `Fix ${summary.included} of ${summary.total} + ${summary.comments} ${commentWord} in Build →`
-  if (summary.skipped > 0) return `Fix ${summary.included} of ${summary.total} in Build →`
-  if (summary.comments > 0)
-    return `Fix findings + ${summary.comments} ${commentWord} in Build →`
-  return 'Fix in Build →'
+  const { total, included, skipped, untagged, comments } = summary
+  if (!skipped && !comments) return 'Fix in Build →'
+  const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
+  const parts: string[] = []
+  if (!skipped) {
+    if (total || untagged) parts.push('findings')
+  } else {
+    if (included || (!untagged && !comments)) parts.push(`${included} of ${total}`)
+    if (untagged) parts.push(count(untagged, 'untagged report'))
+  }
+  if (comments) parts.push(count(comments, 'comment'))
+  return `Fix ${parts.join(' + ')} in Build →`
 }
 
-function reloadSelection(
-  projectId: string,
-  branch: string,
-  commit: string,
-  round: string,
-) {
+const reads = new Map<string, Promise<void>>()
+
+function reloadSelection(projectId: string, branch: string, commit: string, round: string) {
   const key = selectionKey(projectId, branch, commit, round)
-  void reviewFixSelectionRead(projectId, branch, commit, round)
+  const store = useFixSelectionStore.getState()
+  if (store.entries[key]?.dirty) return
+  if (!store.entries[key]?.loaded && reads.has(key)) return reads.get(key)
+  const run = reviewFixSelectionRead(projectId, branch, commit, round)
     .then((selection) => {
-      useFixSelectionStore.getState().setEntry(key, {
-        selection,
-        loaded: true,
-        error: '',
-      })
+      if (reads.get(key) === run) store.setEntry(key, { selection, loaded: true, error: '' })
     })
     .catch((e) => {
-      useFixSelectionStore.getState().setEntry(key, {
-        selection: useFixSelectionStore.getState().entries[key]?.selection ?? null,
-        loaded: true,
-        error: String(e),
-      })
+      if (reads.get(key) === run)
+        store.setEntry(key, {
+          selection: store.entries[key]?.selection ?? null,
+          loaded: false,
+          error: String(e),
+        })
     })
+    .finally(() => {
+      if (reads.get(key) === run) reads.delete(key)
+    })
+  reads.set(key, run)
+  return run
 }
 
-function writeSerialized(
+export async function flushFixSelection(
+  projectId: string,
+  branch: string,
+  commit: string,
+  round = '',
+) {
+  const queueKey = JSON.stringify([projectId, branch])
+  const key = selectionKey(projectId, branch, commit, round)
+  while (reads.has(key)) await reads.get(key)
+  while (writeChains.has(queueKey)) await writeChains.get(queueKey)
+  const entry =
+    useFixSelectionStore.getState().entries[selectionKey(projectId, branch, commit, round)]
+  if (entry?.error) throw new Error(entry.error)
+}
+
+export function updateFixSelection(
   projectId: string,
   branch: string,
   commit: string,
   round: string,
-  next: FixSelection,
-) {
+  patch: (current: FixSelection | null) => FixSelection,
+): Promise<void> {
   const key = selectionKey(projectId, branch, commit, round)
-  const queueKey = `${projectId}\0${branch}`
-  const isEmpty = !next.findings.length && !next.comments.length
-  useFixSelectionStore.getState().setEntry(key, {
-    selection: isEmpty ? null : next,
-    loaded: true,
-    error: '',
-  })
+  const queueKey = JSON.stringify([projectId, branch])
+  const store = useFixSelectionStore.getState()
+  const current = store.entries[key]
+  if (!current?.loaded) {
+    // Edits submitted during initial hydration must build on the persisted choices.
+    const load = reads.get(key) ?? reloadSelection(projectId, branch, commit, round)
+    return Promise.resolve(load).then(() => {
+      if (useFixSelectionStore.getState().entries[key]?.loaded)
+        return updateFixSelection(projectId, branch, commit, round, patch)
+    })
+  }
+  reads.delete(key)
+  const next = patch(current.selection)
+  const pending = { selection: next, loaded: true, dirty: true, error: '' }
+  store.setEntry(key, pending)
   const prev = writeChains.get(queueKey) ?? Promise.resolve()
   const run = prev
-    .catch(() => {})
     .then(async () => {
-      const saved = await reviewFixSelectionWrite(projectId, branch, next)
-      const empty = !saved.findings.length && !saved.comments.length
-      useFixSelectionStore.getState().setEntry(key, {
-        selection: empty ? null : saved,
-        loaded: true,
-        error: '',
-      })
+      try {
+        const saved = await reviewFixSelectionWrite(projectId, branch, next)
+        if (useFixSelectionStore.getState().entries[key] === pending)
+          store.setEntry(key, {
+            selection: saved.findings.length || saved.comments.length ? saved : null,
+            loaded: true,
+            error: '',
+          })
+      } catch (e) {
+        if (useFixSelectionStore.getState().entries[key] === pending)
+          store.setEntry(key, { ...pending, error: String(e) })
+      }
     })
-    .catch((e) => {
-      useFixSelectionStore.getState().setEntry(key, {
-        selection: useFixSelectionStore.getState().entries[key]?.selection ?? null,
-        loaded: true,
-        error: String(e),
-      })
-      reloadSelection(projectId, branch, commit, round)
+    .finally(() => {
+      if (writeChains.get(queueKey) === run) writeChains.delete(queueKey)
     })
   writeChains.set(queueKey, run)
   return run
@@ -330,45 +355,46 @@ export function useFixSelection(
     return subscribeFixSelection(projectId, branch, commit, round)
   }, [enabled, projectId, branch, commit, round, key])
 
-  const currentSelection = () => useFixSelectionStore.getState().entries[key]?.selection ?? null
-
   return {
     selection: entry?.selection ?? null,
     loaded: !enabled || !!entry?.loaded,
     error: entry?.error ?? '',
+    retry: () => {
+      if (!projectId || !branch || !commit) return
+      if (entry?.dirty)
+        void updateFixSelection(
+          projectId,
+          branch,
+          commit,
+          round,
+          (current) => current ?? emptyFixSelection(commit, round),
+        )
+      else void reloadSelection(projectId, branch, commit, round)
+    },
     setFindingChoice: (index: number, patch: Partial<Pick<FindingChoice, 'skip' | 'note'>>) => {
       if (!enabled || !projectId || !branch || !commit) return Promise.resolve()
-      return writeSerialized(
-        projectId,
-        branch,
-        commit,
-        round,
-        withFindingChoice(currentSelection(), commit, round, index, patch),
+      return updateFixSelection(projectId, branch, commit, round, (current) =>
+        withFindingChoice(current, commit, round, index, patch),
       )
     },
     saveComment: (comment: DiffComment) => {
       if (!enabled || !projectId || !branch || !commit) return Promise.resolve()
-      return writeSerialized(
-        projectId,
-        branch,
-        commit,
-        round,
-        withComment(currentSelection(), commit, round, comment),
+      return updateFixSelection(projectId, branch, commit, round, (current) =>
+        withComment(current, commit, round, comment),
       )
     },
     deleteComment: (id: string) => {
       if (!enabled || !projectId || !branch || !commit) return Promise.resolve()
-      return writeSerialized(
-        projectId,
-        branch,
-        commit,
-        round,
-        withoutComment(currentSelection(), commit, round, id),
+      return updateFixSelection(projectId, branch, commit, round, (current) =>
+        withoutComment(current, commit, round, id),
       )
     },
     resetSelection: () => {
       if (!enabled || !projectId || !branch || !commit) return Promise.resolve()
-      return writeSerialized(projectId, branch, commit, round, emptyFixSelection(commit, round))
+      return updateFixSelection(projectId, branch, commit, round, (current) => ({
+        ...emptyFixSelection(commit, round),
+        comments: current?.comments ?? [],
+      }))
     },
   }
 }

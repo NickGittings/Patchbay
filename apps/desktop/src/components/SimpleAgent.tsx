@@ -30,7 +30,8 @@ function LinkedText({ text }: { text: string }) {
   const parts: React.ReactNode[] = []
   let last = 0
   for (const url of urls) {
-    if (url.start > last) parts.push(<Fragment key={`t-${last}`}>{text.slice(last, url.start)}</Fragment>)
+    if (url.start > last)
+      parts.push(<Fragment key={`t-${last}`}>{text.slice(last, url.start)}</Fragment>)
     parts.push(<WebLink key={`l-${url.start}`} href={url.href} text={url.text} />)
     last = url.end
   }
@@ -44,7 +45,7 @@ function parseChatFileRef(ref: string) {
     return {
       path: located[1],
       line: Number(located[2] ?? located[4]),
-      column: located[3] ?? located[5] ? Number(located[3] ?? located[5]) : undefined,
+      column: (located[3] ?? located[5]) ? Number(located[3] ?? located[5]) : undefined,
     }
   }
   return { path: ref }
@@ -89,7 +90,7 @@ export default function SimpleAgent({
     const state = useStore.getState()
     const projectId = record?.metadata.projectId ?? state.project?.id
     if (!projectId) return
-    const task = record?.metadata.task ?? state.activeTask
+    const task = record ? (record.metadata.task ?? null) : state.activeTask
     void openInEditor(parseChatFileRef(ref), { projectId, task })
   }
   return (

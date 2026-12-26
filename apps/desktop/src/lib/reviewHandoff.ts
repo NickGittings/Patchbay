@@ -1,7 +1,14 @@
 import { requireDeviceAuth } from './providerAuth'
 import { projectStateOf, useStore } from '../store'
-import { TASK_ROOT_SCOPE, sessionId, type AutoBrief, type SessionRecord } from '../types'
-import { reviewFixTask, reviewRead } from './ipc'
+import {
+  TASK_ROOT_SCOPE,
+  sessionId,
+  type FixSelection,
+  type AutoBrief,
+  type SessionRecord,
+} from '../types'
+import { flushFixSelection } from './fixSelection'
+import { reviewFixSelectionWrite, reviewFixSelectionRead, reviewFixTask, reviewRead } from './ipc'
 import { assigned, roleDevice } from './agentRoles'
 import { chooseFix, continueReview } from './fixOwner'
 import { agentDevices } from './plan'
@@ -25,12 +32,20 @@ export async function fixReviewFindings(
   deviceId?: string,
   presentation: 'stay' | 'follow' = 'follow',
   target?: HandoffTarget,
+  change?: { previous: FixSelection | null; next: FixSelection },
 ) {
   const projectId = target?.projectId ?? useStore.getState().project?.id
   if (!projectId) throw new Error('Open a project first')
   if (projectId !== record.metadata.projectId) throw new Error('Open the reviewed project first')
   // Auto may fix validation failures beside a clean review and ignores manual Fix selections.
-  const task = await reviewFixTask(record.id, projectId, !!auto, !auto)
+  // A proposed scope can re-include previously skipped findings. Only consult the
+  // old scope for comments, which the lead always preserves.
+  const task = await reviewFixTask(
+    record.id,
+    projectId,
+    !!auto,
+    !auto && (!change || change.next.comments.length > 0),
+  )
   if (target && task !== target.task) throw new Error('The reviewed worktree changed')
   // The task may come from the CLI or another window, or its worktree may have come back, since
   // the list was loaded; the backend just checked it exists.
@@ -79,6 +94,27 @@ export async function fixReviewFindings(
   const switched = useStore.getState()
   if (!target && switched.activeTask !== task)
     throw new Error("Couldn't switch to the reviewed worktree")
+  let rollback: (() => Promise<void>) | undefined
+  if (change) {
+    const { previous, next } = change
+    if (!branch || findings?.reviewedHead !== next.commit || findings.round !== next.round)
+      throw new Error('The review changed before Fix could start')
+    const read = () => reviewFixSelectionRead(projectId, branch, next.commit, next.round)
+    await flushFixSelection(projectId, branch, next.commit, next.round)
+    if (JSON.stringify(await read()) !== JSON.stringify(previous))
+      throw new Error('The Fix selection changed before launch')
+    const saved = await reviewFixSelectionWrite(projectId, branch, next)
+    rollback = async () => {
+      const current = await read()
+      const expected = saved.findings.length || saved.comments.length ? saved : null
+      if (JSON.stringify(current) === JSON.stringify(expected))
+        await reviewFixSelectionWrite(
+          projectId,
+          branch,
+          previous ?? { ...next, findings: [], comments: [] },
+        )
+    }
+  }
   const id = switched.addRootTerminal(device, target, 'fix')
   const latest = switched.sessionRecords.find((r) => r.id === owner.id) ?? owner
   let requestId: string | undefined
@@ -103,6 +139,7 @@ export async function fixReviewFindings(
       failed.removeTaskTerminal(TASK_ROOT_SCOPE, id)
       if (previous !== task) failed.setActiveTask(previous, true)
     }
+    await rollback?.()
     throw e
   }
   // The agent runs either way; follow it only if the user stayed in its worktree.

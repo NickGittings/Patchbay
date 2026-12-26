@@ -142,8 +142,7 @@ export default function AutoSettings({ onClose }: { onClose: () => void }) {
               value={defaults.validate === undefined ? '' : defaults.validate ? 'on' : 'off'}
               onChange={(e) =>
                 patchDefaults({
-                  validate:
-                    e.target.value === '' ? undefined : e.target.value === 'on',
+                  validate: e.target.value === '' ? undefined : e.target.value === 'on',
                 })
               }
             >

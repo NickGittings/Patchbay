@@ -9,11 +9,15 @@ Auto launch controls in the regular views and Chat expose two independent, defau
 `AutoBrief`) and **Merge automatically after review** (`merge.mode`). Autonomous runs can launch
 while another worktree is selected as long as their project remains open. Their briefing tells
 agents to make reasonable decisions, resolve routine problems and save required artifacts while
-preserving command permissions. The regular views use Standard effort with Advanced overrides. Chat
-uses Light effort and applies only the fix budget override, including when a Chat lead inherits
-settings from the previous run. Clearing Fix rounds disables Start until the field has a value.
-Both modes can select either merge setting. A Chat lead's `startAuto` uses the same mode default
-unless the request explicitly sets an effort. After merge is a remembered ask/keep/delete choice;
+preserving command permissions. Without app-wide settings, regular views start at Standard and Chat starts at Light.
+Workspace `autoDefaults` can set effort, fix budget, severity floor and validation in both modes.
+Explicit choices for this run take precedence. The Chat lead layers current app defaults over
+eligible inherited worktree settings, then applies the request's overrides. Runs record the keys
+copied from app defaults in `defaultOverrides`. Restore preserves those keys so replacement drafts
+and later lead runs can discard the old defaults before applying the current ones. Clearing a
+default therefore affects future runs without changing a running agent's budget.
+Both modes can select either merge setting. Clearing Fix rounds disables Start until it has a value.
+After merge is a remembered ask/keep/delete choice;
 with **Automatically clean up worktrees after Auto and Chat lead merges** on, it defaults to deciding (no `cleanup`)
 and Keep or Delete override one run (see [Worktrees](worktrees.md)). A lead's replacement run
 carries over a Keep picked while the setting was on (`merge.keepChosen`), as does Replace in the
@@ -247,3 +251,5 @@ Place view boundaries inside `FileEditor` to preserve unsaved tabs and inside re
 A dialog failure removes the footer actions with the body. Sessions failures appear inside the open Sessions panel. Floating errors share a scrollable stack. Close clears the associated dialog state, while Dismiss leaves a failed feature unmounted until its scope changes or the window reloads.
 
 Crash recovery waits for the window's editor guard. After approval the main window gives map saves and then the workspace snapshot a shared three seconds, so the snapshot sees updated map fingerprints. If either save fails or the deadline expires, the user must confirm before reloading. Long recovery details scroll independently of the title bar.
+
+Disabling a popover trigger also closes its menu, including Change stage during a pending stop or advance.

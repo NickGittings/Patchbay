@@ -11,6 +11,8 @@ import type { DiffComment } from '../../types'
 
 export interface WindowedDiffComments {
   comments: DiffComment[]
+  draft: string
+  onDraft: (text: string) => void
   composer: DiffCommentTarget | null
   onOpenComposer: (target: DiffCommentTarget) => void
   onCancelComposer: () => void
@@ -47,15 +49,18 @@ function InlineCommentCard({
 }
 
 function InlineCommentComposer({
+  text,
+  setText,
   target,
   onCancel,
   onSubmit,
 }: {
+  text: string
+  setText: (text: string) => void
   target: DiffCommentTarget
   onCancel: () => void
   onSubmit: (text: string) => void
 }) {
-  const [text, setText] = useState(target.editing?.text ?? '')
   const submit = () => {
     const trimmed = text.trim()
     if (!trimmed) return
@@ -291,6 +296,8 @@ export default function WindowedDiff({
               style={{ height: row.height, overflow: 'auto' }}
             >
               <InlineCommentComposer
+                text={commenting.draft}
+                setText={commenting.onDraft}
                 target={row.target}
                 onCancel={commenting.onCancelComposer}
                 onSubmit={(text) => commenting.onSubmitComment(row.target, text)}

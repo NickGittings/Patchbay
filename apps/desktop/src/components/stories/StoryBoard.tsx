@@ -219,8 +219,7 @@ export default function StoryBoard() {
     () => tabHierarchy(hierarchy, statuses, tab, tab === 'active' ? activeStage : 'all'),
     [hierarchy, statuses, tab, activeStage],
   )
-  const effectiveFeature =
-    feature === UNASSIGNED && !tabbed.unassigned.length ? null : feature
+  const effectiveFeature = feature === UNASSIGNED && !tabbed.unassigned.length ? null : feature
   const scope = boardScope(tabbed, epic, effectiveFeature)
   const selectedEpic = scope.epic?.id ?? null
   const selectedFeature = scope.unassigned ? UNASSIGNED : (scope.feature?.id ?? null)
@@ -300,10 +299,14 @@ export default function StoryBoard() {
   const add = (kind: StoryKind) => {
     const parent =
       kind === 'feature'
-        ? (selectedEpic ?? hierarchy.epics[0]?.item.id)
-        : kind === 'story' && selectedFeature !== UNASSIGNED
-          ? selectedFeature
-          : null
+        ? item?.kind === 'epic'
+          ? item.id
+          : (selectedEpic ?? hierarchy.epics[0]?.item.id)
+        : kind === 'story' && item?.kind === 'feature'
+          ? item.id
+          : kind === 'story' && selectedFeature !== UNASSIGNED
+            ? selectedFeature
+            : null
     // The same Add again keeps a draft in progress.
     if (selected || draft?.kind !== kind || draft.parent !== parent) setEditing((n) => n + 1)
     setSelected(null)
@@ -629,7 +632,11 @@ export default function StoryBoard() {
           )
         })}
       </div>
-      <div className="story-board-body" role="tabpanel" aria-label={`${STORY_BOARD_TABS.find((t) => t.id === tab)?.label ?? 'Active'} stories`}>
+      <div
+        className="story-board-body"
+        role="tabpanel"
+        aria-label={`${STORY_BOARD_TABS.find((t) => t.id === tab)?.label ?? 'Active'} stories`}
+      >
         <div className="story-board-content">
           {scope.narrowed && (
             <nav className="story-scope" aria-label="Board filter">

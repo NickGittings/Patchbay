@@ -22,7 +22,14 @@ export default function UpdateNotice() {
         title={`View release notes for v${result.latest} on GitHub\n${url}`}
         onClick={() => {
           void openUrl(url).catch((e) =>
-            useStore.getState().setMessage(`Could not open release notes: ${String(e)}`, undefined, undefined, 'error'),
+            useStore
+              .getState()
+              .setMessage(
+                `Could not open release notes: ${String(e)}`,
+                undefined,
+                undefined,
+                'error',
+              ),
           )
         }}
       >

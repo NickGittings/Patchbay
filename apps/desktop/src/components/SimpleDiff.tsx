@@ -49,9 +49,14 @@ function ChangesContent({ scopeKey, selection, reader }: Props) {
   )
   const commentCommit = commentableCommit(findings?.findings, reader.source, reviewing)
   const commentRound = commentCommit ? (findings?.findings?.round ?? '') : ''
-  const fixSelection = useFixSelection(projectId, reader.source?.branch, commentCommit, commentRound)
+  const fixSelection = useFixSelection(
+    projectId,
+    reader.source?.branch,
+    commentCommit,
+    commentRound,
+  )
   const diffCommenting =
-    !history && reader.source?.branch && commentCommit
+    !history && reader.source?.branch && commentCommit && fixSelection.loaded
       ? {
           commit: commentCommit,
           comments: fixSelection.selection?.comments ?? [],
@@ -92,6 +97,12 @@ function ChangesContent({ scopeKey, selection, reader }: Props) {
   const nav = { position: changePosition(order, selected), total: order.length, step }
   return (
     <div className="simple-diff">
+      {fixSelection.error && (
+        <div role="alert">
+          Fix selection error — {fixSelection.error}{' '}
+          <button onClick={fixSelection.retry}>Retry</button>
+        </div>
+      )}
       <header className="view-tabs-header">
         <StoryViewTabs />
       </header>

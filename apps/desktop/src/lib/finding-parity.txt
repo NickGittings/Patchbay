@@ -1,0 +1,10 @@
+## Severity-Legend
+- [low] Example
+## Findings
+1.[high] Alpha
+```rs
+
+[low] Example
+```
+###[medium] Beta
+2)[x][low] Gamma

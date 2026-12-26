@@ -14,7 +14,7 @@ export type Block =
 
 export type Inline =
   | { kind: 'text' | 'code' | 'strong' | 'em'; text: string }
-  | { kind: 'link'; text: string; href: string }
+  | { kind: 'link'; text: string; href: string; emphasis?: 'strong' | 'em' }
 
 const LIST_ITEM = /^(\s*)(?:([-+*])|(\d+)[.)])\s+(.*)$/
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/
@@ -130,16 +130,21 @@ export function parseBlocks(text: string): Block[] {
 /** Only explicit, valid web URLs may reach the desktop opener. */
 export function parseInline(text: string): Inline[] {
   const out: Inline[] = []
-  const pushPlain = (segment: string) => {
+  const pushPlain = (segment: string, kind: 'text' | 'em' | 'strong' = 'text') => {
     let last = 0
     for (const url of findWebUrls(segment)) {
       // Leave unclosed Markdown link syntax like `[broken](https://host` as plain text.
       if (segment.slice(Math.max(0, url.start - 2), url.start) === '](') continue
-      if (url.start > last) out.push({ kind: 'text', text: segment.slice(last, url.start) })
-      out.push({ kind: 'link', text: url.text, href: url.href })
+      if (url.start > last) out.push({ kind, text: segment.slice(last, url.start) })
+      out.push({
+        kind: 'link',
+        text: url.text,
+        href: url.href,
+        ...(kind === 'text' ? {} : { emphasis: kind }),
+      })
       last = url.end
     }
-    if (last < segment.length) out.push({ kind: 'text', text: segment.slice(last) })
+    if (last < segment.length) out.push({ kind, text: segment.slice(last) })
   }
   const pattern =
     /(`+)(.+?)\1|\*\*(.+?)\*\*|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\(([^\s()]*(?:\([^\s()]*\)[^\s()]*)*)\)|<(https?:\/\/[^\s<>]+)>/gi
@@ -147,8 +152,8 @@ export function parseInline(text: string): Inline[] {
   for (const m of text.matchAll(pattern)) {
     if (m.index > last) pushPlain(text.slice(last, m.index))
     if (m[2] !== undefined) out.push({ kind: 'code', text: m[2].trim() })
-    else if (m[3] !== undefined) out.push({ kind: 'strong', text: m[3] })
-    else if (m[4] !== undefined) out.push({ kind: 'em', text: m[4] })
+    else if (m[3] !== undefined) pushPlain(m[3], 'strong')
+    else if (m[4] !== undefined) pushPlain(m[4], 'em')
     else if (m[7] !== undefined) {
       const href = webLink(m[7])
       out.push(href ? { kind: 'link', text: m[7], href } : { kind: 'text', text: m[0] })

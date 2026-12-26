@@ -120,7 +120,9 @@ impl FixSelection {
 
 fn fence_after(line: &str, open: Option<(char, usize)>) -> Option<(char, usize)> {
     let trimmed = line.trim_start();
-    let ch = trimmed.chars().next()?;
+    let Some(ch) = trimmed.chars().next() else {
+        return open;
+    };
     if ch != '`' && ch != '~' {
         return open;
     }
@@ -163,8 +165,9 @@ fn is_legend_heading(line: &str) -> bool {
         .trim_matches(['*', '`', '_', ':'])
         .trim()
         .to_ascii_lowercase();
-    heading == "legend"
-        || heading.ends_with(" legend")
+    heading
+        .strip_suffix("legend")
+        .is_some_and(|prefix| !prefix.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
         || matches!(
             heading.as_str(),
             "severities" | "severity levels" | "severity definitions"
@@ -196,11 +199,8 @@ fn parse_tagged_line(line: &str) -> Option<(Severity, String)> {
         let before = rest;
         if rest.starts_with('#') {
             let n = rest.bytes().take_while(|&b| b == b'#').count();
-            let after = &rest[n..];
-            if after.chars().next().is_some_and(char::is_whitespace) {
-                rest = after.trim_start();
-                continue;
-            }
+            rest = rest[n..].trim_start();
+            continue;
         }
         if let Some(after) = rest.strip_prefix(['-', '+', '*'])
             && after.chars().next().is_some_and(char::is_whitespace)
@@ -211,17 +211,13 @@ fn parse_tagged_line(line: &str) -> Option<(Severity, String)> {
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         if digits > 0 {
             let after = &rest[digits..];
-            if let Some(after) = after.strip_prefix(['.', ')'])
-                && after.chars().next().is_some_and(char::is_whitespace)
-            {
+            if let Some(after) = after.strip_prefix(['.', ')']) {
                 rest = after.trim_start();
                 continue;
             }
         }
         for checkbox in ["[ ]", "[x]", "[X]"] {
-            if let Some(after) = rest.strip_prefix(checkbox)
-                && after.chars().next().is_some_and(char::is_whitespace)
-            {
+            if let Some(after) = rest.strip_prefix(checkbox) {
                 rest = after.trim_start();
                 break;
             }
@@ -900,6 +896,10 @@ pub struct Findings {
     /// Numbered findings extracted from `text`, shared across Review and Chat lead.
     #[serde(default)]
     pub items: Vec<FindingItem>,
+    /// Reports in `text` that aren't clean but tag no findings. They have no number to
+    /// skip, so Fix always covers them.
+    #[serde(default)]
+    pub untagged: usize,
 }
 
 /// One reviewer's part of a round's findings.
@@ -1813,6 +1813,7 @@ fn load(root: &Path, branch: &str, limit: usize) -> Option<Findings> {
         truncated: shown.iter().any(|s| s.truncated),
         reviewers,
         items,
+        untagged: shown.iter().filter(|s| untagged_report(s)).count(),
     })
 }
 
@@ -2001,6 +2002,7 @@ pub const HANDOFF_LIMIT: usize = 4 * crate::plans::PLAN_LIMIT;
 /// adapter reads either from the session service, never from the webview.
 #[derive(Debug, Clone)]
 pub struct Session {
+    pub fix_selection: Option<FixSelection>,
     pub cwd: PathBuf,
     pub branch: Option<String>,
 }
@@ -2134,16 +2136,23 @@ fn has_findings(worktree: &Path, branch: &str, clean_ok: bool) -> bool {
     let clean = shown
         .iter()
         .filter(|s| s.truncated || !s.text.trim().is_empty())
-        // As the frontend's `verdictKind`: a counted finding is something to fix, whatever
-        // the verdict line says.
-        .all(|s| {
-            !s.truncated
-                && s.verdict.as_ref().is_some_and(|v| {
-                    let c = &v.counts;
-                    v.clean && c.critical + c.high + c.medium + c.low == 0
-                })
-        });
+        .all(reported_clean);
     written && (clean_ok || !clean)
+}
+
+/// Whether a complete report leaves nothing to fix. As the frontend's `verdictKind`: a
+/// counted finding is something to fix, whatever the verdict line says.
+fn reported_clean(s: &Saved) -> bool {
+    !s.truncated
+        && s.verdict.as_ref().is_some_and(|v| {
+            let c = &v.counts;
+            v.clean && c.critical + c.high + c.medium + c.low == 0
+        })
+}
+
+/// Whether a report has something to fix but no tagged finding to number or skip.
+fn untagged_report(s: &Saved) -> bool {
+    !reported_clean(s) && !s.text.trim().is_empty() && parse_findings(&s.text).is_empty()
 }
 
 fn nothing_to_fix(branch: &str) -> anyhow::Error {
@@ -2159,8 +2168,8 @@ fn nothing_to_fix(branch: &str) -> anyhow::Error {
 ///
 /// # Errors
 /// Fails as [`handoff`] would, when the review is clean and not `clean_ok`, when
-/// every finding is skipped and there are no diff comments, or when neither the
-/// project folder nor a task holds the reviewed worktree.
+/// every finding is skipped with no diff comments or untagged report left, or when
+/// neither the project folder nor a task holds the reviewed worktree.
 pub fn fix_task(
     root: &Path,
     session: &Session,
@@ -2191,9 +2200,10 @@ pub fn fix_task(
         has_findings(&worktree, branch, clean_ok) || has_comments,
         nothing_to_fix(branch)
     );
-    if let Some((_, Some(sel), items)) = &selection
+    if let Some((lanes, Some(sel), items)) = &selection
         && !items.is_empty()
         && sel.comments.is_empty()
+        && !lanes.shown().iter().any(untagged_report)
     {
         let skipped: BTreeSet<u32> = sel
             .findings
@@ -2219,6 +2229,25 @@ pub fn fix_task(
     Ok(None)
 }
 
+/// Capture the selection once for both the launch briefing and its session record.
+///
+/// # Errors
+/// Returns an error if the recorded branch is no longer checked out.
+pub fn capture_selection(session: &mut Session) -> Result<()> {
+    let (worktree, branch) = target(session)?;
+    let lanes = saved(&worktree, branch, HANDOFF_LIMIT);
+    let (head, round) = round_meta(&lanes.round);
+    session.fix_selection = head
+        .as_deref()
+        .and_then(|commit| read_fix_selection(&worktree, branch, Some(commit), Some(&round)))
+        .filter(FixSelection::has_changes)
+        .map(|mut selection| {
+            selection.round = round;
+            selection
+        });
+    Ok(())
+}
+
 /// Inline review `session`'s findings for a fix agent launched at `root`. Grants
 /// no folders: the reviews folder would be writable to the agent. When
 /// `use_selection` is true, applies any matching [`FixSelection`] tied to the
@@ -2239,21 +2268,24 @@ pub fn handoff(
         "This launch isn't in the reviewed worktree"
     );
     let lanes = saved(&worktree, branch, HANDOFF_LIMIT);
+    let mut current;
     let selection = if use_selection {
-        let (reviewed_head, round) = round_meta(&lanes.round);
-        reviewed_head
-            .as_deref()
-            .and_then(|c| read_fix_selection(&worktree, branch, Some(c), Some(&round)))
-            .filter(FixSelection::has_changes)
+        current = session.clone();
+        capture_selection(&mut current)?;
+        current.fix_selection.as_ref()
     } else {
-        None
+        let (head, round) = round_meta(&lanes.round);
+        session
+            .fix_selection
+            .as_ref()
+            .filter(|s| Some(&s.commit) == head.as_ref() && s.round == round)
     };
     let body = match selection {
         Some(sel) => {
             // Number findings from the same PLAN_LIMIT slice that read() and fix_task() show so
             // skips, notes, and #N indices match across Review, CLI, and Fix handoff.
             let indexed = saved(&worktree, branch, crate::plans::PLAN_LIMIT);
-            selected_findings_body(indexed.shown(), branch, &sel)
+            selected_findings_body(indexed.shown(), branch, sel)
         }
         None => findings_body(lanes.shown(), branch, true).ok_or_else(|| no_findings(branch))?,
     };
@@ -2363,26 +2395,20 @@ fn selected_findings_body(all: &[Saved], branch: &str, selection: &FixSelection)
             selected_lines.push(block);
         }
     }
+    for lane in lanes.iter().filter(|s| untagged_report(s)) {
+        selected_lines.push(format!(
+            "#### Reviewer: {}\n\n{}",
+            lane.lane(),
+            lane.text.trim()
+        ));
+    }
     let selected_section = if !selected_lines.is_empty() {
         format!(
             "### Selected findings to fix\n\n{}",
             selected_lines.join("\n\n")
         )
     } else if items.is_empty() && !lanes.is_empty() {
-        let raw = lanes
-            .iter()
-            .map(|s| s.text.trim())
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let is_clean = lanes
-            .iter()
-            .all(|s| !s.truncated && s.verdict.as_ref().is_some_and(|v| v.clean));
-        if is_clean || raw.is_empty() {
-            "### Selected findings to fix\n\nNo review findings were reported; address the diff line comments below.".into()
-        } else {
-            format!("### Selected findings to fix\n\n{raw}")
-        }
+        "### Selected findings to fix\n\nNo review findings were reported; address the diff line comments below.".into()
     } else {
         "### Selected findings to fix\n\nNo review findings are selected; address the diff line comments below.".into()
     };
@@ -2614,6 +2640,20 @@ pub fn resume_roots(root: &Path, spec: &SessionSpec) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn finding_numbers_match_review_cards() {
+        let items = parse_findings(include_str!(
+            "../../../apps/desktop/src/lib/finding-parity.txt"
+        ));
+        assert_eq!(
+            items
+                .iter()
+                .map(|i| (i.index, i.title.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "Alpha"), (2, "Beta"), (3, "Gamma")]
+        );
+    }
+
+    #[test]
     fn parse_findings_numbers_across_reviewers_and_skips_legends_and_fences() {
         let text = "\u{feff}## Reviewer: Alpha\n\nVerdict: issues\nCounts: {\"high\":1,\"low\":1}\n\n## Legend\n- [critical] Example only\n\n## Findings\n- [high]: Missing check\n  Details in line 1.\n```\n- [critical] Quoted inside fence\n```\n**[low] Minor tidy**\n\n## Reviewer: Beta\n\nVerdict: issues\n1. [medium] Second reviewer issue\n- [high] [low]\n";
         let items = parse_findings(text);
@@ -2703,6 +2743,23 @@ mod tests {
         assert!(selected_body.contains("even if they appeared earlier in this conversation"));
         assert!(selected_body.contains("### Diff line comments (commit"));
         assert!(selected_body.contains("src/app.rs:12 (new): Check bounds"));
+
+        let mut restart = session(&f.dir, Some(&f.request.branch));
+        capture_selection(&mut restart).unwrap();
+        write_fix_selection(
+            &f.dir,
+            &f.request.branch,
+            FixSelection {
+                commit: head.clone(),
+                ..FixSelection::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            handoff(&f.dir, &restart, false).unwrap().body,
+            selected_body
+        );
+        write_fix_selection(&f.dir, &f.request.branch, saved.clone()).unwrap();
 
         // Auto handoff (use_selection = false) ignores FixSelection.
         let auto_body = handoff(&f.dir, &session(&f.dir, Some(&f.request.branch)), false)
@@ -3551,6 +3608,7 @@ mod tests {
 
     fn session(cwd: &Path, branch: Option<&str>) -> Session {
         Session {
+            fix_selection: None,
             cwd: cwd.into(),
             branch: branch.map(Into::into),
         }
@@ -4676,6 +4734,57 @@ mod tests {
         {
             context::remove_owned_briefing_file(&file);
         }
+    }
+
+    #[test]
+    fn selected_briefing_keeps_untagged_reviewers() {
+        let f = Fixture::new();
+        let (one, a) = prepare_lane(&f, "first", "mixed");
+        let (two, b) = prepare_lane(&f, "second", "mixed");
+        save_at(&a, "Verdict: issues\n[high] Tagged issue", true);
+        save_at(&b, "Verdict: issues\nUntagged issue", true);
+        let lanes = saved(&f.dir, &f.request.branch, crate::plans::PLAN_LIMIT);
+        let body =
+            selected_findings_body(lanes.shown(), &f.request.branch, &FixSelection::default());
+        assert!(
+            body.contains("#1 [high]") && body.contains("Untagged issue"),
+            "{body}"
+        );
+
+        // Skipping every tagged finding leaves the untagged report to fix.
+        let findings = read(&f.dir, &f.request.branch).unwrap();
+        assert_eq!((findings.items.len(), findings.untagged), (1, 1));
+        write_fix_selection(
+            &f.dir,
+            &f.request.branch,
+            FixSelection {
+                commit: findings.reviewed_head.unwrap(),
+                round: findings.round,
+                findings: vec![FindingChoice {
+                    index: 1,
+                    skip: true,
+                    note: String::new(),
+                }],
+                comments: Vec::new(),
+            },
+        )
+        .unwrap();
+        let reviewed = session(&f.dir, Some(&f.request.branch));
+        fix_task(&f.dir, &reviewed, false, true).unwrap();
+        let body = handoff(&f.dir, &reviewed, true).unwrap().body;
+        let (selected, skipped) = body.split_once("### Skipped findings").unwrap();
+        assert!(selected.contains("Untagged issue") && !selected.contains("[high]"));
+        assert!(skipped.contains("#1 [high]"));
+
+        // A clean report beside it leaves nothing once the tagged finding is skipped.
+        save_at(&b, "Verdict: clean\nNothing to report", true);
+        assert_eq!(read(&f.dir, &f.request.branch).unwrap().untagged, 0);
+        let error = fix_task(&f.dir, &reviewed, false, true).unwrap_err();
+        assert!(
+            error.to_string().contains("All findings are skipped"),
+            "{error}"
+        );
+        cleanup([one, two]);
     }
 
     #[test]

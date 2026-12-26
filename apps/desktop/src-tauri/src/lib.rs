@@ -2565,7 +2565,7 @@ impl RootLaunch {
         {
             setup = Some(setup_warning(warning));
         }
-        let fix =
+        let mut fix =
             match (kickoff, review_session) {
                 (Some(context::Kickoff::FixFindings), Some(session)) => Some(context::Fix::Review(
                     recorded_review(bridge, &project_id, &session)?,
@@ -2575,6 +2575,11 @@ impl RootLaunch {
                 )),
                 _ => None,
             };
+        if auto.is_none()
+            && let Some(context::Fix::Review(review)) = &mut fix
+        {
+            patchbay_core::reviews::capture_selection(review).map_err(err)?;
+        }
         // A review covers the whole branch, so its fix isn't limited to the highlights.
         let component_ids = if fix.is_some() {
             Vec::new()
@@ -2614,7 +2619,7 @@ impl RootLaunch {
                 &selected,
                 kickoff,
                 fix.as_ref(),
-                auto.is_none(),
+                false,
             )
             .map_err(err)?
         };
@@ -2639,7 +2644,10 @@ impl RootLaunch {
         // Recorded so a later start of this terminal is still a fix (`recorded_fix`), even
         // one that starts plainly while its branch is away.
         metadata.branch = match fix {
-            Some(context::Fix::Review(r) | context::Fix::Again(Some(r))) => r.branch,
+            Some(context::Fix::Review(r) | context::Fix::Again(Some(r))) => {
+                metadata.fix_selection = r.fix_selection;
+                r.branch
+            }
             _ => None,
         };
         let mut spec = if purpose == patchbay_core::pty::LaunchPurpose::Chat {
@@ -3299,6 +3307,7 @@ fn recorded_review(
         })
         .ok_or("Unknown review session")?;
     Ok(patchbay_core::reviews::Session {
+        fix_selection: None,
         cwd: record.spec.cwd,
         branch: record.metadata.branch,
     })
@@ -3321,6 +3330,7 @@ fn recorded_fix(
             && r.metadata.task.as_deref() == task)
             .then_some(r.metadata.branch?)
             .map(|branch| patchbay_core::reviews::Session {
+                fix_selection: r.metadata.fix_selection,
                 cwd: r.spec.cwd,
                 branch: Some(branch),
             })
@@ -4400,7 +4410,7 @@ async fn terminal_open_reference(
             })?;
         target.path = resolved.to_string_lossy().into_owned();
         if resolve_only.unwrap_or(false) {
-            return Ok(Some(serde_json::json!({"target": target, "projectId": record.metadata.project_id, "task": record.metadata.task})));
+            return Ok(Some(serde_json::json!({"target": target, "isDir": resolved.is_dir(), "projectId": record.metadata.project_id, "task": record.metadata.task})));
         }
         navigation::open(&navigation::preferences().map_err(err)?, &roots, &target).map_err(err)?;
         Ok(None)

@@ -260,9 +260,7 @@ function roundExcerpt(
     current.reviewedHead && head && current.reviewedHead !== head
       ? `Reviewed commit ${shortSha(current.reviewedHead)}; the branch head is now ${shortSha(head)}.\n`
       : ''
-  const skipped = new Set(
-    (selection?.findings ?? []).filter((f) => f.skip).map((f) => f.index),
-  )
+  const skipped = new Set((selection?.findings ?? []).filter((f) => f.skip).map((f) => f.index))
   const items = current.items ?? []
   const numbered = items.length
     ? `Numbered findings (matching Review):\n${items
@@ -271,7 +269,8 @@ function roundExcerpt(
           const skip = skipped.has(item.index) ? ' [skipped]' : ''
           return `#${item.index} [${item.severity}]${who} ${item.title}${skip}`
         })
-        .join('\n')}\n\n`
+        .join('\n')
+        .slice(0, 8000)}\n\n`
     : ''
   const comments = selection?.comments.length
     ? `Saved diff line comments: ${selection.comments.length}\n`

@@ -187,7 +187,7 @@ export default function ReviewView() {
   )
   const commentCommit = commentableCommit(findings?.findings, source, reviewing)
   const diffCommenting =
-    !history && source?.branch && commentCommit
+    !history && source?.branch && commentCommit && fixSelection.loaded
       ? {
           commit: commentCommit,
           comments: fixSelection.selection?.comments ?? [],
@@ -200,7 +200,7 @@ export default function ReviewView() {
         }
       : undefined
   const findingsSelectionControls =
-    source?.branch && selectionCommit
+    source?.branch && selectionCommit && fixSelection.loaded
       ? {
           selection: fixSelection.selection,
           onChangeChoice: (
@@ -357,6 +357,12 @@ export default function ReviewView() {
 
   return (
     <div className="workspace review-view">
+      {fixSelection.error && (
+        <div role="alert">
+          Fix selection error — {fixSelection.error}{' '}
+          <button onClick={fixSelection.retry}>Retry</button>
+        </div>
+      )}
       {reviewDialog && source?.branch && (
         <ReviewAgentDialog
           key={`${projectId}/${source.path}/${source.branch}`}

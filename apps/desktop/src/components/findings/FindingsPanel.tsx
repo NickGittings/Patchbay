@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useRef, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useClockTick } from '../../lib/clock'
 import { parseFindings, severityCounts, type FileRef } from '../../lib/findings'
 import { findingChoiceMap } from '../../lib/fixSelection'
@@ -115,7 +115,12 @@ function FindingNoteInput({
   useEffect(() => {
     setDraft(saved)
   }, [saved])
+  const cancelled = useRef(false)
   const commit = () => {
+    if (cancelled.current) {
+      cancelled.current = false
+      return
+    }
     if (draft.trim() !== saved.trim()) onSave(draft)
   }
   return (
@@ -129,9 +134,9 @@ function FindingNoteInput({
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
-          commit()
           e.currentTarget.blur()
         } else if (e.key === 'Escape') {
+          cancelled.current = true
           setDraft(saved)
           e.currentTarget.blur()
         }
@@ -340,9 +345,15 @@ export default function FindingsPanel({
               {' — '}Skipping only scopes Fix; verdict and Auto’s merge gate are unchanged.
             </span>
             <span className="spacer" />
-            <button type="button" className="findings-collapse" onClick={selectionControls.onReset}>
-              Reset selection
-            </button>
+            {!!selectionControls.selection?.findings.length && (
+              <button
+                type="button"
+                className="findings-collapse"
+                onClick={selectionControls.onReset}
+              >
+                Reset selection
+              </button>
+            )}
           </div>
         )}
         {selectionControls && comments.length > 0 && (

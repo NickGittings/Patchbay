@@ -25,3 +25,5 @@ Chat supports `@` mentions of board items in the composer. The lead can read and
 ### Board tabs
 
 `StoryBoard.tsx` splits stories across **Active** (default: `planned`, `building`, `reviewing`, `merging`), **Backlog** (`backlog`), and **Completed** (`done`) tabs (`STORY_BOARD_TABS`, `storyTab`, `tabHierarchy`, `tabCounts` in `lib/stories.ts`). Each tab displays live counts, preserves epic → feature → story grouping without empty epics, features, or unassigned groups, and shows a stage filter on the Stories column only while on **Active**. Drag-and-drop and `Alt+↑/↓` priority sorting stay available on **Backlog** (when not searching) and on **Active** with stage `All`, reordering against visible siblings. Live status changes move stories between tabs without closing or discarding an open `StoryEditor`; saving a brand-new story switches to the tab matching its saved status.
+
+Add feature and Add story use the selected epic and feature respectively, even when the current tab hides that parent's empty subtree.

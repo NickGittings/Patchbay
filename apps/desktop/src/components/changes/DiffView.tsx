@@ -141,6 +141,7 @@ export default function DiffView({
   const [composerState, setComposerState] = useState<{
     key: string
     target: DiffCommentTarget
+    draft?: string
   } | null>(null)
   const projectId = useStore((s) => s.project?.id)
   const key = `${projectId}\0${componentId}\0${base ?? ''}\0${history?.repo ?? ''}\0${history?.commit.hash ?? ''}\0${worktree ?? ''}\0${path ?? ''}`
@@ -148,9 +149,7 @@ export default function DiffView({
   const normalizedPath = path?.replace(/\\/g, '/').replace(/^\.\//, '') ?? ''
   const fileComments = useMemo(
     () =>
-      activeCommenting
-        ? activeCommenting.comments.filter((c) => c.path === normalizedPath)
-        : [],
+      activeCommenting ? activeCommenting.comments.filter((c) => c.path === normalizedPath) : [],
     [activeCommenting, normalizedPath],
   )
   const composer = composerState?.key === key && activeCommenting ? composerState.target : null
@@ -230,6 +229,8 @@ export default function DiffView({
                 ? {
                     comments: fileComments,
                     composer,
+                    draft: composerState?.draft ?? composer?.editing?.text ?? '',
+                    onDraft: (draft) => setComposerState((prev) => prev && { ...prev, draft }),
                     onOpenComposer: (target) => setComposerState({ key, target }),
                     onCancelComposer: () => setComposerState(null),
                     onSubmitComment: submitComment,

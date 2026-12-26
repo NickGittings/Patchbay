@@ -46,6 +46,7 @@ fn validate_notes_url(raw: &str) -> String {
     };
     if url.scheme() == "https"
         && url.host_str() == Some("github.com")
+        && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
         && url.path().starts_with(ALLOWED_RELEASE_PATH_PREFIX)
@@ -62,6 +63,7 @@ fn allowed_api_redirect(location: &str, base: &Url) -> Result<Url> {
     ensure!(
         next.scheme() == "https"
             && next.host_str() == Some(API_HOST)
+            && next.port().is_none()
             && next.username().is_empty()
             && next.password().is_none(),
         "Refusing redirect outside https://{API_HOST}"
@@ -239,6 +241,11 @@ mod tests {
                 &base
             )
             .is_ok()
+        );
+        assert!(allowed_api_redirect("https://api.github.com:8080/x", &base).is_err());
+        assert_eq!(
+            validate_notes_url("https://github.com:8080/NickGittings/Patchbay/releases/tag/v1"),
+            RELEASES_FALLBACK_URL
         );
         assert!(allowed_api_redirect("https://evil.example/x", &base).is_err());
         assert!(allowed_api_redirect("http://api.github.com/x", &base).is_err());

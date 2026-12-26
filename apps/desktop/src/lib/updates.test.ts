@@ -59,7 +59,10 @@ test('daily cache timing and dismissal gating behave properly', () => {
     ),
   ).toBe(false)
   expect(
-    shouldShowUpdateNotice({}, { result: { ...sample, latest: '0.3.0' }, dismissedVersion: '0.2.0' }),
+    shouldShowUpdateNotice(
+      {},
+      { result: { ...sample, latest: '0.3.0' }, dismissedVersion: '0.2.0' },
+    ),
   ).toBe(true)
 })
 
@@ -68,5 +71,8 @@ test('release notes url rejects untrusted destinations', () => {
     'https://github.com/NickGittings/Patchbay/releases/tag/v0.2.0',
   )
   expect(safeReleaseNotesUrl('https://evil.example/Patchbay')).toBe(RELEASES_URL)
+  expect(safeReleaseNotesUrl('https://github.com:8080/NickGittings/Patchbay/releases/tag/v1')).toBe(
+    RELEASES_URL,
+  )
   expect(safeReleaseNotesUrl('javascript:alert(1)')).toBe(RELEASES_URL)
 })

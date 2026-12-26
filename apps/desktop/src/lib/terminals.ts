@@ -74,9 +74,7 @@ function showLinkTooltip(owner: string, event: MouseEvent, destination: string, 
 const MODIFIER_LABEL = isMac ? '⌘-click' : 'Ctrl+click'
 
 function webLinkHint(term: Terminal) {
-  return term.modes.mouseTrackingMode !== 'none'
-    ? `${MODIFIER_LABEL} to open`
-    : 'Click to open'
+  return term.modes.mouseTrackingMode !== 'none' ? `${MODIFIER_LABEL} to open` : 'Click to open'
 }
 
 function shouldOpenWebLink(term: Terminal, e: Entry, event: MouseEvent): boolean {
@@ -440,10 +438,7 @@ function entry(sessionId: string): Entry {
     }
     const onMouseUp = () => {
       created.mouseDownPos = undefined
-      queueMicrotask(() => {
-        created.hadSelectionOnMouseDown = false
-        created.pointerDragged = false
-      })
+      // Keep the gesture guards through native xterm activation, until the next mousedown.
     }
     const onHide = () => hideLinkTooltip(sessionId)
     const win = typeof window !== 'undefined' ? window : undefined
@@ -703,6 +698,7 @@ export function detachHost(
 ): boolean {
   const e = registry.get(sessionId)
   if (!e) return false
+  hideLinkTooltip(sessionId)
   if (!options?.hidden) e.hosts.delete(host)
   else e.hiddenHosts.add(host)
   for (const candidate of e.hosts.keys()) if (!candidate.isConnected) e.hosts.delete(candidate)

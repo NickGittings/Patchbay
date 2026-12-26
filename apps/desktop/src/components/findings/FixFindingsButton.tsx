@@ -1,6 +1,11 @@
 import { useState } from 'react'
 import { reviewWorktreeBusy } from '../../lib/reviewAgents'
-import { fixButtonLabel, selectionSummary, useFixSelection } from '../../lib/fixSelection'
+import {
+  flushFixSelection,
+  fixButtonLabel,
+  selectionSummary,
+  useFixSelection,
+} from '../../lib/fixSelection'
 import WorkFeedback from '../WorkFeedback'
 import { autoBlocker, workError } from '../../lib/workBlocker'
 import { launchFix, taskOfWorktree } from '../../lib/launchStage'
@@ -25,7 +30,11 @@ export default function FixFindingsButton({
   /** Fixing is the worktree's next step. */
   primary?: boolean
 }) {
-  const { selection } = useFixSelection(
+  const {
+    selection,
+    loaded,
+    error: saveError,
+  } = useFixSelection(
     record.metadata.projectId,
     record.metadata.branch,
     findings?.reviewedHead,
@@ -68,7 +77,7 @@ export default function FixFindingsButton({
     <>
       <button
         className={primary ? 'primary' : undefined}
-        disabled={starting || reviewing || !!refused || !!blocked}
+        disabled={!loaded || !!saveError || starting || reviewing || !!refused || !!blocked}
         title={
           reviewing
             ? 'Wait for the review to finish (or exit the reviewer); findings may still be partial'
@@ -79,7 +88,13 @@ export default function FixFindingsButton({
         onClick={() => {
           setStarting(true)
           setError(undefined)
-          void launchFix('manual', record, 'follow')
+          void flushFixSelection(
+            record.metadata.projectId,
+            record.metadata.branch ?? '',
+            findings?.reviewedHead ?? '',
+            findings?.round,
+          )
+            .then(() => launchFix('manual', record, 'follow'))
             .catch((e) => setError({ id: record.id, error: workError(e) }))
             .finally(() => setStarting(false))
         }}
