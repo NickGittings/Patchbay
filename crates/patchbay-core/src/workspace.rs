@@ -247,6 +247,10 @@ pub fn store_lock(process: &'static std::sync::Mutex<()>, path: &Path) -> Result
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().context("Missing parent directory")?;
     private_dir(parent)?;
+    write_prepared(path, bytes)
+}
+pub(crate) fn write_prepared(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().context("Missing parent directory")?;
     let tmp = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut options = OpenOptions::new();

@@ -389,6 +389,28 @@ pub struct Snapshot {
     pub notice: Option<String>,
 }
 
+impl Snapshot {
+    pub(crate) fn without_data(&self) -> Self {
+        Self {
+            data: Vec::new(),
+            chat_startup: self.chat_startup,
+            launch_directory: self.launch_directory.clone(),
+            truncated: self.truncated,
+            end: self.end,
+            generation: self.generation,
+            running: self.running,
+            exit_code: self.exit_code,
+            started_ms: self.started_ms,
+            exited_ms: self.exited_ms,
+            status: self.status.clone(),
+            activity: self.activity.clone(),
+            progress: self.progress.clone(),
+            replies: self.replies.clone(),
+            last_reply: self.last_reply,
+            notice: self.notice.clone(),
+        }
+    }
+}
 /// The last non-empty line of terminal output, without escape sequences.
 /// Skips the `logout` bash prints when a login shell's command calls `exit`.
 pub(crate) fn last_line(data: &[u8]) -> Option<String> {

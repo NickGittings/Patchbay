@@ -18,6 +18,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod briefing;
+mod output;
 pub(crate) use briefing::PendingBriefing;
 pub use briefing::with_pending_briefing;
 
@@ -66,7 +67,7 @@ const EVENT_CAP: usize = 8 * 1024 * 1024;
 pub const POLL_LIMIT: usize = 512;
 /// Earlier incarnations kept per session, oldest dropped first.
 const MAX_HISTORY: usize = 3;
-/// Output kept for earlier incarnations and in `sessions.json`. Live backlogs hold more for
+/// Output kept for earlier incarnations and on disk. Live backlogs hold more for
 /// replay, but persisting them in full would rewrite several MiB per session on every save.
 const PERSISTED_OUTPUT: usize = 512 * 1024;
 /// How much of a finished run's output is searched for a provider's resume hint.
@@ -1378,7 +1379,7 @@ pub struct Service {
     operation: Mutex<()>,
     submissions: Mutex<HashMap<String, (u64, u64)>>,
     bulk_stop: Mutex<()>,
-    persistence: Mutex<()>,
+    persistence: Mutex<output::Files>,
     instance: String,
     dir: PathBuf,
     /// Records, lifecycle or replies changed: persisted within `SAVE_DIRTY`.
@@ -1496,6 +1497,7 @@ fn damaged_floor(dir: &Path) -> Result<u64> {
 impl Service {
     fn load(dir: &Path) -> Result<Arc<Self>> {
         let mut records = read_records(&dir.join("sessions.json"))?;
+        let files = output::Files::load(dir, &mut records)?;
         for record in records.values_mut() {
             if record.briefing_backup.is_none() {
                 record.briefing_backup = crate::context::briefing_backup(&record.spec);
@@ -1547,7 +1549,7 @@ impl Service {
             operation: Mutex::new(()),
             submissions: Mutex::default(),
             bulk_stop: Mutex::new(()),
-            persistence: Mutex::new(()),
+            persistence: Mutex::new(files),
             instance: uuid::Uuid::new_v4().to_string(),
             dir: dir.into(),
             dirty: AtomicBool::new(true),
@@ -1687,6 +1689,7 @@ impl Service {
         })
     }
     /// Every record with its live snapshot, output included, for persistence.
+    #[cfg(test)]
     fn list(&self) -> Vec<Record> {
         self.records
             .lock()
@@ -1777,21 +1780,7 @@ impl Service {
             .collect()
     }
     fn persist(&self) -> Result<()> {
-        let _persistence = self.persistence.lock().unwrap();
-        let records: BTreeMap<_, _> = self
-            .list()
-            .into_iter()
-            .map(|mut r| {
-                if let Some(snapshot) = &mut r.snapshot {
-                    snapshot.keep_tail(PERSISTED_OUTPUT);
-                }
-                (r.id.clone(), r)
-            })
-            .collect();
-        let path = self.dir.join("sessions.json");
-        let bytes = serde_json::to_vec(&records)?;
-        let _ = recovery::keep_previous(&path);
-        atomic_write(&path, &bytes)
+        self.persistence.lock().unwrap().persist(self)
     }
     /// Consume dirty flags before writing so concurrent updates survive the save.
     fn save_if_due(
@@ -4294,8 +4283,35 @@ fn serve_with(
     })?;
     let token = Arc::new(endpoint.token);
     let mut idle = Instant::now();
-    let mut saved = Instant::now();
-    let mut saved_deferred = Instant::now();
+    let (finish, rx) = std::sync::mpsc::channel::<()>();
+    let saver = {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            let mut saved = Instant::now();
+            let mut saved_deferred = Instant::now();
+            while matches!(
+                rx.recv_timeout(Duration::from_millis(25)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                match service.save_if_due(
+                    saved.elapsed() >= SAVE_DIRTY,
+                    saved_deferred.elapsed() >= SAVE_DEFERRED,
+                    || service.persist(),
+                ) {
+                    Ok(true) => {
+                        saved = Instant::now();
+                        saved_deferred = Instant::now();
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("Session persistence failed: {e}");
+                        saved = Instant::now();
+                        saved_deferred = saved;
+                    }
+                }
+            }
+        })
+    };
     let mut owner_checked = Instant::now();
     let next = AtomicUsize::new(1);
     let mut accept_failures = 0_u32;
@@ -4335,22 +4351,6 @@ fn serve_with(
             }
         }
         service.capture_conversations();
-        match service.save_if_due(
-            saved.elapsed() >= SAVE_DIRTY,
-            saved_deferred.elapsed() >= SAVE_DEFERRED,
-            || service.persist(),
-        ) {
-            Ok(true) => {
-                saved = Instant::now();
-                saved_deferred = Instant::now();
-            }
-            Ok(false) => {}
-            Err(e) => {
-                eprintln!("Session persistence failed: {e}");
-                saved = Instant::now();
-                saved_deferred = saved;
-            }
-        }
         if owner_checked.elapsed() >= OWNER_CHECK {
             owner_checked = Instant::now();
             drop(service.watch_owner());
@@ -4385,6 +4385,8 @@ fn serve_with(
             std::thread::sleep(Duration::from_millis(25));
         }
     }
+    drop(finish);
+    saver.join().expect("session saver");
     service.capture_conversations();
     service.persist()?;
     match std::fs::remove_file(dir.join("endpoint.json")) {
@@ -4436,6 +4438,27 @@ fn serve_connection(
     service.disconnected(&client);
 }
 
+impl Record {
+    fn metadata_only(&self) -> Self {
+        let r = self;
+        Record {
+            id: r.id.clone(),
+            metadata: r.metadata.clone(),
+            spec: r.spec.clone(),
+            snapshot: r.snapshot.as_ref().map(Snapshot::without_data),
+            history: r.history.iter().map(Snapshot::without_data).collect(),
+            launch_command: r.launch_command.clone(),
+            restart_context: r.restart_context.clone(),
+            briefing_backup: r.briefing_backup.clone(),
+            role_briefed: false,
+            conversation_briefing: r.conversation_briefing.clone(),
+            interrupted: r.interrupted,
+            request_ids: r.request_ids.clone(),
+            handed_to: r.handed_to.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4461,6 +4484,64 @@ mod tests {
             event_size(&progress(Some(vec![step; 30]))),
             30 * 400 * 4 + 1024
         );
+    }
+    #[test]
+    fn output_migration_retries_and_preserves_unchanged_incarnations() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        seed_history(&service, &dir, 2);
+        let path = dir.join("sessions.json");
+        let folder = dir.join("session-output");
+        let mut records = service.records.lock().unwrap().clone();
+        for r in records.values_mut() {
+            r.snapshot.as_mut().unwrap().generation = 4;
+            for (i, h) in r.history.iter_mut().enumerate() {
+                h.generation = u64::try_from(i).unwrap() + 1;
+                h.data[0] = u8::try_from(i).unwrap();
+            }
+        }
+        let legacy = serde_json::to_vec(&records).unwrap();
+        atomic_write(&path, &legacy).unwrap();
+        std::fs::write(&folder, b"blocked").unwrap();
+        let migration = Service::load(&dir).unwrap();
+        assert!(migration.persist().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), legacy);
+        std::fs::remove_file(&folder).unwrap();
+        migration.persist().unwrap();
+        let mut old = read_records(&path).unwrap();
+        assert!(old["0"].history[0].data.is_empty());
+        let file = folder.join(format!(
+            "{}-4.out",
+            crate::workspace::session_id("output", "0", "")
+        ));
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        old.get_mut("1").unwrap().snapshot = records["1"].snapshot.clone();
+        old.get_mut("1")
+            .unwrap()
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .generation = 5;
+        atomic_write(&path, &serde_json::to_vec(&old).unwrap()).unwrap();
+        let upgraded = Service::load(&dir).unwrap();
+        for r in upgraded.list() {
+            assert_eq!(r.snapshot.unwrap().data, vec![b'x'; PERSISTED_OUTPUT]);
+            for h in r.history {
+                assert_eq!(u64::from(h.data[0]) + 1, h.generation);
+            }
+        }
+        upgraded.persist().unwrap();
+        upgraded.persist().unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            modified
+        );
+        std::fs::write(&file, b"bad").unwrap();
+        let damaged = Service::load(&dir).unwrap();
+        assert!(damaged.list()[0].snapshot.as_ref().unwrap().truncated);
+        damaged.persist().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"bad");
+        std::fs::remove_dir_all(dir).unwrap();
     }
     fn seed_history(service: &Service, dir: &Path, count: usize) {
         let snapshot = serde_json::json!({
