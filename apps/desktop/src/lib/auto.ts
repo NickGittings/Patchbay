@@ -2736,20 +2736,30 @@ export async function redirectAuto(
   by: AutoActor = 'user',
   reason = '',
   check?: () => void,
+  cited?: string,
 ) {
   checkAutoStop(projectId, task)
   await checkRedirect(projectId, task, expected, stage)
   check?.()
-  const text =
+  const baseText =
     (by === 'lead' ? 'Lead' : 'You') +
     (expected.stage === stage
       ? ' restarted '
       : ' changed Auto from ' + STAGE_LABELS[expected.stage] + ' to ') +
     STAGE_LABELS[stage] +
     (reason ? ' — ' + reason : '')
-  await stopConfirmedAuto(projectId, task, expected, by, { stage, reason: text, check })
+  const runReason = cited ? `${baseText} — “${cited}”` : baseText
+  await stopConfirmedAuto(projectId, task, expected, by, { stage, reason: runReason, check })
   const { logAutoChange } = await import('./simpleActions')
-  logAutoChange(projectId, task, stage, SET_AUTO_STAGE, by === 'lead' ? 'lead' : 'manual', text)
+  logAutoChange(
+    projectId,
+    task,
+    stage,
+    SET_AUTO_STAGE,
+    by === 'lead' ? 'lead' : 'manual',
+    baseText,
+    cited,
+  )
 }
 
 /** Stop owned work before releasing the lease or redirecting within it. */
@@ -2978,22 +2988,24 @@ export function skipStage(
   task: string | null,
   by: AutoActor = 'user',
   expected = autoRun(projectId, task),
+  cited?: string,
 ) {
   return trackAutoControl(projectId, task, () => {
     if (!expected || expected !== autoRun(projectId, task) || expected.status === 'running')
       throw new Error('Auto changed before the stage could be skipped.')
-    return skip(projectId, task, by)
+    return skip(projectId, task, by, cited)
   })
 }
 
-async function skip(projectId: string, task: string | null, by: AutoActor) {
+async function skip(projectId: string, task: string | null, by: AutoActor, cited?: string) {
   cancelAutoResume(projectId, task)
   const run = autoRun(projectId, task)
   if (!run || run.status === 'running')
     throw new Error('Auto changed before the stage could be skipped.')
   const override = canOverrideValidation(run)
   const actor = by === 'lead' ? 'the lead' : 'you'
-  const reason = override ? `${overrideMessage(run)} by ${actor}` : `Stage skipped by ${actor}`
+  const baseReason = override ? `${overrideMessage(run)} by ${actor}` : `Stage skipped by ${actor}`
+  const reason = cited ? `${baseReason} — “${cited}”` : baseReason
   if (run.stage === 'scan') {
     if (!run.scanRound) throw new Error('Start scanning before continuing with findings')
     await controlProviderRun(projectId, run.scanRound, { kind: 'continueScan' })

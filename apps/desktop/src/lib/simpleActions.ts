@@ -137,8 +137,16 @@ export function logAutoChange(
   action: typeof SET_AUTO_STAGE | typeof AUTO_CONTROL,
   origin: 'lead' | 'manual',
   text: string,
+  cited?: string,
 ) {
-  const entry = { kind: 'action' as const, action, stage: simpleStageOf(stage), origin, text }
+  const entry = {
+    kind: 'action' as const,
+    action,
+    stage: simpleStageOf(stage),
+    origin,
+    text,
+    ...(cited ? { cited } : {}),
+  }
   const state = projectStateOf(projectId)
   const branch = state && workspaceOf(state, task).auto?.branch
   logSimple(projectId, task, !task && branch ? { ...entry, text: branch + ' · ' + text } : entry)

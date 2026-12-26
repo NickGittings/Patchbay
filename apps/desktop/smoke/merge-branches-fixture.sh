@@ -67,7 +67,7 @@ for line in sys.stdin:
     if prompt.startswith('Merge the fixture branch'):
         with tempfile.NamedTemporaryFile(mode='w') as settings:
             # The fixture review reports a finding, so the merge gate needs the user's go-ahead.
-            json.dump({'mergeAnyway': True}, settings)
+            json.dump({'mergeAnyway': True, 'instruction': 'Merge the fixture branch'}, settings)
             settings.flush()
             subprocess.run([os.environ['PATCHBAY_CLI'], 'agent', 'team-request', '--id', 'fixture-merge',
                             '--action', 'startMerge', '--file', settings.name], check=True)

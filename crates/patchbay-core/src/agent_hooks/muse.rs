@@ -53,6 +53,8 @@ pub(crate) struct LaunchRecord {
     pub report_dir: Option<PathBuf>,
     #[serde(default)]
     pub secret_guard: bool,
+    #[serde(default)]
+    pub read_only_lead: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -902,6 +904,7 @@ mod tests {
             provider: "muse".into(),
             report_dir: Some(report_dir.clone()),
             secret_guard: true,
+            read_only_lead: false,
             component: Some("plan".into()),
             bridge_endpoint: Some(dir.join("endpoint")),
             bridge_token: Some("tok-1".into()),

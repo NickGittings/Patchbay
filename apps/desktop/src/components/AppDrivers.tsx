@@ -20,6 +20,7 @@ import { startExtensionHost, refreshExtensions } from '../extensions/host'
 import { listen } from '@tauri-apps/api/event'
 import { syncAgentProject, BRANCHES_CHANGED_EVENT, GIT_DIRTY_EVENT } from '../lib/ipc'
 import { invalidateGitRefresh, requestGitRefresh } from '../lib/git'
+import { recordGitChange } from '../lib/projectWrites'
 import { cancelBranchRefreshes, scheduleBranchRefresh } from '../lib/mainWorktree'
 import { watchMainBranch } from '../lib/mainBranchReset'
 import { syncCurrentRoots } from '../lib/access'
@@ -36,6 +37,7 @@ function useGitRefresh() {
     let stopped = false
     // Watchers name their project; window focus sends no payload (null): refresh the active one.
     const unlisten = listen<string | null>(GIT_DIRTY_EVENT, (event) => {
+      recordGitChange(event.payload)
       if (!stopped) void requestGitRefresh(event.payload ?? undefined)
     })
     // Branches change outside the app too (an agent's `git switch` rewrites `HEAD`). The watcher

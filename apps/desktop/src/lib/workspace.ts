@@ -11,7 +11,7 @@ import {
 } from './notificationSettings'
 import { restoredAgentDefaults } from './agentRoles'
 import { DANGEROUSLY_APPROVE_PERMISSIONS } from './agentPermissions'
-import { AGENT_MODELS } from './agentModels'
+import { AGENT_MODELS, validModel } from './agentModels'
 import { mergeRestoredHookSources } from './agentHooks'
 import { isBuildTab } from './buildTabs'
 import { restoredSimple } from './simple'
@@ -85,6 +85,7 @@ export function workspaceDocument(): WorkspaceDocument {
               planActive: state.planActive,
               storyBoard: state.storyBoard,
               planStory: state.planStory,
+              planModels: state.planModels,
               planStoryTerminal: state.planStoryTerminal,
               planStartedWith: state.planStartedWith,
               validatorDeclined: state.validatorDeclined,
@@ -169,6 +170,14 @@ export function restoredLayout(
   nested = false,
 ): Partial<ProjectState> {
   const out: Partial<ProjectState> = {}
+  const models = layout.planModels
+  out.planModels = undefined
+  if (models && typeof models === 'object' && !Array.isArray(models)) {
+    const valid = Object.entries(models).filter(
+      ([id, model]) => id.trim() && typeof model === 'string' && validModel(model),
+    )
+    if (valid.length) out.planModels = Object.fromEntries(valid)
+  }
   out.auto = restoredAuto(layout.auto)
   out.simple = restoredSimple(layout.simple)
   out.planStory = typeof layout.planStory === 'string' ? layout.planStory : null
@@ -495,6 +504,7 @@ export function initializeWorkspace() {
           s.planActive === prev.planActive &&
           s.storyBoard === prev.storyBoard &&
           s.planStory === prev.planStory &&
+          s.planModels === prev.planModels &&
           s.planStoryTerminal === prev.planStoryTerminal &&
           s.planStartedWith === prev.planStartedWith &&
           s.agentRoles === prev.agentRoles &&

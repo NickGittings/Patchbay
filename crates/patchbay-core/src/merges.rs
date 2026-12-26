@@ -1251,6 +1251,7 @@ mod tests {
             launch_command: String::new(),
             restart_context: None,
             briefing_backup: None,
+            role_briefed: false,
             interrupted: false,
             request_ids: vec![],
             handed_to: None,

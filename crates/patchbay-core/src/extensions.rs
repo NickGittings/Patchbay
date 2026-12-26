@@ -2482,6 +2482,7 @@ mod tests {
         std::fs::create_dir(&denied).unwrap();
         let mut record = Record {
             briefing_backup: None,
+            role_briefed: false,
             id: "session".into(),
             metadata: Metadata {
                 model: None,

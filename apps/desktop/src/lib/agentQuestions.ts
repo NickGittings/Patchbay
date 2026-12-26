@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { logLeadAnswers } from './leadAnswers'
 import type { AgentQuestion, UserQuestion } from '../types'
 import {
   agentQuestionAnswer,
@@ -116,7 +117,11 @@ export function releaseQuestion(id: string) {
 
 /** Send answers (or `null` for the terminal). False when the question already ended. */
 export async function answerQuestion(id: string, answers: string[] | null) {
+  const question = useAgentQuestions.getState().pending[id]
+  // Dated before the agent has it, so the turn the answer continues ends after it.
+  const atMs = Date.now()
   const ok = await agentQuestionAnswer(id, answers).catch(() => false)
+  if (ok && answers && question) logLeadAnswers(question, answers, atMs)
   remove(id)
   return ok
 }

@@ -151,6 +151,71 @@ pub struct HistoryPage {
     pub more: bool,
 }
 
+/// Snapshot of a worktree's `HEAD` and working-tree status entries for detecting edits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeFingerprint {
+    #[serde(default)]
+    pub signals: std::collections::BTreeMap<String, String>,
+    pub head: Option<String>,
+    pub entries: Vec<String>,
+}
+
+/// Capture `HEAD` and `git status --porcelain=v1 -uall` entries for `root`, or `Ok(None)` when
+/// `root` is not inside a Git repository.
+///
+/// # Errors
+/// Fails if `git` cannot run or `git status` exits unsuccessfully inside a repository.
+pub fn worktree_fingerprint(root: &Path) -> Result<Option<WorktreeFingerprint>> {
+    let Some(repo) = repo_root(root) else {
+        return Ok(None);
+    };
+    let head_out = git(root)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .context("failed to read Git HEAD")?;
+    let head = if head_out.status.success() {
+        let rev = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
+        (!rev.is_empty()).then_some(rev)
+    } else {
+        None
+    };
+    let status_out = git(root)
+        .args(["status", "--porcelain=v1", "-uall", "-z", "--no-renames"])
+        .output()
+        .context("failed to run git status")?;
+    anyhow::ensure!(
+        status_out.status.success(),
+        "git status failed: {}",
+        String::from_utf8_lossy(&status_out.stderr).trim()
+    );
+    let entries: Vec<_> = String::from_utf8_lossy(&status_out.stdout)
+        .split('\0')
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let signals = entries
+        .iter()
+        .filter_map(|entry| {
+            let path = entry.get(3..)?;
+            let file = repo.join(path);
+            if !file.starts_with(root) {
+                return None;
+            }
+            let meta = std::fs::symlink_metadata(file).ok()?;
+            Some((
+                path.to_owned(),
+                format!("{}:{:?}", meta.len(), meta.modified().ok()?),
+            ))
+        })
+        .collect();
+    Ok(Some(WorktreeFingerprint {
+        head,
+        entries,
+        signals,
+    }))
+}
+
 /// Repositories and readable folder prefixes from the project/component snapshot.
 /// Discovering a containing repo does not grant access to its other folders.
 pub fn history_repos(root: &Path, components: &[(String, PathBuf)]) -> Vec<RepoGroup> {
@@ -3273,5 +3338,47 @@ mod tests {
         assert!(in_worktree(&main, c.clone(), Some(f.0.to_str().unwrap())).is_err());
         let (same, _) = in_worktree(&main, c, Some(&list[0].path)).unwrap();
         assert_eq!(same, main);
+    }
+
+    #[test]
+    fn worktree_fingerprint_tracks_head_modifications_untracked_and_non_git() {
+        let non_git =
+            std::env::temp_dir().join(format!("patchbay-nongit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&non_git).unwrap();
+        assert_eq!(worktree_fingerprint(&non_git).unwrap(), None);
+        std::fs::remove_dir_all(&non_git).unwrap();
+
+        let f = Fixture::new();
+        run_git(&f.0, &["init", "-q", "-b", "main"]);
+        run_git(
+            &f.0,
+            &[
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        let initial = worktree_fingerprint(&f.0).unwrap().unwrap();
+        assert!(initial.head.is_some());
+        assert!(initial.entries.is_empty());
+
+        std::fs::write(f.0.join("new.txt"), "hello").unwrap();
+        let dirty = worktree_fingerprint(&f.0).unwrap().unwrap();
+        assert_eq!(dirty.head, initial.head);
+        assert!(dirty.entries.iter().any(|e| e.ends_with("new.txt")));
+        std::fs::write(f.0.join("new.txt"), "hello again").unwrap();
+        assert_ne!(dirty, worktree_fingerprint(&f.0).unwrap().unwrap());
+
+        run_git(&f.0, &["add", "new.txt"]);
+        run_git(&f.0, &["commit", "-q", "-m", "add new"]);
+        let committed = worktree_fingerprint(&f.0).unwrap().unwrap();
+        assert_ne!(committed.head, initial.head);
+        assert!(committed.entries.is_empty());
     }
 }

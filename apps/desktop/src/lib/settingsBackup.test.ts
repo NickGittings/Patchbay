@@ -63,6 +63,7 @@ test('portable settings match the Rust list', () => {
     'chatWorkflow',
     'checkForUpdates',
     'autoDefaults',
+    'readOnlyLead',
   ])
 })
 

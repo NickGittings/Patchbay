@@ -33,6 +33,7 @@ pub const PORTABLE_SETTINGS: &[&str] = &[
     "chatWorkflow",
     "checkForUpdates",
     "autoDefaults",
+    "readOnlyLead",
 ];
 const FILE_LIMIT: u64 = 4 * 1024 * 1024;
 

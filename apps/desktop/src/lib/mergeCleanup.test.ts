@@ -699,7 +699,7 @@ test('a restored lead merge waits for integration and cleans up without an Auto 
   expect(controlTeam).toHaveBeenCalledOnce()
 })
 
-test.each(['launch', 'cleanup'])('a story linked at %s protects a lead worktree', async (when) => {
+test('a single story completed by a Chat lead merge into main deletes the worktree', async () => {
   const story = {
     id: 's',
     kind: 'story',
@@ -707,13 +707,46 @@ test.each(['launch', 'cleanup'])('a story linked at %s protects a lead worktree'
     title: 'Pending',
     status: 'planned',
   } as Story
-  vi.mocked(storyList)
-    .mockResolvedValueOnce(when === 'launch' ? [story] : [])
-    .mockResolvedValueOnce(when === 'cleanup' ? [story] : [])
+  vi.mocked(storyList).mockResolvedValueOnce([story]).mockResolvedValueOnce([])
+  await decidingJob(true)
+  expect(await settle()).toContain('Deleted worktree feature')
+  expect(mergeCleanup).toHaveBeenCalledExactlyOnceWith(expect.anything(), request, {
+    spare: ['session'],
+  })
+  expect(controlTeam).toHaveBeenCalledOnce()
+})
+
+test('a second unfinished story at launch or cleanup protects a lead worktree', async () => {
+  const s1 = { id: 's1', kind: 'story', task: 'task', title: 'Merged', status: 'planned' } as Story
+  const s2 = { id: 's2', kind: 'story', task: 'task', title: 'Other', status: 'planned' } as Story
+  vi.mocked(storyList).mockResolvedValueOnce([s1, s2]).mockResolvedValueOnce([s2])
+  await decidingJob(true)
+  expect(await settle()).toContain('story "Other" is still unfinished')
+  expect(mergeCleanup).not.toHaveBeenCalled()
+})
+
+test('a story still unfinished at cleanup protects a lead worktree', async () => {
+  const story = {
+    id: 's',
+    kind: 'story',
+    task: 'task',
+    title: 'Pending',
+    status: 'planned',
+  } as Story
+  vi.mocked(storyList).mockResolvedValueOnce([]).mockResolvedValueOnce([story])
   await decidingJob(true)
   expect(await settle()).toContain('story "Pending" is still unfinished')
   expect(mergeCleanup).not.toHaveBeenCalled()
   expect(controlTeam).toHaveBeenCalledOnce()
+})
+
+test('an incomplete merge deletes nothing', async () => {
+  vi.mocked(storyList).mockResolvedValueOnce([])
+  await decidingJob(true)
+  const job = cleanupJobs()[0]
+  vi.mocked(mergeOutcome).mockResolvedValueOnce('notMerged')
+  expect(await readyCleanup(job)).toBe(false)
+  expect(mergeCleanup).not.toHaveBeenCalled()
 })
 
 test('a failed launch board read keeps the worktree even if the board later appears empty', async () => {

@@ -5,6 +5,7 @@ import { restoredAgentRoles } from './agentRoles'
 import { CONTINUE_REVIEW } from './fixOwner'
 import { AGENT_BACKUPS, restoredBackups } from './backupSettings'
 import { AGENT_MODELS } from './agentModels'
+import { READ_ONLY_LEAD } from './leadReadOnly'
 import { restoredNotifications } from './notificationSettings'
 import { restoredUsage } from './usageSettings'
 import { UPDATE_CHECK_SETTING } from './updates'
@@ -29,6 +30,7 @@ export const PORTABLE_SETTINGS = [
   'chatWorkflow',
   UPDATE_CHECK_SETTING,
   AUTO_DEFAULTS,
+  READ_ONLY_LEAD,
 ] as const
 /** Portable settings kept in their own store fields rather than in `workspaceSettings`. */
 const STORE_FIELDS = new Set<string>(['agentRoles', 'notifications', 'usage'])

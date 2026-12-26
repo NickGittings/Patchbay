@@ -60,10 +60,12 @@ export function decideWorktreeCleanup(
     lead?: boolean
     /** The source worktree's task id, null for the project folder. */
     task?: string | null
-    request: { source: string }
+    request: { source: string; destinationBranch?: string }
     /** Stories unfinished there when the merge started. */
     openStories?: OpenStory[]
     launchBoardUnreadable?: boolean
+    /** Whether this merge targets `main` (completing the worktree's story). */
+    intoMain?: boolean
   },
   enabled: boolean,
   /** Stories unfinished there now; null when the board couldn't be read. */
@@ -79,10 +81,20 @@ export function decideWorktreeCleanup(
   if (job.task === null || job.request.source === root)
     return keep('the run worked in the project folder')
   if (job.lead && !job.task) return keep('the source worktree could not be identified')
-  const story = job.openStories?.[0] ?? linked?.[0]
-  if (story) return keep(`story "${story.title}" is still unfinished there`)
   if (job.launchBoardUnreadable || (job.lead && !job.openStories))
     return keep('the story board could not be verified at merge launch')
   if (!linked) return keep('the story board couldn’t be read')
+  // A Chat lead merge into `main` completes the single story linked to that worktree; keep it
+  // only when another unfinished story was linked at launch or remains unfinished now.
+  if (job.lead && job.intoMain) {
+    if (job.openStories && job.openStories.length > 1) {
+      const other = linked[0] ?? job.openStories[1]
+      return keep(`story "${other.title}" is still unfinished there`)
+    }
+    if (linked[0]) return keep(`story "${linked[0].title}" is still unfinished there`)
+    return { decided: true, action: 'delete' }
+  }
+  const story = job.openStories?.[0] ?? linked[0]
+  if (story) return keep(`story "${story.title}" is still unfinished there`)
   return { decided: true, action: 'delete' }
 }

@@ -1,3 +1,4 @@
+import { inProjectFolder, recordProjectWrite } from './projectWrites'
 import { planningScope, planningTask } from '../types'
 import { authenticateInvocation, type AuthRequest, type AuthStatus } from './providerAuth'
 import { extraContext } from '../extensions/context'
@@ -120,6 +121,9 @@ export const saveProject = (project: Project, expectedFingerprint: string | null
     project,
     projectId: project.projectId,
     expectedFingerprint,
+  }).then((result) => {
+    if (result.status === 'saved') recordProjectWrite(project.projectId)
+    return result
   })
 export const reloadProject = (projectId: string) =>
   invoke<OpenedProject>('reload_project', { projectId })
@@ -206,20 +210,45 @@ export const gitDiscardChange = (
   file: ChangedFile,
   worktree?: string,
   confirmed?: string,
-) =>
-  invoke<string>('git_discard_change', {
+) => {
+  const writes = !!confirmed && inProjectFolder(project.projectId, worktree)
+  return invoke<string>('git_discard_change', {
     projectId: project.projectId,
     project,
     file,
     worktree,
     confirmed,
+  }).then((result) => {
+    if (writes) recordProjectWrite(project.projectId)
+    return result
   })
+}
 export const gitReview = (project: Project, worktree?: string, base?: string) =>
   invoke<Review>('git_review', { project, projectId: project.projectId, worktree, base })
 export const gitWorktrees = (projectId = useStore.getState().project?.id) =>
   invoke<Worktree[]>('git_worktrees', { projectId })
 export const gitBranches = (projectId = useStore.getState().project?.id) =>
   invoke<string[]>('git_branches', { projectId })
+
+export interface WorktreeFingerprint {
+  signals?: Record<string, string>
+  head: string | null
+  entries: string[]
+}
+
+/** Snapshot of the project folder's `HEAD` and working-tree status, or null outside Git. */
+export const gitWorktreeFingerprint = (projectId = useStore.getState().project?.id) =>
+  invoke<WorktreeFingerprint | null>('git_worktree_fingerprint', { projectId })
+
+export interface ReadOnlyLeadSupport {
+  supported: boolean
+  enforcement: 'native' | 'hook' | 'unsupported'
+  note: string
+}
+
+/** Provider capability matrix and limitation notes for optional read-only Chat lead mode. */
+export const readOnlyLeadCapabilities = () =>
+  invoke<Record<string, ReadOnlyLeadSupport>>('read_only_lead_capabilities')
 /** Preview the selected worktree or project draft briefing. */
 export const planContext = async (
   project: Project,
@@ -580,7 +609,13 @@ export const extensionFileWrite = (
   text: string,
   expected: string | null,
   task?: string,
-) => invoke<void>('extension_file_write', { projectId, extensionId, path, text, expected, task })
+) =>
+  invoke<void>('extension_file_write', { projectId, extensionId, path, text, expected, task }).then(
+    (result) => {
+      if (!task) recordProjectWrite(projectId)
+      return result
+    },
+  )
 export const extensionMapPreview = (extensionId: string, project: Project, changes: unknown[]) =>
   invoke<string[]>('extension_map_preview', { extensionId, project, changes })
 /** Only Patchbay's review dialog calls this; the result goes through the map's own save. */
@@ -770,6 +805,7 @@ export const taskRootStart = async (
   manual = false,
   handoff?: { approval: import('./buildTransition').BuildApproval; beforeBuild?: () => void },
   fix?: import('./fixOwner').FixHandoff,
+  readOnlyLead?: boolean,
 ) => {
   const context =
     terminal.kind === 'agent' ? await extraContext(project, componentIds, undefined, task) : []
@@ -777,6 +813,7 @@ export const taskRootStart = async (
   return invoke<string>('task_root_start', {
     ...(handoff ? { build: handoff.approval } : {}),
     ...(fix ? { fix } : {}),
+    ...(readOnlyLead !== undefined ? { readOnlyLead } : {}),
     projectId: project.projectId,
     project,
     componentIds,
@@ -1172,7 +1209,20 @@ export const gitSync = (
   action: SyncAction,
   worktree?: string,
   projectId = useStore.getState().project?.id,
-) => invoke<SyncStatus>('git_sync', { components, worktree, repo, action, projectId })
+) => {
+  // Read first: the open worktree may change while Git runs.
+  const writes =
+    action === 'pull' &&
+    inProjectFolder(projectId, worktree) &&
+    // Another repository on the map is outside the folder.
+    inProjectFolder(projectId, repo)
+  return invoke<SyncStatus>('git_sync', { components, worktree, repo, action, projectId }).then(
+    (result) => {
+      if (writes) recordProjectWrite(projectId)
+      return result
+    },
+  )
+}
 
 /** Resolves whether the finished chat's sessions were cleared, as `taskRemove` does. */
 export const mergeCleanup = (
@@ -1210,15 +1260,20 @@ export const gitBranchAction = (
   action: BranchAction,
   worktree?: string,
   stopSessions = false,
-) =>
-  invoke<'applied' | 'needsStop'>('git_branch_action', {
+) => {
+  const writes = inProjectFolder(projectId, worktree)
+  return invoke<'applied' | 'needsStop'>('git_branch_action', {
     projectId,
     expectedHead,
     expectedBranch: expectedBranch ?? null,
     action,
     worktree,
     stopSessions,
+  }).then((result) => {
+    if (writes && result === 'applied') recordProjectWrite(projectId)
+    return result
   })
+}
 
 export const orchestrationDamage = (projectId: string) =>
   invoke<Damage | null>('orchestration_damage', { projectId })

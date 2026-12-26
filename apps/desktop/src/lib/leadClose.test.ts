@@ -15,7 +15,7 @@ vi.mock('./reviewAgents', () => ({}))
 vi.mock('./reviewGate', () => ({}))
 vi.mock('./launchStage', () => ({}))
 import { invoke } from '@tauri-apps/api/core'
-import { useStore } from '../store'
+import { useStore, workspaceOf } from '../store'
 import type { AutoRun, SessionRecord, SessionState, Task, Worktree } from '../types'
 import { useChatTeams, type ChatTeam, type TeamControl } from './chatTeams'
 import { gitWorktrees, terminalSnapshot, terminalStop } from './ipc'
@@ -118,7 +118,27 @@ const settled = () =>
     .mocked(invoke)
     .mock.calls.map(([, args]) => (args as { control: TeamControl }).control)
     .filter((c) => c.kind === 'requestState')
-const REFUSED = 'The user started this agent. Ask them before closing it.'
+const REFUSED =
+  'Closing a user-started agent needs "instruction" quoting a user message from this conversation.'
+const CLOSE_ASK = 'Close that agent'
+const seedPrompt = (text = CLOSE_ASK) =>
+  useStore.getState().patchTask('p', null, {
+    simple: {
+      startedMs: 1,
+      log: [
+        {
+          id: 'prompt-1',
+          atMs: 5,
+          kind: 'prompt',
+          stage: 'plan',
+          sessionId: 'lead',
+          generation: 1,
+          text,
+          mentions: [],
+        },
+      ],
+    } as SimpleState,
+  })
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -240,11 +260,15 @@ test.each([
   await expect(closeLeadAgent(team, close())).rejects.toThrow(REFUSED)
   expect(terminalStop).not.toHaveBeenCalled()
   expect(useStore.getState().message).toBe('')
-  await closeLeadAgent(team, close({ userAsked: true }))
+  seedPrompt()
+  await closeLeadAgent(team, close({ instruction: CLOSE_ASK }))
   expect(terminalStop).toHaveBeenCalledExactlyOnceWith(SID)
+  const actions = workspaceOf(useStore.getState(), null).simple?.log ?? []
+  expect(actions.at(-1)).toMatchObject({ kind: 'action', cited: CLOSE_ASK })
 })
 
 test('the lead and an unfinished Auto run’s agents are refused even when the user asked', async () => {
+  seedPrompt()
   const team = setup([fix()])
   useStore.getState().patchTask('p', 'login', {
     auto: {
@@ -255,11 +279,11 @@ test('the lead and an unfinished Auto run’s agents are refused even when the u
       log: [],
     } as never as AutoRun,
   })
-  await expect(closeLeadAgent(team, close({ userAsked: true }))).rejects.toThrow('stopAuto')
+  await expect(closeLeadAgent(team, close({ instruction: CLOSE_ASK }))).rejects.toThrow('stopAuto')
   const lead = setup([], agent({ id: 'lead' }))
-  await expect(closeLeadAgent(lead, close({ session: 'lead', userAsked: true }))).rejects.toThrow(
-    'close itself',
-  )
+  await expect(
+    closeLeadAgent(lead, close({ session: 'lead', instruction: CLOSE_ASK })),
+  ).rejects.toThrow('close itself')
   expect(terminalStop).not.toHaveBeenCalled()
 })
 
@@ -270,6 +294,7 @@ test.each([
 ])(
   'an unfinished Auto run’s %s is refused, and closes once the run ended',
   async (_, run, builds) => {
+    seedPrompt()
     const team = setup([])
     const job = { sessionId: SID, requestId: 'launch' }
     useChatTeams.setState({
@@ -284,26 +309,27 @@ test.each([
         auto: { runId: 'run', status, log: [], ...run } as never as AutoRun,
       })
     auto('running')
-    for (const userAsked of [true, undefined])
-      await expect(closeLeadAgent(team, close({ userAsked }))).rejects.toThrow('stopAuto')
+    for (const instruction of [CLOSE_ASK, undefined])
+      await expect(closeLeadAgent(team, close({ instruction }))).rejects.toThrow('stopAuto')
     expect(terminalStop).not.toHaveBeenCalled()
     auto('stopped')
-    await closeLeadAgent(team, close({ userAsked: true }))
+    await closeLeadAgent(team, close({ instruction: CLOSE_ASK }))
     expect(terminalStop).toHaveBeenCalledExactlyOnceWith(SID)
   },
 )
 
 test('only a known agent of this project can be closed', async () => {
+  seedPrompt()
   const other = agent()
   other.metadata = { ...other.metadata, projectId: 'other' }
-  await expect(closeLeadAgent(setup([fix()], other), close({ userAsked: true }))).rejects.toThrow(
-    'Unknown session',
-  )
+  await expect(
+    closeLeadAgent(setup([fix()], other), close({ instruction: CLOSE_ASK })),
+  ).rejects.toThrow('Unknown session')
   const shell = agent()
   shell.metadata = { ...shell.metadata, kind: 'shell' }
-  await expect(closeLeadAgent(setup([fix()], shell), close({ userAsked: true }))).rejects.toThrow(
-    'not an agent',
-  )
+  await expect(
+    closeLeadAgent(setup([fix()], shell), close({ instruction: CLOSE_ASK })),
+  ).rejects.toThrow('not an agent')
   expect(terminalStop).not.toHaveBeenCalled()
 })
 

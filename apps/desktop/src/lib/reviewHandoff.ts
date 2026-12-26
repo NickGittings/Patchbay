@@ -5,6 +5,7 @@ import {
   sessionId,
   type FixSelection,
   type AutoBrief,
+  type DeviceManifest,
   type SessionRecord,
 } from '../types'
 import { flushFixSelection } from './fixSelection'
@@ -33,6 +34,7 @@ export async function fixReviewFindings(
   presentation: 'stay' | 'follow' = 'follow',
   target?: HandoffTarget,
   change?: { previous: FixSelection | null; next: FixSelection },
+  agentOverride?: DeviceManifest,
 ) {
   const projectId = target?.projectId ?? useStore.getState().project?.id
   if (!projectId) throw new Error('Open a project first')
@@ -70,12 +72,15 @@ export async function fixReviewFindings(
         devices: s.devices,
         continues,
         chosen:
-          agents.find((d) => d.id === deviceId) ?? assigned(s.devices, s.agentRoles, 'fix')[0],
+          agentOverride ??
+          agents.find((d) => d.id === deviceId) ??
+          assigned(s.devices, s.agentRoles, 'fix')[0],
       })
   const device = {
     ...(ownDevice ?? roleDevice(s.devices, s.agentRoles, 'fix')),
     ...target?.takeover,
   }
+  if (target?.takeover?.backupModel) delete device.modelOverride
   const selectedTask = s.activeTask
   await requireDeviceAuth(device, projectId, task)
   const current = useStore.getState()

@@ -65,6 +65,9 @@ impl From<bool> for Restoring {
 use std::sync::Mutex;
 
 pub mod chat;
+pub(crate) mod chat_settings;
+pub(crate) mod chat_stages;
+pub(crate) mod chat_view;
 
 static LOCK: Mutex<()> = Mutex::new(());
 static WORK_FALLBACK: Mutex<()> = Mutex::new(());
@@ -3271,7 +3274,7 @@ mod tests {
             let id = crate::model::task_session_id("p", l.scope, &l.terminal.id, l.task.as_deref());
             let metadata = serde_json::from_value(serde_json::json!({"projectId":"p", "projectName":"p", "projectRoot":f.root, "componentId":l.scope, "terminalId":l.terminal.id, "task":l.task, "name":"fake", "kind":"agent"})).unwrap();
             if let Some(file) = context::owned_briefing(&l.spec) { context::remove_owned_briefing_file(&file); }
-            record = Some(Record { id, metadata, spec:l.spec, snapshot:None, history:vec![], launch_command:String::new(), restart_context:None, briefing_backup:None, interrupted:false, request_ids:vec![l.request_id], handed_to:None, conversation_briefing:None });
+            record = Some(Record { id, metadata, spec:l.spec, snapshot:None, history:vec![], launch_command:String::new(), restart_context:None, briefing_backup:None, role_briefed:false, interrupted:false, request_ids:vec![l.request_id], handed_to:None, conversation_briefing:None });
             Err(anyhow!("lost reply"))
         }).unwrap();
         let request = r.jobs[0].request_id.clone();

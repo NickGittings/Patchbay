@@ -65,7 +65,13 @@ interface EntryBase {
 }
 export type SimpleEntry = EntryBase &
   (
-    | { kind: 'prompt'; text: string; mentions: string[] }
+    | {
+        kind: 'prompt'
+        text: string
+        mentions: string[]
+        /** The lead's question this answers, when it was given on a question card. */
+        question?: string
+      }
     | {
         kind: 'reply'
         sessionId: string
@@ -106,6 +112,8 @@ export type SimpleEntry = EntryBase &
         base?: string
         /** The review round, which tells reviewers that belong together from a later review. */
         round?: string
+        /** Excerpt of the user message cited as consent for this sensitive lead action. */
+        cited?: string
       }
   )
 export interface SimpleState {
@@ -262,7 +270,7 @@ function workflowFacts(entries: SimpleEntry[]): SimpleEntry[] {
     if (e.kind === 'reply' || e.kind === 'files') continue
     const fact =
       e.kind === 'prompt'
-        ? { ...e, text: '', mentions: [] }
+        ? { ...e, text: '', mentions: [], question: undefined }
         : { ...e, text: undefined, mentions: undefined }
     const key = `${e.kind}:${e.kind === 'action' ? e.action : ''}:${e.sessionId}:${e.generation}`
     // Keep the first planning boundary as well as the latest delivery/launch fact.
@@ -400,7 +408,7 @@ function withLegacyGenerations(log: SimpleEntry[]): SimpleEntry[] {
 
 /** An action's origin as this build writes it: `byLead` becomes `lead`, unknown values drop. */
 function restoredAction(entry: Extract<SimpleEntry, { kind: 'action' }>): SimpleEntry {
-  const { byLead, origin, autoRunId, base, goal, components, round, ...rest } = entry
+  const { byLead, origin, autoRunId, base, goal, components, round, cited, ...rest } = entry
   const known = SIMPLE_ORIGINS.includes(origin as SimpleOrigin) ? origin : undefined
   const restored = known ?? (byLead === true ? 'lead' : undefined)
   return {
@@ -410,6 +418,7 @@ function restoredAction(entry: Extract<SimpleEntry, { kind: 'action' }>): Simple
     ...(typeof base === 'string' ? { base } : {}),
     ...(typeof goal === 'string' ? { goal } : {}),
     ...(typeof round === 'string' ? { round } : {}),
+    ...(typeof cited === 'string' ? { cited } : {}),
     ...(Array.isArray(components) && components.every((id) => typeof id === 'string')
       ? { components }
       : {}),
@@ -487,7 +496,7 @@ export function restoredSimple(value: unknown): SimpleState | null {
           (e.kind === 'prompt' || (e.kind === 'action' && SIMPLE_ACTIONS.includes(e.action)))
             ? [
                 e.kind === 'prompt'
-                  ? { ...e, text: '', mentions: [] }
+                  ? { ...e, text: '', mentions: [], question: undefined }
                   : restoredAction({ ...e, text: undefined, mentions: undefined }),
               ]
             : [],
@@ -516,7 +525,8 @@ export function restoredSimple(value: unknown): SimpleState | null {
           entry.kind === 'prompt'
             ? typeof entry.text === 'string' &&
               Array.isArray(entry.mentions) &&
-              entry.mentions.every((id) => typeof id === 'string')
+              entry.mentions.every((id) => typeof id === 'string') &&
+              (entry.question === undefined || typeof entry.question === 'string')
             : entry.kind === 'reply'
               ? typeof entry.sessionId === 'string' &&
                 Number.isSafeInteger(entry.generation) &&
@@ -710,6 +720,8 @@ export type TimelineItem =
       id: string
       atMs: number
       text: string
+      /** Excerpt of the user message cited as consent for this action. */
+      cited?: string
       action?: SimpleAction
       stage?: SimpleStage
     }
@@ -927,6 +939,7 @@ export function thread(snapshot: SimpleSnapshot, worktree: SimpleWorktree) {
         id: entry.id,
         atMs: entry.atMs,
         text: actionText(entry),
+        ...(entry.cited ? { cited: entry.cited } : {}),
         action: entry.action,
         stage: entry.stage,
       })

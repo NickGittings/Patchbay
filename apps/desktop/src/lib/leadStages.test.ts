@@ -25,7 +25,21 @@ vi.mock('./stageRecord', () => ({
   refuseWhileAutoRuns: vi.fn(),
 }))
 vi.mock('./chatTeams', () => ({ controlTeam: vi.fn(async () => {}), readChatTeams: vi.fn() }))
-vi.mock('./agentRoles', () => ({ roleDevice: vi.fn(() => ({ id: 'planner' })) }))
+const leadPrompts = vi.hoisted(() => [] as Record<string, unknown>[])
+vi.mock('./agentRoles', () => ({
+  assigned: vi.fn(() => []),
+  roleDevice: vi.fn(() => ({ id: 'planner', name: 'Planner', kind: 'agent', command: 'claude' })),
+}))
+vi.mock('./simpleActions', () => ({ logSimple: vi.fn() }))
+vi.mock('./chatHistory', () => ({ useChatHistory: { getState: () => ({ chats: {} }) } }))
+vi.mock('./plan', () => ({
+  agentDevices: vi.fn((devices: unknown[]) => devices),
+  plannerDevice: vi.fn(() => undefined),
+}))
+vi.mock('./fixOwner', () => ({
+  chooseFix: vi.fn(() => ({ device: undefined })),
+  continueReview: vi.fn(() => false),
+}))
 vi.mock('./planHandoff', () => ({
   implementPlannerPlan: vi.fn(async () => ({ sessionId: 'build', requestId: 'launch' })),
 }))
@@ -71,8 +85,11 @@ vi.mock('../types', async (original) => ({
 vi.mock('../store', () => ({
   useStore: { getState: vi.fn() },
   projectOf: vi.fn(() => ({ projectId: 'p', components: [{ id: 'api' }] })),
-  projectStateOf: vi.fn(() => ({ stories: [] })),
-  workspaceOf: vi.fn(() => ({ rootTerminals: [] })),
+  projectStateOf: vi.fn(() => ({ stories: [], taskWorkspaces: {} })),
+  workspaceOf: vi.fn((_state: unknown, task: string | null) => ({
+    rootTerminals: [],
+    simple: { startedMs: 1, log: task === null ? leadPrompts : [] },
+  })),
 }))
 vi.mock('./stories', () => ({
   findStory: vi.fn(async (_project: string, id: string) => ({ id, components: ['api'] })),
@@ -102,6 +119,7 @@ import { fixReviewFindings } from './reviewHandoff'
 import { mergeDestinationRunning, reviewWorktreeBusy, startMerge } from './reviewAgents'
 import { startTerminal } from './sessions'
 import { recordStageLaunch, refuseWhileAutoRuns } from './stageRecord'
+import { logSimple } from './simpleActions'
 import { launchStoryPlanner } from './stories'
 
 const team = { id: 'team', projectId: 'p', task: 't1', target: '/p' } as ChatTeam
@@ -113,17 +131,31 @@ const request = (
 ) =>
   ({ id: 'request', action, settings, state, result }) as NonNullable<ChatTeam['requests']>[number]
 const running = request('startBuild', 'running', '{"sessionId":"build","startedMs":100}')
-const withSessions = (sessions: unknown) =>
+const withSessions = (sessions: unknown, devices: unknown[] = []) =>
   vi.mocked(useStore.getState).mockReturnValue({
     sessionRecords: [],
     sessions,
-    devices: [],
+    devices,
     agentRoles: {},
+    workspaceSettings: {},
   } as unknown as ReturnType<typeof useStore.getState>)
 const lastControl = () => vi.mocked(controlTeam).mock.lastCall?.[1]
+const seedPrompt = (text: string) => {
+  leadPrompts.push({
+    id: `p-${leadPrompts.length + 1}`,
+    atMs: leadPrompts.length + 1,
+    kind: 'prompt',
+    stage: 'plan',
+    sessionId: 'lead',
+    generation: 1,
+    text,
+    mentions: [],
+  })
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
+  leadPrompts.length = 0
   withSessions({})
 })
 
@@ -179,6 +211,7 @@ test('a plan for a story gives its planner the story briefing in the team worktr
     { id: 's1', components: ['api'] },
     ['api'],
     undefined,
+    undefined,
   )
   expect(startTerminal).not.toHaveBeenCalled()
   expect(lastControl()).toMatchObject({ kind: 'requestState', state: 'running' })
@@ -196,6 +229,7 @@ test("a story plan keeps the user's goal and treats no components as the story's
     { id: 's1', components: ['api'] },
     ['api'],
     'Skip CSV',
+    undefined,
   )
 })
 
@@ -292,12 +326,28 @@ test('a merge commits uncommitted changes only when they were approved', async (
   vi.mocked(mergeSourceChanges).mockResolvedValue([' M a.ts'])
   await expect(startLeadStage(team, request('startMerge'))).rejects.toThrow(' M a.ts')
   expect(recordStageLaunch).not.toHaveBeenCalled()
+  await expect(
+    startLeadStage(
+      team,
+      request('startMerge', 'starting', null, { destination: 'dev', commitSource: [' M a.ts'] }),
+    ),
+  ).rejects.toThrow('instruction')
+  seedPrompt('Commit a.ts and merge into dev')
   await startLeadStage(
     team,
-    request('startMerge', 'starting', null, { destination: 'dev', commitSource: [' M a.ts'] }),
+    request('startMerge', 'starting', null, {
+      destination: 'dev',
+      commitSource: [' M a.ts'],
+      instruction: 'Commit a.ts and merge into dev',
+    }),
   )
   expect(startMerge).toHaveBeenLastCalledWith(
     expect.objectContaining({ destinationBranch: 'dev', commitSource: [' M a.ts'] }),
+  )
+  expect(logSimple).toHaveBeenCalledWith(
+    'p',
+    null,
+    expect.objectContaining({ cited: 'Commit a.ts and merge into dev' }),
   )
   vi.mocked(mergeSourceChanges).mockResolvedValue([])
 })
@@ -326,9 +376,25 @@ test('a merge the review holds back is refused unless the user asked to merge an
     'only if they ask to merge regardless',
   )
   expect(startMerge).not.toHaveBeenCalled()
-  await startLeadStage(team, request('startMerge', 'starting', null, { mergeAnyway: true }))
+  await expect(
+    startLeadStage(team, request('startMerge', 'starting', null, { mergeAnyway: true })),
+  ).rejects.toThrow('instruction')
+  expect(startMerge).not.toHaveBeenCalled()
+  seedPrompt('Merge anyway')
+  await startLeadStage(
+    team,
+    request('startMerge', 'starting', null, {
+      mergeAnyway: true,
+      instruction: 'Merge anyway',
+    }),
+  )
   expect(vi.mocked(requireMergeReadiness).mock.calls.at(-1)?.[3]).toBe(true)
   expect(startMerge).toHaveBeenCalledOnce()
+  expect(logSimple).toHaveBeenCalledWith(
+    'p',
+    null,
+    expect.objectContaining({ cited: 'Merge anyway' }),
+  )
 })
 
 test('a fix needs this branch reviewed here and something left to fix', async () => {
@@ -524,12 +590,81 @@ test('a stage whose model was refused fails with the reason instead of reporting
     },
     devices: [],
     agentRoles: {},
+    workspaceSettings: {},
   } as unknown as ReturnType<typeof useStore.getState>)
   await settleLeadStage(team, running)
   expect(lastControl()).toMatchObject({
     kind: 'requestState',
     state: 'failed',
     result: expect.stringMatching(/Builder can't use model ‘made-up’ \(Codex\): Not supported\./),
+  })
+})
+
+test('a stage accepts a one-off agent and model and shows them in the result', async () => {
+  const codex = {
+    id: 'codex',
+    name: 'Codex',
+    kind: 'agent',
+    command: 'codex',
+    adapter: 'codex',
+  }
+  withSessions({}, [codex])
+  await startLeadStage(
+    team,
+    request('startPlan', 'starting', null, {
+      goal: 'Plan it',
+      agent: 'codex',
+      model: 'gpt-5-codex',
+    }),
+  )
+  expect(startTerminal).toHaveBeenCalledWith(
+    PLAN_SCOPE,
+    'codex',
+    't1',
+    'p',
+    expect.objectContaining({ modelOverride: 'gpt-5-codex' }),
+  )
+  expect(lastControl()).toMatchObject({
+    kind: 'requestState',
+    state: 'running',
+    result: expect.stringContaining('"agentLabel":"Codex (gpt-5-codex)"'),
+  })
+})
+
+test('startBuild with only a model uses the configured implement role, not the planner', async () => {
+  const codex = {
+    id: 'codex',
+    name: 'Codex',
+    kind: 'agent',
+    command: 'codex',
+    adapter: 'codex',
+  }
+  const claude = {
+    id: 'claude',
+    name: 'Claude',
+    kind: 'agent',
+    command: 'claude',
+    adapter: 'claude',
+  }
+  withSessions({}, [claude, codex])
+  vi.mocked(roleDevice).mockImplementationOnce(
+    (_devices, _roles, role) =>
+      (role === 'implement' ? codex : claude) as ReturnType<typeof roleDevice>,
+  )
+  await startLeadStage(team, request('startBuild', 'starting', null, { model: 'gpt-5-codex' }))
+  expect(implementPlannerPlan).toHaveBeenCalledWith(
+    'planner',
+    undefined,
+    undefined,
+    'stay',
+    expect.objectContaining({ projectId: 'p', task: 't1' }),
+    undefined,
+    expect.objectContaining({ id: 'codex', model: 'gpt-5-codex', modelOverride: true }),
+  )
+  expect(lastControl()).toMatchObject({
+    kind: 'requestState',
+    state: 'running',
+    result: expect.stringContaining('"agentLabel":"Codex (gpt-5-codex)"'),
   })
 })
 

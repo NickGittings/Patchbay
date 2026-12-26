@@ -152,6 +152,7 @@ export interface TaskComponentTerminal {
 export interface TaskWorkspace {
   planStory: string | null
   planStoryTerminal: string | null
+  planModels?: Record<string, string>
   simple: import('./lib/simple').SimpleState | null
   highlighted: string[]
   implementationComponents: ImplementationComponent[] | null
@@ -178,6 +179,7 @@ export function emptyTaskWorkspace(components: string[] = []): TaskWorkspace {
     implementationComponents: components.map((id) => ({ id, visible: true })),
     activeSession: null,
     planActive: null,
+    planModels: undefined,
     panels: {},
     rootTerminals: [{ id: 'shell', name: 'Shell', command: '', kind: 'shell' }],
     componentTerminals: [],
@@ -198,6 +200,7 @@ export function taskWorkspace(s: TaskWorkspace): TaskWorkspace {
     implementationComponents,
     activeSession,
     planActive,
+    planModels,
     panels,
     rootTerminals,
     componentTerminals,
@@ -216,6 +219,7 @@ export function taskWorkspace(s: TaskWorkspace): TaskWorkspace {
     implementationComponents,
     activeSession,
     planActive,
+    planModels,
     panels,
     rootTerminals,
     componentTerminals,
@@ -259,6 +263,7 @@ export interface ProjectState {
   storyBoard: boolean
   planStory: string | null
   planStoryTerminal: string | null
+  planModels?: Record<string, string>
   planStartedWith: Record<string, string>
   /** Validator suggestions the user declined (`validatorKey`; workspace layout only). */
   validatorDeclined: string[]
@@ -451,6 +456,7 @@ interface State {
   storyBoard: boolean
   planStory: string | null
   planStoryTerminal: string | null
+  planModels?: Record<string, string>
   planStartedWith: Record<string, string>
   /** Global agent presets per role, persisted in workspace settings. */
   agentRoles: AgentRoles
@@ -728,6 +734,9 @@ const createState: StateCreator<State> = (set, get) => ({
       kind: device?.kind ?? 'shell',
       ...(device?.adapter ? { adapter: device.adapter } : {}),
       ...(device ? { device: device.id } : {}),
+      ...(device?.modelOverride && device.model
+        ? { model: device.model, modelOverride: true }
+        : {}),
       ...(device?.backupModel ? { backupModel: device.backupModel } : {}),
       ...(role ? { role } : {}),
     }
@@ -1014,6 +1023,7 @@ const createState: StateCreator<State> = (set, get) => ({
   dependencyPromptDismissed: false,
   autoSetupOff: false,
   planActive: null,
+  planModels: undefined,
   setPlanActive: (planActive) => set({ planActive }),
   revealed: null,
   setRevealed: (revealed) => set({ revealed }),
@@ -1521,6 +1531,7 @@ function emptyProjectState(): ProjectState {
     dependencyPromptDismissed: false,
     autoSetupOff: false,
     planActive: null,
+    planModels: undefined,
     dirty: false,
     gitChanges: {},
     repos: {},
@@ -1560,6 +1571,7 @@ function projectState(s: State): ProjectState {
     dependencyPromptDismissed,
     autoSetupOff,
     planActive,
+    planModels,
     dirty,
     gitChanges,
     repos,
@@ -1603,6 +1615,7 @@ function projectState(s: State): ProjectState {
     dependencyPromptDismissed,
     autoSetupOff,
     planActive,
+    planModels,
     dirty,
     gitChanges,
     repos,

@@ -274,6 +274,12 @@
 :root[data-theme='light'] .simple-prompt-bubble {
   background: var(--accent);
 }
+.simple-prompt-question {
+  margin: 0 0 0.25rem;
+  font-size: 0.85em;
+  opacity: 0.85;
+  white-space: pre-wrap;
+}
 .simple-prompt pre {
   white-space: pre-wrap;
   font: inherit;

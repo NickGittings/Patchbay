@@ -594,6 +594,7 @@ export async function launchStoryPlanner(
   story: Story,
   components?: string[],
   request?: string,
+  modelOverride?: string,
 ) {
   // Saved components may have left the map since; none falls back to the worktree's highlights.
   const known = components?.filter((id) =>
@@ -604,6 +605,7 @@ export async function launchStoryPlanner(
     story: story.id,
     components: known?.length ? known : undefined,
     planRequest: request?.trim() || undefined,
+    ...(modelOverride ? { modelOverride } : {}),
   })
   // The planner is running either way, so its launch is still returned for logging.
   try {

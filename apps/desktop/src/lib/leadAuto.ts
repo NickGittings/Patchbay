@@ -102,7 +102,7 @@ export function autoOutcome(
   run: AutoRun | null | undefined,
   saved: LeadAutoRun,
   request: string,
-): { state: 'completed' | 'failed'; text: string } | null {
+): { state: 'completed' | 'failed' | 'needsUser'; text: string } | null {
   const label = saved.story ? `Story ${saved.story}` : 'The Auto run'
   const where = saved.branch ? ` (worktree branch ${saved.branch})` : ''
   // A run that waits on the user is followed after it settles (`followLeadAuto`).
@@ -141,29 +141,29 @@ export function autoOutcome(
   // The user asked it to stop; a resume would restart what they meant to end.
   if (run.status === 'paused' && run.stopPending)
     return {
-      state: 'failed',
+      state: 'needsUser',
       text: `${label}${where} did not finish stopping: ${reason('its agents are still stopping')}. Tell the user; don't resume it.${followed}`,
     }
   if (run.status === 'paused' && run.pauseKind === 'lead')
     return {
-      state: 'failed',
+      state: 'needsUser',
       text: `${label}${where} is paused, as you paused it. Use resumeAuto with {"request": "${request}"} once the user wants it to go on.${followed}`,
     }
   if (run.status === 'paused' && (run.pauseKind === 'user' || !run.pauseKind))
     return {
-      state: 'failed',
+      state: 'needsUser',
       text: `${label}${where} was paused by the user. Use resumeAuto with {"request": "${request}"} only if they ask.${followed}`,
     }
   // An agent's own question is the user's to answer. A run waiting on it goes on by itself once
   // they do; a run recovery paused on it stays paused until it is resumed.
   if (run.waitingFor === 'agentInput' && run.status === 'waitingOnYou')
     return {
-      state: 'failed',
+      state: 'needsUser',
       text: `${label}${where} needs the user: ${reason('it is waiting for input')}. Its run continues once they act; don't retry it or answer for them.${followed}`,
     }
   if (run.waitingFor === 'agentInput' && run.status === 'paused')
     return {
-      state: 'failed',
+      state: 'needsUser',
       text: `${label}${where} is paused until the user answers its agent: ${reason('it is waiting for input')}. Don't answer for them. Once they have, ask whether to resume it; only after they agree, use resumeAuto with {"request": "${request}"}.${followed}`,
     }
   // Every other pause that won't resume by itself (interrupted, inactive, a blocked restart, a
@@ -171,7 +171,7 @@ export function autoOutcome(
   // do that for the user, once they agree.
   if (run.status === 'waitingOnYou' || (run.status === 'paused' && !resumesByItself(run)))
     return {
-      state: 'failed',
+      state: 'needsUser',
       text: `${label}${where} is paused: ${reason('it is waiting for the user')}. Tell the user why and ask whether to resume it. Only after they agree, use resumeAuto with {"request": "${request}"}; never resume it without asking.${followed}`,
     }
   return null
@@ -774,7 +774,7 @@ function launch(team: ChatTeam, request: Workflow, saved: LeadAutoRun) {
 /** Report a running Auto request once its run settles; a closed project waits for reopening. */
 export async function settleLeadAuto(team: ChatTeam, request: Workflow) {
   const saved = savedAutoRun(request.result)
-  const finish = (state: 'completed' | 'failed', result: string) =>
+  const finish = (state: 'completed' | 'failed' | 'needsUser', result: string) =>
     controlTeam(team, { kind: 'requestState', id: request.id, state, result })
   if (!saved)
     return finish('failed', 'The Auto run can no longer be tracked. Inspect the worktree.')

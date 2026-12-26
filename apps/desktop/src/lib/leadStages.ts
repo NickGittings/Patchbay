@@ -1,9 +1,15 @@
 import { flushFixSelection, selectionSummary } from './fixSelection'
 import { projectOf, projectStateOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId, type MergeRequest } from '../types'
-import { roleDevice } from './agentRoles'
+import { assigned, roleDevice } from './agentRoles'
 import { rejectionText } from './agentModels'
 import { controlTeam, readChatTeams, type ChatTeam } from './chatTeams'
+import { verifyLeadConsent } from './leadConsent'
+import { resolveStageAgent } from './leadStageAgents'
+import { chooseFix, continueReview } from './fixOwner'
+import { plannerDevice } from './plan'
+import { AUTO_CONTROL } from './simple'
+import { logSimple } from './simpleActions'
 import {
   gitBranches,
   gitWorktrees,
@@ -40,6 +46,8 @@ interface LaunchedStage {
   sessionId: string
   requestId?: string
   merge?: StageRun['merge']
+  agentLabel?: string
+  cited?: string
 }
 
 // The lead's requests run in the background, so each stage names the team's worktree rather than
@@ -88,7 +96,8 @@ async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<Launche
       : undefined
   if (!story && (typeof goal !== 'string' || !goal.trim())) throw new Error('Say what to plan')
   const { sessions } = useStore.getState()
-  const device = requireRoleDevice('plan')
+  const resolved = resolveStageAgent('plan', request.settings)
+  const device = resolved.device
   const sessionId = plannerSessionId(device.id, team.projectId, team.task)
   // Starting over would replace a conversation someone may still be using.
   if (sessions[sessionId]?.running)
@@ -110,18 +119,20 @@ async function startLeadPlan(team: ChatTeam, request: Workflow): Promise<Launche
           story,
           scope,
           typeof goal === 'string' ? goal : undefined,
+          resolved.modelOverride,
         )
       : await startTerminal(PLAN_SCOPE, device.id, team.task, team.projectId, {
           kickoff: { kind: 'planRequest' },
           planRequest: goal as string,
           components: scope,
+          ...(resolved.modelOverride ? { modelOverride: resolved.modelOverride } : {}),
         })
   const launched = { sessionId, requestId }
   await recordLead(team, 'plan', launched, undefined, {
     ...(typeof goal === 'string' && goal.trim() ? { goal } : {}),
     ...(scope?.length ? { components: scope } : {}),
   })
-  return launched
+  return { ...launched, agentLabel: resolved.label }
 }
 
 /**
@@ -134,12 +145,26 @@ function leadComponents(team: ChatTeam, named: unknown): string[] | undefined {
   return ids.length ? ids : undefined
 }
 
-async function startLeadBuild(team: ChatTeam): Promise<LaunchedStage> {
+async function startLeadBuild(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
   const planner = planningAgent(team.projectId, team.task)
   if (!planner) throw new Error('Choose an agent for the plan role first')
-  const launched = await implementPlannerPlan(planner, undefined, undefined, 'stay', target(team))
+  const { devices, agentRoles } = useStore.getState()
+  const resolved = resolveStageAgent(
+    'implement',
+    request.settings,
+    roleDevice(devices, agentRoles, 'implement', plannerDevice(devices, planner)),
+  )
+  const launched = await implementPlannerPlan(
+    planner,
+    undefined,
+    undefined,
+    'stay',
+    target(team),
+    undefined,
+    resolved.overridden ? resolved.device : undefined,
+  )
   await recordLead(team, 'implement', launched)
-  return launched
+  return { ...launched, agentLabel: resolved.label }
 }
 
 function parseFindingNumbers(value: unknown, label: string, max: number): number[] | undefined {
@@ -169,7 +194,7 @@ function parseFindingNotes(value: unknown, max: number): Record<number, string> 
 }
 
 async function startLeadFix(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
-  const { sessionRecords, sessions } = useStore.getState()
+  const { sessionRecords, sessions, devices, agentRoles, workspaceSettings } = useStore.getState()
   if (reviewWorktreeBusy(sessionRecords, sessions, team.target))
     throw new Error('Wait for the current review to finish before fixing its findings')
   const source = (await gitWorktrees(team.projectId)).find((w) => w.path === team.target)
@@ -234,6 +259,15 @@ async function startLeadFix(team: ChatTeam, request: Workflow): Promise<Launched
       ? undefined
       : baseRefused
   if (refused) throw new Error(`${refused}. Tell the user.`)
+  const defaultFixDevice = chooseFix({
+    anchor: reviewer,
+    records: sessionRecords,
+    findings: loaded,
+    devices,
+    continues: continueReview(workspaceSettings),
+    chosen: assigned(devices, agentRoles, 'fix')[0],
+  }).device
+  const resolved = resolveStageAgent('fix', request.settings, defaultFixDevice)
   const launched = await fixReviewFindings(
     reviewer,
     undefined,
@@ -241,9 +275,10 @@ async function startLeadFix(team: ChatTeam, request: Workflow): Promise<Launched
     'stay',
     target(team),
     selection && selection !== existing ? { previous: existing, next: selection } : undefined,
+    resolved.overridden ? resolved.device : undefined,
   )
   await recordLead(team, 'fix', launched)
-  return launched
+  return { ...launched, agentLabel: resolved.label }
 }
 
 async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
@@ -269,20 +304,35 @@ async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<Launch
     throw new Error(
       'A merge agent is already running in this destination. Ask the user how to proceed.',
     )
-  // The same review gate as the user's merges. The lead merges regardless only when the user
-  // asked it to (`mergeAnyway`).
+  // The same review gate as the user's merges. The lead merges regardless or commits source
+  // changes only when citing a user message from this conversation (`instruction`).
+  const mergeAnyway = request.settings.mergeAnyway === true
+  const commitPaths = strings(request.settings.commitSource)
+  const commitsSource = !!commitPaths?.length
+  const consentLabel =
+    mergeAnyway && commitsSource
+      ? 'Merging without a clean review and committing uncommitted changes'
+      : mergeAnyway
+        ? 'Merging without a clean review'
+        : commitsSource
+          ? 'Committing uncommitted changes before merge'
+          : undefined
+  const consent = consentLabel
+    ? verifyLeadConsent(team, request.settings.instruction, consentLabel)
+    : undefined
+  const resolved = resolveStageAgent('merge', request.settings)
   let expectedSourceHead: string | undefined
   try {
     expectedSourceHead = await requireMergeReadiness(
       team.projectId,
       source,
       destination,
-      request.settings.mergeAnyway === true,
+      mergeAnyway,
     )
   } catch (error) {
     if (!(error instanceof MergeNotReady)) throw error
     throw new Error(
-      `${error.message} Tell the user. Retry with "mergeAnyway": true only if they ask to merge regardless.`,
+      `${error.message} Tell the user. Retry with "mergeAnyway": true and "instruction" quoting their message only if they ask to merge regardless.`,
     )
   }
   const started = await startMerge({
@@ -300,31 +350,41 @@ async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<Launch
       const checkout = target?.path === request.destination ? target : { path: request.destination }
       refuseWhileAutoRuns(team.projectId, taskOfWorktree(checkout, team.projectId))
     },
-    device: requireRoleDevice('merge'),
-    commitSource: strings(request.settings.commitSource) ?? 'report',
+    device: resolved.device,
+    commitSource: commitPaths ?? 'report',
   })
   if (started.kind === 'uncommitted')
     throw new Error(
-      `${source.branch} has uncommitted changes. Ask the user whether the merge agent should commit them. If they agree, retry with exactly these as commitSource:\n${JSON.stringify(started.changes)}`,
+      `${source.branch} has uncommitted changes. Ask the user whether the merge agent should commit them. If they agree, retry with "instruction" quoting their message and exactly these as commitSource:\n${JSON.stringify(started.changes)}`,
     )
   if (started.kind !== 'started') throw new Error('The merge did not start')
+  if (consent) {
+    logSimple(team.projectId, null, {
+      kind: 'action',
+      action: AUTO_CONTROL,
+      stage: 'merge',
+      origin: 'lead',
+      text: `${consentLabel} (${source.branch} → ${destination})`,
+      cited: consent.cited,
+    })
+  }
   const { request: merge, sessionId: sid, requestId } = started
   await recordLead(team, 'merge', { sessionId: sid, requestId }, merge)
-  return { sessionId: sid, requestId, merge }
-}
-
-/** The preset a role launches with; a project without agent presets has none. */
-function requireRoleDevice(role: 'plan' | 'merge') {
-  const { devices, agentRoles } = useStore.getState()
-  const device = roleDevice(devices, agentRoles, role) as ReturnType<typeof roleDevice> | undefined
-  if (!device) throw new Error(`Choose an agent for the ${role} role first`)
-  return device
+  return {
+    sessionId: sid,
+    requestId,
+    merge,
+    agentLabel: resolved.label,
+    ...(consent ? { cited: consent.cited } : {}),
+  }
 }
 
 function launchStage(team: ChatTeam, request: Workflow) {
   if (request.action === 'startPlan') return startLeadPlan(team, request)
   if (request.action === 'startMerge') return startLeadMerge(team, request)
-  return request.action === 'startBuild' ? startLeadBuild(team) : startLeadFix(team, request)
+  return request.action === 'startBuild'
+    ? startLeadBuild(team, request)
+    : startLeadFix(team, request)
 }
 
 /** Launch a claimed stage. It stays active until `settleLeadStage` sees its agent finish. */
@@ -334,17 +394,20 @@ export async function startLeadStage(team: ChatTeam, request: Workflow) {
   if (request.action !== 'startPlan') refuseWhileAutoRuns(team.projectId, team.task)
   const startedMs = Date.now()
   const launched = await launchStage(team, request)
+  const using = launched.agentLabel ? ` (${launched.agentLabel})` : ''
+  const citedNote = launched.cited ? ` — user: “${launched.cited}”` : ''
   // The workflow result wakes the lead, so the agent's own finish stays passive.
   await controlTeam(team, {
     kind: 'note',
     id: launched.requestId ?? crypto.randomUUID(),
-    text: `${stageName(request)} agent for workflow ${request.id} started. Its result arrives with that workflow.`,
+    text: `${stageName(request)} agent${using} for workflow ${request.id} started${citedNote}. Its result arrives with that workflow.`,
     sessions: [launched.sessionId],
   }).catch(() => {})
   const run: StageRun = {
     sessionId: launched.sessionId,
     startedMs,
     ...(launched.merge ? { merge: launched.merge } : {}),
+    ...(launched.agentLabel ? { agentLabel: launched.agentLabel } : {}),
   }
   await controlTeam(team, {
     kind: 'requestState',
@@ -438,13 +501,16 @@ async function settleMerge(
 export async function settleLeadStage(team: ChatTeam, request: Workflow, closed?: string) {
   const run = savedStage(request.result)
   const name = stageName(request)
+  const using = run?.agentLabel ? ` (${run.agentLabel})` : ''
   const where = stageWhere(team)
   const finish: Finish = (state, result, passive) =>
     controlTeam(team, {
       kind: 'requestState',
       id: request.id,
       state,
-      result: where ? `${name}${where}: ${result}` : result,
+      result: where
+        ? `${name}${using}${where}: ${result}`
+        : `${using ? `${name}${using}: ` : ''}${result}`,
       ...(passive || closed ? { passive: true } : {}),
     })
   if (!run) return finish('failed', `${name} agent can no longer be tracked. Inspect the worktree.`)

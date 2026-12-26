@@ -2,6 +2,9 @@ import { LEAD_REDIRECT } from './autoSettings'
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { leadAutoCatalog, catalogKey, type AutoCatalog } from './leadAutoCatalog'
 import { chatWorkflowEnabled } from './chatWorkflowSettings'
+import { verifyLeadConsent } from './leadConsent'
+import { checkLeadEditGuard } from './leadEditGuard'
+import { readOnlyLeadEnabled } from './leadReadOnly'
 import { autoWorktreeCleanupEnabled, setAutoWorktreeCleanup } from './worktreeCleanup'
 import { awaitsMessage, limitStopped } from './chat'
 import { planTerminals } from './plan'
@@ -42,7 +45,7 @@ import {
 } from '../types'
 import type { ProviderRun } from './orchestration'
 import { LEAD_STAGE_ACTIONS, savedStage } from './leadStageRun'
-import { clearedSimple, type SimpleEntry } from './simple'
+import { AUTO_CONTROL, clearedSimple, type SimpleEntry } from './simple'
 import {
   appendTaskResultToChat,
   archiveChat,
@@ -107,6 +110,8 @@ export interface ChatTeam {
   workflow?: boolean
   /** The `autoWorktreeCleanup` setting as the team last synced it. */
   autoWorktreeCleanup?: boolean
+  /** The `readOnlyLead` setting as the team last synced it. */
+  readOnlyLead?: boolean
   autoCatalog?: AutoCatalog
   limit: number
   rounds: string[]
@@ -194,6 +199,7 @@ export type TeamControl =
       council?: CouncilSettings
       workflow?: boolean
       autoWorktreeCleanup: boolean
+      readOnlyLead?: boolean
       autoCatalog?: AutoCatalog
     }
   | {
@@ -438,6 +444,7 @@ export async function initializeTeam(
         validation: 'Not recorded',
       },
       workflow: chatWorkflowEnabled(),
+      readOnlyLead: readOnlyLeadEnabled(),
     },
   })
   const cached = cacheTeam(team)
@@ -484,6 +491,7 @@ export async function newLead(team: ChatTeam, terminal: TerminalSpec) {
       id: team.id,
       terminal,
       requestId: crypto.randomUUID(),
+      readOnlyLead: readOnlyLeadEnabled(),
     }),
   )
 }
@@ -615,6 +623,7 @@ async function resolveChat(team: ChatTeam) {
     project,
     id: team.id,
     savedContext: continuationContext(team.projectId, team.task),
+    readOnlyLead: readOnlyLeadEnabled(),
   }).catch((error: { kind?: ChatFailureKind; message?: string }) => {
     throw new ChatConnectionError(error.kind ?? 'connection', error.message ?? String(error))
   })
@@ -624,6 +633,7 @@ async function resolveChat(team: ChatTeam) {
   if (
     !!result.team.workflow !== chatWorkflowEnabled() ||
     !!result.team.autoWorktreeCleanup !== autoWorktreeCleanupEnabled() ||
+    !!result.team.readOnlyLead !== readOnlyLeadEnabled() ||
     !!result.team.autoCatalog?.allowAutonomous !==
       (useStore.getState().workspaceSettings[LEAD_REDIRECT] === true)
   )
@@ -956,6 +966,7 @@ async function syncTeamCatalog(team: ChatTeam) {
   const models = savedAgentModels()
   const workflow = chatWorkflowEnabled()
   const autoWorktreeCleanup = autoWorktreeCleanupEnabled()
+  const readOnlyLead = readOnlyLeadEnabled()
   const autoCatalog = await leadAutoCatalog(
     team.projectId,
     team.task,
@@ -972,6 +983,7 @@ async function syncTeamCatalog(team: ChatTeam) {
     JSON.stringify(team.council) !== JSON.stringify(council) ||
     !!team.workflow !== workflow ||
     !!team.autoWorktreeCleanup !== autoWorktreeCleanup ||
+    !!team.readOnlyLead !== readOnlyLead ||
     catalogKey(autoCatalog) !== catalogKey(team.autoCatalog) ||
     rolesChanged ||
     !sameAgentModels(models, team.agentModels ?? {}) ||
@@ -995,6 +1007,7 @@ async function syncTeamCatalog(team: ChatTeam) {
       council,
       workflow,
       autoWorktreeCleanup,
+      readOnlyLead,
       ...(autoCatalog || team.autoCatalog ? { autoCatalog } : {}),
     })
   }
@@ -1118,6 +1131,7 @@ export async function refreshChatTeams(projectId: string) {
       .sessionRecords.find((r) => r.id === workspace.simple?.selectedAgent)
     if (record) await initializeTeam(projectId, task, record, true).catch(() => {})
   }
+  await checkLeadEditGuard(projectId).catch(() => {})
 }
 /**
  * Unfinished requests, a pending replacement, a running round, an unfinished Auto run in its
@@ -1309,7 +1323,8 @@ async function driveLeadRequests(team: ChatTeam) {
     // Settled requests only read their saved outcome, so they never need the disk.
     const acting =
       UNSETTLED_REQUESTS.includes(request.state) ||
-      (request.action === 'startAuto' && request.state === 'failed')
+      (request.action === 'startAuto' &&
+        (request.state === 'failed' || request.state === 'needsUser'))
     try {
       scoped = requestTeam(team, request, { started: !acting })
     } catch (error) {
@@ -1346,7 +1361,9 @@ async function driveLeadRequests(team: ChatTeam) {
     }
     if (
       request.action === 'startAuto' &&
-      (request.state === 'failed' || (request.state === 'completed' && request.follow))
+      (request.state === 'failed' ||
+        request.state === 'needsUser' ||
+        (request.state === 'completed' && request.follow))
     ) {
       const { followLeadAuto } = await import('./leadAuto')
       await followLeadAuto(scoped, request).catch(() => {})
@@ -1489,8 +1506,21 @@ async function driveLeadRequests(team: ChatTeam) {
         const { closeLeadAgent } = await import('./leadClose')
         controlled = await closeLeadAgent(team, request)
       } else if (request.action === 'setWorktreeCleanup') {
+        const consent = verifyLeadConsent(
+          team,
+          request.settings.instruction,
+          'Changing automatic worktree cleanup',
+        )
         const enabled = request.settings.enabled === true
         setAutoWorktreeCleanup(enabled)
+        logSimple(team.projectId, null, {
+          kind: 'action',
+          action: AUTO_CONTROL,
+          stage: 'merge',
+          origin: 'lead',
+          text: `Worktree cleanup for Auto and Chat lead merges turned ${enabled ? 'on' : 'off'}`,
+          cited: consent.cited,
+        })
         // A failed sync is left to the next refresh: the setting itself is saved.
         await syncTeamCatalog(team).catch(() => {})
         controlled = `Worktree cleanup for Auto and Chat lead merges is now ${enabled ? 'on' : 'off'}`

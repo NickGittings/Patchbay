@@ -22,6 +22,9 @@ pub const PROVIDER_ENV: &str = "PATCHBAY_REPORT_PROVIDER";
 /// Set on run & test detection sessions: their `PreToolUse` hook denies reading or
 /// searching secret files ([`secret_path`]).
 pub const SECRET_GUARD_ENV: &str = "PATCHBAY_SECRET_GUARD";
+/// Set on Chat leads when Read-only lead is enabled: their `PreToolUse` hook denies file-edit
+/// tools and best-effort mutating shell commands while allowing Patchbay CLI commands.
+pub const READ_ONLY_LEAD_ENV: &str = "PATCHBAY_READ_ONLY_LEAD";
 pub const JOURNAL_ENV: &str = "PATCHBAY_REPORT_DIR";
 const MARKER: &str = "Patchbay status v1";
 pub(crate) mod hook_event {
@@ -784,6 +787,501 @@ fn secret_guard(input: &Value) -> Option<String> {
     })
 }
 
+/// Providers' own names for the tools Patchbay shows and checks under Claude's names.
+fn tool_label(name: &str) -> &str {
+    match name {
+        "exec_command" | "shell_command" | "shell" => "Bash",
+        "apply_patch" | "edit_file" => "Edit",
+        "read_file" => "Read",
+        "write_file" => "Write",
+        "request_user_input" | "request_user_input_async" => "AskUserQuestion",
+        _ => name,
+    }
+}
+
+/// Why a read-only Chat lead's tool call is refused, while keeping Patchbay CLI commands working.
+fn read_only_guard(input: &Value) -> Option<String> {
+    let tool_name = input.get("tool_name").and_then(Value::as_str).unwrap_or("");
+    let lower = tool_label(tool_name).to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "edit"
+            | "write"
+            | "notebookedit"
+            | "multiedit"
+            | "patch"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "str_replace_editor"
+    ) {
+        return Some(
+            "Read-only lead is enabled: delegate edits to an agent (startTask, startBuild, startFix, or workers) instead of editing project files directly."
+                .into(),
+        );
+    }
+    if !matches!(lower.as_str(), "bash" | "run_command") {
+        return None;
+    }
+    let tool = input.get("tool_input")?;
+    let command = match tool.get("command").or_else(|| tool.get("cmd")) {
+        Some(Value::String(c)) => c.clone(),
+        Some(Value::Array(words)) => words
+            .iter()
+            .filter_map(Value::as_str)
+            // Quoted, so a script passed as one argument stays one word.
+            .map(|word| format!("'{}'", word.replace('\'', r"'\''")))
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => return None,
+    };
+    read_only_command_blocked(&command).then(|| {
+        "Read-only lead is enabled: mutating shell/Git commands are blocked. Use read-only inspection or delegate changes to an agent; Patchbay CLI commands remain allowed."
+            .into()
+    })
+}
+
+/// Where the redirection starting at `rest` (just past its `>`) writes, without quotes.
+fn redirect_target(rest: &str) -> String {
+    let rest = rest.trim_start_matches(['>', '|']).trim_start();
+    let (fd, rest) = match rest.strip_prefix('&') {
+        Some(rest) => ("&", rest),
+        None => ("", rest),
+    };
+    let mut target = String::from(fd);
+    let mut quote = None;
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => target.push(c),
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None if c == '\\' => target.extend(chars.next()),
+            None if c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>') => {
+                break;
+            }
+            None => target.push(c),
+        }
+    }
+    target
+}
+
+fn allowed_redirect(rest: &str) -> bool {
+    let target = redirect_target(rest);
+    if let Some(fd) = target.strip_prefix('&') {
+        return fd == "-" || fd.chars().next().is_some_and(|c| c.is_ascii_digit());
+    }
+    let path = Path::new(&target);
+    target == "/dev/null"
+        || (!path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+            && (["/tmp/", "/private/tmp/", "$TMPDIR/", "${TMPDIR}/"]
+                .iter()
+                .any(|prefix| target.starts_with(prefix))
+                || path.starts_with(std::env::temp_dir())))
+}
+
+/// One simple command's words, without their quotes and escapes.
+fn shell_words(segment: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut ansi = false;
+    let mut chars = segment.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('\'') if !(ansi && c == '\\') => word.get_or_insert_default().push(c),
+            Some('"') if c != '\\' => word.get_or_insert_default().push(c),
+            Some('"') if !matches!(chars.peek(), Some('"' | '\\' | '$' | '`' | '\n')) => {
+                word.get_or_insert_default().push(c);
+            }
+            None if matches!(c, '"' | '\'') => {
+                ansi = c == '\'' && word.as_deref().is_some_and(|w| w.ends_with('$'));
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            None if c != '\\' => word.get_or_insert_default().push(c),
+            // An escaped character, in or out of quotes; an escaped newline joins its lines.
+            _ => {
+                if let Some(next) = chars.next().filter(|next| *next != '\n') {
+                    word.get_or_insert_default().push(next);
+                }
+            }
+        }
+    }
+    words.extend(word);
+    words
+}
+
+fn program(word: &str) -> &str {
+    Path::new(word)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(word)
+}
+
+/// The options of a command that runs the command after it which take a separate value.
+/// `None` for any other command.
+fn wrapper_options(program: &str) -> Option<&'static [&'static str]> {
+    Some(match program {
+        "command" | "builtin" | "nohup" | "time" => &[],
+        "exec" => &["-a"],
+        "env" => &["-u", "--unset", "-C", "--chdir"],
+        "nice" => &["-n", "--adjustment"],
+        "sudo" => &["-u", "--user", "-g", "--group"],
+        "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+        "stdbuf" => &["-i", "-o", "-e"],
+        "xargs" => &["-I", "-J", "-n", "-P", "-L", "-R", "-s", "-d", "-E", "-a"],
+        _ => return None,
+    })
+}
+
+/// The words of the command that really runs: without shell keywords, assignments, leading
+/// redirections and wrappers such as `env` or `xargs`.
+fn effective_command(mut words: &[String]) -> &[String] {
+    let mut wrapped = false;
+    while let Some(word) = words.first() {
+        let redirect = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+        let skip = if matches!(
+            word.as_str(),
+            "{" | "}" | "!" | "if" | "then" | "elif" | "else" | "while" | "until" | "do"
+        ) {
+            1
+        } else if word == "function" {
+            2
+        } else if redirect.starts_with(['<', '>']) {
+            // Its target may be the next word.
+            1 + usize::from(redirect.trim_start_matches(['<', '>', '&', '|']).is_empty())
+        } else if let Some(values) = wrapper_options(program(word)) {
+            wrapped = true;
+            let name = program(word);
+            let mut skip = 1;
+            while let Some(option) = words.get(skip).filter(|w| w.starts_with('-')) {
+                // `command -v name` only looks the name up.
+                if name == "command" && matches!(option.as_str(), "-v" | "-V") {
+                    return &[];
+                }
+                skip += 1 + usize::from(values.contains(&option.as_str()));
+            }
+            // `timeout` takes its duration first.
+            skip + usize::from(name == "timeout")
+        } else if word.contains('=') || (wrapped && word.starts_with('-')) {
+            1
+        } else {
+            break;
+        };
+        words = words.get(skip..).unwrap_or_default();
+    }
+    words
+}
+
+fn is_shell(program: &str) -> bool {
+    matches!(program, "sh" | "bash" | "zsh" | "dash" | "ksh")
+}
+
+/// Whether these `git branch` or `git tag` arguments only list or verify refs.
+fn lists_refs(sub: &str, args: &[String]) -> bool {
+    let branch = sub == "branch";
+    let mut listing = false;
+    let mut named = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = long
+                .split_once('=')
+                .map_or((long, false), |(name, _)| (name, true));
+            match name {
+                "list" | "merged" | "no-merged" | "contains" | "no-contains" => listing = true,
+                "all" | "remotes" | "show-current" if branch => listing = true,
+                "verify" if !branch => listing = true,
+                "points-at" | "sort" | "format" => {
+                    listing |= name == "points-at";
+                    if !attached {
+                        args.next();
+                    }
+                }
+                "verbose" | "abbrev" | "no-abbrev" if branch => {}
+                "color" | "no-color" | "column" | "no-column" | "ignore-case" | "omit-empty" => {}
+                _ => return false,
+            }
+        } else if let Some(short) = arg.strip_prefix('-').filter(|s| !s.is_empty()) {
+            for flag in short.chars() {
+                match flag {
+                    'l' => listing = true,
+                    'a' | 'r' if branch => listing = true,
+                    'v' | 'q' if branch => {}
+                    'v' | 'n' => listing = true,
+                    '0'..='9' if !branch => {}
+                    'i' => {}
+                    _ => return false,
+                }
+            }
+        } else {
+            named = true;
+        }
+    }
+    // A name creates a ref unless an option made this a listing.
+    listing || !named
+}
+
+fn git_blocked(args: &[String]) -> bool {
+    let mut idx = 0;
+    while let Some(option) = args.get(idx).filter(|w| w.starts_with('-')) {
+        idx += 1 + usize::from(matches!(
+            option.as_str(),
+            "-C" | "-c" | "--git-dir" | "--work-tree"
+        ));
+    }
+    let Some(sub) = args.get(idx).map(String::as_str) else {
+        return false;
+    };
+    let args = &args[idx + 1..];
+    let first = args.first().map(String::as_str);
+    match sub {
+        "worktree" => first != Some("list"),
+        "stash" => !matches!(first, Some("list" | "show")),
+        "tag" | "branch" => !lists_refs(sub, args),
+        _ => matches!(
+            sub,
+            "add"
+                | "commit"
+                | "push"
+                | "pull"
+                | "fetch"
+                | "update-ref"
+                | "reset"
+                | "clean"
+                | "checkout"
+                | "switch"
+                | "restore"
+                | "merge"
+                | "rebase"
+                | "cherry-pick"
+                | "revert"
+                | "apply"
+                | "am"
+                | "rm"
+                | "mv"
+        ),
+    }
+}
+
+/// Whether one simple command, given as its words, changes files or Git state.
+fn words_blocked(words: &[String]) -> bool {
+    let words = effective_command(words);
+    let Some((raw, args)) = words.split_first() else {
+        return false;
+    };
+    let cmd = program(raw);
+    // A command run for each match, such as `find -exec`.
+    let runs = |options: &[&str]| {
+        args.iter().enumerate().any(|(i, arg)| {
+            options.contains(&arg.as_str())
+                && words_blocked(
+                    args[i + 1..]
+                        .split(|w| matches!(w.as_str(), ";" | "+"))
+                        .next()
+                        .unwrap_or_default(),
+                )
+        })
+    };
+    match cmd {
+        "git" => git_blocked(args),
+        "rm" | "mv" | "cp" | "touch" | "truncate" | "chmod" | "chown" | "tee" | "mkdir" => true,
+        "sed" | "perl" | "ruby" => args.iter().any(|w| {
+            w == "-i"
+                || w.starts_with("-i.")
+                || w == "--in-place"
+                || (cmd == "perl" && w.starts_with('-') && w.contains('i'))
+        }),
+        "find" => {
+            args.iter().any(|w| w == "-delete") || runs(&["-exec", "-execdir", "-ok", "-okdir"])
+        }
+        "fd" | "fdfind" => runs(&["-x", "--exec", "-X", "--exec-batch"]),
+        "eval" => read_only_command_blocked(&args.join(" ")),
+        _ if is_shell(cmd) => {
+            // `-c`, alone or in a group such as `-lc`, takes the script as the next word.
+            let script = args
+                .iter()
+                .position(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('c'))
+                .and_then(|i| args[i + 1..].iter().find(|w| !w.starts_with('-')));
+            let input = args.iter().enumerate().find_map(|(i, w)| {
+                let text = w.strip_prefix("<<<")?;
+                if text.is_empty() {
+                    args.get(i + 1).map(String::as_str)
+                } else {
+                    Some(text)
+                }
+            });
+            script
+                .map(String::as_str)
+                .into_iter()
+                .chain(input)
+                .any(read_only_command_blocked)
+        }
+        _ => false,
+    }
+}
+
+/// What an open `(`, `$(` or backtick returns to when it closes.
+struct Nested {
+    /// The command around it, empty for a plain group.
+    outer: String,
+    in_double: bool,
+    backtick: bool,
+}
+
+/// Best effort: whether a shell command changes files or Git state. Each simple command is
+/// checked, including those in groups, substitutions, shell scripts given with `-c` and
+/// heredocs a shell runs, so none can hide beside an allowed one. Variables, aliases and
+/// scripts on disk can still hide a command.
+fn read_only_command_blocked(command: &str) -> bool {
+    let mut in_single = false;
+    let mut ansi = false;
+    let mut in_double = false;
+    let mut segments: Vec<String> = Vec::new();
+    // Where the current line's commands start, to see what reads its heredocs.
+    let mut line_start = 0;
+    let mut current = String::new();
+    let mut nested: Vec<Nested> = Vec::new();
+    let mut heredocs: Vec<String> = Vec::new();
+    let mut chars = command.char_indices().peekable();
+    while let Some((pos, c)) = chars.next() {
+        let rest = &command[pos + c.len_utf8()..];
+        if c == '\\' && (!in_single || ansi) {
+            current.push(c);
+            current.extend(chars.next().map(|(_, next)| next));
+            continue;
+        }
+        if c == '\'' && !in_double {
+            ansi = !in_single && current.ends_with('$');
+            in_single = !in_single;
+            current.push(c);
+            continue;
+        }
+        if in_single {
+            current.push(c);
+            continue;
+        }
+        if c == '"' {
+            in_double = !in_double;
+            current.push(c);
+            continue;
+        }
+        let closes = match c {
+            '`' => nested.last().is_some_and(|n| n.backtick),
+            ')' => !in_double,
+            _ => false,
+        };
+        if closes {
+            segments.push(std::mem::take(&mut current));
+            if let Some(n) = nested.pop() {
+                current = n.outer;
+                in_double = n.in_double;
+            }
+            continue;
+        }
+        let substitution = c == '`' || (c == '(' && current.ends_with('$'));
+        if substitution || (c == '(' && !in_double) {
+            let outer = std::mem::take(&mut current);
+            nested.push(Nested {
+                outer: if substitution {
+                    outer
+                } else {
+                    segments.push(outer);
+                    String::new()
+                },
+                in_double,
+                backtick: c == '`',
+            });
+            in_double = false;
+            continue;
+        }
+        if in_double {
+            current.push(c);
+            continue;
+        }
+        if c == '#' && (current.is_empty() || current.ends_with(char::is_whitespace)) {
+            while chars.next_if(|(_, next)| *next != '\n').is_some() {}
+            continue;
+        }
+        if c == '<' && rest.starts_with('<') && !rest.starts_with("<<") && !current.ends_with('<') {
+            let delimiter: String = rest[1..]
+                .trim_start_matches('-')
+                .trim_start()
+                .split(|ch: char| {
+                    ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '>' | '<' | ')')
+                })
+                .next()
+                .unwrap_or_default()
+                .replace(['"', '\'', '\\'], "");
+            if !delimiter.is_empty() {
+                heredocs.push(delimiter);
+            }
+        }
+        if c == '>' && !allowed_redirect(rest) {
+            return true;
+        }
+        if c == '\n' {
+            let shell_reads = !heredocs.is_empty()
+                && segments[line_start..]
+                    .iter()
+                    .chain(nested.iter().map(|n| &n.outer))
+                    .chain([&current])
+                    .any(|segment| {
+                        effective_command(&shell_words(segment))
+                            .first()
+                            .is_some_and(|word| is_shell(program(word)))
+                    });
+            for delimiter in heredocs.drain(..) {
+                let mut body = String::new();
+                let mut line = String::new();
+                let mut ended = false;
+                for (_, ch) in chars.by_ref() {
+                    if ch != '\n' {
+                        line.push(ch);
+                        continue;
+                    }
+                    if line.trim_start_matches('\t') == delimiter {
+                        ended = true;
+                        break;
+                    }
+                    body.push_str(&line);
+                    body.push('\n');
+                    line.clear();
+                }
+                if !ended && line.trim_start_matches('\t') != delimiter {
+                    // Not a heredoc after all (such as a shift), or one cut short.
+                    body.push_str(&line);
+                    ended = false;
+                } else {
+                    ended = true;
+                }
+                if (shell_reads || !ended) && read_only_command_blocked(&body) {
+                    return true;
+                }
+            }
+        }
+        if matches!(c, ';' | '\n' | '|')
+            || (c == '&' && !current.ends_with(['>', '<']) && !rest.starts_with('>'))
+        {
+            segments.push(std::mem::take(&mut current));
+            if c == '\n' {
+                line_start = segments.len();
+            }
+            continue;
+        }
+        current.push(c);
+    }
+    segments.extend(nested.into_iter().map(|n| n.outer));
+    segments.push(current);
+    segments
+        .iter()
+        .any(|segment| words_blocked(&shell_words(segment)))
+}
+
 /// A `PreToolUse` refusal with `reason`, which both providers take.
 fn deny_output(reason: &str) -> Value {
     json!({"hookSpecificOutput":{
@@ -987,15 +1485,7 @@ fn normalize(provider: Adapter, input: &Value) -> Option<HookEvent> {
         turn,
         prompt: field("prompt"),
         source: field("source"),
-        tool: field("tool_name").map(|name: String| match name.as_str() {
-            "exec_command" | "shell_command" | "shell" => "Bash".into(),
-            "apply_patch" => "Edit".into(),
-            "read_file" => "Read".into(),
-            "write_file" => "Write".into(),
-            "edit_file" => "Edit".into(),
-            "request_user_input" | "request_user_input_async" => "AskUserQuestion".into(),
-            _ => name,
-        }),
+        tool: field("tool_name").map(|name: String| tool_label(&name).into()),
         tool_call_id: field("tool_call_id").or_else(|| field("tool_use_id")),
         file_target: file_path.is_some(),
         usage_limit: event == hook_event::STOP_FAILURE
@@ -1105,6 +1595,7 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
         };
         let invoked_ms = crate::pty::now_ms();
         let env_guarded = std::env::var(SECRET_GUARD_ENV).ok().as_deref() == Some("1");
+        let env_read_only = std::env::var(READ_ONLY_LEAD_ENV).ok().as_deref() == Some("1");
         let env_ours = std::env::var(PROVIDER_ENV).ok().as_deref() == Some(provider_name(provider));
         let muse_record = if provider == Adapter::Muse && !env_ours {
             let launches = extra_dir
@@ -1115,8 +1606,10 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
             None
         };
         let guarded = env_guarded || muse_record.as_ref().is_some_and(|r| r.secret_guard);
+        let read_only_lead =
+            env_read_only || muse_record.as_ref().is_some_and(|r| r.read_only_lead);
         let ours = env_ours || muse_record.as_ref().is_some_and(|r| r.report_dir.is_some());
-        if !ours && !guarded {
+        if !ours && !guarded && !read_only_lead {
             return Ok(());
         }
         let mut bytes = Vec::new();
@@ -1155,6 +1648,12 @@ pub fn reporter_with_dir(provider: &str, extra_dir: Option<&Path>) {
         if guarded
             && input.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse")
             && let Some(reason) = secret_guard(&input)
+        {
+            return respond(provider, deny_output(&reason));
+        }
+        if read_only_lead
+            && input.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse")
+            && let Some(reason) = read_only_guard(&input)
         {
             return respond(provider, deny_output(&reason));
         }
@@ -3206,5 +3705,160 @@ mod tests {
             "tool_input": {"command": "ls"},
         });
         assert_eq!(permission_question(&long_tool, None), None);
+    }
+
+    #[test]
+    fn read_only_guard_checks_every_shell_tool_name_and_argv() {
+        for tool in [
+            "Bash",
+            "shell",
+            "shell_command",
+            "exec_command",
+            "run_command",
+        ] {
+            let check = |command: Value| {
+                read_only_guard(&json!({"tool_name":tool,"tool_input":{"command":command}}))
+                    .is_some()
+            };
+            assert!(check(json!("rm x")), "{tool}");
+            assert!(
+                check(json!(["bash", "-lc", "git commit -m 'it'"])),
+                "{tool}"
+            );
+            assert!(
+                !check(json!(["bash", "-lc", "git log 2>/dev/null"])),
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_guard_blocks_edits_and_allows_patchbay_cli_and_reads() {
+        for tool in [
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "apply_patch",
+            "edit_file",
+            "write_file",
+        ] {
+            assert!(
+                read_only_guard(
+                    &json!({"hook_event_name":"PreToolUse","tool_name":tool,"tool_input":{}})
+                )
+                .is_some(),
+                "{tool}"
+            );
+        }
+        for allowed in [
+            r#""$PATCHBAY_CLI" agent team"#,
+            r#""$PATCHBAY_CLI" agent team-request --id r1 --action startPlan --file /tmp/plan.json"#,
+            "echo '{}' | \"$PATCHBAY_CLI\" agent team-checkpoint --file -",
+            "git status -sb",
+            "git diff HEAD",
+            "ls -la src/",
+            "echo ok > /tmp/patchbay-test.json",
+            r#"rg "a > b" src"#,
+            "rg 界 src",
+            r#"echo '{"goal":"a -> b"}' | "$PATCHBAY_CLI" agent team-request --file -"#,
+            "cat <<'EOF' > \"$TMPDIR/req.json\"\n{\"goal\":\"a -> b\"}\nEOF",
+            "git worktree list",
+            "git branch --show-current",
+            "git log 2>&1",
+            "printf 'x > y' > /private/tmp/test",
+            "root=$(git rev-parse --show-toplevel 2>/dev/null)",
+            "(cd x && git log 2>/dev/null)",
+            "git log 2>/dev/null&& git status",
+            "git log 2>&1| head",
+            "git stash list",
+            "git stash show -p stash@{0}",
+            "git branch --sort=-committerdate",
+            "git branch --sort -committerdate -vv",
+            "git branch -a --contains HEAD",
+            "git branch --list 'feat/*'",
+            "git tag",
+            "git tag --points-at HEAD",
+            "git tag -n5 --sort=-creatordate",
+            "git tag -l 'v1*'",
+            "command -v rm",
+            "find . -name '*.rs' -exec grep -l foo {} \\;",
+            "rg foo # don't rm anything > here",
+            "bash -c 'git status'",
+            "bash <<'EOF'\ngit status\nEOF",
+            "for f in a b; do cat \"$f\"; done",
+            "ls $(git rev-parse --show-toplevel)/rm",
+            r#""$PATCHBAY_CLI" agent team-status --text "Merging (step 1) -> rm later""#,
+            "\"$PATCHBAY_CLI\" agent team-request --file - <<'EOF'\n{\"goal\":\"it's (rm x) > y\"}\nEOF",
+        ] {
+            assert!(
+                read_only_guard(&json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":allowed}}))
+                    .is_none(),
+                "should allow: {allowed}"
+            );
+        }
+        for blocked in [
+            "git commit -m 'oops'",
+            "/usr/bin/git commit -m 'oops'",
+            "git reset --hard HEAD",
+            "rm src/main.rs",
+            "/bin/rm src/main.rs",
+            "cp src/a.rs src/b.rs",
+            "sed -i '' 's/a/b/' src/main.rs",
+            "echo bad > src/main.rs",
+            "cat a 2>/dev/null > src/main.rs",
+            "FOO=1 rm src/main.rs",
+            "env FOO=1 rm src/main.rs",
+            "git pull",
+            "git branch -D mine",
+            "git tag mine",
+            "git worktree remove mine",
+            "git update-ref HEAD x",
+            "perl -pi -e 's/a/b/' src/main.rs",
+            "patchbay-cli agent team & rm src/main.rs",
+            "patchbay-cli agent team > src/main.rs",
+            "cat <<EOF\n>\nEOF\nrm src/main.rs",
+            r#""$PATCHBAY_CLI" agent team && rm src/main.rs"#,
+            "(rm src/main.rs)",
+            "{ rm src/main.rs; }",
+            "if true; then rm src/main.rs; fi",
+            "for f in a; do rm $f; done",
+            "f() { rm x; }; f",
+            "! rm x",
+            "command rm x",
+            "nohup rm x",
+            "timeout -k 1 5 rm x",
+            "sudo -u me rm x",
+            "rg -l foo | xargs -n 1 rm",
+            "2>/dev/null rm x",
+            "bash <<'EOF'\nrm src/main.rs\nEOF",
+            "cat <<'EOF' | bash\nrm src/main.rs\nEOF",
+            "bash <<< 'rm x'",
+            "bash -lc 'cd x && git commit -m y'",
+            "eval 'rm x'",
+            "echo $((1<<2))\nrm x",
+            "echo \"$(rm x)\"",
+            "echo `rm x`",
+            "git status # it's fine\nrm x",
+            "find . -delete",
+            "find . -name x -exec rm {} \\;",
+            "git branch -v -D mine",
+            "git branch -vD mine",
+            "git branch -v mine",
+            "git branch --sort=-committerdate mine",
+            "git branch --list --delete mine",
+            "git tag -l -d mine",
+            "git tag -a v1 -m x",
+            "git stash",
+            "git stash pop",
+            "git stash drop",
+            "cat a > \"/tmp/a b/../../x\"",
+            "(git log > src/main.rs)",
+        ] {
+            assert!(
+                read_only_guard(&json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":blocked}}))
+                    .is_some(),
+                "should block: {blocked}"
+            );
+        }
     }
 }

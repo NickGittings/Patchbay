@@ -515,6 +515,11 @@ pub struct Record {
     /// Recovery copy of the original briefing, persisted only in private session history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub briefing_backup: Option<String>,
+    /// Whether the session's standing instructions held the current Chat lead role when listed.
+    /// Computed by `Service::summaries()` before clearing `briefing_backup`; defaults to `false`
+    /// from older services so handoffs safely fall back to the full role.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub role_briefed: bool,
     /// The briefing a resumed planner's conversation began with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_briefing: Option<ConversationBriefing>,
@@ -806,6 +811,8 @@ pub enum Request {
         manual: bool,
     },
     ChatResume {
+        #[serde(default)]
+        read_only_lead: Option<bool>,
         id: String,
         request_id: String,
         /// The person's message resumes it; see `Resume::manual`.
@@ -1694,6 +1701,7 @@ impl Service {
                 launch_command: r.launch_command.clone(),
                 restart_context: r.restart_context.clone(),
                 briefing_backup: r.briefing_backup.clone(),
+                role_briefed: false,
                 conversation_briefing: r.conversation_briefing.clone(),
                 interrupted: r.interrupted,
                 request_ids: r.request_ids.clone(),
@@ -1756,6 +1764,10 @@ impl Service {
                     launch_command: String::new(),
                     restart_context: None,
                     briefing_backup: None,
+                    role_briefed: r.spec.briefing_inlined
+                        && r.briefing_backup
+                            .as_deref()
+                            .is_some_and(crate::orchestration::chat::has_current_role),
                     conversation_briefing: r.conversation_briefing.clone(),
                     interrupted: r.interrupted,
                     request_ids,
@@ -2267,6 +2279,7 @@ impl Service {
                 metadata,
                 spec: spec.clone(),
                 briefing_backup,
+                role_briefed: false,
                 conversation_briefing,
                 snapshot: None,
                 history,
@@ -2764,7 +2777,7 @@ impl Service {
     }
     #[cfg(test)]
     fn resume(self: &Arc<Self>, id: &str, request_id: String) -> Result<String> {
-        self.resume_with_purpose(id, request_id, None, false)
+        self.resume_with_purpose(id, request_id, None, false, None)
     }
     fn resume_with_purpose(
         self: &Arc<Self>,
@@ -2772,6 +2785,7 @@ impl Service {
         request_id: String,
         purpose: Option<crate::pty::LaunchPurpose>,
         manual: bool,
+        read_only_lead: Option<bool>,
     ) -> Result<String> {
         let (mut metadata, mut spec, launch_command, restart_context, briefing_backup, briefing) = {
             let records = self.records.lock().unwrap();
@@ -2796,8 +2810,17 @@ impl Service {
         }
         spec.manual = manual;
         crate::context::restore_briefing(&spec, briefing_backup.as_deref())?;
-        let restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
-        let launch_command = crate::opencode::current_launch(&launch_command);
+        let mut restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
+        let mut launch_command = crate::opencode::current_launch(&launch_command);
+        if let Some(enabled) = read_only_lead {
+            restart_context = update_lead_permissions(
+                &metadata,
+                &mut spec,
+                &mut launch_command,
+                enabled,
+                restart_context,
+            );
+        }
         let prepared = prepare_resume(&metadata, &mut spec, &launch_command)?;
         let resumed = prepared.resumed(briefing, &metadata, &spec);
         // Keep the original launch command for later resumes; context environment persists.
@@ -3269,6 +3292,7 @@ impl Service {
                 purpose,
             )))?,
             Request::ChatResume {
+                read_only_lead,
                 id,
                 request_id,
                 manual,
@@ -3277,12 +3301,15 @@ impl Service {
                 request_id,
                 Some(crate::pty::LaunchPurpose::Chat),
                 manual,
+                read_only_lead,
             )))?,
             Request::Resume {
                 id,
                 request_id,
                 manual,
-            } => serde_json::to_value(self.resume_with_purpose(&id, request_id, None, manual)?)?,
+            } => serde_json::to_value(
+                self.resume_with_purpose(&id, request_id, None, manual, None)?,
+            )?,
             Request::Forget { id } => {
                 let _operation = self.operation.lock().unwrap();
                 anyhow::ensure!(
@@ -3890,6 +3917,55 @@ fn use_current_settings(
     spec.command = crate::opencode::current_launch(&spec.command);
     if let Some(command) = &mut spec.resume_command {
         *command = crate::opencode::current_launch(command);
+    }
+    if matched {
+        restart_context(metadata, spec).ok().flatten()
+    } else {
+        recorded_context
+    }
+}
+
+/// Apply or remove the read-only lead restrictions on a recorded launch. Returns the fingerprint
+/// to record, which follows the changed commands as in [`use_current_settings`].
+fn update_lead_permissions(
+    metadata: &Metadata,
+    spec: &mut SessionSpec,
+    launch_command: &mut String,
+    enabled: bool,
+    recorded_context: Option<String>,
+) -> Option<String> {
+    let matched = recorded_context.is_some()
+        && restart_context(metadata, spec).ok().flatten() == recorded_context;
+    let was_enabled = spec
+        .env
+        .remove(crate::agent_hooks::READ_ONLY_LEAD_ENV)
+        .is_some();
+    if enabled {
+        spec.env
+            .insert(crate::agent_hooks::READ_ONLY_LEAD_ENV.into(), "1".into());
+    }
+    if metadata.adapter == Some(Adapter::Claude) {
+        for command in [&mut spec.command, launch_command]
+            .into_iter()
+            .chain(spec.resume_command.iter_mut())
+        {
+            if command.is_empty() {
+                continue;
+            }
+            if enabled && !command.contains("--disallowedTools") {
+                // Where a new launch has them, right after the configured command, so a later
+                // Restart recognizes the result.
+                let configured = metadata.command.trim();
+                let at = if command.starts_with(configured) {
+                    configured.len()
+                } else {
+                    command.len()
+                };
+                command.insert_str(at, crate::context::LEAD_TOOL_RESTRICTIONS);
+            } else if !enabled && was_enabled {
+                *command = command.replacen(crate::context::LEAD_TOOL_RESTRICTIONS, "", 1);
+            }
+        }
     }
     if matched {
         restart_context(metadata, spec).ok().flatten()
@@ -7731,6 +7807,85 @@ mod tests {
     }
 
     #[test]
+    fn chat_resume_reapplies_current_permissions_in_both_directions() {
+        let (metadata, mut spec) = restart_fixture(Path::new("/p"), "claude");
+        spec.resume_command = Some("claude --model opus".into());
+        let original = spec.resume_command.clone();
+        let mut launch = spec.command.clone();
+        for enabled in [true, true, false] {
+            let recorded = restart_context(&metadata, &spec).unwrap();
+            let updated =
+                update_lead_permissions(&metadata, &mut spec, &mut launch, enabled, recorded);
+            assert_eq!(updated, restart_context(&metadata, &spec).unwrap());
+            assert!(updated.is_some());
+            // A fingerprint that was already out of date stays so.
+            let stale = Some("stale".to_owned());
+            assert_eq!(
+                update_lead_permissions(&metadata, &mut spec, &mut launch, enabled, stale.clone()),
+                stale
+            );
+            assert_eq!(
+                spec.env
+                    .contains_key(crate::agent_hooks::READ_ONLY_LEAD_ENV),
+                enabled
+            );
+            for command in [
+                &launch,
+                &spec.command,
+                spec.resume_command.as_ref().unwrap(),
+            ] {
+                assert_eq!(
+                    command
+                        .matches(crate::context::LEAD_TOOL_RESTRICTIONS)
+                        .count(),
+                    usize::from(enabled)
+                );
+            }
+        }
+        assert_eq!(spec.resume_command, original);
+    }
+
+    #[test]
+    fn a_resume_that_changes_permissions_matches_a_later_restart() {
+        let dir = std::env::temp_dir().join(format!("patchbay-lead-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project: crate::model::Project = serde_json::from_value(serde_json::json!({
+            "id": "p", "name": "P", "root": dir, "schemaVersion": 4, "components": [], "links": []
+        }))
+        .unwrap();
+        let terminal: crate::model::TerminalSpec = serde_json::from_value(serde_json::json!({
+            "id": "claude", "name": "Claude", "kind": "agent", "command": "claude",
+            "adapter": "claude"
+        }))
+        .unwrap();
+        let (metadata, _) = restart_fixture(&dir, "claude");
+        let launch = |read_only| {
+            crate::context::chat_session_spec(
+                &project,
+                &[],
+                &terminal,
+                None,
+                &crate::policy::AllowAll,
+                &[],
+                read_only,
+            )
+            .unwrap()
+        };
+        for enabled in [true, false] {
+            let mut resumed = launch(!enabled);
+            let recorded = restart_context(&metadata, &resumed).unwrap();
+            let mut command = resumed.command.clone();
+            let updated =
+                update_lead_permissions(&metadata, &mut resumed, &mut command, enabled, recorded);
+            let restarted = launch(enabled);
+            assert_eq!(resumed.command, restarted.command);
+            assert_eq!(resumed.resume_command, restarted.resume_command);
+            assert_eq!(updated, restart_context(&metadata, &restarted).unwrap());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn fresh_command_validation_distinguishes_recovery_options_from_option_values() {
         for command in [
             "codex -p resume -c 'key=review' --sandbox workspace-write",
@@ -10373,6 +10528,7 @@ for line in sys.stdin:
             .handle(
                 "client",
                 Request::ChatResume {
+                    read_only_lead: None,
                     id: id.clone(),
                     request_id: "legacy-chat-resume".into(),
                     manual: false,
@@ -10519,6 +10675,7 @@ for line in sys.stdin:
         std::fs::create_dir_all(&external).unwrap();
         let record = Record {
             briefing_backup: None,
+            role_briefed: false,
             id: "s".into(),
             metadata: Metadata {
                 model: None,
@@ -10613,6 +10770,7 @@ for line in sys.stdin:
             .handle(
                 "client",
                 Request::ChatResume {
+                    read_only_lead: None,
                     id: "lead".into(),
                     request_id: "resume1".into(),
                     manual: false,
@@ -10632,6 +10790,7 @@ for line in sys.stdin:
             .handle(
                 "client",
                 Request::ChatResume {
+                    read_only_lead: None,
                     id: "lead".into(),
                     request_id: "resume2".into(),
                     manual: false,
@@ -10668,5 +10827,265 @@ for line in sys.stdin:
         .unwrap();
         let command = crate::profiles::command(&profile).unwrap();
         assert!(chosen_model(&metadata(&command, Some("sonnet"))).is_none());
+    }
+
+    #[test]
+    fn summaries_flag_role_briefed_leads_and_missing_flag_falls_back_to_full_role() {
+        let dir = std::env::temp_dir().join(format!("patchbay-role-{}", uuid::Uuid::new_v4()));
+        let project_dir = dir.join("project");
+        private_dir(&dir).unwrap();
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let project_dir = project_dir.canonicalize().unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "Initial",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&project_dir)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let project: crate::model::Project = serde_json::from_value(serde_json::json!({
+            "id": "p", "name": "P", "root": project_dir, "schemaVersion": 4,
+            "components": [], "links": []
+        }))
+        .unwrap();
+        let preset: crate::model::TerminalSpec = serde_json::from_value(serde_json::json!({
+            "id": "codex", "name": "Codex", "kind": "agent", "command": "codex", "adapter": "codex"
+        }))
+        .unwrap();
+        let spec = crate::context::chat_session_spec(
+            &project,
+            &[],
+            &preset,
+            None,
+            &crate::policy::AllowAll,
+            &[],
+            false,
+        )
+        .unwrap();
+        assert!(spec.briefing_inlined);
+        let backup = crate::context::briefing_backup(&spec).unwrap();
+        let metadata: Metadata = serde_json::from_value(serde_json::json!({
+            "projectId": "p", "projectName": "P", "projectRoot": project_dir,
+            "componentId": "@task", "terminalId": "codex", "name": "Codex",
+            "kind": "agent", "adapter": "codex", "command": "codex"
+        }))
+        .unwrap();
+        let snapshot = Snapshot {
+            chat_startup: None,
+            launch_directory: None,
+            truncated: false,
+            data: vec![],
+            end: 0,
+            generation: 1,
+            running: true,
+            exit_code: None,
+            started_ms: 1,
+            exited_ms: None,
+            status: crate::status::SessionStatus {
+                agent: Some(crate::status::AgentReport {
+                    state: crate::status::AgentState::Idle,
+                    since_ms: 10,
+                    message: None,
+                    prompt: None,
+                    provider: Some(crate::adapters::Adapter::Codex),
+                    conversation_id: Some("conv-1".into()),
+                    turn_id: Some("t1".into()),
+                    authoritative: true,
+                    approval_pending: false,
+                    questions: None,
+                    limit_stopped_ms: None,
+                    background_work: false,
+                }),
+                ..Default::default()
+            },
+            activity: vec![],
+            progress: vec![],
+            replies: vec![],
+            last_reply: None,
+            notice: None,
+        };
+        let service = Service::load(&dir).unwrap();
+        service.records.lock().unwrap().insert(
+            spec.id.clone(),
+            Record {
+                id: spec.id.clone(),
+                metadata,
+                spec: spec.clone(),
+                snapshot: Some(snapshot),
+                history: vec![],
+                launch_command: spec.command.clone(),
+                restart_context: None,
+                briefing_backup: Some(backup),
+                role_briefed: false,
+                conversation_briefing: None,
+                interrupted: false,
+                request_ids: vec!["req-1".into()],
+                handed_to: None,
+            },
+        );
+        // Go through the real Request::List summary path.
+        let listed: Vec<Record> =
+            serde_json::from_value(service.handle("client", Request::List).unwrap()).unwrap();
+        assert_eq!(listed.len(), 1);
+        let summary = &listed[0];
+        assert!(summary.briefing_backup.is_none());
+        assert!(summary.role_briefed);
+
+        let team = crate::orchestration::chat::initialize(
+            &project_dir,
+            "p",
+            &project_dir,
+            crate::orchestration::chat::Initialize {
+                task: None,
+                session_id: summary.id.clone(),
+                preset,
+                paused: true,
+                checkpoint: crate::orchestration::chat::Checkpoint::default(),
+                workflow: false,
+                read_only_lead: false,
+            },
+            &listed,
+        )
+        .unwrap();
+        assert!(team.recovery);
+        let mut delivered = Vec::new();
+        crate::orchestration::chat::deliver(&project_dir, "p", &team.id, &listed, |req| {
+            delivered.push(req);
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        assert!(
+            delivered.is_empty(),
+            "passive handoff waits for user message"
+        );
+        let after = crate::orchestration::chat::list(&project_dir, "p")
+            .unwrap()
+            .pop()
+            .unwrap();
+        let handoff = after
+            .messages
+            .iter()
+            .find(|m| m.text.contains("Patchbay coordination handoff"))
+            .expect("handoff queued");
+        assert!(
+            handoff
+                .text
+                .contains("standing instructions under `## Lead role`")
+        );
+        assert!(!handoff.text.contains("### How you work"));
+
+        // Older service JSON without `roleBriefed` defaults to false and falls back to full role.
+        let mut raw = serde_json::to_value(summary).unwrap();
+        raw.as_object_mut().unwrap().remove("roleBriefed");
+        let legacy: Record = serde_json::from_value(raw).unwrap();
+        assert!(!legacy.role_briefed);
+        assert!(legacy.briefing_backup.is_none());
+        let legacy_dir = dir.join("legacy");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let mut legacy_record = legacy;
+        legacy_record.metadata.project_id = "legacy".into();
+        let legacy_preset: crate::model::TerminalSpec = serde_json::from_value(serde_json::json!({
+            "id": "codex", "name": "Codex", "kind": "agent", "command": "codex", "adapter": "codex"
+        }))
+        .unwrap();
+        let legacy_team = crate::orchestration::chat::initialize(
+            &project_dir,
+            "legacy",
+            &legacy_dir,
+            crate::orchestration::chat::Initialize {
+                task: None,
+                session_id: legacy_record.id.clone(),
+                preset: legacy_preset,
+                paused: true,
+                checkpoint: crate::orchestration::chat::Checkpoint::default(),
+                workflow: false,
+                read_only_lead: false,
+            },
+            std::slice::from_ref(&legacy_record),
+        )
+        .unwrap();
+        crate::orchestration::chat::deliver(
+            &project_dir,
+            "legacy",
+            &legacy_team.id,
+            std::slice::from_ref(&legacy_record),
+            |_| Ok(serde_json::Value::Null),
+        )
+        .unwrap();
+        let legacy_after = crate::orchestration::chat::list(&project_dir, "legacy")
+            .unwrap()
+            .pop()
+            .unwrap();
+        let legacy_handoff = legacy_after
+            .messages
+            .iter()
+            .find(|m| m.text.contains("Patchbay coordination handoff"))
+            .expect("legacy handoff queued");
+        assert!(legacy_handoff.text.contains("### How you work"));
+        assert!(
+            !legacy_handoff
+                .text
+                .contains("standing instructions under `## Lead role`")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resume_preserves_one_off_launch_model() {
+        let dir =
+            std::env::temp_dir().join(format!("patchbay-model-resume-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conv_id = uuid::Uuid::new_v4().to_string();
+        let metadata: Metadata = serde_json::from_value(serde_json::json!({
+            "projectId": "p", "projectName": "P", "projectRoot": dir, "componentId": "@task",
+            "terminalId": "t", "name": "Claude", "kind": "agent", "adapter": "claude",
+            "command": "claude --model claude-opus-4-6", "model": "claude-opus-4-6",
+            "conversationId": conv_id
+        }))
+        .unwrap();
+        let claude_config = dir.join("claude-config");
+        let history_dir = claude_config.join("projects/fixture");
+        std::fs::create_dir_all(&history_dir).unwrap();
+        std::fs::write(history_dir.join(format!("{conv_id}.jsonl")), "{}\n").unwrap();
+        let fake_claude = dir.join("claude");
+        std::fs::write(&fake_claude, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut spec: SessionSpec = serde_json::from_value(serde_json::json!({
+            "id": "s", "command": "claude --model claude-opus-4-6", "cwd": dir,
+            "env": {"CLAUDE_CONFIG_DIR": claude_config, "PATH": dir},
+            "ready_when": "", "service": false, "notice": null, "dirs": []
+        }))
+        .unwrap();
+        let launch_command = spec.command.clone();
+        let mut meta = metadata;
+        let _ = use_current_settings(&mut meta, &mut spec, None);
+        assert_eq!(meta.model.as_deref(), Some("claude-opus-4-6"));
+        let prepared = prepare_resume(&meta, &mut spec, &launch_command).unwrap();
+        assert!(
+            prepared.command.contains("--model claude-opus-4-6"),
+            "{}",
+            prepared.command
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

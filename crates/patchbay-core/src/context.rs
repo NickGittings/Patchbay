@@ -2433,6 +2433,7 @@ pub fn plan_session_spec(
                 true,
                 kickoff,
                 crate::pty::LaunchPurpose::Ordinary,
+                false,
             )
         }
         Some(_) => Err(anyhow!("Start implementation agents in Implementation")),
@@ -2493,6 +2494,7 @@ pub fn scoped_plan_session_spec(
         true,
         kickoff,
         crate::pty::LaunchPurpose::Ordinary,
+        false,
     )?;
     spec.env.insert(
         "PATCHBAY_PLANNING_SCOPE".into(),
@@ -2525,6 +2527,7 @@ pub fn plan_session_spec_for(
         true,
         None,
         crate::pty::LaunchPurpose::Ordinary,
+        false,
     )
 }
 
@@ -2565,13 +2568,72 @@ pub fn task_root_session_spec(
         false,
         kickoff,
         crate::pty::LaunchPurpose::Ordinary,
+        false,
     )
+}
+
+/// How Patchbay enforces read-only lead mode for a given provider adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadOnlyLeadEnforcement {
+    Native,
+    Hook,
+    Unsupported,
+}
+
+/// Capability and limitation note for optional read-only Chat lead mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadOnlyLeadSupport {
+    pub supported: bool,
+    pub enforcement: ReadOnlyLeadEnforcement,
+    pub note: &'static str,
+}
+
+pub(crate) const LEAD_TOOL_RESTRICTIONS: &str = " --disallowedTools Edit,Write,NotebookEdit";
+
+/// Describe whether and how Patchbay enforces read-only lead mode for `adapter`.
+#[must_use]
+pub fn read_only_lead_support(adapter: Option<crate::adapters::Adapter>) -> ReadOnlyLeadSupport {
+    match adapter {
+        Some(crate::adapters::Adapter::Claude) => ReadOnlyLeadSupport {
+            supported: true,
+            enforcement: ReadOnlyLeadEnforcement::Native,
+            note: "Passes --disallowedTools Edit,Write,NotebookEdit and enables the PreToolUse read-only guard. Bash remains available for Patchbay commands; unexpected edits are still detected.",
+        },
+        Some(crate::adapters::Adapter::Codex) => ReadOnlyLeadSupport {
+            supported: true,
+            enforcement: ReadOnlyLeadEnforcement::Hook,
+            note: "Enforces the PreToolUse read-only guard without -s read-only so patchbay-cli agent commands keep reaching Patchbay's localhost TCP bridge (live Codex -s read-only bridge verification pending).",
+        },
+        Some(crate::adapters::Adapter::OpenCode) => ReadOnlyLeadSupport {
+            supported: true,
+            enforcement: ReadOnlyLeadEnforcement::Native,
+            note: "Sets inline OpenCode permissions denying edit, write, and patch while keeping bash for Patchbay commands (local-model launches only). Unexpected edits are still detected.",
+        },
+        Some(crate::adapters::Adapter::Antigravity) => ReadOnlyLeadSupport {
+            supported: true,
+            enforcement: ReadOnlyLeadEnforcement::Hook,
+            note: "Enforces the PreToolUse read-only guard denying write_file, edit_file, replace_file_content, and multi_replace_file_content while allowing run_command for Patchbay commands. Shell commands are checked best-effort.",
+        },
+        Some(crate::adapters::Adapter::Muse) => ReadOnlyLeadSupport {
+            supported: true,
+            enforcement: ReadOnlyLeadEnforcement::Hook,
+            note: "Stores readOnlyLead in Muse's launch record and enforces the PreToolUse read-only guard (Muse scrubs PATCHBAY_* env vars before hooks). Shell commands are checked best-effort.",
+        },
+        None => ReadOnlyLeadSupport {
+            supported: false,
+            enforcement: ReadOnlyLeadEnforcement::Unsupported,
+            note: "Patchbay cannot enforce read-only mode on custom commands. Unexpected project edits are still detected after each lead turn.",
+        },
+    }
 }
 
 /// A persistent chat lead waits for the user's next message; saved artifacts are context.
 ///
 /// # Errors
 /// As [`plan_session_spec`].
+#[allow(clippy::too_many_arguments)]
 pub fn chat_session_spec(
     project: &Project,
     component_ids: &[String],
@@ -2579,6 +2641,7 @@ pub fn chat_session_spec(
     task: Option<&str>,
     policy: &dyn Policy,
     sections: &[ContextSection],
+    read_only_lead: bool,
 ) -> Result<SessionSpec> {
     anyhow::ensure!(
         terminal.kind == TerminalKind::Agent,
@@ -2594,6 +2657,7 @@ pub fn chat_session_spec(
         false,
         None,
         crate::pty::LaunchPurpose::Chat,
+        read_only_lead,
     )
 }
 
@@ -2708,6 +2772,7 @@ fn root_session_spec(
     planning: bool,
     kickoff: Option<Kickoff>,
     purpose: crate::pty::LaunchPurpose,
+    read_only_lead: bool,
 ) -> Result<SessionSpec> {
     let scope = if planning {
         PLAN_SCOPE
@@ -2731,6 +2796,14 @@ fn root_session_spec(
         },
     )]);
     let mut command = terminal.command.trim().to_string();
+    if purpose == crate::pty::LaunchPurpose::Chat && read_only_lead {
+        env.insert(crate::agent_hooks::READ_ONLY_LEAD_ENV.into(), "1".into());
+        if agent_provider(terminal) == Some(crate::adapters::Adapter::Claude)
+            && !command.contains("--disallowedTools")
+        {
+            command.push_str(LEAD_TOOL_RESTRICTIONS);
+        }
+    }
     let mut notice = None;
     let mut briefing_inlined = false;
     let mut resume_command = None;
@@ -3971,7 +4044,8 @@ mod tests {
         for provider in ["claude", "codex", "agy"] {
             let mut terminal = planner();
             terminal.command = provider.into();
-            let spec = chat_session_spec(&project(), &[], &terminal, None, &AllowAll, &[]).unwrap();
+            let spec =
+                chat_session_spec(&project(), &[], &terminal, None, &AllowAll, &[], false).unwrap();
             assert_eq!(spec.purpose, crate::pty::LaunchPurpose::Chat);
             assert_eq!(spec.chat_bootstrap(), provider != "claude");
             let text = std::fs::read_to_string(&spec.env[CONTEXT_ENV]).unwrap();
@@ -4222,7 +4296,7 @@ mod tests {
         assert!(regular.command.contains(wanted), "{}", regular.command);
         let root = task_root_session_spec(&p, &[], &linked, None, &AllowAll, &[], None).unwrap();
         assert!(root.command.contains(wanted));
-        let chat = chat_session_spec(&p, &[], &linked, None, &AllowAll, &[]).unwrap();
+        let chat = chat_session_spec(&p, &[], &linked, None, &AllowAll, &[], false).unwrap();
         assert!(chat.command.contains(wanted));
         let job = job_agent_spec(
             &p,
@@ -4301,7 +4375,7 @@ mod tests {
         assert!(task.env[crate::plans::PLAN_FILE_ENV].ends_with("t1.md"));
         // A chat lead's plans reach the same artifact as its worktree's planner.
         for (task, file) in [(None, "_worktree_main.md"), (Some("t1"), "t1.md")] {
-            let lead = chat_session_spec(&p, &[], &planner(), task, &AllowAll, &[]).unwrap();
+            let lead = chat_session_spec(&p, &[], &planner(), task, &AllowAll, &[], false).unwrap();
             assert_eq!(
                 lead.env[crate::plans::PLAN_FILE_ENV],
                 crate::model::launch_dir(&plans.join(file))
@@ -6368,5 +6442,55 @@ mod tests {
             &mut env_over,
         ));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_only_lead_support_covers_every_adapter_and_disallows_claude_edit_tools() {
+        for adapter in crate::adapters::Adapter::ALL {
+            let support = read_only_lead_support(Some(adapter));
+            assert!(support.supported, "{adapter:?}");
+            assert!(!support.note.is_empty(), "{adapter:?}");
+        }
+        assert_eq!(
+            read_only_lead_support(Some(crate::adapters::Adapter::Codex)).enforcement,
+            ReadOnlyLeadEnforcement::Hook
+        );
+        let custom = read_only_lead_support(None);
+        assert!(!custom.supported);
+        assert_eq!(custom.enforcement, ReadOnlyLeadEnforcement::Unsupported);
+
+        let mut claude = planner();
+        claude.command = "claude".into();
+        let ro = chat_session_spec(&project(), &[], &claude, None, &AllowAll, &[], true).unwrap();
+        assert!(
+            ro.command
+                .contains("--disallowedTools Edit,Write,NotebookEdit"),
+            "{}",
+            ro.command
+        );
+        assert_eq!(
+            ro.env
+                .get(crate::agent_hooks::READ_ONLY_LEAD_ENV)
+                .map(String::as_str),
+            Some("1")
+        );
+
+        let mut codex = planner();
+        codex.command = "codex".into();
+        let ro_codex =
+            chat_session_spec(&project(), &[], &codex, None, &AllowAll, &[], true).unwrap();
+        assert!(
+            !ro_codex.command.contains("-s read-only")
+                && !ro_codex.command.contains("--sandbox read-only"),
+            "{}",
+            ro_codex.command
+        );
+        assert_eq!(
+            ro_codex
+                .env
+                .get(crate::agent_hooks::READ_ONLY_LEAD_ENV)
+                .map(String::as_str),
+            Some("1")
+        );
     }
 }

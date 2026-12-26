@@ -19,6 +19,14 @@ fn parse_story_value<T: serde::de::DeserializeOwned>(value: &str) -> serde_json:
     serde_json::from_value(value.into())
 }
 
+fn parse_inspect_section(
+    value: &str,
+) -> std::result::Result<patchbay_core::orchestration::chat::InspectSection, String> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned())).map_err(|_| {
+        "Expected one of: messages, requests, rounds, sessions, worktrees, presets, checkpoint, auto, roles".into()
+    })
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Use configured actions in the desktop agent's fixed launch task.
@@ -420,8 +428,27 @@ enum AgentCmd {
         #[arg(long)]
         worktree: Option<String>,
     },
-    /// Inspect your persistent chat team, inbox and delegation rounds.
-    Team,
+    /// Inspect your persistent chat team (compact summary by default).
+    Team {
+        /// Return the full team, rounds, worktrees, and sessions payload.
+        #[arg(long, conflicts_with_all = ["request", "round", "session", "worktree", "section"])]
+        full: bool,
+        /// Return one workflow request in full.
+        #[arg(long, conflicts_with_all = ["round", "session", "worktree", "section"])]
+        request: Option<String>,
+        /// Return one delegation round in full.
+        #[arg(long, conflicts_with_all = ["session", "worktree", "section"])]
+        round: Option<String>,
+        /// Return one session detail.
+        #[arg(long, conflicts_with_all = ["worktree", "section"])]
+        session: Option<String>,
+        /// Return one worktree detail ("main" for the project folder, or a worktree id).
+        #[arg(long, conflicts_with = "section")]
+        worktree: Option<String>,
+        /// Return one section in full.
+        #[arg(long, value_name = "messages|requests|rounds|sessions|worktrees|presets|checkpoint|auto|roles", value_parser = parse_inspect_section)]
+        section: Option<patchbay_core::orchestration::chat::InspectSection>,
+    },
     /// Save goal, constraints, decisions, remaining work and validation as JSON.
     TeamCheckpoint {
         #[arg(long)]
@@ -649,9 +676,25 @@ fn agent(command: AgentCmd) -> Result<bool> {
     let response = Response::from_result((|| {
         use patchbay_core::orchestration::chat::Command as TeamCommand;
         let action = match command {
-            AgentCmd::Team => Action::ChatTeam {
-                command: TeamCommand::Inspect,
-            },
+            AgentCmd::Team {
+                full,
+                request,
+                round,
+                session,
+                worktree,
+                section,
+            } => {
+                use patchbay_core::orchestration::chat::InspectItem;
+                let item = request
+                    .map(InspectItem::Request)
+                    .or_else(|| round.map(InspectItem::Round))
+                    .or_else(|| session.map(InspectItem::Session))
+                    .or_else(|| worktree.map(InspectItem::Worktree))
+                    .or_else(|| section.map(InspectItem::Section));
+                Action::ChatTeam {
+                    command: TeamCommand::Inspect { full, item },
+                }
+            }
             AgentCmd::TeamCoordinate {
                 session,
                 file,
@@ -1025,5 +1068,78 @@ mod tests {
         };
         assert_eq!(dir, PathBuf::from("."));
         assert!(component_ids.is_empty());
+    }
+
+    #[test]
+    fn team_inspect_parses_default_full_items_sections_and_rejects_conflicts() {
+        use patchbay_core::orchestration::chat::InspectSection;
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["patchbay-cli", "agent", "team"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(matches!(
+            parse(&[]).unwrap().cmd,
+            Cmd::Agent {
+                command: AgentCmd::Team {
+                    full: false,
+                    request: None,
+                    round: None,
+                    session: None,
+                    worktree: None,
+                    section: None,
+                }
+            }
+        ));
+        assert!(matches!(
+            parse(&["--full"]).unwrap().cmd,
+            Cmd::Agent {
+                command: AgentCmd::Team { full: true, .. }
+            }
+        ));
+        assert!(matches!(
+            parse(&["--request", "r1"]).unwrap().cmd,
+            Cmd::Agent {
+                command: AgentCmd::Team { request: Some(id), .. }
+            } if id == "r1"
+        ));
+        assert!(matches!(
+            parse(&["--round", "rd1"]).unwrap().cmd,
+            Cmd::Agent {
+                command: AgentCmd::Team { round: Some(id), .. }
+            } if id == "rd1"
+        ));
+        assert!(matches!(
+            parse(&["--session", "s1"]).unwrap().cmd,
+            Cmd::Agent {
+                command: AgentCmd::Team { session: Some(id), .. }
+            } if id == "s1"
+        ));
+        assert!(matches!(
+            parse(&["--worktree", "main"]).unwrap().cmd,
+            Cmd::Agent {
+                command: AgentCmd::Team { worktree: Some(id), .. }
+            } if id == "main"
+        ));
+        assert!(matches!(
+            parse(&["--section", "auto"]).unwrap().cmd,
+            Cmd::Agent {
+                command: AgentCmd::Team {
+                    section: Some(InspectSection::Auto),
+                    ..
+                }
+            }
+        ));
+        for args in [
+            vec!["--full", "--request", "r1"],
+            vec!["--full", "--section", "messages"],
+            vec!["--request", "r1", "--round", "rd1"],
+            vec!["--session", "s1", "--worktree", "main"],
+            vec!["--section", "bogus"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
     }
 }

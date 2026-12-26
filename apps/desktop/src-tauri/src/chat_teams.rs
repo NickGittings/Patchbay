@@ -385,6 +385,7 @@ pub async fn auto_worktree_ownership(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn chat_team_new_lead(
     window: WebviewWindow,
@@ -393,6 +394,7 @@ pub async fn chat_team_new_lead(
     id: String,
     terminal: patchbay_core::TerminalSpec,
     request_id: String,
+    read_only_lead: Option<bool>,
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
     crate::main_only(&window)?;
@@ -402,6 +404,9 @@ pub async fn chat_team_new_lead(
     blocking(move || {
         let _driver = drive(&scoped, &root, &project_id)?;
         let project = access.restrict(project, &[]).map_err(err)?;
+        if let Some(enabled) = read_only_lead {
+            chat::set_read_only_lead(&root, &project_id, &id, enabled).map_err(err)?;
+        }
         let records: Vec<Record> = bridge.list()?;
         chat::new_lead(
             &root,
@@ -466,6 +471,7 @@ pub async fn chat_team_delegate_shared(
 }
 
 /// Resolve the worktree's existing conversation before submitting a user message.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn chat_continue(
     window: WebviewWindow,
@@ -473,6 +479,7 @@ pub async fn chat_continue(
     project: patchbay_core::Project,
     id: String,
     saved_context: String,
+    read_only_lead: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<chat::Continuation, chat::ContinuationFailure> {
     use chat::{ContinuationFailure, FailureKind};
@@ -489,6 +496,10 @@ pub async fn chat_continue(
         let project = access
             .restrict(project, &[])
             .map_err(|e| ContinuationFailure::new(FailureKind::Access, e.to_string()))?;
+        if let Some(enabled) = read_only_lead {
+            chat::set_read_only_lead(&root, &project_id, &id, enabled)
+                .map_err(|e| ContinuationFailure::new(FailureKind::Configuration, e.to_string()))?;
+        }
         chat::continue_lead(
             &root,
             &project,

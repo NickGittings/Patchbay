@@ -1464,6 +1464,11 @@ impl PtyManager {
             .get(crate::agent_hooks::SECRET_GUARD_ENV)
             .map(String::as_str)
             == Some("1");
+        let read_only_lead = spec
+            .env
+            .get(crate::agent_hooks::READ_ONLY_LEAD_ENV)
+            .map(String::as_str)
+            == Some("1");
         let muse_launches = if is_muse {
             match self
                 .muse_launches_dir
@@ -1474,8 +1479,8 @@ impl PtyManager {
                     Ok((dir, guard))
                 }) {
                 Ok(ready) => Some(ready),
-                Err(err) if secret_guard => {
-                    return Err(err.context("Cannot prepare Muse secret guard launch registry"));
+                Err(err) if secret_guard || read_only_lead => {
+                    return Err(err.context("Cannot prepare Muse guard launch registry"));
                 }
                 Err(_) => None,
             }
@@ -1502,6 +1507,7 @@ impl PtyManager {
                     provider: provider.clone(),
                     report_dir: journal_dir,
                     secret_guard,
+                    read_only_lead,
                     component: spec.env.get(crate::context::COMPONENT_ENV).cloned(),
                     bridge_endpoint: spec
                         .env
@@ -1522,8 +1528,8 @@ impl PtyManager {
                     drop(spawning_guard);
                     Some(launch)
                 }
-                Err(err) if secret_guard => {
-                    // Never allow a secret-guarded Muse session to run without its launch record.
+                Err(err) if secret_guard || read_only_lead => {
+                    // Never allow a guarded Muse session to run without its launch record.
                     let mut process = Process {
                         pid: child.process_id(),
                         killer: child.clone_killer(),
