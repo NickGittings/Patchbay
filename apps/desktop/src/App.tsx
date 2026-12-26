@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow'
 import ErrorBoundary from './components/ErrorBoundary'
 import { closeDependencies } from './lib/dependencies'
 import { closeMapReview } from './lib/maintenance'
@@ -103,7 +104,11 @@ function SimpleChanges({
       bySession: new Map(writes.map((w) => [w.sessionId, w.file])),
     }
   }, [nodes, records, sessions, files, worktree, conversation])
-  return <SimpleChangesContext value={value}>{children}</SimpleChangesContext>
+  // newestWrite returns the listed file itself, so unchanged writes compare by reference.
+  const bySession = useShallow((changes: Changes) => changes.bySession)(value)
+  const newest = value.newest
+  const stable = useMemo(() => ({ files, newest, bySession }), [files, newest, bySession])
+  return <SimpleChangesContext value={stable}>{children}</SimpleChangesContext>
 }
 
 /**

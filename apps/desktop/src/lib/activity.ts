@@ -121,9 +121,10 @@ export function newestWrite(
   for (const activity of writes) {
     const file = activityFile(activity, record, roots, worktree)
     if (!file) continue
-    if (listed && !listed.some((l) => l.componentId === file.componentId && l.path === file.path))
-      continue
-    return { file, atMs: activity.atMs }
+    const match = listed
+      ? listed.find((l) => l.componentId === file.componentId && l.path === file.path)
+      : file
+    if (match) return { file: match, atMs: activity.atMs }
   }
   return undefined
 }

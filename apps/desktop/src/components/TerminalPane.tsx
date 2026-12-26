@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { useEffect, useRef, useState } from 'react'
 import {
   INTERRUPTED_SESSION_DETAIL,
@@ -55,7 +56,7 @@ export default function TerminalPane({
   const sid = existingSessionId ?? sessionId(componentId, terminal.id, task)
   const connected = useStore((s) => s.serviceConnected)
   const blocked = useStore(serviceBlock)
-  const session = useStore((s) => s.sessions[sid])
+  const session = useStore((s) => settledSessions(s.sessions)[sid])
   const status = terminalStatus(terminal.kind, session)
   const unseen = status.unseenSince
   const autoStarts = paneAutoStarts(componentId, terminal)

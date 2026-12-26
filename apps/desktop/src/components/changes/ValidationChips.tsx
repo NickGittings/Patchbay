@@ -1,3 +1,4 @@
+import { settledSessions } from '../../lib/settledSessions'
 import { useClockTick } from '../../lib/clock'
 import { ago, validations, type Validation } from '../../lib/review'
 import { startTerminal } from '../../lib/sessions'
@@ -35,7 +36,7 @@ export default function ValidationChips({
   const activeTask = useStore((s) => s.activeTask)
   const task = taskProp === undefined ? activeTask : taskProp
   const terminals = useStore((s) => s.nodes.find((n) => n.id === componentId)?.data.terminals)
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   useClockTick()
   const checks = validations(componentId, terminals ?? [], sessions, changedAt, task)
   if (!checks.length) return null

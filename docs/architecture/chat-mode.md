@@ -40,9 +40,11 @@ combobox/listbox semantics; moving the pointer over an option selects it. Up and
 and changing the query reopens it. Tab completes the selected option like Enter, except that a command is
 filled in with a trailing space (`completedCommand`) without running, so `/compact` can take instructions; Enter runs it. Shift+Enter and IME composition retain their input behavior.
 
-`useChatFollow` accepts typed reply markers and owns layout-change detection. On mount, remount,
-worktree changes and visible-history or conversation replacement boundaries, Chat follows the
-latest content with zero unread replies. Scrolling away preserves the visible message anchor
+`useChatFollow` accepts typed reply markers and owns layout-change detection. The first visit and a new
+history or conversation boundary follow the latest content with zero unread replies. Within a
+window, switching projects restores each conversation’s anchor and counts new replies received
+while away. Closing the project forgets its reading position. A shown panel renders immediately.
+Chat finishes finite entrance animations on mount so existing entries do not fade in again. Scrolling away preserves the visible message anchor
 when older history reconciles or a stage folds. **Jump to latest** counts unseen replies received
 since that scope was opened; restored history and duplicate replies add no unread count. Jumping
 or scrolling to the bottom clears the count and resumes following, including content resizing.

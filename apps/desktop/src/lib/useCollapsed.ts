@@ -131,7 +131,7 @@ export function useCollapsed(
   // after it, which settles the request in place (a refused open retries on measurement as usual).
   const pendingRef = useRef(false)
   const settlingRef = useRef(false)
-  const [collapsed, setCollapsed] = useState(true)
+  const [collapsed, setCollapsed] = useState(!shown)
   const [attempt, setAttempt] = useState(0)
   const fillGroup = fill?.group
   const fillPanel = fill?.panel

@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { insertImages, useMentionEditor } from '../lib/useMentionEditor'
 import { editorPosition } from '../lib/mentionDocument'
 import { useComposerProviders } from '../lib/useComposerProviders'
@@ -139,7 +140,7 @@ export default function SimpleComposer({
   const team = useChatTeams((state) =>
     state.teams[s.project?.id ?? '']?.find((t) => t.task === task),
   )
-  const state = useStore((s) => (recipient ? s.sessions[recipient.id] : undefined))
+  const state = useStore((s) => (recipient ? settledSessions(s.sessions)[recipient.id] : undefined))
   // The drawer renders only its record; one whose session is gone reads as closed.
   const open = ui.terminal !== 'closed' && !!terminalRecord
   const shown = open ? terminalRecord : recipient

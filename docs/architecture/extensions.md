@@ -156,3 +156,9 @@
   Existing pop-out and view smoke checks must continue passing. Smoke handles stay debug-only.
 
 Extension settings stage enablement and additional server origins until Save. Adding or removing a server edits the draft. Installation, approval and reload are immediate actions. Cancel discards pending settings while preserving completed actions.
+
+Badge providers refresh after map edits and registration with a 150 ms delay. Session state
+and Git changes wait at least two seconds after the last completion. Activity and progress alone
+do not trigger refreshes. One refresh runs at a time and changes queue one follow-up without
+postponing pending work. Project or worktree switches and extension reloads invalidate outstanding
+results. Unchanged badges retain their references.

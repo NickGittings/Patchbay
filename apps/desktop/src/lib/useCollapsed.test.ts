@@ -162,3 +162,14 @@ test('opening clamps remembered and default sizes against rem bounds on wide and
   expect(narrowPanel.expand).toHaveBeenCalledOnce()
   expect(narrowPanel.resize).toHaveBeenCalledWith('87.5%')
 })
+
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { useCollapsed } from './useCollapsed'
+test('the first render matches the requested visibility', () => {
+  function Panel({ shown }: { shown: boolean }) {
+    return useCollapsed('chat', shown).collapsed ? 'closed' : 'open'
+  }
+  expect(renderToStaticMarkup(createElement(Panel, { shown: true }))).toBe('open')
+  expect(renderToStaticMarkup(createElement(Panel, { shown: false }))).toBe('closed')
+})

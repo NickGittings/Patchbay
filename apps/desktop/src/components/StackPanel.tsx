@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import PanelSection, { PanelDetails } from './PanelSection'
 import WorktreeSetupStatus from './tasks/WorktreeSetupStatus'
 import { taskPassed } from '../lib/autoSettings'
@@ -92,7 +93,7 @@ function TimeoutField({ group }: { group: ComponentGroup }) {
 /** The member's Development terminals in the active worktree: what a stack starts. */
 export function DevelopmentStatus({ node, onReveal }: { node: FlowNode; onReveal?: () => void }) {
   const task = useStore((s) => s.activeTask)
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const terminals = node.data.terminals.filter((t) => t.action === 'development')
   if (!terminals.length) return null
   return terminals.map((t) => {
@@ -338,7 +339,7 @@ export function StackCard({
   const nodes = useStore((s) => s.nodes)
   const busy = useStore((s) => s.graphActionBusy)
   const task = useStore((s) => s.activeTask)
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const tasks = useStore((s) => s.tasks)
   const parallel = useStore((s) => !!s.project?.instances?.parallelSafe)
   const groups = useStore((s) => s.groups)

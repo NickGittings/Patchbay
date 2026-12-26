@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { useEffect, useRef, useState } from 'react'
 import { Panel, Separator } from 'react-resizable-panels'
 import { latestPlan } from '../lib/activity'
@@ -113,6 +114,11 @@ function ChevronIcon() {
   )
 }
 
+function plannerActivity(sid: string | undefined) {
+  const session = sid ? useStore.getState().sessions[sid] : undefined
+  return `${session?.running ? 1 : 0}:${session?.status?.agent?.state ?? ''}:${session?.replies?.length ?? 0}:${session?.activity?.at(-1)?.sequence ?? 0}`
+}
+
 export default function PlanView() {
   const project = useStore((s) => s.project)
   const task = usePlanningTask()
@@ -125,7 +131,7 @@ export default function PlanView() {
   const devices = useStore((s) => s.devices)
   const highlighted = workspace.highlighted
   const startedWith = useStore((s) => s.planStartedWith)
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const taskTitle = useStore((s) => activeTaskOf(s)?.title)
   useClockTick()
   const toggleHighlight = (id: string) =>
@@ -219,7 +225,7 @@ export default function PlanView() {
   // can't add a panel to a mounted group, and the saved split must keep naming both panels.
   const terminalPanel = useCollapsed(PLAN_TERMINAL_PANEL, !!(active && sid))
   const session = sid ? sessions[sid] : undefined
-  const plannerPlan = latestPlan(session)
+  const plannerPlan = useStore((s) => latestPlan(sid ? s.sessions[sid] : undefined))
   const records = useStore((s) => s.sessionRecords)
   const tasks = useStore((s) => s.tasks)
   // Planners this scope doesn't show, such as the Chat lead's in another worktree.
@@ -336,12 +342,23 @@ export default function PlanView() {
   // Refresh the rendered plan when the active planner finishes work or writes files, unless the
   // user has unsaved edits in `planDrafts`. Tool activity arrives on every call, so the signal
   // settles for a second before it triggers a read.
-  const liveSignal = `${session?.running ? 1 : 0}:${session?.status?.agent?.state ?? ''}:${session?.replies?.length ?? 0}:${session?.activity?.at(-1)?.sequence ?? 0}`
-  const [plannerSignal, setPlannerSignal] = useState(liveSignal)
+  const [plannerSignal, setPlannerSignal] = useState(() => plannerActivity(sid))
   useEffect(() => {
-    const timer = setTimeout(() => setPlannerSignal(liveSignal), 1000)
-    return () => clearTimeout(timer)
-  }, [liveSignal])
+    let last = plannerActivity(sid)
+    let timer: ReturnType<typeof setTimeout>
+    const unsubscribe = useStore.subscribe((state, previous) => {
+      if (!sid || state.sessions[sid] === previous.sessions[sid]) return
+      const signal = plannerActivity(sid)
+      if (last === signal) return
+      clearTimeout(timer)
+      timer = setTimeout(() => setPlannerSignal(signal), 1000)
+      last = signal
+    })
+    return () => {
+      unsubscribe()
+      clearTimeout(timer)
+    }
+  }, [sid])
   // The plan the editor holds; edits wait until it matches the current project.
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   useEffect(() => {

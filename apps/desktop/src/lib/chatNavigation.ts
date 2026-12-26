@@ -25,3 +25,26 @@ export function receiveReplies(state: ChatFollow, replies: ReplyMarker[]): ChatF
 export function followScroll(state: ChatFollow, atBottom: boolean): ChatFollow {
   return { ...state, following: atBottom, unread: atBottom ? 0 : state.unread }
 }
+
+interface ReadingPosition {
+  boundary: string
+  state: ChatFollow
+  anchor?: { id: string; offset: number }
+}
+const positions = new Map<string, ReadingPosition>()
+export function rememberFollow(scope: string, position: ReadingPosition) {
+  positions.set(scope, position)
+}
+export function restoreFollow(
+  scope: string,
+  boundary: string,
+  replies: ReplyMarker[],
+): ReadingPosition {
+  const saved = positions.get(scope)
+  return saved?.boundary === boundary
+    ? { ...saved, state: receiveReplies(saved.state, replies) }
+    : { boundary, state: initialFollow(replies) }
+}
+export function forgetFollow(scope: string) {
+  positions.delete(scope)
+}

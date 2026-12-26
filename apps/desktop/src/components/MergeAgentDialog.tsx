@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { useState } from 'react'
 import {
   initialMergeSelection,
@@ -40,7 +41,7 @@ export default function MergeAgentDialog({
   if (destination !== selection.destination) setSelection({ ...selection, destination })
   const loaded = useReviewFindings(project.projectId, source?.branch)
   const records = useStore((s) => s.sessionRecords)
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const destinations = mergeDestinations(source, worktrees, branches)
   const target = destinations.find((d) => d.branch === destination)
   const reviewing = !!source && reviewWorktreeBusy(records, sessions, source.path)

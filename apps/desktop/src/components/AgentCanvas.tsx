@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import {
   Background,
   BackgroundVariant,
@@ -207,7 +208,9 @@ function AgentStatus({ card, session }: { card: AgentCard; session: SessionState
 }
 
 const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProps<AgentFlowNode>) {
-  const session = useStore((s) => (card.sessionId ? s.sessions[card.sessionId] : undefined))
+  const session = useStore((s) =>
+    card.sessionId ? settledSessions(s.sessions)[card.sessionId] : undefined,
+  )
   const { select, openTerminal, dismiss, stop } = useContext(AgentActions)
   const name = nameOf(card)
   const canStop = cardStoppable(card, session)

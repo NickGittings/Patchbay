@@ -1,3 +1,5 @@
+import { settledSessions } from '../lib/settledSessions'
+import { useShallow } from 'zustand/react/shallow'
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import type { SessionRecord } from '../types'
@@ -17,7 +19,17 @@ export default function ChatAgentPicker({
   /** The worktree whose conversation this is: Chat's lead lives in the project folder. */
   task: string | null
 }) {
-  const s = useStore()
+  const s = useStore(
+    useShallow((s) => ({
+      project: s.project,
+      devices: s.devices,
+      sessions: settledSessions(s.sessions),
+      selectedAgent: simpleOf(s, task)?.selectedAgent,
+      autoStatus: autoOf(s, task)?.status,
+      agentRoles: s.agentRoles,
+      workspaceSettings: s.workspaceSettings,
+    })),
+  )
   const projectId = s.project?.id ?? ''
   const key = simpleKey(projectId, task)
   const team = useChatTeams((s) => s.teams[projectId]?.find((t) => t.task === task))
@@ -27,7 +39,7 @@ export default function ChatAgentPicker({
   const [error, setError] = useState('')
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const recipient = chatRecipient(records, simpleOf(s, task)?.selectedAgent)
+  const recipient = chatRecipient(records, s.selectedAgent)
   const preset = defaultChatPreset(
     s.devices,
     s.agentRoles,
@@ -44,7 +56,7 @@ export default function ChatAgentPicker({
     !!ui.pendingWorkflow ||
     // A change waiting on a forgotten lead settles only once a lead exists, so picking one may.
     (!!team?.reset && !awaitsForgottenLead(team, records)) ||
-    chatAutoActive(autoOf(s, task)?.status) ||
+    chatAutoActive(s.autoStatus) ||
     (!team && (!!ui.queued || leadBusy))
   const current = pickerAgent(recipient, team, s.devices, preset)
   const currentPresetId = current.presetId

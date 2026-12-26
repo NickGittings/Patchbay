@@ -14,7 +14,7 @@ import {
   type AuthRequest,
   type AuthStatus,
 } from '../lib/providerAuth'
-import { followTerminalTheme, terminalTheme } from '../lib/terminals'
+import { attachTerminalLinks, followTerminalTheme, terminalTheme } from '../lib/terminals'
 import { providerInstallGuide, providerProduct } from '../lib/providers'
 
 const labels = {
@@ -169,6 +169,7 @@ function LoginTerminal({ request, onExit }: { request: AuthRequest; onExit: () =
     const unfollow = followTerminalTheme(term)
     const fit = new FitAddon()
     term.loadAddon(fit)
+    const detachLinks = attachTerminalLinks(term, host.current!)
     term.open(host.current!)
     const resize = () => {
       fit.fit()
@@ -211,6 +212,7 @@ function LoginTerminal({ request, onExit }: { request: AuthRequest; onExit: () =
       observer.disconnect()
       input.dispose()
       unlisten?.()
+      detachLinks()
       term.dispose()
       if (!finished) invalidateProviderAuth()
       void providerLoginCancel(id).catch(() => {})

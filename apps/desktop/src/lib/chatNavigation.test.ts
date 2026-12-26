@@ -39,3 +39,22 @@ test('typing right after a capsule cannot reopen autocomplete for its hidden tok
   expect(mentionQuery('@apis', 5, mentions)).toBeNull()
   expect(mentionQuery('@apis @a', 8, mentions)?.[1]).toBe('a')
 })
+
+import { rememberFollow, restoreFollow, forgetFollow } from './chatNavigation'
+test('reading positions belong to a project and conversation boundary', () => {
+  const anchor = { id: 'one', offset: -15 }
+  rememberFollow('a', {
+    boundary: 'first',
+    anchor,
+    state: followScroll(initialFollow([], 1), false),
+  })
+  const replies = [{ id: 'new', atMs: 2 }]
+  expect(restoreFollow('a', 'first', replies)).toMatchObject({
+    anchor,
+    state: { unread: 1, following: false },
+  })
+  expect(restoreFollow('b', 'first', replies).state.following).toBe(true)
+  expect(restoreFollow('a', 'next', replies).state.following).toBe(true)
+  forgetFollow('a')
+  expect(restoreFollow('a', 'first', replies).state.following).toBe(true)
+})

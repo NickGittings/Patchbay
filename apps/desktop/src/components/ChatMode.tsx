@@ -1,5 +1,6 @@
+import { settledSessions } from '../lib/settledSessions'
 import { CHAT_EDITOR_CLASS } from '../lib/chatMentions'
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
 import type { SessionRecord } from '../types'
@@ -65,7 +66,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
       activeTask: s.activeTask,
       tasks: s.tasks,
       sessionRecords: s.sessionRecords,
-      sessions: s.sessions,
+      sessions: settledSessions(s.sessions),
       simple: s.simple,
       auto: s.auto,
       taskWorkspaces: s.taskWorkspaces,
@@ -136,6 +137,12 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   if (clearedUndo && clearedUndo.key !== chatKey) setClearedUndo(undefined)
   const closeConfirm = () => setConfirm(undefined)
   const chatRef = useRef<HTMLDivElement>(null)
+  // A project switch remounts existing entries. Only later arrivals should enter.
+  useLayoutEffect(() => {
+    for (const animation of chatRef.current?.getAnimations({ subtree: true }) ?? []) {
+      if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish()
+    }
+  }, [])
   const composerActionsRef = useRef<ComposerRetryHandle | null>(null)
   // The conversation's workflow controls belong to the lead's team in the project folder whichever
   // worktree is in focus.

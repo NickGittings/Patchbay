@@ -1,3 +1,4 @@
+import { settledSessions } from '../../lib/settledSessions'
 import { planningHighlights, usePlanningTask } from '../../lib/planningScope'
 import { rolesOf, useMapActivity } from '../../lib/mapActivity'
 import type { AgentRole, RoleActivity } from '../../lib/activity'
@@ -72,7 +73,7 @@ function ComponentNode({ id, data, selected }: NodeProps<FlowNode>) {
   const sessions = useStore(
     useShallow((s) =>
       componentTerminals(id, data.terminals, s.runtimeTerminals, s.activeTask).map(
-        ([sid]) => s.sessions[sid],
+        ([sid]) => settledSessions(s.sessions)[sid],
       ),
     ),
   )

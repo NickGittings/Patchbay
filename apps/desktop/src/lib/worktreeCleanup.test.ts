@@ -50,6 +50,10 @@ test('a Chat lead merge into main deletes a single-story worktree once its story
     decided: true,
     action: 'delete',
   })
+  expect(decide({ ...leadMain, openStories: [s1, s2] }, true, [])).toMatchObject({
+    action: 'keep',
+    reason: 'stories "Only story", "Other story" were unfinished when the merge started',
+  })
   // Another unfinished story at launch -> keep and name the other story.
   expect(decide({ ...leadMain, openStories: [s1, s2] }, true, [s2])).toMatchObject({
     decided: true,

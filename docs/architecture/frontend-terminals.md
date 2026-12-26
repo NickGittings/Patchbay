@@ -29,4 +29,10 @@ Core answers ConPTY's startup cursor query on Windows before output reaches a wi
 
 Direct Build reserves its request before extension preparation. `sessions.ts` skips a second draft save after approval. Stop during preparation cancels that request. A service persistence warning keeps the original tile available for inspection. See [Plan handoff](plan-handoff.md).
 
+Session terminals and the provider sign-in terminal use `attachTerminalLinks` for HTTP(S)
+destinations across soft wraps and explicit OSC 8 links. Only sessions resolve project files.
 Link activation checks the selection at mouse-down and the drag distance through native mouse-up. The next mouse-down resets both guards. Detaching the terminal hides its link tooltip. Drive paths accept either slash, network addresses such as `127.0.0.1:5173` stay plain text, and directories use the external opener.
+
+Views that need session state without live activity or progress select `settledSessions`. It
+preserves the map and individual session references through tool events. Plan selects the latest
+plan separately and waits for a second of quiet before rereading planner output.

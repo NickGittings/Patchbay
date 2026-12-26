@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { useState, type CSSProperties } from 'react'
 import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
 import { useClockTick } from '../lib/clock'
@@ -31,7 +32,7 @@ export default function TerminalGrid({
   onClose?: (terminalId: string) => Promise<boolean>
   emptyMessage?: string
 }) {
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const task = useStore((s) => s.activeTask)
   const [local, setLocal] = useState<string | null>(null)
   const [closing, setClosing] = useState<string | null>(null)

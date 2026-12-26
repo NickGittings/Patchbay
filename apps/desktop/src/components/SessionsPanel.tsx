@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { plannerChatTask, MAIN_PLANNING_TASK, PROJECT_DRAFT } from '../types'
 import { createPortal } from 'react-dom'
 import { useEffect, useMemo, useRef, useState, type KeyboardEventHandler } from 'react'
@@ -404,7 +405,9 @@ export default function SessionsPanel({
     }))
   const [selected, setSelected] = useState<SessionRecord>()
   const [locationUnavailable, setLocationUnavailable] = useState(false)
-  const selectedSession = useStore((s) => (selected ? s.sessions[selected.id] : undefined))
+  const selectedSession = useStore((s) =>
+    selected ? settledSessions(s.sessions)[selected.id] : undefined,
+  )
   const selectedProjectOpen = useStore(
     (s) => !!selected && projectStateOf(selected.metadata.projectId, s) !== undefined,
   )

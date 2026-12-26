@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { useComposerProviders } from '../lib/useComposerProviders'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useShallow } from 'zustand/react/shallow'
@@ -121,7 +122,7 @@ export default function ChatStatusTray({
   const s = useStore(
     useShallow((s) => ({
       project: s.project,
-      sessions: s.sessions,
+      sessions: settledSessions(s.sessions),
       devices: s.devices,
       agentRoles: s.agentRoles,
       chatAgent: s.workspaceSettings.chatAgent,

@@ -1,3 +1,4 @@
+import { settledSessions } from '../../lib/settledSessions'
 import { wakePreference } from '../../lib/autoState'
 import PanelSection from '../PanelSection'
 import SourceBranches from './SourceBranches'
@@ -70,7 +71,7 @@ function useWorktreeSnapshot() {
   return useStore(
     useShallow((s) => ({
       nodes: s.nodes,
-      sessions: s.sessions,
+      sessions: settledSessions(s.sessions),
       runtimeTerminals: s.runtimeTerminals,
       devices: s.devices,
       activeTask: s.activeTask,

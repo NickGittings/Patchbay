@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { useEffect, useRef, type KeyboardEvent } from 'react'
 import { BUILD_PANEL_ID, BUILD_TABS, buildTabId } from '../lib/buildTabs'
 import { useClockTick } from '../lib/clock'
@@ -9,7 +10,7 @@ import { StackActions, ValidateActions } from './tasks/TaskActivityPanel'
 
 /** Build's top row: a tab per group of terminals, + to add one, and the open tab's actions. */
 export default function BuildTabs({ entries }: { entries: TabbedTerminal[] }) {
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const tab = useStore((s) => s.buildTab)
   const list = useRef<HTMLDivElement>(null)
   useClockTick()

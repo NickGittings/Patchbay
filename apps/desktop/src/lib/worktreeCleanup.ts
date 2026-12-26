@@ -87,9 +87,9 @@ export function decideWorktreeCleanup(
   // A Chat lead merge into `main` completes the single story linked to that worktree; keep it
   // only when another unfinished story was linked at launch or remains unfinished now.
   if (job.lead && job.intoMain) {
-    if (job.openStories && job.openStories.length > 1) {
-      const other = linked[0] ?? job.openStories[1]
-      return keep(`story "${other.title}" is still unfinished there`)
+    if (!linked.length && job.openStories && job.openStories.length > 1) {
+      const titles = job.openStories.map((s) => `"${s.title}"`).join(', ')
+      return keep(`stories ${titles} were unfinished when the merge started`)
     }
     if (linked[0]) return keep(`story "${linked[0].title}" is still unfinished there`)
     return { decided: true, action: 'delete' }

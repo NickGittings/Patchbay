@@ -1,3 +1,6 @@
+import { forgetFollow } from './lib/chatNavigation'
+import { simpleKey } from './lib/simpleUi'
+import { LEAD_HOME_TASK } from './lib/chatHome'
 import {
   appendNotices,
   toastNotices,
@@ -850,6 +853,7 @@ const createState: StateCreator<State> = (set, get) => ({
   },
   closeProject: (id) => {
     forgetAutoDrafts(id)
+    forgetFollow(simpleKey(id, LEAD_HOME_TASK))
     const projects = { ...get().captureProjects() }
     delete projects[id]
     const projectOrder = get().projectOrder.filter((p) => p !== id)
