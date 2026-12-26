@@ -1,3 +1,4 @@
+import { inProjectFolder, recordProjectWrite } from './projectWrites'
 import { planningScope, planningTask } from '../types'
 import { authenticateInvocation, type AuthRequest, type AuthStatus } from './providerAuth'
 import { extraContext } from '../extensions/context'
@@ -118,6 +119,9 @@ export const saveProject = (project: Project, expectedFingerprint: string | null
     project,
     projectId: project.projectId,
     expectedFingerprint,
+  }).then((result) => {
+    if (result.status === 'saved') recordProjectWrite(project.projectId)
+    return result
   })
 export const reloadProject = (projectId: string) =>
   invoke<OpenedProject>('reload_project', { projectId })
@@ -204,14 +208,19 @@ export const gitDiscardChange = (
   file: ChangedFile,
   worktree?: string,
   confirmed?: string,
-) =>
-  invoke<string>('git_discard_change', {
+) => {
+  const writes = !!confirmed && inProjectFolder(project.projectId, worktree)
+  return invoke<string>('git_discard_change', {
     projectId: project.projectId,
     project,
     file,
     worktree,
     confirmed,
+  }).then((result) => {
+    if (writes) recordProjectWrite(project.projectId)
+    return result
   })
+}
 export const gitReview = (project: Project, worktree?: string, base?: string) =>
   invoke<Review>('git_review', { project, projectId: project.projectId, worktree, base })
 export const gitWorktrees = (projectId = useStore.getState().project?.id) =>
@@ -220,6 +229,7 @@ export const gitBranches = (projectId = useStore.getState().project?.id) =>
   invoke<string[]>('git_branches', { projectId })
 
 export interface WorktreeFingerprint {
+  signals?: Record<string, string>
   head: string | null
   entries: string[]
 }
@@ -597,7 +607,13 @@ export const extensionFileWrite = (
   text: string,
   expected: string | null,
   task?: string,
-) => invoke<void>('extension_file_write', { projectId, extensionId, path, text, expected, task })
+) =>
+  invoke<void>('extension_file_write', { projectId, extensionId, path, text, expected, task }).then(
+    (result) => {
+      if (!task) recordProjectWrite(projectId)
+      return result
+    },
+  )
 export const extensionMapPreview = (extensionId: string, project: Project, changes: unknown[]) =>
   invoke<string[]>('extension_map_preview', { extensionId, project, changes })
 /** Only Patchbay's review dialog calls this; the result goes through the map's own save. */
@@ -1150,7 +1166,20 @@ export const gitSync = (
   action: SyncAction,
   worktree?: string,
   projectId = useStore.getState().project?.id,
-) => invoke<SyncStatus>('git_sync', { components, worktree, repo, action, projectId })
+) => {
+  // Read first: the open worktree may change while Git runs.
+  const writes =
+    action === 'pull' &&
+    inProjectFolder(projectId, worktree) &&
+    // Another repository on the map is outside the folder.
+    inProjectFolder(projectId, repo)
+  return invoke<SyncStatus>('git_sync', { components, worktree, repo, action, projectId }).then(
+    (result) => {
+      if (writes) recordProjectWrite(projectId)
+      return result
+    },
+  )
+}
 
 /** Resolves whether the finished chat's sessions were cleared, as `taskRemove` does. */
 export const mergeCleanup = (
@@ -1188,15 +1217,20 @@ export const gitBranchAction = (
   action: BranchAction,
   worktree?: string,
   stopSessions = false,
-) =>
-  invoke<'applied' | 'needsStop'>('git_branch_action', {
+) => {
+  const writes = inProjectFolder(projectId, worktree)
+  return invoke<'applied' | 'needsStop'>('git_branch_action', {
     projectId,
     expectedHead,
     expectedBranch: expectedBranch ?? null,
     action,
     worktree,
     stopSessions,
+  }).then((result) => {
+    if (writes && result === 'applied') recordProjectWrite(projectId)
+    return result
   })
+}
 
 export const orchestrationDamage = (projectId: string) =>
   invoke<Damage | null>('orchestration_damage', { projectId })

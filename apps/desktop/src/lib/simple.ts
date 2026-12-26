@@ -65,7 +65,13 @@ interface EntryBase {
 }
 export type SimpleEntry = EntryBase &
   (
-    | { kind: 'prompt'; text: string; mentions: string[] }
+    | {
+        kind: 'prompt'
+        text: string
+        mentions: string[]
+        /** The lead's question this answers, when it was given on a question card. */
+        question?: string
+      }
     | {
         kind: 'reply'
         sessionId: string
@@ -264,7 +270,7 @@ function workflowFacts(entries: SimpleEntry[]): SimpleEntry[] {
     if (e.kind === 'reply' || e.kind === 'files') continue
     const fact =
       e.kind === 'prompt'
-        ? { ...e, text: '', mentions: [] }
+        ? { ...e, text: '', mentions: [], question: undefined }
         : { ...e, text: undefined, mentions: undefined }
     const key = `${e.kind}:${e.kind === 'action' ? e.action : ''}:${e.sessionId}:${e.generation}`
     // Keep the first planning boundary as well as the latest delivery/launch fact.
@@ -490,7 +496,7 @@ export function restoredSimple(value: unknown): SimpleState | null {
           (e.kind === 'prompt' || (e.kind === 'action' && SIMPLE_ACTIONS.includes(e.action)))
             ? [
                 e.kind === 'prompt'
-                  ? { ...e, text: '', mentions: [] }
+                  ? { ...e, text: '', mentions: [], question: undefined }
                   : restoredAction({ ...e, text: undefined, mentions: undefined }),
               ]
             : [],
@@ -519,7 +525,8 @@ export function restoredSimple(value: unknown): SimpleState | null {
           entry.kind === 'prompt'
             ? typeof entry.text === 'string' &&
               Array.isArray(entry.mentions) &&
-              entry.mentions.every((id) => typeof id === 'string')
+              entry.mentions.every((id) => typeof id === 'string') &&
+              (entry.question === undefined || typeof entry.question === 'string')
             : entry.kind === 'reply'
               ? typeof entry.sessionId === 'string' &&
                 Number.isSafeInteger(entry.generation) &&

@@ -459,3 +459,38 @@ test('workspace recovery shows auto-approval off even on Windows', async () => {
   expect(workspaceSaveBlocked()).toBeTruthy()
   expect(approvePermissionsEnabled(useStore.getState().workspaceSettings, true)).toBe(false)
 })
+
+test('planner models round trip separately for active and saved worktrees', () => {
+  useStore.setState({ planModels: { planner: 'one' } })
+  const layout = workspaceDocument().projects[0].layout
+  const restored = restoredLayout({
+    ...layout,
+    taskWorkspaces: { other: { planModels: { planner: 'two', invalid: 42, option: '--bad' } } },
+  })
+  expect(restored.planModels).toEqual({ planner: 'one' })
+  expect(restored.taskWorkspaces?.other.planModels).toEqual({ planner: 'two' })
+})
+
+test('switching to a new worktree clears the previous planner override and switching back restores it', () => {
+  const state = useStore.getState()
+  state.setTasks([
+    {
+      id: 'other',
+      title: 'Other',
+      worktree: '/other',
+      components: [],
+      notes: '',
+      createdMs: 1,
+      missing: false,
+      current: false,
+    },
+  ])
+  useStore.setState({ planModels: { planner: 'first' } })
+  state.setActiveTask('other')
+  expect(useStore.getState().planModels).toBeUndefined()
+  useStore.setState({ planModels: { planner: 'second' } })
+  state.setActiveTask(null, true)
+  expect(useStore.getState().planModels).toEqual({ planner: 'first' })
+  const layout = restoredLayout(workspaceDocument().projects[0].layout)
+  expect(layout.taskWorkspaces?.other.planModels).toEqual({ planner: 'second' })
+})

@@ -49,9 +49,7 @@ const FALLBACK_SUPPORT: Record<AgentProvider | 'custom', ReadOnlyLeadSupport> = 
 
 let cached: Record<string, ReadOnlyLeadSupport> | null = null
 
-export async function loadReadOnlyLeadCapabilities(): Promise<
-  Record<string, ReadOnlyLeadSupport>
-> {
+export async function loadReadOnlyLeadCapabilities(): Promise<Record<string, ReadOnlyLeadSupport>> {
   if (cached) return cached
   try {
     cached = await readOnlyLeadCapabilities()

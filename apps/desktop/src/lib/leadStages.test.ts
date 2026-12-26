@@ -615,8 +615,9 @@ test('startBuild with only a model uses the configured implement role, not the p
     adapter: 'claude',
   }
   withSessions({}, [claude, codex])
-  vi.mocked(roleDevice).mockImplementationOnce((_devices, _roles, role) =>
-    (role === 'implement' ? codex : claude) as ReturnType<typeof roleDevice>,
+  vi.mocked(roleDevice).mockImplementationOnce(
+    (_devices, _roles, role) =>
+      (role === 'implement' ? codex : claude) as ReturnType<typeof roleDevice>,
   )
   await startLeadStage(team, request('startBuild', 'starting', null, { model: 'gpt-5-codex' }))
   expect(implementPlannerPlan).toHaveBeenCalledWith(

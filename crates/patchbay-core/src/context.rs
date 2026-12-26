@@ -2590,6 +2590,8 @@ pub struct ReadOnlyLeadSupport {
     pub note: &'static str,
 }
 
+pub(crate) const LEAD_TOOL_RESTRICTIONS: &str = " --disallowedTools Edit,Write,NotebookEdit";
+
 /// Describe whether and how Patchbay enforces read-only lead mode for `adapter`.
 #[must_use]
 pub fn read_only_lead_support(adapter: Option<crate::adapters::Adapter>) -> ReadOnlyLeadSupport {
@@ -2798,7 +2800,7 @@ fn root_session_spec(
         if agent_provider(terminal) == Some(crate::adapters::Adapter::Claude)
             && !command.contains("--disallowedTools")
         {
-            command.push_str(" --disallowedTools Edit,Write,NotebookEdit");
+            command.push_str(LEAD_TOOL_RESTRICTIONS);
         }
     }
     let mut notice = None;

@@ -50,6 +50,7 @@ function setLeadSession(
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(gitWorktreeFingerprint).mockReset()
   resetLeadEditGuardForTests()
   useStore.setState(useStore.getInitialState())
   useStore.getState().loadProject({
@@ -88,7 +89,7 @@ test('warns when project files or HEAD change during an unexplained lead turn', 
   expect(alert?.message).toContain('HEAD moved')
   expect(alert?.message).toContain('src/main.rs')
   expect(logSimple).toHaveBeenCalledOnce()
-  expect(controlTeam).toHaveBeenCalledOnce()
+  expect(controlTeam).not.toHaveBeenCalled()
 })
 
 test('suppresses the warning when another writer or Auto run is active in the project folder', async () => {
@@ -101,11 +102,11 @@ test('suppresses the warning when another writer or Auto run is active in the pr
     spec: { cwd: '/p' },
   } as unknown as SessionRecord
   setLeadSession('working', [], [builder], {
-    builder: { running: true } as SessionState,
+    builder: { running: true, status: { agent: { state: 'working' } } } as SessionState,
   })
   await checkLeadEditGuard('p')
   setLeadSession('idle', [], [builder], {
-    builder: { running: true } as SessionState,
+    builder: { running: true, status: { agent: { state: 'working' } } } as SessionState,
   })
   await checkLeadEditGuard('p')
   expect(useLeadEditAlerts.getState().alerts.p).toBeUndefined()
@@ -139,4 +140,135 @@ test('alerts immediately on an edit tool inside project root and ignores sibling
   await checkLeadEditGuard('p')
   expect(useLeadEditAlerts.getState().alerts.p?.changedPaths).toEqual(['src/a.rs'])
   expect(controlTeam).toHaveBeenCalledTimes(1)
+})
+
+test('a fast turn can change an already dirty file between idle polls', async () => {
+  vi.mocked(gitWorktreeFingerprint)
+    .mockResolvedValueOnce({ head: 'a', entries: [' M file'], signals: { file: '1' } })
+    .mockResolvedValueOnce({ head: 'a', entries: [' M file'], signals: { file: '2' } })
+  setLeadSession('idle')
+  await checkLeadEditGuard('p')
+  setLeadSession('idle', [{ sequence: 1, atMs: 2, tool: 'Bash', target: 'command', turn: 'one' }])
+  await checkLeadEditGuard('p')
+  expect(useLeadEditAlerts.getState().alerts.p?.changedPaths).toEqual(['file'])
+  expect(controlTeam).not.toHaveBeenCalled()
+})
+
+test('reports the first lead edit even with another working agent', async () => {
+  vi.mocked(gitWorktreeFingerprint).mockResolvedValue(null)
+  setLeadSession(
+    'working',
+    [{ sequence: 1, atMs: 2, tool: 'Edit', target: 'file', turn: 'one' }],
+    [{ id: 'builder', metadata: { projectId: 'p', task: null, kind: 'agent' } } as SessionRecord],
+    { builder: { running: true, status: { agent: { state: 'working' } } } as SessionState },
+  )
+  await checkLeadEditGuard('p')
+  expect(controlTeam).toHaveBeenCalledOnce()
+})
+
+test('a Patchbay save explains a change while an idle shell alone does not', async () => {
+  const { recordProjectWrite } = await import('./projectWrites')
+  const shell = {
+    id: 'shell',
+    metadata: { projectId: 'p', task: null, kind: 'shell' },
+    spec: { cwd: '/p' },
+  } as SessionRecord
+  vi.mocked(gitWorktreeFingerprint)
+    .mockResolvedValueOnce({ head: 'a', entries: [] })
+    .mockResolvedValueOnce({ head: 'b', entries: [] })
+    .mockResolvedValueOnce({ head: 'c', entries: [] })
+  for (const saved of [true, false]) {
+    setLeadSession('working', [], [shell], { shell: { running: true } })
+    await checkLeadEditGuard('p')
+    if (saved) recordProjectWrite('p')
+    setLeadSession('idle')
+    await checkLeadEditGuard('p')
+    expect(!!useLeadEditAlerts.getState().alerts.p).toBe(!saved)
+  }
+})
+
+test('a finishing poll waits for an in-flight baseline', async () => {
+  let finish!: () => void
+  vi.mocked(gitWorktreeFingerprint)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ head: 'a', entries: [] })
+        }),
+    )
+    .mockResolvedValueOnce({ head: 'b', entries: [] })
+  setLeadSession('working')
+  const starting = checkLeadEditGuard('p')
+  setLeadSession('idle')
+  const ending = checkLeadEditGuard('p')
+  finish()
+  await Promise.all([starting, ending])
+  expect(useLeadEditAlerts.getState().alerts.p?.headChanged).toBe(true)
+})
+
+test('an idle lead is fingerprinted again only after a change signal, one read at a time', async () => {
+  const { recordGitChange } = await import('./projectWrites')
+  const read = vi.mocked(gitWorktreeFingerprint)
+  read.mockResolvedValue({ head: 'a', entries: [] })
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+  setLeadSession('idle')
+  for (let i = 0; i < 5; i++) {
+    await checkLeadEditGuard('p')
+    await settle()
+  }
+  expect(read).toHaveBeenCalledTimes(1)
+
+  let finish!: () => void
+  read.mockImplementationOnce(
+    () => new Promise((resolve) => (finish = () => resolve({ head: 'b', entries: [] }))),
+  )
+  recordGitChange('p')
+  await checkLeadEditGuard('p')
+  recordGitChange(null)
+  await checkLeadEditGuard('p')
+  await checkLeadEditGuard('p')
+  expect(read).toHaveBeenCalledTimes(2)
+  // A prompt waits for the read under way, then takes its own.
+  const prompt = checkLeadEditGuard('p', 'lead')
+  expect(read).toHaveBeenCalledTimes(2)
+  finish()
+  await prompt
+  expect(read).toHaveBeenCalledTimes(3)
+  recordGitChange('other')
+  await checkLeadEditGuard('p')
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
+test('an agent that finished before the lead’s turn does not explain the turn’s changes', async () => {
+  const now = vi.spyOn(Date, 'now')
+  const builder = {
+    id: 'builder',
+    metadata: { projectId: 'p', task: null, kind: 'agent' },
+    spec: { cwd: '/p' },
+  } as unknown as SessionRecord
+  const at = (state: string, sinceMs: number) => ({
+    builder: { running: true, status: { agent: { state, sinceMs } } } as unknown as SessionState,
+  })
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+  vi.mocked(gitWorktreeFingerprint)
+    .mockResolvedValueOnce({ head: 'a', entries: [] })
+    .mockResolvedValueOnce({ head: 'b', entries: [] })
+    .mockResolvedValueOnce({ head: 'c', entries: [] })
+  now.mockReturnValue(100)
+  setLeadSession('idle', [], [builder], at('working', 90))
+  await checkLeadEditGuard('p')
+  await settle()
+  // The builder's last change signal may come late; its end alone refreshes the baseline.
+  now.mockReturnValue(300)
+  setLeadSession('idle', [], [builder], at('review', 200))
+  await checkLeadEditGuard('p')
+  await settle()
+  now.mockReturnValue(400)
+  setLeadSession('working', [], [builder], at('review', 200))
+  await checkLeadEditGuard('p')
+  setLeadSession('idle', [], [builder], at('review', 200))
+  await checkLeadEditGuard('p')
+  now.mockRestore()
+  expect(gitWorktreeFingerprint).toHaveBeenCalledTimes(3)
+  expect(useLeadEditAlerts.getState().alerts.p?.headChanged).toBe(true)
 })

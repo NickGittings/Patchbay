@@ -118,7 +118,11 @@ const isEntry = (e: unknown): e is SimpleEntry => {
   if (!e || typeof e !== 'object') return false
   const entry = e as SimpleEntry
   if (typeof entry.id !== 'string' || !Number.isFinite(entry.atMs)) return false
-  if (entry.kind === 'prompt') return typeof entry.text === 'string'
+  if (entry.kind === 'prompt')
+    return (
+      typeof entry.text === 'string' &&
+      (entry.question === undefined || typeof entry.question === 'string')
+    )
   if (entry.kind === 'files')
     return (
       typeof entry.taskId === 'string' &&
@@ -676,7 +680,11 @@ export function savedContext(entries: readonly SimpleEntry[]) {
   return entries
     .filter((e) => e.kind === 'prompt' || (e.kind === 'reply' && !e.failed))
     .slice(-20)
-    .map((e) => `${e.kind === 'prompt' ? 'User' : 'Lead'}: ${'text' in e ? e.text : ''}`)
+    .map((e) => {
+      const from =
+        e.kind !== 'prompt' ? 'Lead' : e.question ? `User, asked “${e.question}”` : 'User'
+      return `${from}: ${'text' in e ? e.text : ''}`
+    })
     .join('\n\n')
     .slice(-16000)
 }

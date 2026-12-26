@@ -190,9 +190,7 @@ export default function ChatModeTimeline({
               return (
                 <p className="chat-auto-change" key={item.id}>
                   {item.text}
-                  {item.cited ? (
-                    <span className="chat-action-cited"> — “{item.cited}”</span>
-                  ) : null}
+                  {item.cited ? <span className="chat-action-cited"> — “{item.cited}”</span> : null}
                 </p>
               )
             // Chat shows no stage cards; the lead reports plans, reviews and merges.

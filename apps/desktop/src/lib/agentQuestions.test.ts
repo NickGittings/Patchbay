@@ -14,7 +14,7 @@ vi.mock('./ipc', () => ({
   },
   agentQuestionAnswer: async (id: string, answers: string[] | null) => {
     calls.answer.push([id, answers])
-    return true
+    return id !== 'ended'
   },
   agentQuestionsWatch: async (ids: string[]) => {
     calls.watch.push(ids)
@@ -23,7 +23,11 @@ vi.mock('./ipc', () => ({
   onAgentQuestionClosed: async () => () => {},
 }))
 
+const logLeadAnswers = vi.fn()
+vi.mock('./leadAnswers', () => ({ logLeadAnswers }))
+
 const {
+  answerQuestion,
   claimQuestion,
   composeAnswers,
   OTHER,
@@ -108,4 +112,14 @@ test('Chat tells the desktop which sessions it shows, keeping them across a remo
   watchQuestions(null)
   await tick()
   expect(calls.watch).toEqual([['lead'], ['lead'], []])
+})
+
+test('an accepted answer is kept in the conversation, a skipped or late one is not', async () => {
+  const a = offered('a', 'lead')
+  useAgentQuestions.setState({ pending: { a, b: offered('b', 'x'), ended: offered('ended', 'y') } })
+  expect(await answerQuestion('b', null)).toBe(true)
+  expect(await answerQuestion('ended', ['A'])).toBe(false)
+  expect(logLeadAnswers).not.toHaveBeenCalled()
+  expect(await answerQuestion('a', ['A'])).toBe(true)
+  expect(logLeadAnswers).toHaveBeenCalledExactlyOnceWith(a, ['A'], expect.any(Number))
 })

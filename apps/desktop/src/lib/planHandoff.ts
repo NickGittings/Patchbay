@@ -89,7 +89,7 @@ async function handoffPlannerPlan(
     ...baseDevice,
     ...target?.takeover,
   }
-  if (target?.takeover?.model) delete device.modelOverride
+  if (target?.takeover?.backupModel) delete device.modelOverride
   const current = () => {
     const s = useStore.getState()
     if (!target && (s.project?.id !== projectId || s.activeTask !== task))

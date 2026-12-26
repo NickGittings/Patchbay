@@ -91,6 +91,7 @@ export default function SimpleAgent({
         entry.kind === 'prompt' ? (
           <div className="simple-prompt" data-chat-entry={entry.id} key={entry.id}>
             <div className="simple-prompt-bubble">
+              {entry.question && <p className="simple-prompt-question">{entry.question}</p>}
               <pre>{displayPromptText(entry.text)}</pre>
             </div>
             <MessageMeta atMs={entry.atMs} text={displayPromptText(entry.text)} />

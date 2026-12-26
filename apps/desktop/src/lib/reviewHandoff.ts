@@ -70,7 +70,7 @@ export async function fixReviewFindings(
     ...(ownDevice ?? roleDevice(s.devices, s.agentRoles, 'fix')),
     ...target?.takeover,
   }
-  if (target?.takeover?.model) delete device.modelOverride
+  if (target?.takeover?.backupModel) delete device.modelOverride
   const selectedTask = s.activeTask
   await requireDeviceAuth(device, projectId, task)
   const current = useStore.getState()

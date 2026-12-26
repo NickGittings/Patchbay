@@ -67,7 +67,8 @@ export function resolveStageAgent(
     ? resolveInstalledDevice(requestedAgent)
     : (fallbackDevice ??
       (roleDevice(devices, agentRoles, role) as ReturnType<typeof roleDevice> | undefined))
-  if (!base) throw new Error(`Choose an agent for the ${role === 'implement' ? 'build' : role} role first`)
+  if (!base)
+    throw new Error(`Choose an agent for the ${role === 'implement' ? 'build' : role} role first`)
 
   if (requestedModel !== undefined) {
     const model = resolveModelOverride(base, requestedModel)
@@ -106,7 +107,9 @@ export function resolveStageReviewers(
     }
   }
   if (!Array.isArray(raw) || !raw.length) {
-    throw new Error('reviewers must be a non-empty array of agent preset ids or {agent, model?} objects')
+    throw new Error(
+      'reviewers must be a non-empty array of agent preset ids or {agent, model?} objects',
+    )
   }
   const resolved = raw.map((entry, index) => {
     if (typeof entry === 'string' && entry.trim()) {
@@ -131,6 +134,8 @@ export function resolveStageReviewers(
     }
     throw new Error(`reviewers[${index}] must be a preset id string or {agent, model?} object`)
   })
+  if (new Set(resolved.map((device) => device.id)).size !== resolved.length)
+    throw new Error('Each reviewer must use a distinct agent preset')
   return {
     devices: resolved,
     overridden: true,

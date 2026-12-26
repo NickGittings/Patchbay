@@ -1,3 +1,4 @@
+import { gitChangeRevision, projectWriteRevision } from './projectWrites'
 import { create } from 'zustand'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import { gitWorktreeFingerprint, type WorktreeFingerprint } from './ipc'
@@ -34,13 +35,18 @@ export interface LeadEditAlert {
 interface ActiveTurn {
   sessionId: string
   generation: number
-  startedMs: number
-  baseline: WorktreeFingerprint | null
+  baseline: Promise<WorktreeFingerprint | null>
+  working: boolean
   explained: boolean
   lastEditTool?: string
-  notifiedLead?: boolean
   lastActivitySeq: number
-  checking: boolean
+  reportTime?: number
+  writes: number
+  /** The watcher's change signals seen when the baseline was requested. */
+  changes: number
+  integrations: string
+  /** When the baseline last matched the project folder. */
+  sampledAt: number
 }
 
 export const useLeadEditAlerts = create<{
@@ -58,7 +64,21 @@ export const useLeadEditAlerts = create<{
 
 const activeTurns = new Map<string, ActiveTurn>()
 
-const statusPath = (entry: string) => entry.slice(3).trim()
+/** Each project's fingerprint read under way, so reads never overlap. */
+const scans = new Map<string, Promise<WorktreeFingerprint | null>>()
+
+/** Read the project folder's fingerprint, after any read already under way. */
+function scan(projectId: string): Promise<WorktreeFingerprint | null> {
+  const read = () => gitWorktreeFingerprint(projectId).catch(() => null)
+  const pending = scans.get(projectId)
+  const next = (pending ? pending.then(read) : read()).finally(() => {
+    if (scans.get(projectId) === next) scans.delete(projectId)
+  })
+  scans.set(projectId, next)
+  return next
+}
+
+const statusPath = (entry: string) => entry.slice(3)
 
 export function diffFingerprints(
   before: WorktreeFingerprint,
@@ -74,6 +94,9 @@ export function diffFingerprints(
   for (const entry of before.entries) {
     if (!afterSet.has(entry)) changed.add(statusPath(entry))
   }
+  for (const [path, signal] of Object.entries(after.signals ?? {})) {
+    if (before.signals?.[path] !== signal) changed.add(path)
+  }
   return { headChanged, changedPaths: [...changed].sort() }
 }
 
@@ -85,7 +108,11 @@ function projectFolderTeam(projectId: string): ChatTeam | undefined {
  * Whether another legitimate writer is active in the project folder (`project.root`), explaining
  * file or HEAD changes during a lead turn.
  */
-export function isOtherWriterActive(projectId: string, leadSessionId: string): boolean {
+export function isOtherWriterActive(
+  projectId: string,
+  leadSessionId: string,
+  since = Date.now(),
+): boolean {
   const state = projectStateOf(projectId)
   const project = projectOf(projectId)
   if (!state || !project) return false
@@ -95,10 +122,20 @@ export function isOtherWriterActive(projectId: string, leadSessionId: string): b
   if (workspaceOf(state, null).graphActionBusy) return true
   return store.sessionRecords.some((record) => {
     if (record.id === leadSessionId || record.metadata.projectId !== projectId) return false
-    const running = store.sessions[record.id]?.running ?? record.snapshot?.running ?? false
-    if (!running) return false
-    // Any other live session running inside the project folder explains edits there.
-    return record.metadata.task === null || record.spec.cwd === project.root
+    if (
+      record.metadata.kind !== 'agent' ||
+      (record.metadata.task != null && record.spec.cwd !== project.root)
+    )
+      return false
+    const session = store.sessions[record.id] ?? record.snapshot
+    const report = session?.status?.agent
+    return (
+      !!(session?.running && report?.state === 'working') ||
+      !!(report && report.sinceMs > since) ||
+      !!session?.activity?.some(
+        (step) => step.atMs > since && (step.kind === 'edit' || step.kind === 'command'),
+      )
+    )
   })
 }
 
@@ -129,11 +166,7 @@ function findLeadEditTool(
   return found
 }
 
-function formatEditNotice(
-  headChanged: boolean,
-  changedPaths: string[],
-  editTool?: string,
-): string {
+function formatEditNotice(headChanged: boolean, changedPaths: string[], editTool?: string): string {
   const parts: string[] = []
   if (headChanged) parts.push('HEAD moved')
   if (changedPaths.length) {
@@ -143,7 +176,7 @@ function formatEditNotice(
   }
   const what = parts.length ? parts.join(' and ') : 'edit tool invoked'
   const toolNote = editTool ? ` (lead hook reported ${editTool})` : ''
-  return `Project ${what} during the lead's turn${toolNote} while no builder, merge, or Auto run was active. Review in Changes or enable Read-only lead in Settings.`
+  return `Project ${what} during the lead's turn${toolNote}. Review in Changes.`
 }
 
 async function emitAlert(
@@ -173,7 +206,7 @@ async function emitAlert(
     text: message,
   })
   await requestGitRefresh(projectId).catch(() => {})
-  if (notifyLead) {
+  if (editTool && notifyLead) {
     await controlTeam(team, {
       kind: 'note',
       id: `lead-edit-${alert.id}`.slice(0, 80),
@@ -186,15 +219,17 @@ async function emitAlert(
 /**
  * Check the project folder's lead turn state; call whenever sessions, store state, or teams
  * update. Captures a Git fingerprint when a lead turn starts and compares it when the turn ends
- * (or immediately if a lead hook reports an edit tool).
+ * (or immediately if a lead hook reports an edit tool). While the lead is idle its baseline is read
+ * again only after something may have changed the folder, or right before a prompt.
  */
-export async function checkLeadEditGuard(projectId: string): Promise<void> {
+export async function checkLeadEditGuard(projectId: string, beforePrompt?: string): Promise<void> {
   const team = projectFolderTeam(projectId)
   if (!team) {
     activeTurns.delete(projectId)
     return
   }
   const sid = team.lead.sessionId
+  if (beforePrompt && beforePrompt !== sid) return
   const session = useStore.getState().sessions[sid]
   const record = useStore.getState().sessionRecords.find((r) => r.id === sid)
   const running = session?.running ?? record?.snapshot?.running ?? false
@@ -203,62 +238,105 @@ export async function checkLeadEditGuard(projectId: string): Promise<void> {
   const working = running && state === 'working'
   const activity = session?.activity ?? record?.snapshot?.activity ?? []
   const maxSeq = activity.reduce((max, step) => Math.max(max, step.sequence), 0)
-  const current = activeTurns.get(projectId)
-
-  if (working && (!current || current.sessionId !== sid || current.generation !== generation)) {
-    const turn: ActiveTurn = {
-      sessionId: sid,
-      generation,
-      startedMs: Date.now(),
-      baseline: null,
-      explained: isOtherWriterActive(projectId, sid),
-      lastActivitySeq: maxSeq,
-      checking: false,
-    }
-    activeTurns.set(projectId, turn)
-    turn.baseline = await gitWorktreeFingerprint(projectId).catch(() => null)
+  const previous = activeTurns.get(projectId)
+  const sameSession = previous?.sessionId === sid && previous.generation === generation
+  const report = session?.status?.agent ?? record?.snapshot?.status?.agent
+  const runs = (useChatTeams.getState().runs[projectId] ?? []).filter((run) => !run.task)
+  const integrations = JSON.stringify(
+    runs
+      .flatMap((run) =>
+        run.jobs.filter((job) => job.integratedHead).map((job) => [job.id, job.integratedHead]),
+      )
+      .sort(),
+  )
+  const writes = projectWriteRevision(projectId)
+  const changes = gitChangeRevision(projectId)
+  const sample = (baseline: ActiveTurn['baseline']): ActiveTurn => ({
+    sessionId: sid,
+    generation,
+    baseline,
+    working,
+    explained: false,
+    lastActivitySeq: maxSeq,
+    reportTime: report?.sinceMs,
+    integrations,
+    writes,
+    changes,
+    sampledAt: Date.now(),
+  })
+  // First idle hydration includes historical activity. Subsequent idle-to-idle changes
+  // can be complete turns, even when no poll saw the working state.
+  const advanced =
+    sameSession &&
+    (maxSeq > previous.lastActivitySeq ||
+      (report?.sinceMs !== undefined && report.sinceMs !== previous.reportTime))
+  if (!working && !previous?.working && !advanced) {
+    if (running || beforePrompt) {
+      if (sameSession && !beforePrompt) {
+        // The next check looks again once this read is done.
+        if (scans.has(projectId)) return
+        const wrote = isOtherWriterActive(projectId, sid, previous.sampledAt)
+        const writing = isOtherWriterActive(projectId, sid)
+        if (
+          previous.changes === changes &&
+          previous.writes === writes &&
+          previous.integrations === integrations &&
+          (!wrote || writing)
+        ) {
+          // Still current, so work that ended before now can't explain a later turn's changes.
+          if (!wrote) previous.sampledAt = Date.now()
+          return
+        }
+      }
+      const idle = sample(scan(projectId))
+      activeTurns.set(projectId, idle)
+      if (beforePrompt) await idle.baseline
+    } else activeTurns.delete(projectId)
     return
   }
-
-  if (!current) return
-
-  if (isOtherWriterActive(projectId, sid)) {
-    current.explained = true
+  const turn = sameSession ? previous : sample(scan(projectId))
+  const cursor = sameSession ? previous.lastActivitySeq : 0
+  const edit = findLeadEditTool(activity, cursor, projectOf(projectId)?.root ?? '')
+  turn.explained ||=
+    isOtherWriterActive(projectId, sid, turn.sampledAt) ||
+    turn.writes !== writes ||
+    turn.integrations !== integrations ||
+    runs.some((run) => run.jobs.some((job) => job.state === 'integrating')) ||
+    activity.some((step) => step.sequence > cursor && /\bteam-integrate\b/.test(step.target ?? ''))
+  turn.generation = generation
+  turn.working = working
+  turn.lastActivitySeq = maxSeq
+  turn.reportTime = report?.sinceMs
+  const direct = edit && !turn.lastEditTool
+  if (edit) turn.lastEditTool = edit.tool
+  if (working) {
+    activeTurns.set(projectId, turn)
+    if (direct) await emitAlert(projectId, team, false, [], edit.tool)
+    return
   }
-
-  const projectRoot = projectOf(projectId)?.root ?? ''
-  const editStep = findLeadEditTool(activity, current.lastActivitySeq, projectRoot)
-  if (maxSeq > current.lastActivitySeq) current.lastActivitySeq = maxSeq
-  if (editStep && !current.lastEditTool) {
-    current.lastEditTool = editStep.tool
-    if (!current.explained) {
-      current.notifiedLead = true
-      await emitAlert(projectId, team, false, [], editStep.tool, true)
-    }
-  }
-
-  if (!working && !current.checking) {
-    current.checking = true
-    activeTurns.delete(projectId)
-    if (!current.baseline || current.explained) return
-    const after = await gitWorktreeFingerprint(projectId).catch(() => null)
-    if (!after) return
-    const { headChanged, changedPaths } = diffFingerprints(current.baseline, after)
-    if (headChanged || changedPaths.length > 0) {
-      await emitAlert(
-        projectId,
-        team,
-        headChanged,
-        changedPaths,
-        current.lastEditTool,
-        !current.notifiedLead,
-      )
-    }
+  // Publish the next idle sample before awaiting either snapshot. Concurrent polls
+  // cannot consume the same turn or lose a still-pending baseline.
+  const next = sample(scan(projectId))
+  activeTurns.set(projectId, next)
+  const [before, after] = await Promise.all([turn.baseline, next.baseline])
+  if (turn.explained && !turn.lastEditTool) return
+  const diff =
+    before && after ? diffFingerprints(before, after) : { headChanged: false, changedPaths: [] }
+  if (direct || diff.headChanged || diff.changedPaths.length) {
+    await emitAlert(
+      projectId,
+      team,
+      diff.headChanged,
+      diff.changedPaths,
+      turn.lastEditTool,
+      !!direct,
+    )
   }
 }
 
 /** Test helper to clear tracked turns between unit tests. */
 export function resetLeadEditGuardForTests() {
   activeTurns.clear()
+  scans.clear()
   useLeadEditAlerts.setState({ alerts: {} })
 }

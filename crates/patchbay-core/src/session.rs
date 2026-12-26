@@ -808,6 +808,8 @@ pub enum Request {
         manual: bool,
     },
     ChatResume {
+        #[serde(default)]
+        read_only_lead: Option<bool>,
         id: String,
         request_id: String,
         /// The person's message resumes it; see `Resume::manual`.
@@ -2772,7 +2774,7 @@ impl Service {
     }
     #[cfg(test)]
     fn resume(self: &Arc<Self>, id: &str, request_id: String) -> Result<String> {
-        self.resume_with_purpose(id, request_id, None, false)
+        self.resume_with_purpose(id, request_id, None, false, None)
     }
     fn resume_with_purpose(
         self: &Arc<Self>,
@@ -2780,6 +2782,7 @@ impl Service {
         request_id: String,
         purpose: Option<crate::pty::LaunchPurpose>,
         manual: bool,
+        read_only_lead: Option<bool>,
     ) -> Result<String> {
         let (mut metadata, mut spec, launch_command, restart_context, briefing_backup, briefing) = {
             let records = self.records.lock().unwrap();
@@ -2804,8 +2807,17 @@ impl Service {
         }
         spec.manual = manual;
         crate::context::restore_briefing(&spec, briefing_backup.as_deref())?;
-        let restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
-        let launch_command = crate::opencode::current_launch(&launch_command);
+        let mut restart_context = use_current_settings(&mut metadata, &mut spec, restart_context);
+        let mut launch_command = crate::opencode::current_launch(&launch_command);
+        if let Some(enabled) = read_only_lead {
+            restart_context = update_lead_permissions(
+                &metadata,
+                &mut spec,
+                &mut launch_command,
+                enabled,
+                restart_context,
+            );
+        }
         let prepared = prepare_resume(&metadata, &mut spec, &launch_command)?;
         let resumed = prepared.resumed(briefing, &metadata, &spec);
         // Keep the original launch command for later resumes; context environment persists.
@@ -3277,6 +3289,7 @@ impl Service {
                 purpose,
             )))?,
             Request::ChatResume {
+                read_only_lead,
                 id,
                 request_id,
                 manual,
@@ -3285,12 +3298,15 @@ impl Service {
                 request_id,
                 Some(crate::pty::LaunchPurpose::Chat),
                 manual,
+                read_only_lead,
             )))?,
             Request::Resume {
                 id,
                 request_id,
                 manual,
-            } => serde_json::to_value(self.resume_with_purpose(&id, request_id, None, manual)?)?,
+            } => serde_json::to_value(
+                self.resume_with_purpose(&id, request_id, None, manual, None)?,
+            )?,
             Request::Forget { id } => {
                 let _operation = self.operation.lock().unwrap();
                 anyhow::ensure!(
@@ -3897,6 +3913,55 @@ fn use_current_settings(
     spec.command = crate::opencode::current_launch(&spec.command);
     if let Some(command) = &mut spec.resume_command {
         *command = crate::opencode::current_launch(command);
+    }
+    if matched {
+        restart_context(metadata, spec).ok().flatten()
+    } else {
+        recorded_context
+    }
+}
+
+/// Apply or remove the read-only lead restrictions on a recorded launch. Returns the fingerprint
+/// to record, which follows the changed commands as in [`use_current_settings`].
+fn update_lead_permissions(
+    metadata: &Metadata,
+    spec: &mut SessionSpec,
+    launch_command: &mut String,
+    enabled: bool,
+    recorded_context: Option<String>,
+) -> Option<String> {
+    let matched = recorded_context.is_some()
+        && restart_context(metadata, spec).ok().flatten() == recorded_context;
+    let was_enabled = spec
+        .env
+        .remove(crate::agent_hooks::READ_ONLY_LEAD_ENV)
+        .is_some();
+    if enabled {
+        spec.env
+            .insert(crate::agent_hooks::READ_ONLY_LEAD_ENV.into(), "1".into());
+    }
+    if metadata.adapter == Some(Adapter::Claude) {
+        for command in [&mut spec.command, launch_command]
+            .into_iter()
+            .chain(spec.resume_command.iter_mut())
+        {
+            if command.is_empty() {
+                continue;
+            }
+            if enabled && !command.contains("--disallowedTools") {
+                // Where a new launch has them, right after the configured command, so a later
+                // Restart recognizes the result.
+                let configured = metadata.command.trim();
+                let at = if command.starts_with(configured) {
+                    configured.len()
+                } else {
+                    command.len()
+                };
+                command.insert_str(at, crate::context::LEAD_TOOL_RESTRICTIONS);
+            } else if !enabled && was_enabled {
+                *command = command.replacen(crate::context::LEAD_TOOL_RESTRICTIONS, "", 1);
+            }
+        }
     }
     if matched {
         restart_context(metadata, spec).ok().flatten()
@@ -7735,6 +7800,85 @@ mod tests {
     }
 
     #[test]
+    fn chat_resume_reapplies_current_permissions_in_both_directions() {
+        let (metadata, mut spec) = restart_fixture(Path::new("/p"), "claude");
+        spec.resume_command = Some("claude --model opus".into());
+        let original = spec.resume_command.clone();
+        let mut launch = spec.command.clone();
+        for enabled in [true, true, false] {
+            let recorded = restart_context(&metadata, &spec).unwrap();
+            let updated =
+                update_lead_permissions(&metadata, &mut spec, &mut launch, enabled, recorded);
+            assert_eq!(updated, restart_context(&metadata, &spec).unwrap());
+            assert!(updated.is_some());
+            // A fingerprint that was already out of date stays so.
+            let stale = Some("stale".to_owned());
+            assert_eq!(
+                update_lead_permissions(&metadata, &mut spec, &mut launch, enabled, stale.clone()),
+                stale
+            );
+            assert_eq!(
+                spec.env
+                    .contains_key(crate::agent_hooks::READ_ONLY_LEAD_ENV),
+                enabled
+            );
+            for command in [
+                &launch,
+                &spec.command,
+                spec.resume_command.as_ref().unwrap(),
+            ] {
+                assert_eq!(
+                    command
+                        .matches(crate::context::LEAD_TOOL_RESTRICTIONS)
+                        .count(),
+                    usize::from(enabled)
+                );
+            }
+        }
+        assert_eq!(spec.resume_command, original);
+    }
+
+    #[test]
+    fn a_resume_that_changes_permissions_matches_a_later_restart() {
+        let dir = std::env::temp_dir().join(format!("patchbay-lead-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project: crate::model::Project = serde_json::from_value(serde_json::json!({
+            "id": "p", "name": "P", "root": dir, "schemaVersion": 4, "components": [], "links": []
+        }))
+        .unwrap();
+        let terminal: crate::model::TerminalSpec = serde_json::from_value(serde_json::json!({
+            "id": "claude", "name": "Claude", "kind": "agent", "command": "claude",
+            "adapter": "claude"
+        }))
+        .unwrap();
+        let (metadata, _) = restart_fixture(&dir, "claude");
+        let launch = |read_only| {
+            crate::context::chat_session_spec(
+                &project,
+                &[],
+                &terminal,
+                None,
+                &crate::policy::AllowAll,
+                &[],
+                read_only,
+            )
+            .unwrap()
+        };
+        for enabled in [true, false] {
+            let mut resumed = launch(!enabled);
+            let recorded = restart_context(&metadata, &resumed).unwrap();
+            let mut command = resumed.command.clone();
+            let updated =
+                update_lead_permissions(&metadata, &mut resumed, &mut command, enabled, recorded);
+            let restarted = launch(enabled);
+            assert_eq!(resumed.command, restarted.command);
+            assert_eq!(resumed.resume_command, restarted.resume_command);
+            assert_eq!(updated, restart_context(&metadata, &restarted).unwrap());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn fresh_command_validation_distinguishes_recovery_options_from_option_values() {
         for command in [
             "codex -p resume -c 'key=review' --sandbox workspace-write",
@@ -10377,6 +10521,7 @@ for line in sys.stdin:
             .handle(
                 "client",
                 Request::ChatResume {
+                    read_only_lead: None,
                     id: id.clone(),
                     request_id: "legacy-chat-resume".into(),
                     manual: false,
@@ -10617,6 +10762,7 @@ for line in sys.stdin:
             .handle(
                 "client",
                 Request::ChatResume {
+                    read_only_lead: None,
                     id: "lead".into(),
                     request_id: "resume1".into(),
                     manual: false,
@@ -10636,6 +10782,7 @@ for line in sys.stdin:
             .handle(
                 "client",
                 Request::ChatResume {
+                    read_only_lead: None,
                     id: "lead".into(),
                     request_id: "resume2".into(),
                     manual: false,

@@ -91,3 +91,9 @@ test('resolves reviewer strings and objects with optional models', () => {
   expect(chosen.label).toBe('Codex, Claude (claude-opus-4-6)')
   expect(() => resolveStageReviewers({ reviewers: [] })).toThrow('non-empty')
 })
+
+test('rejects a second reviewer on the same preset lane', () => {
+  expect(() =>
+    resolveStageReviewers({ reviewers: ['claude', { agent: 'claude', model: 'claude-opus-4-6' }] }),
+  ).toThrow('distinct')
+})

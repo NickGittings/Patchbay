@@ -148,6 +148,7 @@ fn main_worktree_entry(root: &Path, team: &Team, records: &[Record], runs: &[Val
     json!({
         "id": "main",
         "title": "Project folder",
+        "requestHint": "Omit worktree for the project folder.",
         "branch": branch,
         "worktree": root.display().to_string(),
         "story": Value::Null,
@@ -439,7 +440,7 @@ pub(crate) fn inspect_payload(
     let compact_auto: Vec<_> = runs.iter().map(compact_auto_run).collect();
 
     let mut view = json!({
-        "mode": if team.workflow { "workflow" } else { "chat" },
+        "mode": super::chat::mode_field(team.workflow),
         "state": team.state,
         "autoWorktreeCleanup": team.auto_worktree_cleanup,
         "agentRoles": team.agent_roles,

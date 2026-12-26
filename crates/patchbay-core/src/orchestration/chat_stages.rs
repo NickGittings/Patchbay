@@ -2,8 +2,9 @@
 //!
 //! Launches keep their own authoritative live checks; this module only summarizes which stages
 //! appear ready to start and why a blocked stage cannot start yet.
-use super::chat::Team;
-use crate::{git, model, plans, reviews, session::Record};
+use super::State;
+use super::chat::{STAGE_ACTIVE, Team, WORK_HELD, stage_active};
+use crate::{git, model, plans, reviews, session::Record, status::AgentState};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -46,6 +47,29 @@ fn running_in(records: &[Record], project: &str, scope: &str, task: Option<&str>
     })
 }
 
+/// Whether a reviewer may still write findings, by the rules of `reviewerBusy` in lib/review.ts:
+/// an interactive reviewer stays open at its prompt once its turn has ended.
+fn reviewer_busy(record: &Record) -> bool {
+    let Some(snapshot) = record.snapshot.as_ref().filter(|s| s.running) else {
+        return false;
+    };
+    let Some(agent) = &snapshot.status.agent else {
+        return true;
+    };
+    if agent.background_work {
+        return true;
+    }
+    match agent.state {
+        // A self-reported end of turn holds until a follow-up turn produces output again.
+        AgentState::Review => {
+            !agent.authoritative
+                && snapshot.status.last_output_ms.unwrap_or(0) > agent.since_ms + 2000
+        }
+        AgentState::Idle | AgentState::Ended => !agent.authoritative,
+        AgentState::Working | AgentState::NeedsInput => true,
+    }
+}
+
 fn auto_run_for<'a>(auto_runs: &'a [Value], task: Option<&str>) -> Option<&'a Value> {
     auto_runs
         .iter()
@@ -86,7 +110,7 @@ pub(crate) fn worktree_stages(
     let reviewer_running = records.iter().any(|r| {
         r.metadata.project_id == project
             && r.metadata.component_id == model::REVIEW_SCOPE
-            && r.snapshot.as_ref().is_some_and(|s| s.running)
+            && reviewer_busy(r)
             && (r.metadata.task.as_deref() == task
                 || r.spec.cwd == worktree_path
                 || r.spec.merge_source.as_deref() == Some(worktree_path))
@@ -253,18 +277,20 @@ pub(crate) fn worktree_stages(
     };
 
     // startMerge
+    let worktrees = git::try_worktrees(root).unwrap_or_default();
     let default_dest = worktree_branch.and_then(|branch| {
-        ["main", "master"]
+        worktrees
+            .iter()
+            .find(|w| w.current)
+            .and_then(|w| w.branch.as_deref())
             .into_iter()
+            .chain(["main", "master"])
             .find(|candidate| *candidate != branch && branches.iter().any(|b| b == candidate))
             .map(str::to_owned)
-            .or_else(|| branches.iter().find(|b| b.as_str() != branch).cloned())
     });
-    let dest_worktree = default_dest.as_deref().and_then(|dest| {
-        git::try_worktrees(root)
-            .ok()
-            .and_then(|list| list.into_iter().find(|w| w.branch.as_deref() == Some(dest)))
-    });
+    let dest_worktree = default_dest
+        .as_deref()
+        .and_then(|dest| worktrees.iter().find(|w| w.branch.as_deref() == Some(dest)));
     let dest_task = dest_worktree.as_ref().and_then(|w| {
         if w.current {
             None
@@ -302,7 +328,9 @@ pub(crate) fn worktree_stages(
             Some("An active Auto run owns this worktree."),
             Some("Wait for Auto, or approve its merge from the Auto panel."),
         )
-    } else if dest_worktree.is_some() && auto_owns(auto_run_for(auto_runs, dest_task.as_deref())) {
+    } else if dest_worktree.is_some_and(|w| w.current || dest_task.is_some())
+        && auto_owns(auto_run_for(auto_runs, dest_task.as_deref()))
+    {
         available(
             false,
             Some("An active Auto run owns the destination worktree."),
@@ -319,6 +347,12 @@ pub(crate) fn worktree_stages(
             false,
             Some("This worktree has no branch and destination branch to merge into."),
             Some("Ask the user which branch to merge from and into."),
+        )
+    } else if reviewer_running {
+        available(
+            false,
+            Some("A reviewer is still running in this worktree."),
+            Some("Wait for the review to finish."),
         )
     } else if dest_merge_running {
         available(
@@ -373,7 +407,7 @@ pub(crate) fn worktree_stages(
         available(true, None, None)
     };
 
-    json!({
+    let mut stages = json!({
         "startPlan": start_plan,
         "startBuild": start_build,
         "startReview": start_review,
@@ -381,7 +415,26 @@ pub(crate) fn worktree_stages(
         "startFix": start_fix,
         "startMerge": start_merge,
         "startAuto": start_auto,
-    })
+    });
+    let held = team.state != State::Running;
+    if held || stage_active(team, task) {
+        for (name, stage) in stages.as_object_mut().expect("stage object") {
+            if held {
+                *stage = available(
+                    false,
+                    Some(WORK_HELD),
+                    Some("Wait for the user to resume work."),
+                );
+            } else if name != "startAuto" {
+                *stage = available(
+                    false,
+                    Some(STAGE_ACTIVE),
+                    Some("Wait for the active stage to finish."),
+                );
+            }
+        }
+    }
+    stages
 }
 
 #[cfg(test)]
@@ -586,6 +639,65 @@ mod tests {
                 .unwrap()
                 .contains("Auto run")
         );
+
+        let mut busy = team.clone();
+        busy.requests.push(
+            serde_json::from_value(json!({
+                "id": "build", "action": "startBuild", "settings": {}, "state": "running"
+            }))
+            .unwrap(),
+        );
+        let stages = worktree_stages(&dir, &busy, &[], None, &dir, Some("feat/x"), &[]);
+        assert_eq!(stages["startReview"]["reason"], STAGE_ACTIVE);
+        busy.state = State::Paused;
+        let held = worktree_stages(&dir, &busy, &[], None, &dir, Some("feat/x"), &[]);
+        assert!(
+            held.as_object()
+                .unwrap()
+                .values()
+                .all(|stage| stage["reason"] == WORK_HELD)
+        );
+
+        // A reviewer blocks only until its turn ends, though its process stays open.
+        let reviewer = |status: Value| -> Record {
+            let mut value = serde_json::to_value(&lead).unwrap();
+            value["id"] = json!("reviewer");
+            value["metadata"]["componentId"] = json!(model::REVIEW_SCOPE);
+            for (key, field) in status.as_object().unwrap() {
+                value["snapshot"]["status"][key] = field.clone();
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        let agent = |state: &str, authoritative: bool, background: bool| {
+            json!({"lastOutputMs": 9000, "agent": {"state": state, "sinceMs": 1,
+                "authoritative": authoritative, "backgroundWork": background}})
+        };
+        for (status, busy) in [
+            (json!({}), true),
+            (agent("working", true, false), true),
+            (agent("needsInput", true, false), true),
+            (agent("review", true, true), true),
+            (agent("review", false, false), true),
+            (agent("idle", false, false), true),
+            (agent("review", true, false), false),
+            (agent("idle", true, false), false),
+            (agent("ended", true, false), false),
+        ] {
+            let stages = worktree_stages(
+                &dir,
+                &team,
+                &[reviewer(status.clone())],
+                None,
+                &dir,
+                Some("feat/x"),
+                &[],
+            );
+            assert_eq!(stages["startReview"]["canStart"], !busy, "{status}");
+            for stage in ["startFix", "startMerge"] {
+                let reason = stages[stage]["reason"].as_str().unwrap_or_default();
+                assert_eq!(reason.contains("still running"), busy, "{stage} {status}");
+            }
+        }
 
         // Dirty worktree blocks startMerge with commitSource + instruction guidance.
         std::fs::write(dir.join("dirty.txt"), "uncommitted").unwrap();

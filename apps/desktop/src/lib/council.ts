@@ -302,7 +302,9 @@ async function advanceCouncil(team: ChatTeam, request: Workflow) {
         reviewersLabel = reviewers
           .map((preset) => {
             const withDefault = withModel(preset, 'review')
-            return withDefault.model ? `${withDefault.name} (${withDefault.model})` : withDefault.name
+            return withDefault.model
+              ? `${withDefault.name} (${withDefault.model})`
+              : withDefault.name
           })
           .join(', ')
       }

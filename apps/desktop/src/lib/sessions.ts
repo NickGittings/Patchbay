@@ -786,12 +786,13 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         const terminal = planTerminals(useStore.getState().devices).find((t) => t.id === terminalId)
         if (!terminal) throw new Error(`Unknown planner terminal ${terminalId}`)
         const ids = launch.highlighted
-        const savedPlanModel = projectStateOf(launch.projectId)
-          ? workspaceOf(projectStateOf(launch.projectId)!, launch.task).planModels?.[terminalId]
+        const owner = projectStateOf(launch.projectId)
+        const savedPlanModel = owner
+          ? workspaceOf(owner, launch.task).planModels?.[terminalId]
           : undefined
         const explicitPlanModel =
           launch.modelOverride ??
-          (!launch.takeover?.model && launch.restart ? savedPlanModel : undefined)
+          (!launch.takeover?.backupModel && launch.restart ? savedPlanModel : undefined)
         const planTerminal = explicitPlanModel
           ? { ...terminal, ...launch.takeover, model: explicitPlanModel, modelOverride: true }
           : withModel({ ...terminal, ...launch.takeover }, 'plan')
@@ -877,7 +878,8 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         { atRunStart: true },
       )
     }
-    if (launch.started && componentId === PLAN_SCOPE) {
+    const planOwner = componentId === PLAN_SCOPE && projectStateOf(launch.projectId)
+    if (launch.started && planOwner) {
       // A resumed planner may keep its earlier briefing, whose highlights stay the ones it knows.
       // Without its record that isn't known, so the warning stays too.
       const record = useStore
@@ -886,7 +888,7 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
       if (record ? !record.conversationBriefing?.outdated : !launch.restart)
         markPlanStarted(launch.projectId, sid, launch.highlighted)
       if (!launch.restart) {
-        const ws = workspaceOf(projectStateOf(launch.projectId)!, launch.task)
+        const ws = workspaceOf(planOwner, launch.task)
         if (launch.modelOverride) {
           useStore.getState().patchTask(launch.projectId, launch.task, {
             planModels: { ...(ws.planModels ?? {}), [terminalId]: launch.modelOverride },
@@ -900,12 +902,8 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         }
       }
     }
-    if (launch.started && !launch.freshConversation && componentId === PLAN_SCOPE) {
-      if (
-        launch.story ||
-        workspaceOf(projectStateOf(launch.projectId)!, launch.task)?.planStoryTerminal ===
-          terminalId
-      )
+    if (launch.started && !launch.freshConversation && planOwner) {
+      if (launch.story || workspaceOf(planOwner, launch.task)?.planStoryTerminal === terminalId)
         useStore.getState().patchTask(launch.projectId, launch.task, {
           planStory: launch.story ?? null,
           planStoryTerminal: launch.story ? terminalId : null,

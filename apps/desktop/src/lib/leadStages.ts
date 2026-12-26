@@ -423,7 +423,9 @@ export async function settleLeadStage(team: ChatTeam, request: Workflow, closed?
       kind: 'requestState',
       id: request.id,
       state,
-      result: where ? `${name}${using}${where}: ${result}` : `${using ? `${name}${using}: ` : ''}${result}`,
+      result: where
+        ? `${name}${using}${where}: ${result}`
+        : `${using ? `${name}${using}: ` : ''}${result}`,
       ...(passive || closed ? { passive: true } : {}),
     })
   if (!run) return finish('failed', `${name} agent can no longer be tracked. Inspect the worktree.`)

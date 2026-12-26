@@ -1,3 +1,4 @@
+import { recordProjectWrite } from './projectWrites'
 import { invoke } from '@tauri-apps/api/core'
 import type { EditorTarget } from '../types'
 
@@ -25,6 +26,9 @@ export const saveTextFile = (scope: FileScope, file: TextFile, text: string) =>
     path: file.path,
     text,
     expected: file.fingerprint,
+  }).then((saved) => {
+    if (!scope.task) recordProjectWrite(scope.projectId)
+    return saved
   })
 
 let closeGuard: () => Promise<boolean> = async () => true

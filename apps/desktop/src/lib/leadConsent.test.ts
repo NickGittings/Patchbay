@@ -2,9 +2,11 @@ import { beforeEach, expect, test, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 import { useStore } from '../store'
 import { useChatHistory } from './chatHistory'
-import type { ChatTeam } from './chatTeams'
+import { useChatTeams, type ChatTeam } from './chatTeams'
+import { logLeadAnswers } from './leadAnswers'
 import { verifyLeadConsent } from './leadConsent'
-import type { SimpleEntry, SimpleState } from './simple'
+import { clearedSimple, restoredSimple, type SimpleEntry, type SimpleState } from './simple'
+import type { AgentQuestion } from '../types'
 
 const team = {
   id: 'team',
@@ -120,4 +122,42 @@ test('reads conversation prompts from the project folder even for a worktree-sco
     cited: 'Merge wt-1 anyway',
     entryId: 'home-1',
   })
+})
+
+const asked = (sessionId: string, extra: Partial<AgentQuestion> = {}): AgentQuestion => ({
+  id: 'q',
+  projectId: 'p',
+  task: null,
+  sessionId,
+  generation: 2,
+  questions: [
+    { question: 'Commit the changes and merge?', multiSelect: false, options: [] },
+    { question: 'Delete the worktree?', multiSelect: false, options: [] },
+  ],
+  deadlineMs: 0,
+  ...extra,
+})
+
+test('accepts an answer the user gave on the lead’s question card, never the question', () => {
+  useChatTeams.setState({ teams: { p: [team] } })
+  logLeadAnswers(asked('lead'), ['Yes, commit and merge', 'Keep it'], 100)
+  expect(verifyLeadConsent(team, 'Yes, commit and merge', 'Merging')).toMatchObject({
+    cited: 'Commit the changes and merge? Yes, commit and merge',
+    atMs: 100,
+  })
+  expect(verifyLeadConsent(team, 'Keep it', 'Cleanup').cited).toContain('Delete the worktree?')
+  expect(() => verifyLeadConsent(team, 'Commit the changes and merge?', 'Merging')).toThrow(
+    'instruction',
+  )
+  // It survives a restart, and Clear leaves none of its text behind.
+  const simple = useStore.getState().simple!
+  expect(restoredSimple(JSON.parse(JSON.stringify(simple)))?.log).toEqual(simple.log)
+  expect(JSON.stringify(clearedSimple(simple, {}, 200))).not.toContain('merge')
+})
+
+test('tool approvals and other agents’ questions are not the user’s messages', () => {
+  useChatTeams.setState({ teams: { p: [team] } })
+  logLeadAnswers(asked('lead', { permission: true }), ['Allow'], 100)
+  logLeadAnswers(asked('builder'), ['Yes'], 100)
+  expect(useStore.getState().simple?.log ?? []).toEqual([])
 })

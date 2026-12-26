@@ -155,6 +155,8 @@ pub struct HistoryPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeFingerprint {
+    #[serde(default)]
+    pub signals: std::collections::BTreeMap<String, String>,
     pub head: Option<String>,
     pub entries: Vec<String>,
 }
@@ -165,9 +167,9 @@ pub struct WorktreeFingerprint {
 /// # Errors
 /// Fails if `git` cannot run or `git status` exits unsuccessfully inside a repository.
 pub fn worktree_fingerprint(root: &Path) -> Result<Option<WorktreeFingerprint>> {
-    if repo_root(root).is_none() {
+    let Some(repo) = repo_root(root) else {
         return Ok(None);
-    }
+    };
     let head_out = git(root)
         .args(["rev-parse", "--verify", "HEAD"])
         .output()
@@ -179,7 +181,7 @@ pub fn worktree_fingerprint(root: &Path) -> Result<Option<WorktreeFingerprint>> 
         None
     };
     let status_out = git(root)
-        .args(["status", "--porcelain=v1", "-uall"])
+        .args(["status", "--porcelain=v1", "-uall", "-z", "--no-renames"])
         .output()
         .context("failed to run git status")?;
     anyhow::ensure!(
@@ -187,12 +189,31 @@ pub fn worktree_fingerprint(root: &Path) -> Result<Option<WorktreeFingerprint>> 
         "git status failed: {}",
         String::from_utf8_lossy(&status_out.stderr).trim()
     );
-    let entries = String::from_utf8_lossy(&status_out.stdout)
-        .lines()
+    let entries: Vec<_> = String::from_utf8_lossy(&status_out.stdout)
+        .split('\0')
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect();
-    Ok(Some(WorktreeFingerprint { head, entries }))
+    let signals = entries
+        .iter()
+        .filter_map(|entry| {
+            let path = entry.get(3..)?;
+            let file = repo.join(path);
+            if !file.starts_with(root) {
+                return None;
+            }
+            let meta = std::fs::symlink_metadata(file).ok()?;
+            Some((
+                path.to_owned(),
+                format!("{}:{:?}", meta.len(), meta.modified().ok()?),
+            ))
+        })
+        .collect();
+    Ok(Some(WorktreeFingerprint {
+        head,
+        entries,
+        signals,
+    }))
 }
 
 /// Repositories and readable folder prefixes from the project/component snapshot.
@@ -3351,6 +3372,8 @@ mod tests {
         let dirty = worktree_fingerprint(&f.0).unwrap().unwrap();
         assert_eq!(dirty.head, initial.head);
         assert!(dirty.entries.iter().any(|e| e.ends_with("new.txt")));
+        std::fs::write(f.0.join("new.txt"), "hello again").unwrap();
+        assert_ne!(dirty, worktree_fingerprint(&f.0).unwrap().unwrap());
 
         run_git(&f.0, &["add", "new.txt"]);
         run_git(&f.0, &["commit", "-q", "-m", "add new"]);

@@ -27,6 +27,7 @@ export function citedExcerpt(text: string, limit = CITED_LIMIT): string {
  * All user prompt entries belonging to `team`'s current conversation:
  * - entries in `simple.log` strictly after `simple.clearBoundary?.atMs`
  * - if `simple.chatId` is set, entries in that active `SavedChat` from `chatHistory`
+ * Answers the user gave on the lead's question cards are entries too (`logLeadAnswers`).
  * Never includes prompts from before Clear or from other saved chats.
  */
 function conversationPrompts(team: ChatTeam): Extract<SimpleEntry, { kind: 'prompt' }>[] {
@@ -40,8 +41,9 @@ function conversationPrompts(team: ChatTeam): Extract<SimpleEntry, { kind: 'prom
     ? (useChatHistory
         .getState()
         .chats[team.projectId]?.find((chat) => chat.id === simple.chatId)
-        ?.entries.filter((e): e is Extract<SimpleEntry, { kind: 'prompt' }> => e.kind === 'prompt') ??
-      [])
+        ?.entries.filter(
+          (e): e is Extract<SimpleEntry, { kind: 'prompt' }> => e.kind === 'prompt',
+        ) ?? [])
     : []
   const byId = new Map<string, Extract<SimpleEntry, { kind: 'prompt' }>>()
   for (const entry of [...saved, ...live]) byId.set(entry.id, entry)
@@ -75,7 +77,10 @@ export function verifyLeadConsent(
     )
   }
   return {
-    cited: citedExcerpt(displayPromptText(matched.text)),
+    // An answer such as "Yes" means little without what it answered.
+    cited: matched.question
+      ? `${citedExcerpt(matched.question)} ${citedExcerpt(matched.text)}`
+      : citedExcerpt(displayPromptText(matched.text)),
     entryId: matched.id,
     atMs: matched.atMs,
   }

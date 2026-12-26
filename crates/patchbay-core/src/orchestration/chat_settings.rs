@@ -669,6 +669,7 @@ fn validate_value(
                 !items.is_empty(),
                 "Setting `{path}` for {action_name} must include at least one reviewer"
             );
+            let mut presets = std::collections::HashSet::new();
             for (index, item) in items.iter().enumerate() {
                 let entry_path = format!("{path}[{index}]");
                 if let Some(id) = item.as_str() {
@@ -695,6 +696,15 @@ fn validate_value(
                         "Setting `{entry_path}` for {action_name} must be a preset id string or {{agent, model?}} object"
                     );
                 }
+                let id = item
+                    .as_str()
+                    .or_else(|| item["agent"].as_str())
+                    .unwrap_or_default()
+                    .trim();
+                ensure!(
+                    presets.insert(id),
+                    "Duplicate reviewer preset `{id}` in {action_name}"
+                );
             }
         }
         SettingKind::Enum(allowed) => {
@@ -754,6 +764,10 @@ pub(crate) fn validate_settings(
             );
         }
         WorkflowAction::SetAutoStage => {
+            ensure!(
+                normalized.get("stage").is_some(),
+                "setAutoStage requires `stage`"
+            );
             if normalized.get("autonomous") != Some(&Value::Bool(true)) {
                 ensure!(
                     normalized
@@ -921,5 +935,29 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(close_err.contains("instruction"), "{close_err}");
+    }
+
+    #[test]
+    fn rejects_missing_destination_and_repeated_reviewer_lanes() {
+        assert!(
+            validate_settings(
+                WorkflowAction::SetAutoStage,
+                "setAutoStage",
+                &json!({"runId":"r","instruction":"change"})
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("stage")
+        );
+        assert!(
+            validate_settings(
+                WorkflowAction::StartReview,
+                "startReview",
+                &json!({"reviewers":["a",{"agent":"a","model":"other"}]})
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("Duplicate")
+        );
     }
 }

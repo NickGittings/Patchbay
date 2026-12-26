@@ -11,6 +11,7 @@ import {
 } from './ipc'
 import { logSimple } from './simpleActions'
 import { launchFailure, warnAfterResume } from './reservedWorktree'
+import { checkLeadEditGuard } from './leadEditGuard'
 import { leadNotes, settleLeadNotes } from './chatTeams'
 import { persistReplies } from './simpleReplies'
 import type { SimpleStage } from './simple'
@@ -680,6 +681,8 @@ export async function sendToSession({
     )
   const captured = { projectId, task, recipient: sid, generation }
   const previousSubmission = lastSubmission(sid, generation)
+  // Sample before delivery so even the first fast lead turn has a Git baseline.
+  if (task === null) await checkLeadEditGuard(projectId, sid).catch(() => {})
   await deliverPrompt(
     captured,
     text,
