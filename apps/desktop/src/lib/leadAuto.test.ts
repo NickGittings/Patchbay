@@ -200,7 +200,12 @@ const project = (stories: Story[], auto?: AutoRun, task = 'wt', chatMode = false
     chatMode,
     stories,
     tasks: [{ id: 'wt', branch: 'import' }],
-    taskWorkspaces: auto ? { [task]: { auto } } : {},
+    taskWorkspaces: {
+      ...(auto ? { [task]: { auto } } : {}),
+      '': {
+        simple: { log: [{ id: 'user', kind: 'prompt', text: 'Delete after merge', atMs: 1 }] },
+      },
+    },
   } as unknown as ReturnType<typeof projectStateOf>)
 
 beforeEach(() => {
@@ -755,11 +760,20 @@ describe('prepare Advanced and merge settings', () => {
     },
   )
 
+  test('Auto delete needs a citation before creating a worktree', async () => {
+    project([], undefined, 'lead', true)
+    await expect(prepared({ merge: { cleanup: 'delete' } })).rejects.toThrow('instruction')
+  })
+
   test('takes a merge destination and cleanup, preserving omitted fields from the previous run', async () => {
     project([], undefined, 'lead', true)
     expect(
-      (await prepared({ merge: { mode: 'ask', destinationBranch: ' dev ', cleanup: 'delete' } }))
-        .settings.merge,
+      (
+        await prepared({
+          instruction: 'Delete after merge',
+          merge: { mode: 'ask', destinationBranch: ' dev ', cleanup: 'delete' },
+        })
+      ).settings.merge,
     ).toEqual({ mode: 'ask', destinationBranch: 'dev', cleanup: 'delete' })
     expect((await prepared({ merge: { cleanup: 'keep' } })).settings.merge).toEqual({
       mode: 'ask',
@@ -776,7 +790,11 @@ describe('prepare Advanced and merge settings', () => {
       destinationBranch: 'release/1.2',
       cleanup: 'keep',
     })
-    expect((await prepared({ merge: { destinationBranch: 'main' } })).settings.merge).toEqual({
+    await expect(prepared({ merge: { destinationBranch: 'main' } })).rejects.toThrow('instruction')
+    expect(
+      (await prepared({ instruction: 'Delete after merge', merge: { destinationBranch: 'main' } }))
+        .settings.merge,
+    ).toEqual({
       mode: 'ask',
       destinationBranch: 'main',
       cleanup: 'delete',
@@ -846,7 +864,10 @@ describe('prepare Advanced and merge settings', () => {
       return []
     })
     await expect(
-      startLeadAuto(rootTeam(), request({ settings: { merge: { cleanup: 'delete' } } })),
+      startLeadAuto(
+        rootTeam(),
+        request({ settings: { instruction: 'Delete after merge', merge: { cleanup: 'delete' } } }),
+      ),
     ).rejects.toThrow('Auto runs in place in the project folder, with no merge')
 
     // Destination equal to the current branch fails clearly.
@@ -863,7 +884,12 @@ describe('prepare Advanced and merge settings', () => {
     })
     await startLeadAuto(
       rootTeam(),
-      request({ settings: { merge: { destinationBranch: 'main', cleanup: 'delete' } } }),
+      request({
+        settings: {
+          instruction: 'Delete after merge',
+          merge: { destinationBranch: 'main', cleanup: 'delete' },
+        },
+      }),
     )
     expect(controlTeam).toHaveBeenCalledOnce()
   })

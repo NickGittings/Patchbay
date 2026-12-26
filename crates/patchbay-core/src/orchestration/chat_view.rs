@@ -88,7 +88,10 @@ fn should_show_session(record: &Record) -> bool {
 
 fn compact_auto_run(run: &Value) -> Value {
     let status = run.get("status").and_then(Value::as_str).unwrap_or("");
-    let needs_user = matches!(status, "waitingOnYou" | "paused");
+    let needs_user = run
+        .get("needsUser")
+        .and_then(Value::as_bool)
+        .unwrap_or(matches!(status, "waitingOnYou" | "paused"));
     json!({
         "worktree": run.get("worktree").cloned().unwrap_or(Value::Null),
         "branch": run.get("branch").cloned().unwrap_or(Value::Null),
@@ -98,6 +101,7 @@ fn compact_auto_run(run: &Value) -> Value {
         "stage": run.get("stage").cloned().unwrap_or(Value::Null),
         "reason": run.get("reason").and_then(Value::as_str).map(|s| excerpt(s, EXCERPT_LEN)),
         "needsUser": needs_user,
+        "resumeTrigger": run.get("resumeTrigger"),
         "controls": run.get("controls").cloned().unwrap_or(Value::Null),
     })
 }
@@ -356,6 +360,7 @@ pub(crate) fn inspect_payload(
     }
 
     // Compact default lead summary.
+    let mut active_ids = std::collections::HashSet::new();
     let mut open_requests = Vec::new();
     let mut settled_count = 0usize;
     for req in &team.requests {
@@ -379,6 +384,19 @@ pub(crate) fn inspect_payload(
                 | WorkflowState::Uncertain
         ) || (req.state == WorkflowState::NeedsUser && follow_unfinished);
         if keep {
+            let result = req
+                .result
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            for saved in result.iter().chain(req.council_run.iter()) {
+                for item in
+                    std::iter::once(saved).chain(saved["members"].as_array().into_iter().flatten())
+                {
+                    if let Some(id) = item["sessionId"].as_str() {
+                        active_ids.insert(id.to_owned());
+                    }
+                }
+            }
             open_requests.push(json!({
                 "id": req.id,
                 "action": req.action,
@@ -400,6 +418,12 @@ pub(crate) fn inspect_payload(
             finished_rounds += 1;
             continue;
         }
+        active_ids.extend(
+            r.jobs
+                .iter()
+                .filter(|j| !job_done(j))
+                .filter_map(|j| j.session_id.clone()),
+        );
         open_rounds.push(json!({
             "id": r.id,
             "state": r.state,
@@ -430,10 +454,16 @@ pub(crate) fn inspect_payload(
         .filter(|m| m.state == DeliveryState::Pending)
         .count();
 
+    let mut hidden = 0usize;
     let compact_sessions: Vec<_> = sessions
         .iter()
         .copied()
         .filter(|r| should_show_session(r))
+        .filter(|r| {
+            let show = r.snapshot.as_ref().is_some_and(|s| s.running) || active_ids.contains(&r.id);
+            hidden += usize::from(!show);
+            show
+        })
         .map(session_summary)
         .collect();
 
@@ -466,6 +496,7 @@ pub(crate) fn inspect_payload(
         },
         "sessions": compact_sessions,
         "totalSessions": sessions.len(),
+        "problemSessionsNotShown": hidden,
         "worktrees": all_worktrees,
         "worktreesNotAddedCount": not_added.len(),
         "worktreesNotAdded": not_added,

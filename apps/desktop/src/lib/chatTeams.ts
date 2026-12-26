@@ -1,3 +1,4 @@
+import { confirmationKey, needsConfirmation, saveConfirmation, useLeadConfirm } from './leadConfirm'
 import { LEAD_REDIRECT } from './autoSettings'
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { leadAutoCatalog, catalogKey, type AutoCatalog } from './leadAutoCatalog'
@@ -1293,6 +1294,23 @@ function stageClosing(team: ChatTeam, stage: NonNullable<ChatTeam['requests']>[n
   )
 }
 
+export async function answerLeadMerge(team: ChatTeam, id: string, approve: boolean) {
+  const request = team.requests?.find((r) => r.id === id)
+  if (!request || team.state !== 'running' || !PENDING_REQUESTS.includes(request.state)) return
+  const key = confirmationKey(team, request)
+  const entry = useLeadConfirm.getState().entries[key]
+  if (!entry || entry.confirmed) return
+  if (approve) saveConfirmation(key, { ...entry, confirmed: true })
+  else
+    await controlTeam(team, {
+      kind: 'requestState',
+      id,
+      state: 'failed',
+      result: "The user declined. Don't retry unless they ask.",
+    })
+  await refreshChatTeams(team.projectId)
+}
+
 /** Claim durably before invoking existing workflow controls. Lost replies are never replayed. */
 async function driveLeadRequests(team: ChatTeam) {
   if (team.reset) {
@@ -1384,6 +1402,40 @@ async function driveLeadRequests(team: ChatTeam) {
       continue
     }
     if (!['queued', 'waiting'].includes(request.state)) continue
+    if (needsConfirmation(request)) {
+      const key = confirmationKey(team, request)
+      try {
+        const { cited } = verifyLeadConsent(team, request.settings.instruction, 'Merging')
+        if (!useLeadConfirm.getState().entries[key]) {
+          const { leadMergeBranches } = await import('./leadStages')
+          const { source, destination } = await leadMergeBranches(scoped, request)
+          if (!useLeadConfirm.getState().entries[key]) {
+            saveConfirmation(key, { source: source.branch!, destination, cited, confirmed: false })
+            const state = useStore.getState()
+            const prefix =
+              state.project?.id === team.projectId
+                ? ''
+                : (projectOf(team.projectId)?.name ?? team.projectId) + ': '
+            state.setMessage(
+              prefix + 'Confirm merge in Chat: ' + source.branch + ' → ' + destination,
+              undefined,
+              undefined,
+              'info',
+              'Merge confirmation',
+            )
+          }
+        }
+      } catch (error) {
+        await controlTeam(team, {
+          kind: 'requestState',
+          id: request.id,
+          state: 'failed',
+          result: String(error),
+        })
+        continue
+      }
+      if (!useLeadConfirm.getState().entries[key]?.confirmed) continue
+    }
     const taskContext = request.action === 'startTask' ? openChatTaskContext(team) : {}
     try {
       await controlTeam(team, {

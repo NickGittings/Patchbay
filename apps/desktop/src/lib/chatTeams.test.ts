@@ -1,3 +1,5 @@
+import { useLeadConfirm } from './leadConfirm'
+import { answerLeadMerge } from './chatTeams'
 import { setChatWorkflow } from './chatWorkflowSettings'
 import { beforeEach, expect, test, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
@@ -30,7 +32,11 @@ vi.mock('./auto', () => ({
 }))
 vi.mock('./chatWork', () => ({ leadAutoControl: vi.fn(async () => 'Auto paused.') }))
 vi.mock('./leadClose', () => ({ closeLeadAgent: vi.fn() }))
-vi.mock('./leadStages', () => ({ startLeadStage: vi.fn(), settleLeadStage: vi.fn() }))
+vi.mock('./leadStages', () => ({
+  leadMergeBranches: async () => ({ source: { branch: 'feature' }, destination: 'main' }),
+  startLeadStage: vi.fn(),
+  settleLeadStage: vi.fn(),
+}))
 vi.mock('./stories', () => ({
   findStory: vi.fn(async (_project: string, id: string) => ({
     id,
@@ -177,6 +183,7 @@ beforeEach(() => {
     },
   })
   useSimpleUi.setState({ worktrees: {} })
+  useLeadConfirm.setState({ entries: {} })
   useChatTeams.setState({ teams: {}, runs: {} })
 })
 test('migration keeps the selected lead and visible history and initializes paused', async () => {
@@ -721,7 +728,7 @@ function mockRequestDriver(action: WorkflowAction, settings = {}) {
     if (cmd === 'chat_team_control') {
       const { control } = args as { control: TeamControl }
       if (control.kind === 'requestState') {
-        const request = saved.requests![0]
+        const request = saved.requests!.find((r) => r.id === control.id)!
         if (control.state === 'starting' && !['queued', 'waiting'].includes(request.state))
           throw new Error('Already claimed')
         request.state = control.state
@@ -746,6 +753,44 @@ test('lead workflow controls claim requests once before applying the existing Au
   await Promise.all([refreshChatTeams('p'), refreshChatTeams('p')])
   expect(leadAutoControl).toHaveBeenCalledExactlyOnceWith('p', null, 'pause')
   expect(saved.requests![0].state).toBe('completed')
+})
+test('merge confirmation leaves other controls runnable and approval launches once', async () => {
+  const saved = mockRequestDriver('startMerge', {
+    mergeAnyway: true,
+    instruction: 'Retain my changes',
+  })
+  saved.requests!.push({
+    id: 'other',
+    action: 'pauseAuto',
+    state: 'queued',
+    settings: {},
+    result: null,
+  })
+  await refreshChatTeams('p')
+  expect(saved.requests!.map((r) => r.state)).toEqual(['queued', 'completed'])
+  expect(startLeadStage).not.toHaveBeenCalled()
+  await answerLeadMerge(saved, 'request', true)
+  await refreshChatTeams('p')
+  expect(startLeadStage).toHaveBeenCalledOnce()
+})
+test('declining a source commit fails the merge', async () => {
+  const saved = mockRequestDriver('startMerge', {
+    commitSource: [' M file'],
+    instruction: 'Retain my changes',
+  })
+  await refreshChatTeams('p')
+  await answerLeadMerge(saved, 'request', false)
+  expect(saved.requests![0]).toMatchObject({
+    state: 'failed',
+    result: expect.stringContaining('declined'),
+  })
+  expect(startLeadStage).not.toHaveBeenCalled()
+})
+test('an invented citation fails before confirmation', async () => {
+  const saved = mockRequestDriver('startMerge', { mergeAnyway: true, instruction: 'invented' })
+  await refreshChatTeams('p')
+  expect(saved.requests![0].state).toBe('failed')
+  expect(useLeadConfirm.getState().entries).toEqual({})
 })
 test.each(['startPlan', 'startBuild', 'startFix', 'startMerge'] satisfies WorkflowAction[])(
   '%s runs its stage for the team once',
@@ -1237,13 +1282,13 @@ test('a story started while another worktree is still being created gets its own
   )
   await refreshChatTeams('p')
   await vi.waitFor(() => expect(tasks.createBackgroundTask).toHaveBeenCalledOnce())
-  saved.requests![0] = {
+  saved.requests!.push({
     id: 'second',
     action: 'startAuto',
     settings: { story: 's2', newWorktree: true },
     state: 'queued',
     result: null,
-  }
+  })
   startsRun()
   await refreshChatTeams('p')
   await vi.waitFor(() => expect(tasks.createBackgroundTask).toHaveBeenCalledTimes(2))

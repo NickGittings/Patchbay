@@ -1,3 +1,4 @@
+import { confirmationKey, saveConfirmation, useLeadConfirm } from './leadConfirm'
 import { beforeEach, expect, test, vi } from 'vitest'
 const pending = vi.hoisted(() => vi.fn(() => false))
 vi.mock('./limitSwitch', () => ({ switchPending: pending }))
@@ -127,7 +128,9 @@ const request = (
   action: string,
   state = 'starting',
   result: string | null = null,
-  settings: Record<string, unknown> = {},
+  settings: Record<string, unknown> = action === 'startMerge'
+    ? { instruction: 'Merge when both are clean' }
+    : {},
 ) =>
   ({ id: 'request', action, settings, state, result }) as NonNullable<ChatTeam['requests']>[number]
 const running = request('startBuild', 'running', '{"sessionId":"build","startedMs":100}')
@@ -156,6 +159,9 @@ const seedPrompt = (text: string) => {
 beforeEach(() => {
   vi.clearAllMocks()
   leadPrompts.length = 0
+  useLeadConfirm.setState({ entries: {} })
+  seedPrompt('Merge when both are clean')
+  seedPrompt('What is running?')
   withSessions({})
 })
 
@@ -279,8 +285,23 @@ test('a finished planner reports whether it saved a plan', async () => {
   expect(leadPlanFile(null)).toBe('the file named by PATCHBAY_PLAN_FILE')
 })
 
-test('a merge goes to the default destination through the merge role', async () => {
+test('even a clean merge requires a citation', async () => {
+  await expect(startLeadStage(team, request('startMerge', 'starting', null, {}))).rejects.toThrow(
+    'instruction',
+  )
+  expect(startMerge).not.toHaveBeenCalled()
+})
+
+test('a merge to the default destination can cite earlier standing permission', async () => {
   await startLeadStage(team, request('startMerge'))
+  expect(logSimple).toHaveBeenCalledWith(
+    'p',
+    null,
+    expect.objectContaining({
+      cited: 'Merge when both are clean',
+      text: 'Merging (feature → main)',
+    }),
+  )
   expect(startMerge).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ lead: true, destinationBranch: 'main', commitSource: 'report' }),
   )
@@ -333,6 +354,12 @@ test('a merge commits uncommitted changes only when they were approved', async (
     ),
   ).rejects.toThrow('instruction')
   seedPrompt('Commit a.ts and merge into dev')
+  saveConfirmation(confirmationKey(team, request('startMerge')), {
+    source: 'feature',
+    destination: 'dev',
+    confirmed: true,
+    cited: 'Commit a.ts and merge into dev',
+  })
   await startLeadStage(
     team,
     request('startMerge', 'starting', null, {
@@ -381,6 +408,18 @@ test('a merge the review holds back is refused unless the user asked to merge an
   ).rejects.toThrow('instruction')
   expect(startMerge).not.toHaveBeenCalled()
   seedPrompt('Merge anyway')
+  await expect(
+    startLeadStage(
+      team,
+      request('startMerge', 'starting', null, { mergeAnyway: true, instruction: 'Merge anyway' }),
+    ),
+  ).rejects.toThrow('confirm')
+  saveConfirmation(confirmationKey(team, request('startMerge')), {
+    source: 'feature',
+    destination: 'main',
+    confirmed: true,
+    cited: 'Merge anyway',
+  })
   await startLeadStage(
     team,
     request('startMerge', 'starting', null, {

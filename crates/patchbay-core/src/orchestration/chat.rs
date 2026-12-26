@@ -3858,7 +3858,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
 
 Run each command below as {cli}.
 
-- `agent team`: inspect authoritative state. By default it returns a compact summary (mode, checkpoint, agentRoles, council, allowAutonomous, open work, live/problem sessions, open worktrees with advisory `stages` availability, Auto runs, and counts). Use `--full` for the full dump, `--request <id>`, `--round <id>`, `--session <id>`, `--worktree <id|main>`, or `--section <messages|requests|rounds|sessions|worktrees|presets|checkpoint|auto|roles>` for details. Mutating `agent team-*` commands return a short receipt. Workers see only their own assignment and messages. Inspect before delegating, and after native compaction or a new conversation.
+- `agent team`: inspect authoritative state. By default it returns a compact summary (mode, checkpoint, agentRoles, council, allowAutonomous, open work, live sessions and problems tied to open work, problemSessionsNotShown, open worktrees with advisory `stages` availability, Auto runs, and counts). Use `--full` for the full dump, `--request <id>`, `--round <id>`, `--session <id>`, `--worktree <id|main>`, or `--section <messages|requests|rounds|sessions|worktrees|presets|checkpoint|auto|roles>` for details. Mutating `agent team-*` commands return a short receipt. Workers see only their own assignment and messages. Inspect before delegating, and after native compaction or a new conversation.
 - `agent team-checkpoint --file <json>`: save a durable checkpoint `{goal, constraints, decisions, remaining, validation}` before delegating and after integration.
 - `agent team-status --step <idle|planning|planReady|building|built|reviewing|reviewed|fixing|fixed|merging|merged> [--note <short-text>]`: set the status Chat shows. Use `idle` when a new topic has no work under way yet.
 - `agent team-delegate-shared --id <id> --file <assignments-json>`: start configured agents in this existing worktree, without new worktrees. This is the usual way to delegate code. Shared workers finish with `team-report`, without commits or integration.
@@ -3870,10 +3870,10 @@ Run each command below as {cli}.
   - `startBuild` settings: `{agent: optional-preset-id, model: optional-model-id}`. Starts one implementation agent for this worktree's saved plan. Pass `agent` or `model` only when the user names one. Wait for its durable result, then inspect the work.
   - `startReview` settings: `{base: optional-branch-name, focus: optional-review-focus, reviewers: optional-[preset-id | {agent, model?}]}`. Starts the configured reviewers (or the named `reviewers` only when the user names them) against `base`, else the branch's last review base, else its merge destination. The result names the base and reviewers used. Wait for it, then report the verdict and each finding by its 1-based number matching Patchbay's Review view (`#1`, `#2`, …; one line per finding with severity, file, problem), and mention any saved diff comments or skipped findings. Chat does not show the report, so your summary is all the user sees there. It does not authorize fixes or merges.
   - `startFix` settings: `{findings?: number[], skip?: number[], notes?: Record<string, string>, worktree?: string, agent?: preset-id, model?: model-id}`. Starts a fix agent on the newest review of this worktree's branch made in this worktree. Passing `findings` fixes only those numbers and skips the rest; `skip` skips specific numbers; `notes` maps a finding number (as a string) to an optional note for Fix. Omitting `findings`/`skip` uses the saved selection and diff line comments from Review. A clean review with no diff comments has nothing to fix. Pass `agent` or `model` only when the user names one. Wait for its durable result, then inspect the work.
-  - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list, mergeAnyway: optional-true, instruction: required-with-mergeAnyway-or-commitSource, agent: optional-preset-id, model: optional-model-id}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. A clean review and clean source need no `instruction`. With uncommitted changes it fails and lists them: ask the user, and only if they agree retry under a new id with exactly those entries as `commitSource` and `"instruction": "<exact user message from this conversation>"`. It also fails, naming why, while a reviewer still writes or the branch is unreviewed, changed since review, reviewed against another base, or reviewed with findings: tell the user, and retry with `mergeAnyway: true` and `"instruction": "<exact user message from this conversation>"` only if they ask to merge regardless. Pass `agent` or `model` only when the user names one. A confirmed merge arrives as a note with the next message rather than waking you: mention it in your next reply.
+  - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list, mergeAnyway: optional-true, instruction: required-user-message, agent: optional-preset-id, model: optional-model-id}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. Every merge requires `instruction`. Quote standing permission such as "merge when both are clean" from the message that gave it only when its conditions hold. For uncommitted changes pass exactly the reported entries as `commitSource`. For a review blocker prefer `startReview`, or use `mergeAnyway: true` if requested. Patchbay asks the user to confirm either exception. Do not ask twice or retry after a decline unless the user asks. Pass `agent` or `model` only when the user names one. A confirmed merge arrives as a note with the next message rather than waking you: mention it in your next reply.
   - `startPlan`, `startBuild`, `startReview`, `startFix`, `startMerge`, `startCouncilReview` and `startAuto` also take `worktree` (a worktree id from `agent team`) to run in that worktree. Without it they run in the project folder.
   - Only one `startPlan`, `startBuild`, `startFix`, `startReview`, `startCouncilReview` or `startMerge` can be active at a time in each worktree.
-  - `startAuto` accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode: ask, destinationBranch, cleanup}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge. Name it only when the user asks: keep and delete always win, while `autoWorktreeCleanup` decides for ask or none), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background, except for a story imported from a tracker (`importedFrom` in `agent stories`), whose run is never autonomous and asks the user its questions); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or `needs user` (a paused run waits for the user; it is not a failure). Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
+  - `startAuto` requires `instruction` quoting a user message from this conversation for `merge.cleanup: "delete"`. It accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode: ask, destinationBranch, cleanup}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge. Name it only when the user asks: keep and delete always win, while `autoWorktreeCleanup` decides for ask or none), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background, except for a story imported from a tracker (`importedFrom` in `agent stories`), whose run is never autonomous and asks the user its questions); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or `needs user` (a paused run waits for the user; it is not a failure). Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
   - Read `autoCatalog.runs` via `agent team --section auto` (`team.autoCatalog.runs` in `--full`) or `autoRuns` in `agent team` for live Auto stages, blockers, agents, findings, budgets and schedules. Use the current runId for new controls. Never act on a replacement. All Auto controls take either worktree or request as below.
   - `setAutoStage` takes {runId, stage, reason, instruction} where stage is scan, plan, implement (Build), validate, review, fix or mergeGate (approval only). Selecting the same stage restarts it. It interrupts owned work. `skipAutoStage` advances one step. For both quote a user message from this conversation verbatim in `instruction`. Only when `allowAutonomous` in `agent team` (or `autoCatalog.allowAutonomous` in `--section auto`) and the run is autonomous may you instead send autonomous:true for setAutoStage. Never override a user pause, answer user questions, or approve a merge. Never start Auto at merge or done.
   - On explicit user request, use `retryAuto` after resolving failure, `resumeAuto` with device for a usage-limited preset swap, `scheduleAutoResume` with atMs (future Unix milliseconds, one time, app must stay open), `cancelAutoResume`, or `setAutoUsageResume` with enabled (boolean). Include runId. Report the actual outcome.
@@ -3881,7 +3881,7 @@ Run each command below as {cli}.
   - `pauseAuto`, `resumeAuto` and `stopAuto` settings: `{request: optional-startAuto-request-id}` or `{worktree: worktree-id}`. Without either they control the project folder's Auto; with `request`, the run that `startAuto` request started, such as a backlog story's worktree; with `worktree`, that worktree's run.
   - `setWorktreeCleanup` settings: `{enabled: true or false, instruction: "<exact user message from this conversation>"}`. The user's "Automatically clean up worktrees after Auto and Chat lead merges" setting, shown as `autoWorktreeCleanup` in `agent team`. When enabled, let Patchbay handle cleanup after `startMerge` and Auto merges without asking the user about deletion. It deletes the worktree and merged local branch when safe, otherwise keeps them and reports why. Explicit Auto keep or delete choices still apply. When disabled, Patchbay asks after `startMerge` and respects the Auto run’s cleanup choice. Change it only when the user asks in this conversation, quoting their message in `instruction`, and confirm the new value from the result. It never approves or starts a merge.
   - `closeAgent` settings: `{session: session-id, reason: short-reason, instruction: optional-user-message}`. Closes one agent you started once it has stalled (such as on a usage limit) or finished; take `session` from `agent team`. Don't close an agent that is making progress or waiting for the user's answer unless the user asks. It refuses an agent the user started unless you pass `"instruction": "<exact user message from this conversation>"` quoting the user's request to close that agent. For an unfinished Auto run's agents use `pauseAuto` or `stopAuto`. Closing a stage's agent ends its request, so a replacement can start; the worktree, its commits and uncommitted changes stay. Afterwards tell the user which agent you closed, where and why, then start a replacement only if the original request still calls for one.
-  - `instruction` quotes one message the user wrote in this conversation, or their answer to a question you asked them in Chat: the answer's text alone, exactly as you received it. Never quote your own question. If it is refused although the user agreed (for example they answered in your terminal), ask them to reply in chat and quote that reply.
+  - `instruction` quotes one exact message (including earlier standing permission) the user wrote in this conversation, or their answer to a question you asked them in Chat: the answer's text alone, exactly as you received it. Never quote your own question. If it is refused although the user agreed (for example they answered in your terminal), ask them to reply in chat and quote that reply.
   - Backlog runs: when the user asks you to work through the board (for example "up to 6 stories, 3 at a time"; at most 3 at a time unless they say otherwise), read `agent stories` and start `next` with `startAuto` and `newWorktree: true`, under a new request id each time, until that many runs are active. Each settled result frees its slot: record it and start the next `next`, so a story that needs the user never holds up the rest. A run the user stopped or paused frees no slot: it ends the backlog run, so report and ask before starting more. A story whose Auto did not start returns to the backlog: skip it for the following story rather than retrying it, unless the user asks. Stop starting stories at the user's total or when `next` is empty. Never merge, approve merges or answer agents' questions for the user. Resume a paused story only after the user agrees. When the last run settles, summarize every story's worktree branch and state, those needing the user first.
   - `startCouncilReview` settings: `{base: branch-name, focus: optional-review-focus, reviewers: optional-[preset-id | {agent, model?}]}`, only when `council.enabled` is true in `agent team`. Pass `reviewers` only when the user names them. Use only this workflow for a council and wait for its durable result. It uses additional model usage. Summarize its findings with reviewer attribution, consolidate duplicates, explain disagreements and incomplete coverage, and never discard findings by majority vote or treat failed/stale reviews as clean. Council review does not authorize fixes or merges.
 - `agent review-findings [--worktree <task>]`: inspect the current branch's numbered review findings (`#1`, `#2`, …), saved skip/note choices, and diff line comments tied to the reviewed commit.
@@ -7138,7 +7138,7 @@ mod tests {
         f.cmd(Command::Request {
             id: "merge".into(),
             action: "startMerge".into(),
-            settings: serde_json::json!({"worktree": task.id}),
+            settings: serde_json::json!({"instruction":"merge","worktree": task.id}),
         })
         .unwrap();
         let apply = |control| control_team(&f, control);
@@ -7505,8 +7505,16 @@ mod tests {
         f.cmd(request("plan", "startPlan", goal)).unwrap();
         for action in ["startBuild", "startMerge"] {
             assert!(
-                f.cmd(request("next", action, serde_json::json!({})))
-                    .is_err()
+                f.cmd(request(
+                    "next",
+                    action,
+                    if action == "startMerge" {
+                        serde_json::json!({"instruction":"merge"})
+                    } else {
+                        serde_json::json!({})
+                    }
+                ))
+                .is_err()
             );
         }
         let settle = |id: &str, passive| Control::RequestState {
@@ -7528,8 +7536,12 @@ mod tests {
             )
         };
         apply(settle("plan", false)).unwrap();
-        f.cmd(request("merge", "startMerge", serde_json::json!({})))
-            .unwrap();
+        f.cmd(request(
+            "merge",
+            "startMerge",
+            serde_json::json!({"instruction":"merge"}),
+        ))
+        .unwrap();
         apply(settle("merge", true)).unwrap();
         let t = f.state();
         let passive = |id: &str| t.messages.iter().find(|m| m.id == id).unwrap().passive;
@@ -7615,7 +7627,7 @@ mod tests {
         f.cmd(Command::Request {
             id: "merge".into(),
             action: "startMerge".into(),
-            settings: serde_json::json!({}),
+            settings: serde_json::json!({"instruction":"merge"}),
         })
         .unwrap();
         control(
@@ -14046,7 +14058,7 @@ mod tests {
         f.cmd(Command::Request {
             id: "wt1-merge".into(),
             action: "startMerge".into(),
-            settings: serde_json::json!({"worktree": wt1.id}),
+            settings: serde_json::json!({"instruction":"merge","worktree": wt1.id}),
         })
         .unwrap();
         ctl(
@@ -15033,7 +15045,12 @@ mod tests {
                         "worktree": "login",
                         "branch": "feat/login",
                         "runId": "run-login",
-                        "status": "running",
+                        "status": "paused",
+                        "needsUser": false,
+                        "resumeTrigger": {"kind":"time"},
+                    }, {
+                        "worktree":"other",
+                        "status":"paused",
                         "stage": "implement",
                     }],
                 }),
@@ -15057,6 +15074,9 @@ mod tests {
         );
         assert_eq!(with_catalog["council"]["enabled"], true);
         assert_eq!(with_catalog["allowAutonomous"], true);
+        assert_eq!(with_catalog["autoRuns"][0]["needsUser"], false);
+        assert_eq!(with_catalog["autoRuns"][0]["resumeTrigger"]["kind"], "time");
+        assert_eq!(with_catalog["autoRuns"][1]["needsUser"], true);
         assert_eq!(with_catalog["autoRuns"][0]["worktree"], "login");
         let main_wt = command_response(
             &f.dir,
@@ -15210,6 +15230,33 @@ mod tests {
             },
         )
         .unwrap();
+        let mut failed = records[1].clone();
+        let snapshot = failed.snapshot.as_mut().unwrap();
+        snapshot.running = false;
+        snapshot.exit_code = Some(1);
+        let mut old = failed.clone();
+        old.id = "old".into();
+        let inspect = |item| {
+            command_response(
+                &f.dir,
+                &f.project,
+                &f.auth(),
+                &[f.lead.clone(), failed.clone(), old.clone()],
+                Command::Inspect { full: false, item },
+            )
+            .unwrap()
+        };
+        let summary = inspect(None);
+        assert_eq!(summary["problemSessionsNotShown"], 1);
+        assert_eq!(summary["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(summary["sessions"][1]["id"], "worker-a");
+        assert_eq!(
+            inspect(Some(InspectItem::Section(InspectSection::Sessions)))["sessions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
         let worker_out = command_response(
             &f.dir,
             &f.project,

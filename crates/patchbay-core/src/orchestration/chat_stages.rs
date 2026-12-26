@@ -9,18 +9,14 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 fn available(can_start: bool, reason: Option<&str>, next_step: Option<&str>) -> Value {
-    if can_start {
-        json!({ "canStart": true })
-    } else {
-        let mut out = json!({ "canStart": false });
-        if let Some(reason) = reason {
-            out["reason"] = json!(reason);
-        }
-        if let Some(next_step) = next_step {
-            out["nextStep"] = json!(next_step);
-        }
-        out
+    let mut out = json!({ "canStart": can_start });
+    if let Some(reason) = reason {
+        out["reason"] = json!(reason);
     }
+    if let Some(next_step) = next_step {
+        out["nextStep"] = json!(next_step);
+    }
+    out
 }
 
 fn has_role_preset(team: &Team, role: &str) -> bool {
@@ -370,7 +366,7 @@ pub(crate) fn worktree_stages(
             false,
             Some("The source worktree has uncommitted changes."),
             Some(
-                "Ask the user whether to commit them; if they agree, pass `commitSource` and `instruction` quoting their message.",
+                "Pass the exact changes as `commitSource` with `instruction` quoting the merge request. Patchbay asks for confirmation.",
             ),
         )
     } else if !review_ready {
@@ -380,11 +376,15 @@ pub(crate) fn worktree_stages(
                 "This branch does not have a current clean review against its destination branch.",
             ),
             Some(
-                "Run `startReview`, or ask the user to confirm merging anyway (`mergeAnyway: true` with `instruction`).",
+                "Run `startReview`, or use `mergeAnyway: true` with `instruction` if requested. Patchbay asks for confirmation.",
             ),
         )
     } else {
-        available(true, None, None)
+        available(
+            true,
+            None,
+            Some("Quote the user’s merge permission in `instruction`."),
+        )
     };
 
     // startAuto
@@ -693,6 +693,14 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1))
             .unwrap();
+        let ready = worktree_stages(&dir, &team, &[], None, &dir, Some("feat/x"), &[]);
+        assert_eq!(ready["startMerge"]["canStart"], true, "{ready}");
+        assert!(
+            ready["startMerge"]["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains("instruction")
+        );
         let can_fix = || {
             worktree_stages(&dir, &team, &[], None, &dir, Some("feat/x"), &[])["startFix"]
                 ["canStart"]

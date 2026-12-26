@@ -7,6 +7,7 @@ import {
   REDIRECT_STAGES,
   redirectBlocker,
   canContinueAuto,
+  resumesByItself,
   unfinished,
 } from './autoSettings'
 import { autoSessions, autoJobSessions } from './leadStageRun'
@@ -79,6 +80,8 @@ export async function leadAutoCatalog(
           ownershipId: run.ownershipId ?? run.runId,
           branch: run.branch,
           status: run.status,
+          needsUser:
+            run.status === 'waitingOnYou' || (run.status === 'paused' && !resumesByItself(run)),
           stage: run.stage,
           goal: run.goal,
           reason: run.reason,
