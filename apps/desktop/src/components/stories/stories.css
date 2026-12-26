@@ -18,6 +18,60 @@
   flex-direction: column;
   background: var(--bg);
 }
+.story-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+.story-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 6px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.story-tab:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+.story-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.story-tab-count {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.story-tab.active .story-tab-count {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.story-empty-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.story-empty-action {
+  font-size: var(--text-xs);
+  padding: 3px 8px;
+}
 .story-filter {
   grid-area: filter;
   min-width: 0;

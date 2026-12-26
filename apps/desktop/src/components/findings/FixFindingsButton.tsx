@@ -1,5 +1,11 @@
 import { useState } from 'react'
 import { reviewWorktreeBusy } from '../../lib/reviewAgents'
+import {
+  flushFixSelection,
+  fixButtonLabel,
+  selectionSummary,
+  useFixSelection,
+} from '../../lib/fixSelection'
 import WorkFeedback from '../WorkFeedback'
 import { autoBlocker, workError } from '../../lib/workBlocker'
 import { launchFix, taskOfWorktree } from '../../lib/launchStage'
@@ -24,7 +30,23 @@ export default function FixFindingsButton({
   /** Fixing is the worktree's next step. */
   primary?: boolean
 }) {
-  const refused = fixRefusal(findings)
+  const {
+    selection,
+    loaded,
+    error: saveError,
+  } = useFixSelection(
+    record.metadata.projectId,
+    record.metadata.branch,
+    findings?.reviewedHead,
+    findings?.round,
+  )
+  const summary = selectionSummary(findings, selection)
+  const baseRefused = fixRefusal(findings)
+  const refused = summary.allSkippedNoComments
+    ? 'All findings are skipped and there are no diff comments to fix'
+    : summary.comments > 0 && findings?.reviewedHead
+      ? undefined
+      : baseRefused
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<{ id: string; error: Error }>()
   const blocker = () =>
@@ -55,7 +77,7 @@ export default function FixFindingsButton({
     <>
       <button
         className={primary ? 'primary' : undefined}
-        disabled={starting || reviewing || !!refused || !!blocked}
+        disabled={!loaded || !!saveError || starting || reviewing || !!refused || !!blocked}
         title={
           reviewing
             ? 'Wait for the review to finish (or exit the reviewer); findings may still be partial'
@@ -66,12 +88,18 @@ export default function FixFindingsButton({
         onClick={() => {
           setStarting(true)
           setError(undefined)
-          void launchFix('manual', record, 'follow')
+          void flushFixSelection(
+            record.metadata.projectId,
+            record.metadata.branch ?? '',
+            findings?.reviewedHead ?? '',
+            findings?.round,
+          )
+            .then(() => launchFix('manual', record, 'follow'))
             .catch((e) => setError({ id: record.id, error: workError(e) }))
             .finally(() => setStarting(false))
         }}
       >
-        {starting ? 'Starting…' : 'Fix in Build →'}
+        {fixButtonLabel(summary, starting)}
       </button>
       {problem && <WorkFeedback error={problem} />}
       {reviewing && !blocked && (

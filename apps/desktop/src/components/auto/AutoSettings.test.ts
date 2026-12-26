@@ -51,3 +51,16 @@ test('Auto settings default to asking and identify each pending wake separately'
     expect(html).toContain(label)
   expect(html.match(/Cancel wake/g)).toHaveLength(2)
 })
+
+test('Auto settings expose app-wide defaults and show effective values for new runs', () => {
+  state.workspaceSettings = {
+    autoKeepAwake: true,
+    autoDefaults: { effort: 'thorough', maxRounds: 4, severityFloor: 'high', validate: false },
+  } as typeof state.workspaceSettings
+  const html = renderToStaticMarkup(createElement(AutoSettings, { onClose: vi.fn() }))
+  expect(html).toContain('Defaults for new runs')
+  expect(html).toContain('New runs:')
+  expect(html).toContain('Thorough · 4 fix rounds · high · Validation off')
+  expect(html).toContain('Runs already in progress keep their settings.')
+  state.workspaceSettings = { autoKeepAwake: true }
+})

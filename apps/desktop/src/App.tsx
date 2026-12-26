@@ -56,6 +56,7 @@ import { useExtensionViews } from './extensions/useExtensionViews'
 import Toolbar from './components/Toolbar'
 import WorkspaceContext from './components/WorkspaceContext'
 import NotificationCenter from './components/NotificationCenter'
+import UpdateNotice from './components/UpdateNotice'
 import { useWorkspaceActions } from './lib/workspaceActions'
 import { useNativeMenus } from './lib/nativeMenus'
 import { useStore } from './store'
@@ -401,6 +402,9 @@ function AppWorkspace() {
       <footer className="workspace-footer">
         <ErrorBoundary name="Workspace context" resetKey={setupScope}>
           <WorkspaceContext actions={actions} />
+        </ErrorBoundary>
+        <ErrorBoundary name="Updates" resetKey={setupScope}>
+          <UpdateNotice />
         </ErrorBoundary>
         <ErrorBoundary name="Notifications" resetKey={setupScope}>
           <NotificationCenter />

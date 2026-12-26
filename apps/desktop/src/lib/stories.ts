@@ -236,6 +236,77 @@ export const PARENT_FILTERS: { value: StoryFilter; label: string }[] = [
   { value: 'closed', label: 'Closed' },
 ]
 
+export type StoryBoardTab = 'active' | 'backlog' | 'completed'
+
+export const STORY_BOARD_TABS: readonly { id: StoryBoardTab; label: string }[] = [
+  { id: 'active', label: 'Active' },
+  { id: 'backlog', label: 'Backlog' },
+  { id: 'completed', label: 'Completed' },
+] as const
+
+export type ActiveStageFilter = 'all' | LiveStoryStatus
+
+export const ACTIVE_STAGE_FILTERS: readonly { value: ActiveStageFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'planned', label: 'Planned' },
+  { value: 'building', label: 'Building' },
+  { value: 'reviewing', label: 'Review' },
+  { value: 'merging', label: 'Merge' },
+] as const
+
+/** Which board tab owns a story's derived status. */
+export function storyTab(status: ResolvedStoryStatus['value']): StoryBoardTab {
+  if (status === 'backlog') return 'backlog'
+  if (status === 'done') return 'completed'
+  return 'active'
+}
+
+/**
+ * Filter a full story hierarchy to one tab (and optional Active stage), pruning empty features
+ * and empty epics while preserving priority order.
+ */
+export function tabHierarchy(
+  hierarchy: ReturnType<typeof tree>,
+  statuses: ReadonlyMap<string, ResolvedStoryStatus>,
+  tab: StoryBoardTab,
+  activeStage: ActiveStageFilter = 'all',
+): ReturnType<typeof tree> {
+  const matches = (item: Story) => {
+    const status = statuses.get(item.id)?.value ?? item.status
+    if (storyTab(status) !== tab) return false
+    return tab !== 'active' || activeStage === 'all' || status === activeStage
+  }
+  const epics = hierarchy.epics
+    .map((epicNode) => ({
+      item: epicNode.item,
+      features: epicNode.features
+        .map((featureNode) => ({
+          item: featureNode.item,
+          stories: featureNode.stories.filter(matches),
+        }))
+        .filter((featureNode) => featureNode.stories.length > 0),
+    }))
+    .filter((epicNode) => epicNode.features.length > 0)
+  return {
+    epics,
+    unassigned: hierarchy.unassigned.filter(matches),
+  }
+}
+
+/** Number of stories belonging to each board tab based on live derived statuses. */
+export function tabCounts(
+  stories: Story[],
+  statuses: ReadonlyMap<string, ResolvedStoryStatus>,
+): Record<StoryBoardTab, number> {
+  const counts: Record<StoryBoardTab, number> = { active: 0, backlog: 0, completed: 0 }
+  for (const item of stories) {
+    if (item.kind !== 'story') continue
+    const status = statuses.get(item.id)?.value ?? item.status
+    counts[storyTab(status)]++
+  }
+  return counts
+}
+
 /** Filter one column by full-board derived status, preserving its display order. */
 export function filterStories(
   items: Story[],

@@ -205,6 +205,7 @@ export function restoredAuto(value: unknown): AutoRun | null {
       : {}),
     effort: r.effort,
     overrides: r.overrides,
+    defaultOverrides: Array.isArray(r.defaultOverrides) ? r.defaultOverrides : undefined,
     merge: {
       ...r.merge,
       // A run that named no cleanup stays that way, for the setting to decide.

@@ -15,6 +15,8 @@ export interface AutoDraft {
   /** A stopped run whose replacement setup should stay open across panel mounts. */
   replacementFor?: string
   replacementEffort?: AutoRun['effort']
+  /** Per-run effort override chosen in the Auto dialog; absent uses the app-wide default. */
+  effort?: AutoRun['effort']
   cleanup?: AutoRun['merge']['cleanup']
   /** Story to link once this draft successfully starts a run. */
   story?: string
@@ -78,7 +80,11 @@ export function replacementAutoDraft(run: AutoRun, stoppedRunId: string): AutoDr
     replacementEffort: run.effort,
     goal: run.goal,
     ...(run.importedFrom ? { importedFrom: run.importedFrom } : {}),
-    overrides: run.overrides ?? {},
+    overrides: Object.fromEntries(
+      Object.entries(run.overrides ?? {}).filter(
+        ([key]) => !run.defaultOverrides?.some((k) => k === key),
+      ),
+    ),
     mode: run.merge.mode,
     cleanup: defaultKeep ? undefined : cleanup,
     destination: run.merge.destinationBranch || undefined,

@@ -1,4 +1,5 @@
 import { hunkRange, type DiffLine, type ParsedDiff } from './diff'
+import type { DiffComment, DiffSide } from '../types'
 
 /** Match white-space: pre with eight-space tab stops, relative to the code cell. */
 export function diffTextWidth(text: string, measure: (text: string) => number): number {
@@ -12,25 +13,110 @@ export function diffTextWidth(text: string, measure: (text: string) => number): 
   return width
 }
 
-export function diffRows(parsed: ParsedDiff) {
+export interface DiffCommentTarget {
+  side: DiffSide
+  line: number
+  code?: string
+  editing?: DiffComment
+}
+
+export type WindowedRow =
+  | {
+      kind: 'hunk'
+      offset: number
+      height: number
+      label: string
+      line: undefined
+    }
+  | {
+      kind: 'line'
+      offset: number
+      height: number
+      label: ''
+      line: DiffLine
+    }
+  | {
+      kind: 'comment'
+      offset: number
+      height: number
+      label: ''
+      line: undefined
+      comment: DiffComment
+    }
+  | {
+      kind: 'composer'
+      offset: number
+      height: number
+      label: ''
+      line: undefined
+      target: DiffCommentTarget
+    }
+
+export function lineCommentTarget(line: DiffLine): { side: DiffSide; line: number } | null {
+  if (line.new !== undefined) return { side: 'new', line: line.new }
+  if (line.old !== undefined) return { side: 'old', line: line.old }
+  return null
+}
+
+export function diffRows(
+  parsed: ParsedDiff,
+  comments: DiffComment[] = [],
+  composer?: DiffCommentTarget | null,
+): WindowedRow[] {
+  const byAnchor = new Map<string, DiffComment[]>()
+  for (const comment of comments) {
+    const key = `${comment.side}:${comment.line}`
+    const list = byAnchor.get(key)
+    if (list) list.push(comment)
+    else byAnchor.set(key, [comment])
+  }
   let offset = 0
-  return parsed.hunks.flatMap((hunk) => {
-    const header = {
+  const out: WindowedRow[] = []
+  for (const hunk of parsed.hunks) {
+    out.push({
+      kind: 'hunk',
       offset,
       height: 30,
       label: `${hunkRange(hunk)} ${hunk.context}`,
-      line: undefined as DiffLine | undefined,
-    }
+      line: undefined,
+    })
     offset += 30
-    return [
-      header,
-      ...hunk.lines.map((line) => {
-        const row = { offset, height: 19.2, label: '', line }
-        offset += 19.2
-        return row
-      }),
-    ]
-  })
+    for (const line of hunk.lines) {
+      out.push({ kind: 'line', offset, height: 19.2, label: '', line })
+      offset += 19.2
+      const anchors: { side: DiffSide; line: number }[] = []
+      if (line.old !== undefined && line.new === undefined)
+        anchors.push({ side: 'old', line: line.old })
+      else {
+        if (line.old !== undefined) anchors.push({ side: 'old', line: line.old })
+        if (line.new !== undefined) anchors.push({ side: 'new', line: line.new })
+      }
+      for (const anchor of anchors) {
+        const list = byAnchor.get(`${anchor.side}:${anchor.line}`)
+        if (list) {
+          for (const comment of list) {
+            if (composer?.editing?.id === comment.id) continue
+            const extraLines = Math.max(0, comment.text.split('\n').length - 1)
+            const height = 56 + extraLines * 18
+            out.push({ kind: 'comment', offset, height, label: '', line: undefined, comment })
+            offset += height
+          }
+        }
+        if (composer && composer.side === anchor.side && composer.line === anchor.line) {
+          out.push({
+            kind: 'composer',
+            offset,
+            height: 108,
+            label: '',
+            line: undefined,
+            target: composer,
+          })
+          offset += 108
+        }
+      }
+    }
+  }
+  return out
 }
 
 /** First intersecting row, found without scanning the full patch on every scroll. */

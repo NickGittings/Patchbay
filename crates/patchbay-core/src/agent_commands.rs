@@ -629,6 +629,72 @@ pub fn dispatch(app: &impl Host, launch: &LaunchContext, action: Action) -> Resu
             let root = Path::new(&project.root);
             edit_story_board(app, root, launch, || edit_story(&project, &id, edit))
         }
+        Action::ReviewFindings { worktree } => {
+            let project = scoped.project()?;
+            let readable = scoped.access.restrict(project, &[])?;
+            let (mapped, _, _) = for_task(
+                readable,
+                worktree.as_deref().or(launch.task.as_deref()),
+                &[],
+                scoped.roots,
+            )?;
+            let root = Path::new(&mapped.root);
+            let branch = crate::reviews::current_branch(root)
+                .ok_or_else(|| anyhow::anyhow!("No branch is checked out in this worktree"))?;
+            let Some(findings) = crate::reviews::read(root, &branch) else {
+                return Ok(json!({
+                    "branch": branch,
+                    "reviewedHead": null,
+                    "round": "",
+                    "verdict": null,
+                    "items": [],
+                    "comments": [],
+                    "selection": null,
+                }));
+            };
+            let selection = findings.reviewed_head.as_deref().and_then(|commit| {
+                crate::reviews::read_fix_selection(
+                    root,
+                    &branch,
+                    Some(commit),
+                    Some(&findings.round),
+                )
+            });
+            let choices: std::collections::BTreeMap<u32, &crate::reviews::FindingChoice> =
+                selection
+                    .as_ref()
+                    .map(|s| s.findings.iter().map(|c| (c.index, c)).collect())
+                    .unwrap_or_default();
+            let items: Vec<Value> = findings
+                .items
+                .iter()
+                .map(|item| {
+                    let choice = choices.get(&item.index).copied();
+                    json!({
+                        "index": item.index,
+                        "reviewer": item.reviewer,
+                        "severity": item.severity,
+                        "title": item.title,
+                        "body": item.body,
+                        "included": !choice.is_some_and(|c| c.skip),
+                        "note": choice.map_or("", |c| c.note.as_str()),
+                    })
+                })
+                .collect();
+            let comments = selection
+                .as_ref()
+                .map(|s| s.comments.clone())
+                .unwrap_or_default();
+            Ok(json!({
+                "branch": branch,
+                "reviewedHead": findings.reviewed_head,
+                "round": findings.round,
+                "verdict": findings.verdict,
+                "items": items,
+                "comments": comments,
+                "selection": selection,
+            }))
+        }
         Action::WorktreeAdd { path, title } => {
             let project = scoped.project()?;
             let records: Vec<Record> = call(app, Request::List)?;
@@ -910,6 +976,7 @@ impl TryFrom<Action> for ActionRequest {
             | Action::Stories { .. }
             | Action::StoryCreate { .. }
             | Action::StoryUpdate { .. }
+            | Action::ReviewFindings { .. }
             | Action::WorktreeAdd { .. }
             | Action::Status {}
             | Action::Logs { .. }

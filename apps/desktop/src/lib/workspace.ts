@@ -1,4 +1,6 @@
 import { AUTO_WAKE, type WakePreference } from './autoState'
+import { AUTO_DEFAULTS, normalizeAutoDefaults, type AutoDefaults } from './autoSettings'
+import { UPDATE_CHECK_SETTING } from './updates'
 import { guardAllEditorWindows } from './fileEditor'
 import { AUTO_WORKTREE_CLEANUP } from './worktreeCleanup'
 import { mergeRestoredUsage, restoredUsage } from './usageSettings'
@@ -117,8 +119,20 @@ export function workspaceSaveBlocked(): string | null {
 }
 /** Publish wake authorization only after the write succeeds. An optimistic change
  * could schedule an unattended resume that outlives a failed settings save. */
-export async function saveAutoSettings(preference: WakePreference, awake: boolean) {
-  const changes = { [AUTO_WAKE]: preference, autoKeepAwake: awake }
+export async function saveUpdateSettings(enabled: boolean) {
+  const changes = { [UPDATE_CHECK_SETTING]: enabled }
+  await flushWorkspace(true, changes, () =>
+    useStore.setState((s) => ({ workspaceSettings: { ...s.workspaceSettings, ...changes } })),
+  )
+}
+
+export async function saveAutoSettings(
+  preference: WakePreference,
+  awake: boolean,
+  defaults?: AutoDefaults,
+) {
+  const changes: Record<string, unknown> = { [AUTO_WAKE]: preference, autoKeepAwake: awake }
+  if (defaults !== undefined) changes[AUTO_DEFAULTS] = normalizeAutoDefaults(defaults)
   await flushWorkspace(true, changes, () =>
     useStore.setState((s) => ({ workspaceSettings: { ...s.workspaceSettings, ...changes } })),
   )
@@ -300,8 +314,10 @@ export function initializeWorkspace() {
     const initialWake = useStore.getState().workspaceSettings[AUTO_WAKE]
     let savedWake: unknown
     const initialKeepAwake = useStore.getState().workspaceSettings.autoKeepAwake
+    const initialAutoDefaults = useStore.getState().workspaceSettings[AUTO_DEFAULTS]
     const initialStopOnQuit = useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT]
     const initialCleanup = useStore.getState().workspaceSettings[AUTO_WORKTREE_CLEANUP]
+    const initialCheckUpdates = useStore.getState().workspaceSettings[UPDATE_CHECK_SETTING]
     const initialHookSources = useStore.getState().workspaceSettings.hookSources
     const initialAgentRoles = useStore.getState().agentRoles
     let savedAgentRoles: unknown
@@ -378,11 +394,17 @@ export function initializeWorkspace() {
             ...(s.workspaceSettings.autoKeepAwake !== initialKeepAwake
               ? { autoKeepAwake: s.workspaceSettings.autoKeepAwake }
               : {}),
+            ...(s.workspaceSettings[AUTO_DEFAULTS] !== initialAutoDefaults
+              ? { [AUTO_DEFAULTS]: s.workspaceSettings[AUTO_DEFAULTS] }
+              : {}),
             ...(s.workspaceSettings[AUTO_WORKTREE_CLEANUP] !== initialCleanup
               ? { [AUTO_WORKTREE_CLEANUP]: s.workspaceSettings[AUTO_WORKTREE_CLEANUP] }
               : {}),
             ...(s.workspaceSettings[STOP_SESSIONS_ON_QUIT] !== initialStopOnQuit
               ? { [STOP_SESSIONS_ON_QUIT]: s.workspaceSettings[STOP_SESSIONS_ON_QUIT] }
+              : {}),
+            ...(s.workspaceSettings[UPDATE_CHECK_SETTING] !== initialCheckUpdates
+              ? { [UPDATE_CHECK_SETTING]: s.workspaceSettings[UPDATE_CHECK_SETTING] }
               : {}),
           },
           notifications: mergeRestoredNotifications(

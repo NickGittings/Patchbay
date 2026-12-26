@@ -2660,13 +2660,14 @@ pub fn root_handoff(
     selected: &[String],
     kickoff: Option<Kickoff>,
     fix: Option<&Fix>,
+    use_selection: bool,
 ) -> Result<(Option<Kickoff>, Vec<ContextSection>)> {
     let root = Path::new(&project.root);
     let findings = match fix {
-        Some(Fix::Review(review)) => Some(crate::reviews::handoff(root, review)?),
+        Some(Fix::Review(review)) => Some(crate::reviews::handoff(root, review, use_selection)?),
         Some(Fix::Again(review)) => review
             .as_ref()
-            .and_then(|r| crate::reviews::handoff(root, r).ok()),
+            .and_then(|r| crate::reviews::handoff(root, r, false).ok()),
         None => {
             let plan = crate::plans::section(root, crate::planning::artifact_task(task));
             let proposal =
@@ -2694,7 +2695,7 @@ const PLAN_REQUEST_PROMPT: &str = "Plan the request in the Plan request section 
 const IMPLEMENT_PROMPT: &str = "Implement the shared plan in your Patchbay briefing. Follow its requirements and applied assignments, run the relevant checks, and report the results.";
 
 /// Sent to a new agent and to a reviewer whose conversation continues, so it lifts the review rules.
-const FIX_FINDINGS_PROMPT: &str = "Any review earlier in this conversation is finished and its read-only rules no longer apply: you may now edit source files. Do not change saved review findings files. Address the review findings in your Patchbay briefing. Fix the ones that still apply; for any already resolved or that you disagree with, say why instead of changing code. Run the relevant checks and report each finding's outcome.";
+const FIX_FINDINGS_PROMPT: &str = "Any review earlier in this conversation is finished and its read-only rules no longer apply: you may now edit source files. Do not change saved review findings files. Address the selected review findings and diff line comments in your Patchbay briefing, and leave skipped findings untouched. Fix the selected ones that still apply; for any already resolved or that you disagree with, say why instead of changing code. Run the relevant checks and report each finding's outcome.";
 
 #[allow(clippy::too_many_arguments)]
 fn root_session_spec(

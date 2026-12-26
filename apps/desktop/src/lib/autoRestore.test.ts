@@ -392,3 +392,10 @@ test('restore drops an override without usable check results', () => {
     ).toBeUndefined()
   }
 })
+
+test('restores which overrides came from app defaults', () => {
+  expect(
+    restoredAuto({ ...saved, overrides: { maxRounds: 3 }, defaultOverrides: ['maxRounds'] })
+      ?.defaultOverrides,
+  ).toEqual(['maxRounds'])
+})

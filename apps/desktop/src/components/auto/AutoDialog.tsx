@@ -25,7 +25,14 @@ import {
 import { ROLE_LABELS, autoRoleAgents } from '../../lib/agentRoles'
 import { presetLabel, useAgentModels } from '../../lib/agentModels'
 import { agentDevices } from '../../lib/plan'
-import { autoOverrides, defaultAutoEffort, integrated, MAX_ROUNDS } from '../../lib/autoSettings'
+import {
+  AUTO_EFFORTS,
+  autoOverrides,
+  EFFORT_LABELS,
+  integrated,
+  MAX_ROUNDS,
+  resolveAutoDefaults,
+} from '../../lib/autoSettings'
 import { defaultMergeDestination, mergeDestinations } from '../../lib/reviewAgents'
 import { SEVERITIES } from '../../types'
 import {
@@ -66,6 +73,11 @@ export default function AutoDialog({
 }) {
   const projectId = useStore((s) => s.project?.id)
   const cleanup = useStore((s) => s.workspaceSettings.mergeCleanup)
+  const workspaceSettings = useStore((s) => s.workspaceSettings)
+  const appDefaults = useMemo(
+    () => resolveAutoDefaults(workspaceSettings, simple),
+    [workspaceSettings, simple],
+  )
   const task = useStore((s) => s.activeTask)
   const closeMenu = useContext(CloseMenu)
   const devices = useStore((s) => s.devices)
@@ -80,7 +92,7 @@ export default function AutoDialog({
     changeDraft(draftKey, setDraft, (d) => ({ ...d, ...patch }), draft)
   // This run's choices; unpicked stages follow the global agent roles.
   const { picked, reviewers: pickedReviewers, overrides, mode, stage } = draft
-  const effort = draft.replacementEffort ?? defaultAutoEffort(simple)
+  const effort = draft.effort ?? draft.replacementEffort ?? appDefaults.effort
   const decidesCleanup = useStore((s) => autoWorktreeCleanupEnabled(s.workspaceSettings))
   // Undefined leaves the run's cleanup to Patchbay, which only a deciding setting offers.
   const cleanupChoice: AutoRun['merge']['cleanup'] = decidesCleanup
@@ -262,13 +274,14 @@ export default function AutoDialog({
         ...(cleanupChoice && { cleanup: cleanupChoice }),
         ...(decidesCleanup && cleanupChoice === 'keep' && { keepChosen: true }),
       }
-  // Chat hides Advanced by default, but replacing a run that set severity or validation (such as
-  // one started by the lead) keeps those overrides visible and editable instead of dropping them.
+  // Chat hides Advanced by default, unless replacing a run or app defaults explicitly set them.
   const showAdvanced =
     !simple ||
     (!!draft.replacementFor &&
-      (overrides.severityFloor !== undefined || overrides.validate !== undefined))
-  const runOverrides = autoOverrides(!showAdvanced, overrides)
+      (overrides.severityFloor !== undefined || overrides.validate !== undefined)) ||
+    appDefaults.overrides.severityFloor !== undefined ||
+    appDefaults.overrides.validate !== undefined
+  const runOverrides = { ...appDefaults.overrides, ...autoOverrides(!showAdvanced, overrides) }
   const settings = { ...EFFORT[effort], ...runOverrides }
   const decision =
     snapshot &&
@@ -338,6 +351,25 @@ export default function AutoDialog({
               ).map((s) => (
                 <option key={s} value={s}>
                   {STAGE_LABELS[s]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Effort
+            <select
+              value={draft.effort ?? draft.replacementEffort ?? ''}
+              onChange={(e) =>
+                edit({
+                  effort: (e.target.value || undefined) as AutoRun['effort'] | undefined,
+                  replacementEffort: undefined,
+                })
+              }
+            >
+              <option value="">Default ({EFFORT_LABELS[appDefaults.effort]})</option>
+              {AUTO_EFFORTS.map((value) => (
+                <option key={value} value={value}>
+                  {EFFORT_LABELS[value]}
                 </option>
               ))}
             </select>
@@ -556,6 +588,9 @@ export default function AutoDialog({
         onClick={() => {
           if (!projectId) return
           const pendingStory = autoDrafts.get(draftKey)?.story
+          const defaultOverrides = (
+            Object.keys(appDefaults.overrides) as (keyof typeof appDefaults.overrides)[]
+          ).filter((k) => autoOverrides(!showAdvanced, overrides)?.[k] === undefined)
           setStarting(true)
           void startAuto(projectId, task, {
             goal,
@@ -566,6 +601,7 @@ export default function AutoDialog({
             resumeOnUsageReset: draft.resumeOnUsageReset === true,
             effort,
             overrides: runOverrides,
+            ...(defaultOverrides.length ? { defaultOverrides } : {}),
             merge,
             device,
             agents: runAgents,

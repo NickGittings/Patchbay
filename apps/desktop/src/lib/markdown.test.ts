@@ -61,6 +61,20 @@ describe('parseInline', () => {
   test('leaves dunder names alone', () => {
     expect(parseInline('see __init__.py:3')).toEqual([{ kind: 'text', text: 'see __init__.py:3' }])
   })
+  test('linkifies autolinks and bare web URLs outside code spans', () => {
+    expect(
+      parseInline(
+        'Visit <https://example.com/a>, https://example.com/b. Not `https://example.com/c`',
+      ),
+    ).toEqual([
+      { kind: 'text', text: 'Visit ' },
+      { kind: 'link', text: 'https://example.com/a', href: 'https://example.com/a' },
+      { kind: 'text', text: ', ' },
+      { kind: 'link', text: 'https://example.com/b', href: 'https://example.com/b' },
+      { kind: 'text', text: '. Not ' },
+      { kind: 'code', text: 'https://example.com/c' },
+    ])
+  })
 })
 
 test.each([
@@ -125,4 +139,11 @@ test('marks only table columns whose displayed text is long', () => {
     ),
   ).toEqual([false, false, true])
   expect(wideColumns([prose, 'b'], [])).toEqual([true, false])
+})
+
+test('links emphasized web addresses', () => {
+  expect(parseInline('**https://example.com**')).toEqual([
+    { kind: 'link', href: 'https://example.com', text: 'https://example.com', emphasis: 'strong' },
+  ])
+  expect(parseInline('*https://example.com*')[0]).toMatchObject({ kind: 'link', emphasis: 'em' })
 })

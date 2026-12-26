@@ -118,6 +118,22 @@ test('Power labels errors even when sleep prevention reports an active state', (
   expect(html).toContain('This setting cannot wake a sleeping device.')
 })
 
+test('Change stage renders as a compact trigger when unfinished, disables during stopPending, and hides when finished', () => {
+  const running = renderToStaticMarkup(createElement(AutoPanel, { onIntegrations: () => {} }))
+  expect(running).toContain('auto-redirect-trigger')
+  expect(running).toContain('Change stage')
+  expect(running).not.toContain('class="auto-redirect"')
+  expect(running).not.toMatch(/class="menu-trigger auto-redirect-trigger"[^>]*disabled=""/)
+
+  mock.state.auto!.stopPending = true
+  const stopping = renderToStaticMarkup(createElement(AutoPanel, { onIntegrations: () => {} }))
+  expect(stopping).toMatch(/class="menu-trigger auto-redirect-trigger"[^>]*disabled=""/)
+
+  mock.state.auto = { ...mock.state.auto!, status: 'done', stopPending: false }
+  const done = renderToStaticMarkup(createElement(AutoPanel, { onIntegrations: () => {} }))
+  expect(done).not.toContain('auto-redirect-trigger')
+})
+
 test.each(['writing', 'unreadable', 'failed'])(
   'Auto keeps its findings link when the verdict is %s',
   (state) => {

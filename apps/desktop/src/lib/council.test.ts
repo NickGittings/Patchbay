@@ -3,6 +3,7 @@ vi.mock('./ipc', () => ({
   gitWorktrees: vi.fn(async () => [{ path: '/p', branch: 'feature' }]),
   gitBranches: vi.fn(async () => ['main', 'feature']),
   reviewRead: vi.fn(async () => null),
+  reviewFixSelectionRead: vi.fn(async () => null),
   reviewAgentStart: vi.fn(async () => 'review-session'),
   terminalSnapshot: vi.fn(async () => ({ running: true })),
   terminalStop: vi.fn(async () => {}),

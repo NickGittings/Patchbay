@@ -1001,6 +1001,7 @@ export type AutoSettings = Pick<
   | 'importedFrom'
   | 'effort'
   | 'overrides'
+  | 'defaultOverrides'
   | 'merge'
   | 'device'
   | 'agents'

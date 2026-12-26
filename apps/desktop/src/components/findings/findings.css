@@ -145,6 +145,80 @@
   padding: 1px 8px;
   border-radius: var(--radius-sm);
 }
+.finding-card.skipped {
+  opacity: 0.62;
+}
+.finding-number {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+  margin-top: 2px;
+  white-space: nowrap;
+}
+.finding-skip-toggle {
+  font-size: var(--text-xs);
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.finding-skip-toggle.is-skipped {
+  color: var(--warn-strong);
+  border-color: color-mix(in srgb, var(--warn-strong) 40%, var(--border));
+}
+.finding-note-row {
+  padding: 6px 12px 8px 34px;
+  border-top: 1px solid var(--border);
+}
+.finding-note-input {
+  width: 100%;
+  font-size: var(--text-xs);
+  padding: 4px 8px;
+  background: var(--bg);
+}
+.findings-selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+  color: var(--muted);
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+.findings-comments-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.findings-comment-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+.findings-comment-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.findings-comment-remove {
+  font-size: var(--text-sm);
+  line-height: 1;
+  padding: 0 4px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+}
+.findings-comment-remove:hover {
+  color: var(--bad);
+}
+
 .finding-body {
   padding: 0 12px 10px 34px;
   border-top: 1px solid var(--border);

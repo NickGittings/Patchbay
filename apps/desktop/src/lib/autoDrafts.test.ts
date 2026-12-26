@@ -76,3 +76,12 @@ test.each([
     expect(replacementAutoDraft(run as AutoRun, 'r1').cleanup).toBe(expected)
   },
 )
+
+test('replacement carries only explicit overrides', () => {
+  const run = {
+    merge: { mode: 'ask' },
+    overrides: { maxRounds: 3, validate: true },
+    defaultOverrides: ['maxRounds'],
+  } as AutoRun
+  expect(replacementAutoDraft(run, 'old').overrides).toEqual({ validate: true })
+})

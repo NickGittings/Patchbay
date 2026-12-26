@@ -89,3 +89,11 @@ Core `recovery::Damage` (`file`, `reason`, nullable `previousMs`) and `Choice`
 (`message`, nullable `damage`), and `service_status` carries the same `issue` and `startup`.
 `RECOVERY_NOTICE` in `lib/chatTeams.ts` mirrors `orchestration::RECOVERY_NOTICE`. The `startupFailed` issue follows version mismatch
 issues in priority. The session wire protocol is unchanged.
+
+### Fix selection, updates, and lead review findings
+
+`reviews::{FindingItem, FindingChoice, DiffSide, DiffComment, FixSelection}` and `Findings.items` mirror `types.ts`; `review_fix_selection_read` and `review_fix_selection_write` (emitting `FIX_SELECTION_CHANGED_EVENT = "patchbay://fix-selection"`) mirror `lib/ipc.ts` wrappers, and `review_fix_task` takes optional `use_selection` (defaulting to `!clean_ok`). `agent_bridge::Action::ReviewFindings { worktree }` mirrors `patchbay-cli agent review-findings [--worktree <task>]`.
+
+`updates::UpdateCheck` and main-window `check_for_updates` mirror `lib/updates.ts`. `PORTABLE_SETTINGS` on both sides includes `checkForUpdates` and `autoDefaults`.
+
+The paired parser tests use `finding-parity.txt` to pin numbering across blank lines in fences, legends and compact markers. Session metadata carries optional `fixSelection` for restarts. A resolve-only `terminal_open_reference` result includes `isDir` so the frontend can route directories externally.

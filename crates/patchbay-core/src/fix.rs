@@ -195,6 +195,7 @@ pub(crate) fn claim(
         "The reviewed branch changed. Review again before fixing."
     );
     crate::reviews::check_target(&crate::reviews::Session {
+        fix_selection: None,
         cwd: spec.cwd.clone(),
         branch: fix.branch.clone(),
     })?;

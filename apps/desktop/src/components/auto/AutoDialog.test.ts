@@ -89,7 +89,7 @@ test('Auto defaults to unchecked main from the project folder on a feature branc
     links: [],
   })
   const key = autoDraftKey('p', null)
-  const simpleDraft = { ...emptyAutoDraft(), effort: 'light', destination: 'deleted-branch' }
+  const simpleDraft = { ...emptyAutoDraft(), destination: 'deleted-branch' }
   autoDrafts.set(key, simpleDraft)
   const source = { path: '/p', branch: 'feature', head: 'abc', current: true, main: true }
   vi.mocked(autoSnapshot).mockResolvedValue({

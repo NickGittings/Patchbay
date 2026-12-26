@@ -1,6 +1,7 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useRef, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useClockTick } from '../../lib/clock'
 import { parseFindings, severityCounts, type FileRef } from '../../lib/findings'
+import { findingChoiceMap } from '../../lib/fixSelection'
 import { ago } from '../../lib/review'
 import { isCommitId, shortSha } from '../../lib/commitId'
 import { laneRunning, useBusyReviewLanes, useRunningReviewLanes } from '../../lib/reviewAgents'
@@ -8,7 +9,13 @@ import { reviewRoundOpen } from '../../lib/council'
 import { useChatTeams } from '../../lib/chatTeams'
 import { noVerdictReason } from '../../lib/reviewGate'
 import type { LoadedFindings } from '../../lib/useReviewFindings'
-import { SEVERITIES, type ReviewFindings, type Severity } from '../../types'
+import {
+  SEVERITIES,
+  type FindingChoice,
+  type FixSelection,
+  type ReviewFindings,
+  type Severity,
+} from '../../types'
 import Markdown from './Markdown'
 import './findings.css'
 import PanelStatus from '../PanelStatus'
@@ -88,6 +95,56 @@ export function SeverityCounts({ findings }: { findings: ReviewFindings | null |
   )
 }
 
+export interface FindingsSelectionControls {
+  selection: FixSelection | null
+  onChangeChoice: (index: number, patch: Partial<Pick<FindingChoice, 'skip' | 'note'>>) => void
+  onDeleteComment: (id: string) => void
+  onReset: () => void
+}
+
+function FindingNoteInput({
+  index,
+  saved,
+  onSave,
+}: {
+  index: number
+  saved: string
+  onSave: (note: string) => void
+}) {
+  const [draft, setDraft] = useState(saved)
+  useEffect(() => {
+    setDraft(saved)
+  }, [saved])
+  const cancelled = useRef(false)
+  const commit = () => {
+    if (cancelled.current) {
+      cancelled.current = false
+      return
+    }
+    if (draft.trim() !== saved.trim()) onSave(draft)
+  }
+  return (
+    <input
+      type="text"
+      className="finding-note-input"
+      aria-label={`Note for finding #${index}`}
+      placeholder="Note for Fix…"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur()
+        } else if (e.key === 'Escape') {
+          cancelled.current = true
+          setDraft(saved)
+          e.currentTarget.blur()
+        }
+      }}
+    />
+  )
+}
+
 /**
  * A review's findings as cards: verdict, per-severity filters, each reviewer's findings with their
  * file references (opened through `onOpenFile` when `canOpen` allows), and Markdown bodies.
@@ -99,6 +156,7 @@ export default function FindingsPanel({
   onOpenFile,
   canOpen,
   actions,
+  selectionControls,
 }: {
   loaded: LoadedFindings | undefined
   /** Whether the findings cover the branch as it is now; unknown outside Review. */
@@ -108,6 +166,8 @@ export default function FindingsPanel({
   canOpen?: (path: string) => boolean
   /** Extra header controls, such as the fix handoff. */
   actions?: ReactNode
+  /** Optional Fix selection and diff comment summary controls for the reviewed commit. */
+  selectionControls?: FindingsSelectionControls
 }) {
   useClockTick()
   const findings = loaded?.findings
@@ -134,6 +194,30 @@ export default function FindingsPanel({
   const total = sections.reduce((n, s) => n + s.items.length, 0)
   const keys = sections.flatMap((s, i) => s.items.map((_, j) => `${i}:${j}`))
   const allClosed = keys.length > 0 && keys.every((k) => closed[k])
+  const numberedSections = useMemo(() => {
+    let next = 1
+    return sections.map((section) => ({
+      ...section,
+      numbered: section.items.map((f) => {
+        const index = findings?.items?.[next - 1]?.index ?? next
+        next++
+        return { f, index }
+      }),
+    }))
+  }, [sections, findings?.items])
+  const choices = useMemo(
+    () => findingChoiceMap(selectionControls?.selection ?? null),
+    [selectionControls?.selection],
+  )
+  const comments = selectionControls?.selection?.comments ?? []
+  const hasSelectionChanges =
+    !!selectionControls?.selection &&
+    (selectionControls.selection.findings.some((f) => f.skip || f.note.trim()) ||
+      comments.length > 0)
+  const skippedCount = numberedSections.reduce(
+    (n, s) => n + s.numbered.filter(({ index }) => choices.get(index)?.skip).length,
+    0,
+  )
   const earlier =
     !!findings?.text.trim() &&
     !!findings.reviewers.length &&
@@ -251,6 +335,57 @@ export default function FindingsPanel({
           </p>
         )}
         {findings.truncated && <p className="findings-note">Findings truncated at 64 KiB.</p>}
+        {selectionControls && hasSelectionChanges && (
+          <div className="findings-selection-bar" role="status">
+            <span>
+              {skippedCount > 0 && `${skippedCount} skipped`}
+              {skippedCount > 0 && comments.length > 0 && ' · '}
+              {comments.length > 0 &&
+                `${comments.length} diff ${comments.length === 1 ? 'comment' : 'comments'}`}
+              {' — '}Skipping only scopes Fix; verdict and Auto’s merge gate are unchanged.
+            </span>
+            <span className="spacer" />
+            {!!selectionControls.selection?.findings.length && (
+              <button
+                type="button"
+                className="findings-collapse"
+                onClick={selectionControls.onReset}
+              >
+                Reset selection
+              </button>
+            )}
+          </div>
+        )}
+        {selectionControls && comments.length > 0 && (
+          <div className="findings-comments-strip" aria-label="Diff line comments">
+            {comments.map((c) => {
+              const openable = !!onOpenFile && (canOpen?.(c.path) ?? true)
+              return (
+                <div key={c.id} className="findings-comment-chip">
+                  <button
+                    type="button"
+                    className="finding-ref"
+                    disabled={!openable}
+                    title={openable ? `Show ${c.path}:${c.line} in Review` : c.path}
+                    onClick={() => onOpenFile?.({ path: c.path, line: c.line })}
+                  >
+                    {c.path.split('/').pop() ?? c.path}:{c.line} ({c.side})
+                  </button>
+                  <span className="findings-comment-text">{c.text}</span>
+                  <button
+                    type="button"
+                    className="findings-comment-remove"
+                    aria-label={`Remove comment on ${c.path}:${c.line}`}
+                    title="Remove comment"
+                    onClick={() => selectionControls.onDeleteComment(c.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
       </header>
       <div className="findings-body">
         {!findings.text.trim() && (
@@ -259,9 +394,9 @@ export default function FindingsPanel({
         {filter.length > 0 && !filter.some((s) => parsed[s]) && (
           <p className="panel-empty panel-empty-start">No findings of the selected severities.</p>
         )}
-        {sections.map((section, i) => {
-          const items = section.items
-            .map((f, j) => ({ f, key: `${i}:${j}` }))
+        {numberedSections.map((section, i) => {
+          const items = section.numbered
+            .map(({ f, index }, j) => ({ f, index, key: `${i}:${j}` }))
             .filter(({ f }) => !filter.length || filter.includes(f.severity))
           if (filter.length && !items.length) return null
           return (
@@ -274,10 +409,15 @@ export default function FindingsPanel({
                   <Markdown text={section.intro} />
                 </div>
               )}
-              {items.map(({ f, key }) => {
+              {items.map(({ f, index, key }) => {
                 const open = !closed[key]
+                const choice = choices.get(index)
+                const skipped = !!choice?.skip
                 return (
-                  <article key={key} className={`finding-card severity-${f.severity}`}>
+                  <article
+                    key={key}
+                    className={`finding-card severity-${f.severity}${skipped ? ' skipped' : ''}`}
+                  >
                     <header className="finding-header">
                       <button
                         className="review-toggle"
@@ -287,12 +427,32 @@ export default function FindingsPanel({
                       >
                         {open ? '▾' : '▸'}
                       </button>
+                      <span className="finding-number" aria-label={`Finding number ${index}`}>
+                        #{index}
+                      </span>
                       <span className={`severity-pill severity-${f.severity}`}>
                         {SEVERITY_LABEL[f.severity]}
                       </span>
                       <span className="finding-title">
                         <Markdown text={f.title} inline />
                       </span>
+                      {selectionControls && (
+                        <button
+                          type="button"
+                          className={`finding-skip-toggle${skipped ? ' is-skipped' : ''}`}
+                          aria-pressed={skipped}
+                          title={
+                            skipped
+                              ? 'Excluded from Fix (does not change the verdict or Auto’s merge gate). Click to include.'
+                              : 'Exclude this finding from Fix (does not change the verdict or Auto’s merge gate).'
+                          }
+                          onClick={() =>
+                            selectionControls.onChangeChoice(index, { skip: !skipped })
+                          }
+                        >
+                          {skipped ? 'Skipped' : 'Skip'}
+                        </button>
+                      )}
                     </header>
                     {f.refs.length > 0 && (
                       <div className="finding-refs">
@@ -321,6 +481,15 @@ export default function FindingsPanel({
                     {open && f.body && (
                       <div className="finding-body">
                         <Markdown text={f.body} />
+                      </div>
+                    )}
+                    {selectionControls && (
+                      <div className="finding-note-row">
+                        <FindingNoteInput
+                          index={index}
+                          saved={choice?.note ?? ''}
+                          onSave={(note) => selectionControls.onChangeChoice(index, { note })}
+                        />
                       </div>
                     )}
                   </article>

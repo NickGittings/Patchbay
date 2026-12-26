@@ -326,7 +326,8 @@
     await refreshStories(projectId)
     click(viewButton('Navigation'))
     click(await canvasTab('Stories'))
-    await until('story cards', () => document.querySelectorAll('.story-card').length === 9)
+    // The board opens on Active: the epic, both features and their three stories in progress.
+    await until('story cards', () => document.querySelectorAll('.story-card').length === 6)
     await shot('stories')
 
     // Agents: a lead and the agents it started in three checkouts, all played by the stand-in. The

@@ -1,4 +1,4 @@
-import { useContext, useMemo, useState, type KeyboardEvent } from 'react'
+import { useContext, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { agentsShown, simpleKey, useSimpleUi } from '../../lib/simpleUi'
 import { SimpleChangesContext, SimpleWorktreeContext } from './simpleChanges'
 import { useChatAgents } from '../../lib/useChatAgents'
@@ -11,21 +11,24 @@ import { useStore } from '../../store'
 import type { AutoRun, Story, StoryDraft, StoryKind } from '../../types'
 import { STAGE_LABELS, STATUS_LABELS, unfinished } from '../../lib/autoSettings'
 import {
+  ACTIVE_STAGE_FILTERS,
   boardScope,
-  filterStories,
   moveStory,
-  PARENT_FILTERS,
   progressLabel,
   reorder,
   runOfStory,
   searchStories,
   siblings,
   sourceName,
-  STORY_FILTERS,
+  STORY_BOARD_TABS,
   storyStatuses,
+  storyTab,
+  tabCounts,
+  tabHierarchy,
   tree,
   UNASSIGNED,
-  type StoryFilter,
+  type ActiveStageFilter,
+  type StoryBoardTab,
 } from '../../lib/stories'
 import { shortTitle } from '../../lib/shortTitle'
 import StoryEditor from './StoryEditor'
@@ -161,36 +164,32 @@ export default function StoryBoard() {
       sessionRecords: s.sessionRecords,
     })),
   )
+  const projectId = project?.id
+  const [tab, setTab] = useState<StoryBoardTab>('active')
+  const [activeStage, setActiveStage] = useState<ActiveStageFilter>('all')
   const [epic, setEpic] = useState<string | null>(null)
   const [feature, setFeature] = useState<string | null>(null)
+  const [showEmptyEpics, setShowEmptyEpics] = useState(false)
+  const [showEmptyFeatures, setShowEmptyFeatures] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
   const [draft, setDraft] = useState<StoryDraft | null>(null)
   // Bumped when the editor opens on something else, so saving a new item keeps its popup.
   const [editing, setEditing] = useState(0)
   const [query, setQuery] = useState('')
   const searching = !!query.trim()
-  const [filters, setFilters] = useState<Record<StoryKind, StoryFilter>>({
-    epic: 'all',
-    feature: 'all',
-    story: 'all',
-  })
+  const tabRefs = useRef<Partial<Record<StoryBoardTab, HTMLButtonElement | null>>>({})
+  // Reset to Active when switching projects without dirtying the map.
+  const [shownProject, setShownProject] = useState(projectId)
+  if (shownProject !== projectId) {
+    setShownProject(projectId)
+    setTab('active')
+    setActiveStage('all')
+    setEpic(null)
+    setFeature(null)
+  }
   // The card being dragged, and where it would land: before or after another card.
   const [dragging, setDragging] = useState<string | null>(null)
   const [dropAt, setDropAt] = useState<{ id: string; after: boolean } | null>(null)
-  const projectId = project?.id
-  /** Where a drop beside `target` puts the dragged card, or undefined if it can't land there. */
-  const landing = (target: Story, after: boolean) => {
-    if (!dragging) return
-    const group = siblings(stories, target)
-    if (!group.some((s) => s.id === dragging)) return
-    const before = after
-      ? (group[group.findIndex((s) => s.id === target.id) + 1]?.id ?? null)
-      : target.id
-    return reorder(stories, dragging, before) ? before : undefined
-  }
-  const move = (id: string, before: string | null) => {
-    if (projectId) void moveStory(projectId, id, before)
-  }
   const runs = useMemo(() => {
     const runs: Record<string, AutoRun | null> = Object.fromEntries(
       Object.entries(taskWorkspaces).map(([id, w]) => [id, w.auto]),
@@ -214,10 +213,69 @@ export default function StoryBoard() {
     () => storyStatuses(stories, tasks, runs, projectId ?? '', sessionRecords),
     [stories, tasks, runs, projectId, sessionRecords],
   )
-  const hierarchy = tree(stories)
-  const scope = boardScope(hierarchy, epic, feature)
+  const counts = useMemo(() => tabCounts(stories, statuses), [stories, statuses])
+  const hierarchy = useMemo(() => tree(stories), [stories])
+  const tabbed = useMemo(
+    () => tabHierarchy(hierarchy, statuses, tab, tab === 'active' ? activeStage : 'all'),
+    [hierarchy, statuses, tab, activeStage],
+  )
+  const effectiveFeature = feature === UNASSIGNED && !tabbed.unassigned.length ? null : feature
+  const scope = boardScope(tabbed, epic, effectiveFeature)
   const selectedEpic = scope.epic?.id ?? null
   const selectedFeature = scope.unassigned ? UNASSIGNED : (scope.feature?.id ?? null)
+  // Keep story-less epics and features reachable without showing empty groups inside tab lists.
+  const emptyEpics = useMemo(
+    () =>
+      hierarchy.epics
+        .filter((e) => e.features.every((f) => f.stories.length === 0))
+        .map((e) => e.item),
+    [hierarchy],
+  )
+  const emptyFeatures = useMemo(
+    () =>
+      hierarchy.epics
+        .filter((e) => !scope.epic || e.item.id === scope.epic.id)
+        .flatMap((e) => e.features)
+        .filter((f) => f.stories.length === 0)
+        .map((f) => f.item),
+    [hierarchy, scope.epic],
+  )
+  const visibleEpicIds = useMemo(() => new Set(tabbed.epics.map((e) => e.item.id)), [tabbed])
+  const visibleFeatureIds = useMemo(
+    () => new Set(tabbed.epics.flatMap((e) => e.features.map((f) => f.item.id))),
+    [tabbed],
+  )
+  const visibleGroup = (target: Story) => {
+    const allSiblings = siblings(stories, target)
+    if (target.kind === 'epic') return allSiblings.filter((s) => visibleEpicIds.has(s.id))
+    if (target.kind === 'feature') return allSiblings.filter((s) => visibleFeatureIds.has(s.id))
+    return allSiblings.filter((s) => {
+      const status = statuses.get(s.id)?.value ?? s.status
+      return (
+        storyTab(status) === tab &&
+        (tab !== 'active' || activeStage === 'all' || status === activeStage)
+      )
+    })
+  }
+  const nextFullSibling = (target: Story, afterId: string) => {
+    const allSiblings = siblings(stories, target)
+    const idx = allSiblings.findIndex((s) => s.id === afterId)
+    return idx >= 0 ? (allSiblings[idx + 1]?.id ?? null) : null
+  }
+  /** Where a drop beside `target` puts the dragged card, or undefined if it can't land there. */
+  const landing = (target: Story, after: boolean) => {
+    if (!dragging || target.id === dragging) return
+    const group = visibleGroup(target)
+    if (!group.some((s) => s.id === dragging)) return
+    const targetIdx = group.findIndex((s) => s.id === target.id)
+    const before = after
+      ? (group[targetIdx + 1]?.id ?? nextFullSibling(target, target.id))
+      : target.id
+    return reorder(stories, dragging, before) ? before : undefined
+  }
+  const move = (id: string, before: string | null) => {
+    if (projectId) void moveStory(projectId, id, before)
+  }
   const showAll = () => {
     setEpic(null)
     setFeature(null)
@@ -241,10 +299,14 @@ export default function StoryBoard() {
   const add = (kind: StoryKind) => {
     const parent =
       kind === 'feature'
-        ? (selectedEpic ?? hierarchy.epics[0]?.item.id)
-        : kind === 'story' && selectedFeature !== UNASSIGNED
-          ? selectedFeature
-          : null
+        ? item?.kind === 'epic'
+          ? item.id
+          : (selectedEpic ?? hierarchy.epics[0]?.item.id)
+        : kind === 'story' && item?.kind === 'feature'
+          ? item.id
+          : kind === 'story' && selectedFeature !== UNASSIGNED
+            ? selectedFeature
+            : null
     // The same Add again keeps a draft in progress.
     if (selected || draft?.kind !== kind || draft.parent !== parent) setEditing((n) => n + 1)
     setSelected(null)
@@ -265,11 +327,31 @@ export default function StoryBoard() {
     if (item.kind === 'feature') setFeature(item.id)
   }
   const item = stories.find((s) => s.id === selected)
+  const emptyHint = (kind: StoryKind, title: string) => {
+    if (searching) return `No matches for “${query.trim()}”`
+    if (tab === 'active' && activeStage !== 'all') return 'No matches for this stage'
+    if (kind === 'story' && tab === 'active') return 'No active stories right now.'
+    if (kind === 'story' && tab === 'backlog') return 'No backlog stories yet.'
+    if (kind === 'story' && tab === 'completed') return 'No completed stories yet.'
+    return `No ${title.toLowerCase()} in ${tab}.`
+  }
   const column = (kind: StoryKind, title: string, candidates: Story[], total: Story[]) => {
-    const items = searchStories(filterStories(candidates, statuses, filters[kind]), query)
-    const everything = searchStories(filterStories(total, statuses, filters[kind]), query).length
-    // Hidden cards would make a filtered or searched column's order ambiguous.
-    const sortable = filters[kind] === 'all' && !searching
+    const items = searchStories(candidates, query)
+    const everything = searchStories(total, query).length
+    const emptyGroup = kind === 'epic' ? emptyEpics : kind === 'feature' ? emptyFeatures : []
+    const matchedEmpty = searchStories(emptyGroup, query)
+    const emptyShown =
+      matchedEmpty.length > 0 &&
+      ((kind === 'epic' ? showEmptyEpics : showEmptyFeatures) ||
+        searching ||
+        matchedEmpty.some((e) => e.id === selected))
+    const toggleEmpty = () => {
+      if (kind === 'epic') setShowEmptyEpics((v) => !v)
+      else setShowEmptyFeatures((v) => !v)
+    }
+    // Sorting is enabled only on Backlog and unfiltered Active (never Completed or stage-filtered Active).
+    const sortable =
+      !searching && (tab === 'backlog' || (tab === 'active' && activeStage === 'all'))
     return (
       <section className="story-column" aria-label={title}>
         <header>
@@ -279,20 +361,20 @@ export default function StoryBoard() {
               {items.length < everything ? `${items.length} of ${everything}` : items.length}
             </span>
           </h3>
-          <select
-            className="story-filter"
-            aria-label={`Filter ${title.toLowerCase()} by status`}
-            value={filters[kind]}
-            onChange={(e) =>
-              setFilters((current) => ({ ...current, [kind]: e.target.value as StoryFilter }))
-            }
-          >
-            {(kind === 'story' ? STORY_FILTERS : PARENT_FILTERS).map(({ value, label }) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
+          {kind === 'story' && tab === 'active' && (
+            <select
+              className="story-filter"
+              aria-label="Filter active stories by stage"
+              value={activeStage}
+              onChange={(e) => setActiveStage(e.target.value as ActiveStageFilter)}
+            >
+              {ACTIVE_STAGE_FILTERS.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             onClick={() => add(kind)}
             disabled={kind === 'feature' && !hierarchy.epics.length}
@@ -329,12 +411,17 @@ export default function StoryBoard() {
                   if (!sortable || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown'))
                     return
                   e.preventDefault()
-                  const group = siblings(stories, item)
+                  const group = visibleGroup(item)
                   const at = group.findIndex((s) => s.id === item.id)
-                  // Up lands before the previous sibling; down before the one after next.
-                  const before =
-                    e.key === 'ArrowUp' ? group[at - 1]?.id : (group[at + 2]?.id ?? null)
-                  if (before !== undefined && at >= 0) move(item.id, before)
+                  if (at < 0) return
+                  if (e.key === 'ArrowUp') {
+                    if (at > 0) move(item.id, group[at - 1].id)
+                    return
+                  }
+                  if (at >= group.length - 1) return
+                  const next = group[at + 1]
+                  const before = group[at + 2]?.id ?? nextFullSibling(item, next.id)
+                  move(item.id, before)
                 }}
                 onDragStart={(e) => {
                   e.dataTransfer.effectAllowed = 'move'
@@ -414,17 +501,62 @@ export default function StoryBoard() {
               </button>
             )
           })}
-          {!items.length && (
-            <p className="story-hint">
-              {searching
-                ? `No matches for “${query.trim()}”`
-                : filters[kind] === 'all'
-                  ? `No ${title.toLowerCase()} here yet.`
-                  : 'No matches for this status'}
-            </p>
+          {!items.length && !emptyShown && (
+            <div className="story-empty-hint">
+              <p className="story-hint">{emptyHint(kind, title)}</p>
+              {kind === 'story' &&
+                !searching &&
+                tab === 'active' &&
+                activeStage === 'all' &&
+                counts.backlog > 0 && (
+                  <button
+                    type="button"
+                    className="story-empty-action"
+                    onClick={() => setTab('backlog')}
+                  >
+                    View Backlog ({counts.backlog})
+                  </button>
+                )}
+            </div>
+          )}
+          {matchedEmpty.length > 0 && (
+            <>
+              <button
+                type="button"
+                className={emptyShown ? 'story-all active' : 'story-all'}
+                aria-expanded={emptyShown}
+                onClick={toggleEmpty}
+              >
+                Empty {title.toLowerCase()} · {matchedEmpty.length}
+              </button>
+              {emptyShown &&
+                matchedEmpty.map((entry) => {
+                  const value = statuses.get(entry.id)!.value
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      className={['story-card', selected === entry.id && 'selected']
+                        .filter(Boolean)
+                        .join(' ')}
+                      aria-pressed={selected === entry.id}
+                      onClick={() => open(entry)}
+                    >
+                      <span className="story-card-title">
+                        <i className={`story-dot ${kind}`} />
+                        {entry.title}
+                      </span>
+                      <span className="story-card-meta">
+                        <span className={`chip story-status ${value}`}>{progressLabel(value)}</span>
+                        <span>{plural(entry.components.length, 'component')}</span>
+                      </span>
+                    </button>
+                  )
+                })}
+            </>
           )}
         </div>
-        {kind === 'feature' && (
+        {kind === 'feature' && tabbed.unassigned.length > 0 && (
           <button
             className={scope.unassigned ? 'story-all active' : 'story-all'}
             aria-pressed={scope.unassigned}
@@ -433,15 +565,21 @@ export default function StoryBoard() {
               setFeature(UNASSIGNED)
             }}
           >
-            Unassigned stories ·{' '}
-            {
-              searchStories(filterStories(hierarchy.unassigned, statuses, filters.story), query)
-                .length
-            }
+            Unassigned stories · {searchStories(tabbed.unassigned, query).length}
           </button>
         )}
       </section>
     )
+  }
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    const nextIndex =
+      (index + (e.key === 'ArrowRight' ? 1 : -1) + STORY_BOARD_TABS.length) %
+      STORY_BOARD_TABS.length
+    const next = STORY_BOARD_TABS[nextIndex].id
+    setTab(next)
+    tabRefs.current[next]?.focus()
   }
   return (
     <div className="story-board" aria-label="Story board" onKeyDown={escape}>
@@ -471,7 +609,34 @@ export default function StoryBoard() {
           <ExtensionMenu slot="stories/toolbar" />
         </div>
       </header>
-      <div className="story-board-body">
+      <div className="story-tabs" role="tablist" aria-label="Story board tabs">
+        {STORY_BOARD_TABS.map(({ id, label }, index) => {
+          const active = tab === id
+          return (
+            <button
+              key={id}
+              ref={(el) => {
+                tabRefs.current[id] = el
+              }}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              className={active ? 'story-tab active' : 'story-tab'}
+              onClick={() => setTab(id)}
+              onKeyDown={(e) => onTabKeyDown(e, index)}
+            >
+              <span>{label}</span>
+              <span className="story-tab-count">{counts[id]}</span>
+            </button>
+          )
+        })}
+      </div>
+      <div
+        className="story-board-body"
+        role="tabpanel"
+        aria-label={`${STORY_BOARD_TABS.find((t) => t.id === tab)?.label ?? 'Active'} stories`}
+      >
         <div className="story-board-content">
           {scope.narrowed && (
             <nav className="story-scope" aria-label="Board filter">
@@ -533,22 +698,22 @@ export default function StoryBoard() {
             {column(
               'epic',
               'Epics',
-              hierarchy.epics.map((e) => e.item),
-              hierarchy.epics.map((e) => e.item),
+              tabbed.epics.map((e) => e.item),
+              tabbed.epics.map((e) => e.item),
             )}
             {column(
               'feature',
               'Features',
               scope.features,
-              hierarchy.epics.flatMap((e) => e.features.map((f) => f.item)),
+              tabbed.epics.flatMap((e) => e.features.map((f) => f.item)),
             )}
             {column(
               'story',
               'Stories',
               scope.stories,
-              hierarchy.epics
+              tabbed.epics
                 .flatMap((e) => e.features.flatMap((f) => f.stories))
-                .concat(hierarchy.unassigned),
+                .concat(tabbed.unassigned),
             )}
           </div>
         </div>
@@ -564,8 +729,10 @@ export default function StoryBoard() {
               setDraft(null)
             }}
             onSaved={(saved) => {
+              const wasNew = !!draft
               setDraft(null)
               setSelected(saved.id)
+              if (wasNew && saved.kind === 'story') setTab(storyTab(saved.status))
             }}
           />
         )}

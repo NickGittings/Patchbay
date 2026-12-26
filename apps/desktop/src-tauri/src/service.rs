@@ -768,6 +768,7 @@ pub fn metadata(
         command_id: None,
         key: None,
         declared: None,
+        fix_selection: None,
         branch: None,
         lane: None,
         command: terminal.command.clone(),

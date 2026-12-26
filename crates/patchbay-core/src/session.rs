@@ -451,6 +451,9 @@ pub struct Metadata {
     /// terminal again fills the same declared template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared: Option<DeclaredRun>,
+    /// Exact selection used for this Fix launch. An absent selection stays unscoped on restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_selection: Option<crate::reviews::FixSelection>,
     /// The branch a review job covers, so its findings never depend on the display name;
     /// on a fix agent's root session, the reviewed branch, so starting it again still fixes.
     #[serde(default)]
@@ -3559,6 +3562,7 @@ impl Terminals for ServiceTerminals<'_> {
             command_id: None,
             key: None,
             declared: None,
+            fix_selection: None,
             branch: None,
             lane: None,
             command: terminal.command.clone(),
@@ -6459,6 +6463,7 @@ mod tests {
             command_id: None,
             key: None,
             declared: None,
+            fix_selection: None,
             branch: None,
             lane: None,
             command: String::new(),
@@ -7127,6 +7132,7 @@ mod tests {
                     command_id: None,
                     key: None,
                     declared: None,
+                    fix_selection: None,
                     branch: None,
                     lane: None,
                     command: String::new(),
@@ -7222,6 +7228,7 @@ mod tests {
             command_id: None,
             key: None,
             declared: None,
+            fix_selection: None,
             branch: None,
             lane: None,
             command: String::new(),
@@ -10532,6 +10539,7 @@ for line in sys.stdin:
                 command_id: None,
                 key: None,
                 declared: None,
+                fix_selection: None,
                 branch: None,
                 lane: None,
                 command: String::new(),

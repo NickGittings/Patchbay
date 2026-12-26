@@ -280,6 +280,8 @@ export interface AutoRun {
   revalidate?: boolean
   effort: 'light' | 'standard' | 'thorough'
   overrides?: Partial<EffortSettings>
+  /** Override keys copied from app-wide defaults rather than chosen for this run. */
+  defaultOverrides?: (keyof EffortSettings)[]
   merge: {
     mode: 'ask' | 'auto'
     destinationBranch: string
@@ -350,6 +352,38 @@ export interface AutoRun {
   validationHead?: string
 }
 
+export type DiffSide = 'old' | 'new'
+
+export interface FindingItem {
+  index: number
+  reviewer: string | null
+  severity: Severity
+  title: string
+  body: string
+}
+
+export interface FindingChoice {
+  index: number
+  skip: boolean
+  note: string
+}
+
+export interface DiffComment {
+  id: string
+  path: string
+  side: DiffSide
+  line: number
+  text: string
+  code?: string
+}
+
+export interface FixSelection {
+  commit: string
+  round: string
+  findings: FindingChoice[]
+  comments: DiffComment[]
+}
+
 export interface ReviewFindings {
   verdict: Verdict | null
   text: string
@@ -374,6 +408,10 @@ export interface ReviewFindings {
   truncated: boolean
   /** Each reviewer of the round; one entry for a single reviewer. */
   reviewers: ReviewerStatus[]
+  /** Numbered findings extracted from `text`, shared across Review and Chat lead. */
+  items?: FindingItem[]
+  /** Reports in `text` that aren't clean but tag no findings; Fix always covers them. */
+  untagged?: number
 }
 export interface ReviewerStatus {
   lane: string | null
@@ -1131,6 +1169,7 @@ export interface SessionRecord {
     declared?: { commandId: string; args: Record<string, string> } | null
     /** The branch a review job covers, or a fix agent's reviewed branch; absent otherwise. */
     branch?: string | null
+    fixSelection?: FixSelection
     /** A review job's reviewer lane when several reviewed at once. */
     lane?: string | null
     /** The preset the terminal was linked to at launch (`TerminalSpec::device`). */

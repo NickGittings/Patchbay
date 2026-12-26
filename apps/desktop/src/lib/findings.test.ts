@@ -1,7 +1,15 @@
 import { describe, expect, test } from 'vitest'
 import { fileRefs, parseFindings, severityCounts } from './findings'
 
+import parity from './finding-parity.txt?raw'
 describe('parseFindings', () => {
+  test('numbers the same findings as core', () => {
+    expect(parseFindings(parity).flatMap((section) => section.items.map((i) => i.title))).toEqual([
+      'Alpha',
+      'Beta',
+      'Gamma',
+    ])
+  })
   test('splits tagged findings and drops the verdict and counts lines', () => {
     const [section, ...rest] = parseFindings(
       [

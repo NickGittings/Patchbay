@@ -1,4 +1,6 @@
-import { useContext } from 'react'
+import { Fragment, useContext } from 'react'
+import { openInEditor } from '../lib/navigation'
+import { findWebUrls } from '../lib/links'
 import { SimpleChangesContext } from './stories/simpleChanges'
 import { pinChatTerminal, simpleKey, type SimpleDiff } from '../lib/simpleUi'
 import { LEAD_HOME_TASK } from '../lib/chatHome'
@@ -18,9 +20,36 @@ import {
 import { useClockNow } from '../lib/clock'
 import type { SessionRecord } from '../types'
 import ChatActions from './ChatActions'
-import Markdown from './findings/Markdown'
+import Markdown, { WebLink } from './findings/Markdown'
 import SimpleStatus from './SimpleStatus'
 import MessageMeta from './MessageMeta'
+
+function LinkedText({ text }: { text: string }) {
+  const urls = findWebUrls(text)
+  if (!urls.length) return <>{text}</>
+  const parts: React.ReactNode[] = []
+  let last = 0
+  for (const url of urls) {
+    if (url.start > last)
+      parts.push(<Fragment key={`t-${last}`}>{text.slice(last, url.start)}</Fragment>)
+    parts.push(<WebLink key={`l-${url.start}`} href={url.href} text={url.text} />)
+    last = url.end
+  }
+  if (last < text.length) parts.push(<Fragment key={`t-${last}`}>{text.slice(last)}</Fragment>)
+  return <>{parts}</>
+}
+
+function parseChatFileRef(ref: string) {
+  const located = /^(.*?)(?::(\d+)(?::(\d+))?|\((\d+),(\d+)\))$/.exec(ref)
+  if (located) {
+    return {
+      path: located[1],
+      line: Number(located[2] ?? located[4]),
+      column: (located[3] ?? located[5]) ? Number(located[3] ?? located[5]) : undefined,
+    }
+  }
+  return { path: ref }
+}
 
 export default function SimpleAgent({
   record,
@@ -57,6 +86,13 @@ export default function SimpleAgent({
     // The drawer belongs to the conversation, wherever the focus is.
     pinChatTerminal(simpleKey(s.project?.id, LEAD_HOME_TASK), sessionId, session?.generation)
   }
+  const openPath = (ref: string) => {
+    const state = useStore.getState()
+    const projectId = record?.metadata.projectId ?? state.project?.id
+    if (!projectId) return
+    const task = record ? (record.metadata.task ?? null) : state.activeTask
+    void openInEditor(parseChatFileRef(ref), { projectId, task })
+  }
   return (
     <article
       className="simple-agent"
@@ -91,7 +127,9 @@ export default function SimpleAgent({
         entry.kind === 'prompt' ? (
           <div className="simple-prompt" data-chat-entry={entry.id} key={entry.id}>
             <div className="simple-prompt-bubble">
-              <pre>{displayPromptText(entry.text)}</pre>
+              <pre>
+                <LinkedText text={displayPromptText(entry.text)} />
+              </pre>
             </div>
             <MessageMeta atMs={entry.atMs} text={displayPromptText(entry.text)} />
           </div>
@@ -109,7 +147,7 @@ export default function SimpleAgent({
             />
             {entry.failed && <p className="simple-reply-failed-label">Turn failed</p>}
             <div className={entry.failed ? undefined : 'simple-reply-bubble'}>
-              <Markdown text={entry.text} />
+              <Markdown text={entry.text} onOpenPath={openPath} />
             </div>
             <MessageMeta atMs={entry.atMs} text={entry.text}>
               {record && (
@@ -130,7 +168,7 @@ export default function SimpleAgent({
       {startupFailure && (
         <div className="simple-reply simple-reply-failed" role="alert">
           <p className="simple-reply-failed-label">Lead startup failed</p>
-          <Markdown text={startupFailure} />
+          <Markdown text={startupFailure} onOpenPath={openPath} />
           <MessageMeta
             atMs={session?.status?.agent?.sinceMs ?? session?.startedMs}
             text={startupFailure}

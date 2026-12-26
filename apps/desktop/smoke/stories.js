@@ -109,6 +109,14 @@
         .join() === nodeIds,
       'hidden canvas deleted components',
     )
+    const boardTab = (label) =>
+      [...document.querySelectorAll('.story-tabs [role="tab"]')].find((el) =>
+        (el.textContent ?? '').startsWith(label),
+      )
+    assert(
+      boardTab('Active')?.getAttribute('aria-selected') === 'true',
+      'Active tab should be default',
+    )
     const create = async (kind, title, parent) => {
       click(query(`[aria-label="Add ${kind}"]`))
       await until(
@@ -179,6 +187,8 @@
     // A saved intermediate status agrees on the card and in the editor.
     edit(field('Status'), 'building')
     click(button('.story-editor', 'Save'))
+    await until('saved building status', () => savedStory().status === 'building')
+    click(boardTab('Active'))
     await until(
       'saved building remains editable',
       () =>
@@ -189,6 +199,8 @@
     edit(field('Status'), 'done')
     await saveSelected()
     click(await until('Reopen saved Building', () => button('.story-editor', 'Reopen')))
+    await until('reopened building status', () => savedStory().status === 'building')
+    click(boardTab('Active'))
     await until(
       'Reopen restores Building consistently',
       () =>
@@ -206,12 +218,19 @@
     await saveSelected()
     await until('manual completion saved', () => savedStory().status === 'done')
     await closeEditor()
+    click(boardTab('Completed'))
+    await until('completed story visible', () =>
+      [...document.querySelectorAll('.story-card')].some((b) =>
+        b.textContent.includes(story.title),
+      ),
+    )
     chooseCard(story.title)
     click(await until('Reopen after reopening editor', () => button('.story-editor', 'Reopen')))
     await until(
       'Reopen restores planned',
       () => savedStory().status === 'planned' && field('Status')?.value === 'planned',
     )
+    click(boardTab('Active'))
     // Child completion rolls up to Closed, and manual closure survives child cleanup.
     const statusEpic = await create('epic', 'Status regression epic')
     assert(
@@ -256,21 +275,27 @@
     await removeSelected(temporaryEpic)
     const fallbackFeature = await create('feature', 'Fallback feature regression')
     assert(fallbackFeature.parent === epic.id, 'Add feature retained a deleted epic id')
-    // Each column filters independently, preserving hierarchy navigation and editor drafts.
-    const statusFilter = (title = 'Stories') => query(`[aria-label="${title}"] .story-filter`)
-    assert(document.querySelectorAll('.story-filter').length === 3, 'expected three filters')
-    for (const title of ['Epics', 'Features', 'Stories']) {
-      const select = statusFilter(title)
-      assert(select?.value === 'all', `${title} filter did not default to All`)
-      assert(select.closest('header')?.querySelector('h3'), `${title} filter is not beside title`)
-      assert(
-        [...select.options].map((o) => o.text).join() ===
-          (title === 'Stories'
-            ? 'All,Backlog,Active,Planned,Building,Review,Merge,Done'
-            : 'All,Active,Closed'),
-        `${title} filter choices changed`,
-      )
-    }
+    // Active, Backlog, and Completed tabs separate stories without empty groups.
+    click(boardTab('Active'))
+    const activeStageFilter = () => query('[aria-label="Stories"] .story-filter')
+    await until(
+      'Active tab shown',
+      () => boardTab('Active')?.getAttribute('aria-selected') === 'true',
+    )
+    assert(
+      boardTab('Active')?.getAttribute('aria-selected') === 'true',
+      'Active tab should be selected',
+    )
+    assert(
+      document.querySelectorAll('.story-filter').length === 1,
+      'expected one stage filter on Active',
+    )
+    assert(activeStageFilter()?.value === 'all', 'Active stage filter did not default to All')
+    assert(
+      [...activeStageFilter().options].map((o) => o.text).join() ===
+        'All,Planned,Building,Review,Merge',
+      'Active stage filter choices changed',
+    )
     const filterEpic = await storyCreate(projectId, { kind: 'epic', title: 'Filter epic' })
     const filterFeature = await storyCreate(projectId, {
       kind: 'feature',
@@ -306,51 +331,50 @@
         .join()
     const filteredDirty = state().dirty
     showAll()
-    edit(statusFilter(), 'planned')
-    await until('Stories filtered independently', () => counts() === '2,3,3')
-    assert(!card(filterSibling.title), 'Stories filter included a nonmatching sibling')
+    await until(
+      'Active shows planned stories only',
+      () => card(filterStory.title) && !card(filterSibling.title),
+    )
+    edit(activeStageFilter(), 'planned')
+    await until(
+      'Active stage narrowed to planned',
+      () => card(filterStory.title) && card(filterUnassigned.title),
+    )
     assert(card(filterEpic.title)?.querySelector('.story-status.closed'), 'epic badge changed')
     assert(
       card(filterFeature.title)?.querySelector('.story-status.active'),
       'feature badge changed',
     )
     assert(button('.story-column', 'Unassigned stories · 1'), 'Unassigned count was not filtered')
-    edit(statusFilter('Epics'), 'closed')
-    await until('Epics filtered independently', () => counts() === '1,3,3')
-    edit(statusFilter('Features'), 'closed')
-    await until('Features filtered independently', () => counts() === '1,0,3')
-    assert(!card(filterFeature.title) && card(filterStory.title), 'Features filter hid its story')
-    edit(statusFilter('Features'), 'all')
+    click(boardTab('Backlog'))
+    await until(
+      'Backlog shows backlog stories only',
+      () => card(filterSibling.title) && !card(filterStory.title),
+    )
+    assert(!query('.story-filter'), 'Backlog tab should not show stage filter')
+    click(boardTab('Active'))
+    await until('Active restored', () => card(filterStory.title))
+    edit(activeStageFilter(), 'all')
     chooseCard(filterEpic.title)
-    await until('epic navigation', () => counts() === '1,1,1')
+    await until('epic navigation', () => counts() === '2,1,1')
     chooseCard(filterFeature.title)
-    edit(statusFilter('Epics'), 'active')
-    await until('hidden epic retains navigation', () => counts() === '1,1,1')
-    assert(card(filterStory.title) && !card(story.title), 'filter reset hierarchy navigation')
-    edit(statusFilter('Features'), 'closed')
-    await until('hidden feature retains navigation', () => counts() === '1,0,1')
-    edit(statusFilter('Epics'), 'all')
-    edit(statusFilter('Features'), 'all')
     click(button('.story-column', 'Unassigned stories · 1'))
-    await until('filtered Unassigned navigation', () => counts() === '2,3,1')
-    edit(statusFilter(), 'active')
-    await until('Active retains Unassigned navigation', () => counts() === '2,3,1')
-    assert(card(filterUnassigned.title) && !card(story.title), 'filter reset Unassigned selection')
+    await until('Unassigned navigation', () => counts() === '2,2,1')
+    assert(card(filterUnassigned.title) && !card(story.title), 'Unassigned selection failed')
     assert(
       query('.story-scope')?.textContent.includes('Unassigned stories'),
       'board filter bar did not name Unassigned stories',
     )
     showAll(true)
-    await until('all stories navigation restored', () => card(filterStory.title))
+    await until('all active stories restored', () => card(filterStory.title))
     chooseCard(filterStory.title)
     await until('filtered story editor', () => field('Title')?.value === filterStory.title)
     const editor = query('.story-editor')
-    // The popup covers the filters; set them anyway to pin that a filter change keeps the editor.
     edit(field('Title'), 'Unsaved filtered title')
     edit(field('Description'), 'Unsaved filtered description')
     edit(field('Status'), 'done')
-    edit(statusFilter(), 'done')
-    await until('Stories empty without changing other columns', () => counts() === '2,3,0')
+    edit(activeStageFilter(), 'merging')
+    await until('Active merging empty without changing editor', () => counts() === '0,0,0')
     assert(
       query('.story-editor') === editor &&
         field('Title').value === 'Unsaved filtered title' &&
@@ -358,25 +382,14 @@
         field('Status').value === 'done',
       'status filter discarded the hidden editor or unsaved fields',
     )
-    edit(statusFilter('Epics'), 'closed')
-    edit(statusFilter('Features'), 'closed')
-    edit(statusFilter(), 'merging')
-    await until(
-      'filtered empty columns',
-      () =>
-        counts() === '1,0,0' &&
-        [...document.querySelectorAll('.story-column .story-hint')].filter(
-          (el) => el.textContent === 'No matches for this status',
-        ).length === 2,
-    )
     assert(state().dirty === filteredDirty, 'status filters dirtied the map')
     await closeEditor(true)
     click(query('[aria-label="Add story"]'))
     await until('new filtered draft', () => query('.story-editor h2')?.textContent === 'New story')
     edit(field('Title'), 'Unsaved new filtered story')
     const draftEditor = query('.story-editor')
-    for (const title of ['Epics', 'Features', 'Stories']) edit(statusFilter(title), 'all')
-    await until('All selected', () => statusFilter()?.value === 'all')
+    edit(activeStageFilter(), 'all')
+    await until('All selected', () => activeStageFilter()?.value === 'all')
     assert(
       query('.story-editor') === draftEditor &&
         field('Title').value === 'Unsaved new filtered story',
@@ -384,16 +397,17 @@
     )
     await closeEditor(true)
     // Search narrows every column by text and pauses drag sorting while it does.
+    click(boardTab('Backlog'))
+    await until('Backlog visible for search', () => card(filterSibling.title))
     const search = query('[aria-label="Search stories"]')
-    edit(search, 'PLANNED  filter')
+    edit(search, 'BACKLOG  filter')
     await until(
-      'search narrows the board',
-      () => card(filterStory.title) && !card(filterSibling.title) && !card(filterUnassigned.title),
+      'search narrows the backlog tab',
+      () => card(filterSibling.title) && !card(filterUnassigned.title),
     )
-    assert(!card(filterStory.title).draggable, 'searched cards stayed sortable')
+    assert(!card(filterSibling.title).draggable, 'searched cards stayed sortable')
     edit(search, '')
-    await until('cleared search restores cards', () => card(filterSibling.title))
-    assert(card(filterSibling.title).draggable, 'cleared search kept sorting off')
+    await until('cleared search restores sorting', () => card(filterSibling.title)?.draggable)
     // Only card lists scroll; headers and their filters remain visible in all three columns.
     const beforeScrollStories = state().stories
     const scrollItems = ['epic', 'feature', 'story'].flatMap((kind) =>
@@ -402,36 +416,37 @@
         id: `scroll-${kind}-${index}`,
         kind,
         title: `Scroll ${kind} ${index}`,
-        parent: kind === 'feature' ? epic.id : kind === 'story' ? feature.id : null,
+        status: 'backlog',
+        parent:
+          kind === 'feature'
+            ? `scroll-epic-${index}`
+            : kind === 'story'
+              ? `scroll-feature-${index}`
+              : null,
       })),
     )
     smoke.store.setState({ stories: [...beforeScrollStories, ...scrollItems] })
     try {
       await until('scroll fixtures', () => {
-        // A background story poll can replace the fixtures before they render, under load.
         if (!state().stories.some((s) => s.id === scrollItems[0].id))
           smoke.store.setState({ stories: [...state().stories, ...scrollItems] })
         return document.querySelectorAll('.story-card').length > 100
       })
-      // Measure without yielding so background story polling cannot replace these fixtures.
       for (const column of document.querySelectorAll('.story-column')) {
         const header = column.querySelector('header')
-        const filter = column.querySelector('.story-filter')
         const cards = column.querySelector('.story-cards')
         const headerTop = header.getBoundingClientRect().top
-        const filterTop = filter.getBoundingClientRect().top
         cards.scrollTop = cards.scrollHeight
         assert(cards.scrollTop > 0, 'card list did not scroll')
         assert(
-          Math.abs(header.getBoundingClientRect().top - headerTop) < 1 &&
-            Math.abs(filter.getBoundingClientRect().top - filterTop) < 1,
-          'column header or filter moved when scrolling',
+          Math.abs(header.getBoundingClientRect().top - headerTop) < 1,
+          'column header moved when scrolling',
         )
-        assert(filter.checkVisibility(), 'column filter disappeared while scrolling')
       }
     } finally {
       smoke.store.setState({ stories: beforeScrollStories })
     }
+    click(boardTab('Active'))
     await storyRemove(projectId, filterEpic.id, true)
     await storyRemove(projectId, filterUnassigned.id, true)
     await refreshStories(projectId)
@@ -450,9 +465,7 @@
       'board mode was not saved in layout',
     )
     // Map toggles retain the mounted React Flow instance and viewport.
-    edit(statusFilter('Epics'), 'closed')
-    edit(statusFilter('Features'), 'closed')
-    edit(statusFilter(), 'done')
+    click(boardTab('Completed'))
     click(button('.story-board-header', 'Map'))
     await until('map visible', () => !state().storyBoard)
     await until('map component visible again', mapNodeVisible)
@@ -468,8 +481,11 @@
     state().setChatMode(true)
     click(await until('Chat Stories toggle', () => button('.navigation-map .view-tabs', 'Stories')))
     await until('board beside chat', () => query('.story-board'))
-    for (const title of ['Epics', 'Features', 'Stories'])
-      assert(statusFilter(title)?.value === 'all', `${title} filter did not reset when reopened`)
+    assert(
+      boardTab('Active')?.getAttribute('aria-selected') === 'true',
+      'Active tab did not reset when reopened',
+    )
+    assert(activeStageFilter()?.value === 'all', 'Active stage filter did not reset when reopened')
     assert(state().chatMode && state().view === 'navigation', 'Stories left Chat mode')
     click(button('.story-board-header', 'Map'))
     await until('Chat map visible', () => !state().storyBoard && mapNodeVisible())
@@ -524,6 +540,8 @@
     })
     state().setNewTask(null)
     // An idle worktree link keeps the dropdown and the unsaved choice.
+    click(boardTab('Backlog'))
+    await until('unassigned card on Backlog', () => card(unassigned.title))
     chooseCard(unassigned.title)
     await until('unassigned editor before worktree linkage', () => field('Status'))
     edit(field('Status'), 'done')
@@ -585,7 +603,9 @@
     )
     // A background Auto run updates filters immediately without disturbing unsaved edits.
     await updateStory(projectId, unassigned.id, { status: 'planned' })
-    edit(statusFilter(), 'building')
+    click(boardTab('Active'))
+    await until('Active stage filter shown', activeStageFilter)
+    edit(activeStageFilter(), 'building')
     await until('background Building included', () => card(unassigned.title))
     edit(field('Title'), 'Unsaved live filtered title')
     const liveEditor = query('.story-editor')
@@ -594,7 +614,7 @@
       'background Review leaves Building',
       () => !card(unassigned.title) && query('.story-editor .story-status.reviewing'),
     )
-    edit(statusFilter(), 'reviewing')
+    edit(activeStageFilter(), 'reviewing')
     await until('background Review included', () =>
       card(unassigned.title)?.querySelector('.story-status.reviewing'),
     )
@@ -603,11 +623,11 @@
       'background Merge leaves Review',
       () => !card(unassigned.title) && query('.story-editor .story-status.merging'),
     )
-    edit(statusFilter(), 'merging')
+    edit(activeStageFilter(), 'merging')
     await until('background Merge included', () =>
       card(unassigned.title)?.querySelector('.story-status.merging'),
     )
-    edit(statusFilter(), 'active')
+    edit(activeStageFilter(), 'all')
     await until('Active includes background Merge', () => card(unassigned.title))
     assert(
       query('.story-editor') === liveEditor &&
@@ -615,8 +635,11 @@
       'live status updates discarded the editor or unsaved fields',
     )
     await closeEditor(true)
-    edit(statusFilter(), 'all')
     await updateStory(projectId, unassigned.id, { status: 'done' })
+    await until('done story leaves Active tab', () => !card(unassigned.title))
+    click(boardTab('Completed'))
+    await until('done story appears on Completed tab', () => card(unassigned.title))
+    click(boardTab('Active'))
     state().patchTask(projectId, task.id, { auto: null })
     state().setActiveTask(task.id)
     await smoke.report(
@@ -680,10 +703,10 @@
           `Following worktree ${task.title}`,
         ),
     )
-    edit(statusFilter(), 'building')
+    edit(activeStageFilter(), 'building')
     await until(
       'Building filter includes linked story',
-      () => statusFilter()?.value === 'building' && card(story.title),
+      () => activeStageFilter()?.value === 'building' && card(story.title),
     )
     // Keep the review in sessiond so background reconciliation preserves it.
     await smoke.startReviewAgents(
@@ -696,7 +719,7 @@
       () => !card(story.title) && query('.story-editor .story-status.reviewing'),
     )
     assert(field('Title')?.value === story.title, 'live filter change closed the editor')
-    edit(statusFilter(), 'reviewing')
+    edit(activeStageFilter(), 'reviewing')
     await until('Review card', () =>
       [...document.querySelectorAll('.story-card')].find(
         (b) =>
@@ -720,7 +743,7 @@
       ),
     )
     await until('story editor after rollup', () => field('Title')?.value === story.title)
-    edit(statusFilter(), 'all')
+    edit(activeStageFilter(), 'all')
     click(await until('Auto story button', () => button('.story-editor', 'Auto…')))
     const goal = await until('Auto goal prefilled', () => {
       const el = query('.auto-content textarea')
@@ -735,6 +758,11 @@
     chooseCard(story.title)
     click(await until('Mark done after Auto', () => button('.story-editor', 'Mark done')))
     await until(
+      'saved Done status',
+      () => state().stories.find((s) => s.id === story.id)?.status === 'done',
+    )
+    click(boardTab('Completed'))
+    await until(
       'saved Done overrides worktree progress',
       () =>
         query('.story-card.selected .story-status.done') &&
@@ -748,6 +776,11 @@
         return reopen && !reopen.matches(':disabled') && reopen
       }),
     )
+    await until(
+      'reopened status',
+      () => state().stories.find((s) => s.id === story.id)?.status !== 'done',
+    )
+    click(boardTab('Active'))
     await until(
       'reopening resumes worktree status',
       () =>
@@ -766,7 +799,11 @@
       kind: 'story',
       title: 'Merged reopen regression',
     })
-    await refreshStories(projectId)
+    // A concurrent refresh can supersede this one, and `updateStory` only replaces listed stories.
+    await until('merge story listed', async () => {
+      await refreshStories(projectId)
+      return state().stories.some((s) => s.id === mergeStory.id)
+    })
     await updateStory(projectId, mergeStory.id, { task: mergeTask.id, status: 'planned' })
     const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'"
     state().setActiveTask(mergeTask.id)
@@ -820,8 +857,9 @@
             : r,
         ),
       })
-      // Clear the board filters so the new unassigned story is selectable.
+      // Clear the board filters and switch to Completed so the merged story is selectable.
       showAll()
+      click(boardTab('Completed'))
       click(
         await until('merged story card', () =>
           [...document.querySelectorAll('.story-card')].find((b) =>

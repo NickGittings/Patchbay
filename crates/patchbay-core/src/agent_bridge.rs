@@ -140,6 +140,11 @@ pub enum Action {
         id: String,
         edit: StoryEdit,
     },
+    /// Numbered review findings and saved Fix selection / diff comments for the checkout or worktree.
+    ReviewFindings {
+        #[serde(default)]
+        worktree: Option<String>,
+    },
     /// Add one of the repo's existing worktrees, so the lead can run work there.
     WorktreeAdd {
         path: String,

@@ -282,13 +282,21 @@
     const merge = await until('Merge now button', () =>
       [...document.querySelectorAll('button')].find((b) => b.textContent === 'Merge now'),
     )
-    const picker = document.querySelector('.auto-redirect select')
-    assert(
-      picker && ![...picker.options].some((o) => ['done', 'merge'].includes(o.value)),
-      'Unsafe Auto stage picker',
+    const trigger = await until('Change stage button', () =>
+      document.querySelector('.auto-redirect-trigger'),
     )
-    picker.value = 'review'
-    picker.dispatchEvent(new Event('change', { bubbles: true }))
+    trigger.click()
+    const items = await until('Change stage menu', () => {
+      const list = [...document.querySelectorAll('.auto-redirect-menu [role^="menuitem"]')]
+      return list.length ? list : undefined
+    })
+    assert(
+      !items.some((el) => /\b(Done|Merge)\b(?! approval)/.test(el.textContent ?? '')),
+      'Unsafe Auto stage menu',
+    )
+    const reviewItem = items.find((el) => (el.textContent ?? '').includes('Review'))
+    assert(reviewItem, 'Review stage missing from Change stage menu')
+    reviewItem.click()
     const cancelChange = await until('Change stage confirmation', () =>
       [...document.querySelectorAll('.confirm-dialog button')].find(
         (b) => b.textContent === 'Cancel',
