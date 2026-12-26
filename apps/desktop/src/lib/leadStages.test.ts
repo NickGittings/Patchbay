@@ -84,7 +84,10 @@ vi.mock('../store', () => ({
   useStore: { getState: vi.fn() },
   projectOf: vi.fn(() => ({ projectId: 'p', components: [{ id: 'api' }] })),
   projectStateOf: vi.fn(() => ({ stories: [], taskWorkspaces: {} })),
-  workspaceOf: vi.fn(() => ({ rootTerminals: [], simple: { startedMs: 1, log: leadPrompts } })),
+  workspaceOf: vi.fn((_state: unknown, task: string | null) => ({
+    rootTerminals: [],
+    simple: { startedMs: 1, log: task === null ? leadPrompts : [] },
+  })),
 }))
 vi.mock('./stories', () => ({
   findStory: vi.fn(async (_project: string, id: string) => ({ id, components: ['api'] })),
@@ -588,6 +591,42 @@ test('a stage accepts a one-off agent and model and shows them in the result', a
     't1',
     'p',
     expect.objectContaining({ modelOverride: 'gpt-5-codex' }),
+  )
+  expect(lastControl()).toMatchObject({
+    kind: 'requestState',
+    state: 'running',
+    result: expect.stringContaining('"agentLabel":"Codex (gpt-5-codex)"'),
+  })
+})
+
+test('startBuild with only a model uses the configured implement role, not the planner', async () => {
+  const codex = {
+    id: 'codex',
+    name: 'Codex',
+    kind: 'agent',
+    command: 'codex',
+    adapter: 'codex',
+  }
+  const claude = {
+    id: 'claude',
+    name: 'Claude',
+    kind: 'agent',
+    command: 'claude',
+    adapter: 'claude',
+  }
+  withSessions({}, [claude, codex])
+  vi.mocked(roleDevice).mockImplementationOnce((_devices, _roles, role) =>
+    (role === 'implement' ? codex : claude) as ReturnType<typeof roleDevice>,
+  )
+  await startLeadStage(team, request('startBuild', 'starting', null, { model: 'gpt-5-codex' }))
+  expect(implementPlannerPlan).toHaveBeenCalledWith(
+    'planner',
+    undefined,
+    undefined,
+    'stay',
+    expect.objectContaining({ projectId: 'p', task: 't1' }),
+    undefined,
+    expect.objectContaining({ id: 'codex', model: 'gpt-5-codex', modelOverride: true }),
   )
   expect(lastControl()).toMatchObject({
     kind: 'requestState',

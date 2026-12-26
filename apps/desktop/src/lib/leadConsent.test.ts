@@ -104,3 +104,20 @@ test('rejects prompts before the clear boundary and empty or unmatched instructi
   expect(() => verifyLeadConsent(team, '   ', 'Merging anyway')).toThrow('instruction')
   expect(verifyLeadConsent(team, 'Run review', 'Starting review').cited).toBe('Run review')
 })
+
+test('reads conversation prompts from the project folder even for a worktree-scoped team', () => {
+  useStore.getState().patchTask('p', null, {
+    simple: {
+      startedMs: 1,
+      log: [prompt('home-1', 10, 'Merge wt-1 anyway')],
+    } as SimpleState,
+  })
+  useStore.getState().patchTask('p', 'wt-1', {
+    simple: { startedMs: 1, log: [] } as SimpleState,
+  })
+  const scoped = { ...team, task: 'wt-1', target: '/p-wt-1' } as unknown as ChatTeam
+  expect(verifyLeadConsent(scoped, 'Merge wt-1 anyway', 'Merging anyway')).toMatchObject({
+    cited: 'Merge wt-1 anyway',
+    entryId: 'home-1',
+  })
+})

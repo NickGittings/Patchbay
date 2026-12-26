@@ -82,6 +82,7 @@ test('chat workflows use the persisted wire values', () => {
     | 'completed'
     | 'uncertain'
     | 'failed'
+    | 'needsUser'
     | 'unknown'
   >()
   expectTypeOf<OwnerKind>().toEqualTypeOf<'chat' | 'auto' | 'unknown'>()

@@ -101,7 +101,7 @@ for line in sys.stdin:
         history.unlink(missing_ok=True)
         report('Stop', reply='History removed for recovery verification.')
     elif worker:
-        state = cli('team')['team']
+        state = cli('team')
         for request in state.get('informationRequests', []):
             if request['recipient'] == worker and request['response'] is None:
                 cli('team-reply', '--id', request['id'], '--text', 'Inspected the baseline. No blockers; validation reported separately.')

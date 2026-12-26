@@ -1,6 +1,6 @@
 import { projectOf, projectStateOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId, type MergeRequest } from '../types'
-import { assigned } from './agentRoles'
+import { assigned, roleDevice } from './agentRoles'
 import { rejectionText } from './agentModels'
 import { controlTeam, readChatTeams, type ChatTeam } from './chatTeams'
 import { verifyLeadConsent } from './leadConsent'
@@ -146,10 +146,11 @@ function leadComponents(team: ChatTeam, named: unknown): string[] | undefined {
 async function startLeadBuild(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
   const planner = planningAgent(team.projectId, team.task)
   if (!planner) throw new Error('Choose an agent for the plan role first')
+  const { devices, agentRoles } = useStore.getState()
   const resolved = resolveStageAgent(
     'implement',
     request.settings,
-    plannerDevice(useStore.getState().devices, planner),
+    roleDevice(devices, agentRoles, 'implement', plannerDevice(devices, planner)),
   )
   const launched = await implementPlannerPlan(
     planner,

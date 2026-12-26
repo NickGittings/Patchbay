@@ -61,6 +61,7 @@ test('portable settings match the Rust list', () => {
     'mergeCleanup',
     'reviewCouncil',
     'chatWorkflow',
+    'readOnlyLead',
   ])
 })
 

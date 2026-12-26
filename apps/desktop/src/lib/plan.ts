@@ -31,6 +31,7 @@ export const agentTerminal = ({
   command,
   adapter,
   model,
+  modelOverride,
   backupModel,
   continuation,
 }: DeviceManifest): TerminalSpec => ({
@@ -41,6 +42,7 @@ export const agentTerminal = ({
   kind: 'agent',
   device: id,
   ...(model ? { model } : {}),
+  ...(modelOverride ? { modelOverride } : {}),
   ...(backupModel ? { backupModel } : {}),
   ...(continuation ? { continuation } : {}),
 })

@@ -815,7 +815,27 @@ test.each(['running', 'paused'] as const)(
 test.each(['running', 'paused'] as const)(
   'setWorktreeCleanup saves the setting while work is %s and reports it',
   async (state) => {
-    const saved = mockRequestDriver('setWorktreeCleanup', { enabled: true })
+    useStore.getState().patchTask('p', null, {
+      simple: {
+        startedMs: 1,
+        selectedAgent: 'lead',
+        log: [
+          {
+            id: 'cleanup-prompt',
+            atMs: 2,
+            stage: 'merge',
+            kind: 'prompt',
+            sessionId: 'lead',
+            text: 'Turn on worktree cleanup',
+            mentions: [],
+          },
+        ],
+      },
+    })
+    const saved = mockRequestDriver('setWorktreeCleanup', {
+      enabled: true,
+      instruction: 'Turn on worktree cleanup',
+    })
     saved.state = state
     await refreshChatTeams('p')
     expect(useStore.getState().workspaceSettings.autoWorktreeCleanup).toBe(true)

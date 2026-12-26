@@ -90,7 +90,7 @@ fn compact_auto_run(run: &Value) -> Value {
     let status = run.get("status").and_then(Value::as_str).unwrap_or("");
     let needs_user = matches!(status, "waitingOnYou" | "paused");
     json!({
-        "worktree": run.get("task").cloned().unwrap_or(Value::Null),
+        "worktree": run.get("worktree").cloned().unwrap_or(Value::Null),
         "branch": run.get("branch").cloned().unwrap_or(Value::Null),
         "runId": run.get("runId").cloned().unwrap_or(Value::Null),
         "ownershipId": run.get("ownershipId").cloned().unwrap_or(Value::Null),
@@ -442,6 +442,12 @@ pub(crate) fn inspect_payload(
         "mode": if team.workflow { "workflow" } else { "chat" },
         "state": team.state,
         "autoWorktreeCleanup": team.auto_worktree_cleanup,
+        "agentRoles": team.agent_roles,
+        "council": {
+            "enabled": team.council.enabled,
+            "members": team.council.members,
+        },
+        "allowAutonomous": team.auto_catalog.get("allowAutonomous").and_then(Value::as_bool).unwrap_or(false),
         "lead": {
             "sessionId": team.lead.session_id,
             "preset": team.lead.preset.id,
@@ -527,7 +533,7 @@ fn inspect_item(
                 .collect();
             let auto_run = runs
                 .iter()
-                .find(|r| r.get("task").and_then(Value::as_str) == task)
+                .find(|r| r.get("worktree").is_some_and(|v| v.as_str() == task))
                 .cloned();
             Ok(json!({
                 "worktree": entry,

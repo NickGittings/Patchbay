@@ -1,4 +1,5 @@
 import { projectStateOf, workspaceOf } from '../store'
+import { LEAD_HOME_TASK } from './chatHome'
 import { useChatHistory } from './chatHistory'
 import type { ChatTeam } from './chatTeams'
 import { displayPromptText, type SimpleEntry } from './simple'
@@ -30,7 +31,7 @@ export function citedExcerpt(text: string, limit = CITED_LIMIT): string {
  */
 function conversationPrompts(team: ChatTeam): Extract<SimpleEntry, { kind: 'prompt' }>[] {
   const state = projectStateOf(team.projectId)
-  const simple = state ? workspaceOf(state, team.task).simple : undefined
+  const simple = state ? workspaceOf(state, LEAD_HOME_TASK).simple : undefined
   const after = simple?.clearBoundary?.atMs ?? -Infinity
   const live = (simple?.log ?? []).filter(
     (e): e is Extract<SimpleEntry, { kind: 'prompt' }> => e.kind === 'prompt' && e.atMs > after,

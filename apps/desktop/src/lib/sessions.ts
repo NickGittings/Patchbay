@@ -740,8 +740,8 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
         const purpose =
           launch.purpose ??
           useStore.getState().sessionRecords.find((r) => r.id === sid)?.spec?.purpose
-        const [handoff, fix] = handoffArgs(launch)
-        await taskRootStart(
+        const trailing = handoffArgs(launch)
+        const base = [
           project,
           fix ? [] : launch.highlighted,
           launch.rootTerminal,
@@ -754,10 +754,10 @@ function launchTerminal(launch: Launch): Promise<string | undefined> {
           purpose,
           launch.chatTeam,
           manual(launch),
-          handoff,
-          fix,
-          ...(purpose === 'chat' ? [readOnlyLeadEnabled()] : []),
-        )
+        ] as const
+        await (purpose === 'chat'
+          ? taskRootStart(...base, trailing[0], trailing[1], readOnlyLeadEnabled())
+          : taskRootStart(...base, ...trailing))
         if (fix) fixSessions.add(sid)
       } else if (runtime?.commandId)
         await executeExtensionCommand(runtime.commandId, [], componentId, project, launch.task)

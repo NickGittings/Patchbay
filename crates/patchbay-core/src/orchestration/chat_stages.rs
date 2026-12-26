@@ -49,7 +49,7 @@ fn running_in(records: &[Record], project: &str, scope: &str, task: Option<&str>
 fn auto_run_for<'a>(auto_runs: &'a [Value], task: Option<&str>) -> Option<&'a Value> {
     auto_runs
         .iter()
-        .find(|run| run.get("task").and_then(Value::as_str) == task)
+        .find(|run| run.get("worktree").is_some_and(|v| v.as_str() == task))
 }
 
 fn auto_status(run: &Value) -> &str {
@@ -493,9 +493,9 @@ mod tests {
         );
         assert_eq!(stages["startAuto"]["canStart"], true);
 
-        // With a paused Auto run, startAuto points at resume/redirect/skip/stop controls.
+        // With a paused Auto run in the real leadAutoCatalog shape (`worktree`), startAuto points at controls.
         let paused_auto = vec![json!({
-            "task": null, "status": "paused", "stage": "review", "runId": "r1"
+            "worktree": null, "status": "paused", "stage": "review", "runId": "r1"
         })];
         let with_auto = worktree_stages(
             &dir,
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(with_plan["startBuild"]["canStart"], true);
 
         let running_auto = vec![json!({
-            "task": null, "status": "running", "stage": "implement", "runId": "r1"
+            "worktree": null, "status": "running", "stage": "implement", "runId": "r1"
         })];
         let owned_stages = worktree_stages(
             &dir,
@@ -555,6 +555,37 @@ mod tests {
                 "{stage}"
             );
         }
+
+        // An Auto run in a named worktree blocks that worktree without leaking onto main.
+        let wt_auto = vec![json!({
+            "worktree": "login", "status": "running", "stage": "implement", "runId": "r2"
+        })];
+        let main_with_wt_auto = worktree_stages(
+            &dir,
+            &team,
+            std::slice::from_ref(&lead),
+            None,
+            &dir,
+            Some("feat/x"),
+            &wt_auto,
+        );
+        assert_eq!(main_with_wt_auto["startBuild"]["canStart"], true);
+        let wt_owned = worktree_stages(
+            &dir,
+            &team,
+            std::slice::from_ref(&lead),
+            Some("login"),
+            &dir,
+            Some("feat/login"),
+            &wt_auto,
+        );
+        assert_eq!(wt_owned["startBuild"]["canStart"], false);
+        assert!(
+            wt_owned["startBuild"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Auto run")
+        );
 
         // Dirty worktree blocks startMerge with commitSource + instruction guidance.
         std::fs::write(dir.join("dirty.txt"), "uncommitted").unwrap();

@@ -534,3 +534,35 @@ test('a backup stopped again because its review ended is not reported as a switc
   expect(handover.launched).not.toHaveBeenCalled()
   expect(handover.failed).toHaveBeenCalledTimes(1)
 })
+
+test('a one-off reviewer model override reaches reviewAgentStart instead of the role default', async () => {
+  const claudeDevice = {
+    id: 'claude',
+    name: 'Claude',
+    command: 'claude',
+    kind: 'agent' as const,
+    adapter: 'claude' as const,
+    category: 'Agents',
+    source: 'builtin' as const,
+  }
+  vi.mocked(useStore.getState).mockReturnValue({
+    sessionRecords: [],
+    sessions: {},
+    devices: [claudeDevice],
+    agentRoles: { review: ['claude'] },
+    workspaceSettings: { agentModels: { review: { claude: 'claude-sonnet-4-5' } } },
+  } as unknown as ReturnType<typeof useStore.getState>)
+  vi.mocked(reviewAgentStart).mockClear().mockResolvedValue('review-session')
+  const r = {
+    ...request(),
+    action: 'startReview' as const,
+    settings: { reviewers: [{ agent: 'claude', model: 'claude-opus-4-6' }] },
+  }
+  await driveCouncil(team, r)
+  expect(reviewAgentStart).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ branch: 'feature', base: 'main' }),
+    expect.objectContaining({ id: 'claude', model: 'claude-opus-4-6', modelOverride: true }),
+    expect.any(String),
+  )
+})
