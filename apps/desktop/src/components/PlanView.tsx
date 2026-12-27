@@ -116,7 +116,7 @@ function ChevronIcon() {
 
 function plannerActivity(sid: string | undefined) {
   const session = sid ? useStore.getState().sessions[sid] : undefined
-  return `${session?.running ? 1 : 0}:${session?.status?.agent?.state ?? ''}:${session?.replies?.length ?? 0}:${session?.activity?.at(-1)?.sequence ?? 0}`
+  return `${sid ?? ''}:${session?.running ? 1 : 0}:${session?.status?.agent?.state ?? ''}:${session?.replies?.length ?? 0}:${session?.activity?.at(-1)?.sequence ?? 0}`
 }
 
 export default function PlanView() {
@@ -345,7 +345,7 @@ export default function PlanView() {
   const [plannerSignal, setPlannerSignal] = useState(() => plannerActivity(sid))
   useEffect(() => {
     let last = plannerActivity(sid)
-    let timer: ReturnType<typeof setTimeout>
+    let timer = setTimeout(() => setPlannerSignal(last), 1000)
     const unsubscribe = useStore.subscribe((state, previous) => {
       if (!sid || state.sessions[sid] === previous.sessions[sid]) return
       const signal = plannerActivity(sid)

@@ -297,3 +297,65 @@ test.each([
     expect(markup.includes('planner-stale-action')).toBe(restarts)
   },
 )
+
+test('switching planners refreshes the plan even with matching activity or a pending timer', async () => {
+  vi.mocked(planRead).mockResolvedValue({ text: 'v1', cut: false })
+  useStore.setState({
+    devices: [
+      {
+        id: 'claude',
+        name: 'Claude',
+        command: 'claude',
+        kind: 'agent',
+        source: 'builtin',
+        category: 'agents',
+      },
+      {
+        id: 'codex',
+        name: 'Codex',
+        command: 'codex',
+        kind: 'agent',
+        source: 'builtin',
+        category: 'agents',
+      },
+    ],
+    agentRoles: { plan: ['claude', 'codex'] },
+  })
+  const claudeSid = plannerSessionId('claude', 'p', null)
+  const codexSid = plannerSessionId('codex', 'p', null)
+  useStore.setState({
+    sessions: {
+      [claudeSid]: { running: true, activity: [{ sequence: 1 }] } as never,
+      [codexSid]: { running: true, activity: [{ sequence: 1 }] } as never,
+    },
+    planActive: 'claude',
+  })
+
+  renderAndFlush()
+  await flushMicrotasks()
+  const readsAfterMount = vi.mocked(planRead).mock.calls.length
+
+  // Both planners have identical running/state/reply/sequence values: switching still refreshes.
+  useStore.setState({ planActive: 'codex' })
+  renderAndFlush()
+  vi.advanceTimersByTime(1000)
+  renderAndFlush()
+  await flushMicrotasks()
+  const readsAfterSwitch = vi.mocked(planRead).mock.calls.length
+  expect(readsAfterSwitch).toBeGreaterThan(readsAfterMount)
+
+  // Activity on Codex followed by switching back to Claude within 1s still refreshes the plan.
+  useStore.setState((s) => ({
+    sessions: {
+      ...s.sessions,
+      [codexSid]: { running: true, activity: [{ sequence: 2 }] } as never,
+    },
+  }))
+  vi.advanceTimersByTime(200)
+  useStore.setState({ planActive: 'claude' })
+  renderAndFlush()
+  vi.advanceTimersByTime(1000)
+  renderAndFlush()
+  await flushMicrotasks()
+  expect(vi.mocked(planRead).mock.calls.length).toBeGreaterThan(readsAfterSwitch)
+})

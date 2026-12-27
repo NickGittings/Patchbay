@@ -212,3 +212,76 @@ test('badges ignore activity, coalesce status while publishing slow results and 
     vi.useRealTimers()
   }
 })
+
+test('unchanged badges keep their order and store reference regardless of provider completion order', async () => {
+  const second = {
+    ...extension,
+    id: 'test.second',
+    manifest: {
+      ...extension.manifest,
+      activationEvents: ['onView:second'],
+      contributes: { commands: [], views: [{ id: 'second' }] },
+    },
+  } as unknown as Extension
+  const project = useStore.getState().toProject()
+  useStore.getState().loadProject({
+    ...project,
+    projectId: 'badges-order',
+    components: [
+      ...project.components,
+      {
+        id: 'api',
+        name: 'API',
+        notes: '',
+        kind: 'service',
+        path: 'api',
+        position: { x: 100, y: 0 },
+        terminals: [],
+      },
+    ],
+  })
+  useStore.setState((s) => ({ extensions: { ...s.extensions, extensions: [extension, second] } }))
+  const firstFrame = await activate()
+  const secondStarted = activateView('second')
+  await vi.waitFor(() => expect(frames.length).toBe(2))
+  post(frames[1], { method: 'ready' })
+  await secondStarted
+  const secondFrame = frames[1]
+  await new Promise((r) => setTimeout(r, 350))
+  vi.useFakeTimers()
+  const calls = (frame: Frame) => frame.received.filter((m) => m.key === 'badges')
+  try {
+    post(firstFrame, { id: ++id, method: 'badges.register', args: [] })
+    post(secondFrame, { id: ++id, method: 'badges.register', args: [] })
+    useStore.getState().setGitChanges({ app: 1 })
+    await vi.advanceTimersByTimeAsync(350)
+    // Reply to second provider before first provider across both components.
+    post(secondFrame, { reply: calls(secondFrame)[0].id, result: { text: 'two-app' } })
+    await vi.advanceTimersByTimeAsync(0)
+    post(secondFrame, { reply: calls(secondFrame)[1].id, result: { text: 'two-api' } })
+    await vi.advanceTimersByTimeAsync(0)
+    post(firstFrame, { reply: calls(firstFrame)[0].id, result: { text: 'one-app' } })
+    await vi.advanceTimersByTimeAsync(0)
+    post(firstFrame, { reply: calls(firstFrame)[1].id, result: { text: 'one-api' } })
+    await vi.advanceTimersByTimeAsync(0)
+    const firstSnapshot = useStore.getState().extensionBadges
+    expect(Object.keys(firstSnapshot)).toEqual(['app', 'api'])
+    expect(firstSnapshot.app.map((b) => b.text)).toEqual(['one-app', 'two-app'])
+    expect(firstSnapshot.api.map((b) => b.text)).toEqual(['one-api', 'two-api'])
+
+    // Refresh again with first provider replying before second provider: store reference must not change.
+    useStore.getState().setGitChanges({ app: 2 })
+    await vi.advanceTimersByTimeAsync(2200)
+    post(firstFrame, { reply: calls(firstFrame)[2].id, result: { text: 'one-app' } })
+    await vi.advanceTimersByTimeAsync(0)
+    post(firstFrame, { reply: calls(firstFrame)[3].id, result: { text: 'one-api' } })
+    await vi.advanceTimersByTimeAsync(0)
+    post(secondFrame, { reply: calls(secondFrame)[2].id, result: { text: 'two-app' } })
+    await vi.advanceTimersByTimeAsync(0)
+    post(secondFrame, { reply: calls(secondFrame)[3].id, result: { text: 'two-api' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useStore.getState().extensionBadges).toBe(firstSnapshot)
+  } finally {
+    vi.useRealTimers()
+  }
+})

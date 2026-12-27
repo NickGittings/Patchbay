@@ -703,10 +703,10 @@ export default function SimpleComposer({
     }
   }
   // The agent's own hook naming the message settles a delivery whose reply was lost.
-  const unconfirmedSession = useStore((s) =>
-    ui.unconfirmed ? s.sessions[ui.unconfirmed.sessionId] : undefined,
+  const confirmed = useStore(
+    (s) =>
+      !!ui.unconfirmed && deliveryConfirmed(ui.unconfirmed, s.sessions[ui.unconfirmed.sessionId]),
   )
-  const confirmed = !!ui.unconfirmed && deliveryConfirmed(ui.unconfirmed, unconfirmedSession)
   const sendRef = useRef<typeof send | undefined>(undefined)
   useEffect(() => {
     sendRef.current = send

@@ -41,6 +41,7 @@ import { worktreeIdentity, worktreeLabel } from '../lib/workBlocker'
 import { useChatModeWorkflow } from '../lib/useChatModeWorkflow'
 import { useChatIdentity } from '../lib/chatIdentity'
 import { resumedSummary, useTeamAutoResume } from '../lib/teamAutoResume'
+import { finishAnimations } from '../lib/useChatFollow'
 import { stopTerminal } from '../lib/sessions'
 import { reviewPrune } from '../lib/ipc'
 import { focusTerminal } from '../lib/terminals'
@@ -139,9 +140,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const chatRef = useRef<HTMLDivElement>(null)
   // A project switch remounts existing entries. Only later arrivals should enter.
   useLayoutEffect(() => {
-    for (const animation of chatRef.current?.getAnimations({ subtree: true }) ?? []) {
-      if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish()
-    }
+    finishAnimations(chatRef.current)
   }, [])
   const composerActionsRef = useRef<ComposerRetryHandle | null>(null)
   // The conversation's workflow controls belong to the lead's team in the project folder whichever

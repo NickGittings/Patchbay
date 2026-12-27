@@ -108,7 +108,7 @@ export default function ChatModeTimeline({
     ),
     inputKey,
   ])
-  const { threadRef, following, unread, jump, onScroll } = useChatFollow(
+  const { threadRef, following, unread, jump, onScroll, onReveal } = useChatFollow(
     key,
     JSON.stringify([simple?.startedMs, simple?.clearBoundary?.atMs, simple?.coordinationHandoff]),
     replies,
@@ -122,9 +122,10 @@ export default function ChatModeTimeline({
       const section = block.closest<HTMLDetailsElement>('details.simple-section')
       if (section) section.open = true
       block.scrollIntoView({ block: 'nearest' })
+      onReveal()
       useStore.getState().setRevealed(null)
     }
-  }, [revealed, key, contentKey, threadRef])
+  }, [revealed, key, contentKey, threadRef, onReveal])
   const fileOrder = items
     .filter((i): i is Extract<TimelineItem, { kind: 'files' }> => i.kind === 'files')
     .map((i) => `files:${i.taskId}`)
