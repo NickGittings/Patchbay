@@ -312,7 +312,8 @@ test('the watcher checks for damage only on failure and clears it after recovery
   const damage = { file: 'orchestration.json', reason: 'bad json', previousMs: null }
   let broken = true
   vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === 'provider_runs' && broken) throw Error('parse')
+    if (command === 'chat_teams' && broken) throw Error('parse')
+    if (command === 'chat_teams') return { revision: 'stable', teams: [], runs: [] } as never
     return (command === 'orchestration_damage' ? damage : []) as never
   })
   vi.useFakeTimers()
@@ -344,6 +345,7 @@ test('the watcher reports a project another Patchbay coordinates until it can dr
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (elsewhere && (command === 'provider_runs' || command === 'chat_teams'))
       throw DRIVEN_ELSEWHERE
+    if (command === 'chat_teams') return { revision: 'stable', teams: [], runs: [] } as never
     return [] as never
   })
   vi.useFakeTimers()
@@ -372,6 +374,7 @@ test('an unresolved project does not delay other projects or overlap itself', as
       polls.push(projectId)
       if (projectId === 'a') return new Promise<never>(() => {})
     }
+    if (command === 'chat_teams') return { revision: 'stable', teams: [], runs: [] } as never
     return [] as never
   })
   vi.useFakeTimers()
@@ -379,6 +382,7 @@ test('an unresolved project does not delay other projects or overlap itself', as
   try {
     await vi.advanceTimersByTimeAsync(1600)
     expect(polls).toEqual(['a', 'b', 'b'])
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'provider_runs')).toBe(false)
   } finally {
     stop()
     vi.useRealTimers()

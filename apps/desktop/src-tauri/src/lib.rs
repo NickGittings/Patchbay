@@ -4709,6 +4709,7 @@ pub fn run() {
                 orchestration::orchestration_recover,
                 session_history_recover,
                 orchestration::provider_runs,
+                orchestration::provider_run_read,
                 orchestration::provider_run_create,
                 orchestration::provider_run_control,
                 orchestration::provider_job_start,
@@ -5745,7 +5746,7 @@ async fn project_close(state: State<'_, AppState>, project_id: String) -> CmdRes
         orchestration::restored(&project_id)
             .lock()
             .unwrap()
-            .release(&project_id);
+            .release();
         Ok(())
     })
     .await

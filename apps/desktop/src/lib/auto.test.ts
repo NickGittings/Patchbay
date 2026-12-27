@@ -40,6 +40,14 @@ vi.mock('./orchestration', async (original) => ({
   createProviderRun: vi.fn(),
   controlProviderRun: vi.fn(),
   driveProviderRuns: vi.fn(),
+  findProviderRun: async (
+    project: string,
+    id: string,
+    live?: import('./orchestration').ProviderRun[],
+  ) =>
+    (live ?? (await (await import('./orchestration')).providerRuns(project)))?.find(
+      (r) => r.id === id,
+    ),
   providerRuns: vi.fn(),
 }))
 vi.mock('./ipc', () => ({

@@ -64,10 +64,12 @@ impl From<bool> for Restoring {
 }
 use std::sync::Mutex;
 
+mod archive;
 pub mod chat;
 pub(crate) mod chat_settings;
 pub(crate) mod chat_stages;
 pub(crate) mod chat_view;
+pub mod poll;
 
 static PROCESS_DRIVER_TOKEN: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
@@ -492,6 +494,8 @@ pub enum Control {
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
+    ledger: Option<archive::Ledger>,
+    #[serde(default)]
     teams: Vec<chat::Team>,
     #[serde(default)]
     owners: Vec<chat::Owner>,
@@ -525,11 +529,13 @@ fn load_adopting(root: &Path) -> Result<(Store, bool)> {
             if e.downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
         {
-            return Ok((Store::default(), false));
+            Store::default()
         }
         Err(e) => return Err(e),
     };
-    let mut adopted = false;
+    let rebuild = store.ledger.is_none() && path.with_file_name(archive::ARCHIVE).try_exists()?;
+    archive::attach(&path, &mut store)?;
+    let mut adopted = rebuild;
     let mut damaged = Vec::new();
     for r in &mut store.runs {
         for j in &mut r.jobs {
@@ -634,7 +640,7 @@ fn sweep(root: &Path, store: &Store) {
 
 fn save(root: &Path, store: &Store) -> Result<()> {
     let path = file(root)?;
-    let bytes = serde_json::to_vec_pretty(store)?;
+    let bytes = serde_json::to_vec(store)?;
     let _ = recovery::keep_previous(&path);
     crate::workspace::atomic_write(&path, &bytes)
 }
@@ -665,9 +671,23 @@ pub fn recover(root: &Path, choice: Choice) -> Result<()> {
     }
     let path = file(root)?;
     if matches!(choice, Choice::SetAside) {
-        return recovery::set_aside(&path);
+        // A fresh store must not adopt the old one's archived rounds and messages.
+        let archive = path.with_file_name(archive::ARCHIVE);
+        let kept = recovery::damaged_path(&archive)?;
+        let moved = match fs::rename(&archive, &kept) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+        return recovery::set_aside(&path).inspect_err(|_| {
+            if moved {
+                let _ = fs::rename(&kept, &archive);
+            }
+        });
     }
     let mut store = read_store(&recovery::previous(&path))?;
+    store.ledger = None;
+    archive::attach(&path, &mut store)?;
     for project in store
         .teams
         .iter()
@@ -711,7 +731,7 @@ pub fn recover(root: &Path, choice: Choice) -> Result<()> {
             }
         }
     }
-    recovery::replace_damaged(&path, &serde_json::to_vec_pretty(&store)?)
+    recovery::replace_damaged(&path, &serde_json::to_vec(&store)?)
 }
 fn modify<T>(root: &Path, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
     let _guard = store_lock(root)?;
@@ -911,7 +931,7 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
         revision_of_roots(&root, &source_roots)
     });
     modify(Path::new(&project.root), |store| {
-        if let Some(existing) = store.runs.iter().find(|r| r.id == draft.id) {
+        if let Some(existing) = archive::lookup(Path::new(&project.root), store, &draft.id)? {
             ensure!(
                 existing.project_id == project_id
                     && existing.task == draft.task
@@ -974,11 +994,15 @@ pub fn list(root: &Path, project_id: &str) -> Result<Vec<Run>> {
         .filter(|r| r.project_id == project_id)
         .collect())
 }
+/// Read a hot or archived provider run.
+/// # Errors
+/// Fails if history cannot be read.
+pub fn find(root: &Path, project_id: &str, id: &str) -> Result<Option<Run>> {
+    let _guard = store_lock(root)?;
+    Ok(archive::lookup(root, &load(root)?, id)?.filter(|r| r.project_id == project_id))
+}
 pub fn read(root: &Path, project_id: &str, id: &str) -> Result<Run> {
-    list(root, project_id)?
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| anyhow!("Unknown provider run"))
+    find(root, project_id, id)?.ok_or_else(|| anyhow!("Unknown provider run"))
 }
 /// Validation and review of a target wait for its complete implementation assignment list.
 /// A paused run still holds them back, and the refusal says how to release it.

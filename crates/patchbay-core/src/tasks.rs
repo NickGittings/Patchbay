@@ -861,6 +861,57 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_worktree_creation_does_not_block_another_repository() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+        let (slow, fast) = (Fixture::new(), Fixture::new());
+        let (Some(slow_root), Some(fast_root)) = (slow.repo(), fast.repo()) else {
+            return;
+        };
+        let gate = |name: &str| slow.0.join(name);
+        let hook = slow_root.join(".git/hooks/post-checkout");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let script = format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.01; done\n",
+            gate("entered").display(),
+            gate("release").display()
+        );
+        fs::write(&hook, script).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let start = |root: PathBuf| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let draft = TaskDraft {
+                    title: "work".into(),
+                    branch: "work".into(),
+                    base: None,
+                    components: vec![],
+                };
+                tx.send(create(&root, draft).map(|t| t.branch))
+            });
+            rx
+        };
+        let held = start(slow_root);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !gate("entered").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let entered = gate("entered").exists();
+        let other = start(fast_root).recv_timeout(Duration::from_secs(10));
+        let early = held.try_recv();
+        // Release the hook before any assertion, so a failure can't leave Git hanging.
+        fs::write(gate("release"), "").unwrap();
+        let finished = held.recv_timeout(Duration::from_secs(10));
+        assert!(entered && early.is_err());
+        assert_eq!(
+            other.expect("creation waited").unwrap().as_deref(),
+            Some("work")
+        );
+        assert_eq!(finished.unwrap().unwrap().as_deref(), Some("work"));
+    }
+
     #[test]
     fn setup_captures_configuration_and_preserves_local_lifecycle() {
         use crate::session::Request;

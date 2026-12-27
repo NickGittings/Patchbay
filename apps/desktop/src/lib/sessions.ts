@@ -1,3 +1,4 @@
+import { forgetCoordination } from './chatRevisions'
 import { inputFailure } from './terminals'
 import { preparingBuilds, BUILD_UNCERTAIN } from './buildTransition'
 import { buildControl } from './ipc'
@@ -282,7 +283,10 @@ export function listenForTerminals() {
   const unsubscribe = useStore.subscribe((state, previous) => {
     if (state.projects === previous.projects) return
     for (const id of Object.keys(previous.projects))
-      if (!state.projects[id]) forgetProjectSessions(id)
+      if (!state.projects[id]) {
+        forgetCoordination(id)
+        forgetProjectSessions(id)
+      }
   })
   listening = Promise.all([
     onTerminalEvent(handleTerminalEvent),
@@ -1828,7 +1832,10 @@ export function reconcileSessions(force = true): Promise<void> {
           ? { serviceRetirement: 'idle' as const, serviceRetirementError: undefined }
           : {}),
       })
-      if (reconnecting) window.dispatchEvent(new Event(RECONNECTED_EVENT))
+      if (reconnecting) {
+        forgetCoordination()
+        window.dispatchEvent(new Event(RECONNECTED_EVENT))
+      }
     } catch (e) {
       useStore.setState({ serviceConnected: false })
       throw e

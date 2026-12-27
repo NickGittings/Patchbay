@@ -21,6 +21,14 @@ vi.mock('./ipc', () => ({
 vi.mock('./sessions', () => ({ startTerminal: vi.fn() }))
 vi.mock('./tasks', () => ({ refreshTasks: vi.fn() }))
 vi.mock('./orchestration', () => ({
+  findProviderRun: async (
+    project: string,
+    id: string,
+    live?: import('./orchestration').ProviderRun[],
+  ) =>
+    (live ?? (await (await import('./orchestration')).providerRuns(project)))?.find(
+      (r) => r.id === id,
+    ),
   providerRuns: vi.fn(),
   createProviderRun: vi.fn(),
   startProviderJob: vi.fn(),

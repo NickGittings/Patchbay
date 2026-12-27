@@ -2076,7 +2076,7 @@ impl Service {
         // works for resumed conversations, including native review follow-ups.
         let runtime_command =
             crate::context::runtime_command(metadata.kind, &spec.command, &spec.env)?;
-        let mut keys = repos(&spec.cwd)?;
+        let mut keys = repos(&spec.cwd);
         keys.push(project_key(&metadata.project_id));
         let _operation = self.operation(keys)?;
         let admission = self.admission.lock().unwrap();
@@ -2961,7 +2961,7 @@ impl Service {
                 expected_branch,
                 action,
             } => {
-                let _operation = self.operation(repos(Path::new(&root))?)?;
+                let _operation = self.operation(repos(Path::new(&root)))?;
                 serde_json::to_value(crate::branches::apply_if_idle(
                     &root,
                     &expected_head,
@@ -2971,7 +2971,7 @@ impl Service {
                 )?)?
             }
             Request::MergeCleanup { project, request } => {
-                let _operation = self.operation(repos(Path::new(&project.root))?)?;
+                let _operation = self.operation(repos(Path::new(&project.root)))?;
                 crate::merges::cleanup_if_idle(&project, &request, &self.summaries())?;
                 serde_json::Value::Null
             }
@@ -3072,7 +3072,7 @@ impl Service {
                 transition,
             } => {
                 let _operation = self.operation({
-                    let mut keys = repos(Path::new(&root))?;
+                    let mut keys = repos(Path::new(&root));
                     keys.push(project_key(&project_id));
                     keys
                 })?;
@@ -7307,6 +7307,15 @@ mod tests {
         });
         waiting.recv_timeout(Duration::from_secs(5)).unwrap();
         let premature = result.recv_timeout(Duration::from_millis(100));
+        // Another project keeps launching and stopping while Git is held here.
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let other = overlapping(&service, move |service| {
+            let (mut metadata, spec) = restart_fixture(&elsewhere, "cat");
+            metadata.project_id = "other".into();
+            let id = service.start("other".into(), metadata, spec)?;
+            service.handle("1", Request::Stop { id })
+        });
         // Always release the hook before assertions, so a regression cannot leave Git hanging.
         std::fs::write(repo.join(".git/hooks/release"), "").unwrap();
         let checkout_result = checkout.join().unwrap().unwrap();
@@ -7334,6 +7343,118 @@ mod tests {
             matches!(premature, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
             "launch completed during checkout"
         );
+        other.expect("another project waited for Git").unwrap();
+    }
+
+    /// Run `work` on its own thread; `None` if something held elsewhere keeps it waiting.
+    fn overlapping<T: Send + 'static>(
+        service: &Arc<Service>,
+        work: impl FnOnce(&Arc<Service>) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let service = service.clone();
+        std::thread::spawn(move || tx.send(work(&service)));
+        rx.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_lookups_wait_only_for_their_own_launch() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let mut ids = Vec::new();
+        for project in ["a", "b"] {
+            let (mut metadata, mut spec) = restart_fixture(&dir, "cat");
+            metadata.project_id = project.into();
+            metadata.conversation_id = None;
+            spec.env
+                .insert(crate::agent_bridge::TOKEN_ENV.into(), project.into());
+            ids.push(service.start(project.into(), metadata, spec).unwrap());
+        }
+        let lookup = |token: &'static str| {
+            move |service: &Arc<Service>| -> Option<AgentSession> {
+                let token = token.into();
+                let found = service.handle("1", Request::AgentSession { token });
+                serde_json::from_value(found.unwrap()).unwrap()
+            }
+        };
+        // Everything a launch, a prompt and an interrupt of `a` hold, held at once.
+        let operation = service.operation(vec![project_key("a")]).unwrap();
+        let input = service.input(&ids[0]).unwrap();
+        let (metadata, spec) = restart_fixture(&dir, "cat");
+        service
+            .spawning
+            .lock()
+            .unwrap()
+            .insert(ids[0].clone(), Reservation::new("next", &metadata, &spec));
+        let ticket = operations::Ticket(&service, ids[0].clone());
+        let other = overlapping(&service, lookup("b"));
+        let (tx, own) = std::sync::mpsc::channel();
+        let waiting = service.clone();
+        std::thread::spawn(move || tx.send(lookup("a")(&waiting)).unwrap());
+        let early = own.recv_timeout(Duration::from_millis(100));
+        drop(ticket);
+        let found = own.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop((operation, input));
+        for id in &ids {
+            service.pty.stop(id);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            other.expect("lookup waited for another agent").unwrap().id,
+            ids[1]
+        );
+        assert!(early.is_err(), "lookup answered during its own launch");
+        assert_eq!(found.unwrap().id, ids[0]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_exclusive_launches_admit_exactly_one() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        private_dir(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let launches: Vec<_> = [("a", dir.clone()), ("b", nested)]
+            .into_iter()
+            .map(|(project, cwd)| {
+                let (service, barrier) = (service.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    let (mut metadata, mut spec) = restart_fixture(&cwd, "cat");
+                    metadata.project_id = project.into();
+                    metadata.conversation_id = None;
+                    spec.exclusive_cwd = true;
+                    barrier.wait();
+                    service.start(project.into(), metadata, spec)
+                })
+            })
+            .collect();
+        let results: Vec<_> = launches.into_iter().map(|l| l.join().unwrap()).collect();
+        for id in results.iter().flatten() {
+            service.pty.stop(id);
+        }
+        let reserved = service.spawning.lock().unwrap().len();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(results.iter().flatten().count(), 1, "{results:?}");
+        let error = results.into_iter().find_map(Result::err).unwrap();
+        assert!(error.to_string().contains(WORKTREE_BUSY), "{error}");
+        assert_eq!(reserved, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_a_broken_repository_still_opens_a_terminal() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        std::fs::write(dir.join(".git"), "gitdir: /nonexistent/pruned").unwrap();
+        let service = Service::load(&dir).unwrap();
+        let (metadata, spec) = restart_fixture(&dir, "cat");
+        let id = service.start("shell".into(), metadata, spec).unwrap();
+        service.pty.stop(&id);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]

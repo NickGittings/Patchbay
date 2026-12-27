@@ -58,7 +58,7 @@ import {
 import {
   controlProviderRun,
   hasFailedJob,
-  providerRuns,
+  findProviderRun,
   type ProviderJob,
   type ProviderRun,
 } from './orchestration'
@@ -415,7 +415,7 @@ async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: 
         job: job.id,
         terminal: jobTerminal(run, job, agentTerminal(preset)),
       })
-      const latest = (await providerRuns(projectId)).find((r) => r.id === run.id)
+      const latest = await findProviderRun(projectId, run.id)
       // Core keeps the run paused, and refuses to resume it, until every failed job is retried.
       if (latest?.state === 'paused' && !hasFailedJob(latest))
         await controlProviderRun(projectId, run.id, { kind: 'resume' })

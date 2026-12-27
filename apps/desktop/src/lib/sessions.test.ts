@@ -48,6 +48,7 @@ vi.mock('./planDrafts', () => ({ savePlanDraft: vi.fn(async () => {}) }))
 vi.mock('./windows', () => ({ showsSession: vi.fn() }))
 vi.mock('./git', () => ({ requestGitRefresh: vi.fn() }))
 vi.mock('./terminals', () => ({
+  inputFailure: vi.fn(),
   disposeAll: vi.fn(),
   disposeTerminal: vi.fn(),
   hasTerminal: vi.fn(() => false),

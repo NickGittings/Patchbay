@@ -88,10 +88,22 @@ export const hasFailedJob = (run: Pick<ProviderRun, 'coordinator' | 'jobs'>) =>
   [run.coordinator, ...run.jobs].some((job) => job?.state === 'failed')
 export const providerRuns = (projectId: string) =>
   invoke<ProviderRun[]>('provider_runs', { projectId })
+export async function findProviderRun(projectId: string, id: string, live?: ProviderRun[]) {
+  return (
+    (live ?? (await providerRuns(projectId))).find((r) => r.id === id) ??
+    (await invoke<ProviderRun | null>('provider_run_read', { projectId, id })) ??
+    undefined
+  )
+}
 export const controlProviderRun = (projectId: string, id: string, control: ProviderControl) =>
   invoke<ProviderRun>('provider_run_control', { projectId, id, control })
-export const startProviderJob = async (project: Project, id: string, job: string) => {
-  const run = (await providerRuns(project.projectId!)).find((r) => r.id === id)
+export const startProviderJob = async (
+  project: Project,
+  id: string,
+  job: string,
+  known?: ProviderRun,
+) => {
+  const run = known ?? (await findProviderRun(project.projectId!, id))
   const target = [run?.coordinator, ...(run?.jobs ?? [])].find((j) => j?.id === job)
   if (target) {
     try {
@@ -209,12 +221,16 @@ export function readyJobs(run: ProviderRun) {
 }
 /** One scheduler per project; the backend reserves each launch before spawning it. */
 const driving = new Set<string>()
-export async function driveProviderRuns(projectId: string): Promise<ProviderRun[]> {
-  if (driving.has(projectId)) return providerRuns(projectId)
+export async function driveProviderRuns(
+  projectId: string,
+  polled?: ProviderRun[],
+): Promise<ProviderRun[]> {
+  if (driving.has(projectId)) return polled ?? providerRuns(projectId)
   driving.add(projectId)
   try {
-    const runs = await providerRuns(projectId)
-    useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+    let launched = false
+    const runs = polled ?? (await providerRuns(projectId))
+    if (!polled) useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
     await routeCompletedTaskResults(projectId, useChatTeams.getState().teams[projectId] ?? [], runs)
     const project = projectOf(projectId)
     if (!project) return runs
@@ -255,9 +271,13 @@ export async function driveProviderRuns(projectId: string): Promise<ProviderRun[
         ...ready.filter((j) => j.resultKind !== 'task').slice(0, capacity),
       ]
       // Start all independent jobs even if one fails; successful findings/work survive.
-      await Promise.allSettled(toLaunch.map((job) => startProviderJob(project, run.id, job.id)))
+      if (toLaunch.length) launched = true
+      await Promise.allSettled(
+        toLaunch.map((job) => startProviderJob(project, run.id, job.id, run)),
+      )
     }
-    if (runs.some((run) => readyJobs(run).length)) await reconcileFreshSessions().catch(() => {})
+    if (!launched) return runs
+    await reconcileFreshSessions().catch(() => {})
     const updated = await providerRuns(projectId)
     useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: updated } }))
     return updated
@@ -285,7 +305,8 @@ export function watchProviderRuns() {
       else failed = true
     }
     await refreshChatTeams(id).catch(refused)
-    await driveProviderRuns(id).catch(refused)
+    if (!failed && !elsewhere)
+      await driveProviderRuns(id, useChatTeams.getState().runs[id] ?? []).catch(refused)
     if (elsewhere !== !!useStore.getState().drivenElsewhere[id]) {
       const next = { ...useStore.getState().drivenElsewhere }
       if (elsewhere) next[id] = true

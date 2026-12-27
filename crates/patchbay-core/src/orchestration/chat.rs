@@ -446,6 +446,8 @@ fn set_role_model(models: &AgentModels, worker: &mut TerminalSpec, kind: ResultK
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
+    #[serde(skip)]
+    pub(super) archived: BTreeMap<String, String>,
     pub id: String,
     pub project_id: String,
     pub task: Option<String>,
@@ -1031,6 +1033,7 @@ pub fn initialize(
         ensure_available(s, project, target, true)?;
         let briefing = r.briefing_backup.as_deref().unwrap_or_default();
         let mut t = Team {
+            archived: Default::default(),
             id: new_id(),
             project_id: project.into(),
             task,
@@ -1263,6 +1266,9 @@ pub fn list(root: &Path, project: &str) -> Result<Vec<Team>> {
 const MESSAGE_ID_LIMIT: usize = ID_LIMIT + 32;
 const ASK_PREFIX: &str = "ask-";
 
+fn has_message(t: &Team, id: &str) -> bool {
+    t.archived.contains_key(id) || t.messages.iter().any(|m| m.id == id)
+}
 fn append(
     t: &mut Team,
     id: String,
@@ -1282,6 +1288,13 @@ fn append(
                 && m.recipient == recipient
                 && m.assignment == assignment
                 && m.text == text,
+            "Message identity has different contents"
+        );
+        return Ok(());
+    }
+    if let Some(saved) = t.archived.get(&id) {
+        ensure!(
+            *saved == archive::digest(sender, recipient, &assignment, &text),
             "Message identity has different contents"
         );
         return Ok(());
@@ -1317,7 +1330,7 @@ const CHAT_MODE_HEADING: &str = "#### Chat mode";
 /// A pre-redirect lead needs one update even if it already knows both modes.
 const AUTO_ROLE_MARKER: &str = "`team.autoCatalog.runs`";
 /// A pre-compact-summary / pre-strict-settings lead needs one update even if it has `AUTO_ROLE_MARKER`.
-const LEAD_CONTRACT_MARKER: &str = "Unknown setting keys and wrong types are rejected.";
+pub(super) const LEAD_CONTRACT_MARKER: &str = "Unknown setting keys and wrong types are rejected.";
 /// Whether a briefing carries the current lead role.
 pub(crate) fn has_current_role(briefing: &str) -> bool {
     briefing.contains(LEAD_ROLE_HEADING)
@@ -2202,7 +2215,7 @@ fn command_inner(
                     );
                 }
                 valid_id(&id)?;
-                if let Some(existing) = s.runs.iter().find(|r| r.id == id) {
+                if let Some(existing) = archive::lookup(root, s, &id)? {
                     ensure!(
                         existing.chat_team.as_deref() == Some(&t.id),
                         "Round identity belongs to another team"
@@ -2232,9 +2245,9 @@ fn command_inner(
                 );
                 ensure!(!assignments.is_empty(), "Create at least one assignment");
                 ensure!(
-                    assignments
-                        .iter()
-                        .all(|a| member(s, &t, &a.id).is_none() && a.id != LEAD_RECIPIENT),
+                    assignments.iter().all(|a| member(s, &t, &a.id).is_none()
+                        && !archive::used(s, &t, &a.id)
+                        && a.id != LEAD_RECIPIENT),
                     "Assignment IDs must be unique across team rounds"
                 );
                 let (run_task, run_target) = if let Some(wt) = worktree.as_deref() {
@@ -2564,7 +2577,7 @@ fn command_inner(
                 // `Integrate` refuses these, so the result is kept without asking for one.
                 let late = j.discarded || r.state == State::Stopped;
                 // A result sent again keeps the message its first submission queued.
-                if !t.messages.iter().any(|m| m.id == id) {
+                if !has_message(&t, &id) {
                     let next = if late {
                         "Its assignment was discarded or stopped, so it can't be integrated. The commit is kept in its worktree; tell the user if it matters."
                     } else {
@@ -4831,15 +4844,27 @@ pub fn reconcile(
     records: &[Record],
     restoring: impl Into<Restoring>,
 ) -> Result<Vec<Team>> {
-    reconcile_inner(root, project, records, restoring.into(), true)
+    reconcile_inner(root, project, records, restoring.into(), true, true)
 }
 
+/// Reconcile after the provider pass has already handled restart recovery.
+/// # Errors
+/// Fails when coordination state cannot be updated.
+pub fn reconcile_poll(
+    root: &Path,
+    project: &str,
+    records: &[Record],
+    first: bool,
+) -> Result<Vec<Team>> {
+    reconcile_inner(root, project, records, Restoring::No, true, !first)
+}
 fn reconcile_inner(
     root: &Path,
     project: &str,
     records: &[Record],
     mode: Restoring,
     check_work_busy: bool,
+    compact: bool,
 ) -> Result<Vec<Team>> {
     let restoring = mode != Restoring::No;
     modify(root, |s| {
@@ -5182,7 +5207,7 @@ fn reconcile_inner(
             }
             for (id, assignment, error) in notices {
                 // Every pass rebuilds these, and a saved one keeps the wording it was sent with.
-                if t.messages.iter().any(|m| m.id == id) {
+                if has_message(&t, &id) {
                     continue;
                 }
                 append(
@@ -5197,6 +5222,12 @@ fn reconcile_inner(
                 )?;
             }
             s.teams[index] = t;
+        }
+        if compact
+            && !restoring
+            && let Err(e) = archive::compact(root, s, project, records)
+        {
+            eprintln!("Could not archive coordination history: {e}");
         }
         Ok(s.teams
             .iter()
@@ -5575,7 +5606,7 @@ pub fn continue_lead(
             }
         }
     };
-    reconcile_inner(root, project_id, &records, Restoring::No, false)?;
+    reconcile_inner(root, project_id, &records, Restoring::No, false, false)?;
     if outcome == ContinuationOutcome::Reconstructed {
         let t = list(root, project_id)?
             .into_iter()
@@ -5611,7 +5642,7 @@ pub fn continue_lead(
         }
         // Reconcile a possibly accepted launch before retrying its durable identity.
         let fresh: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
-        reconcile_inner(root, project_id, &fresh, Restoring::No, false)?;
+        reconcile_inner(root, project_id, &fresh, Restoring::No, false, false)?;
         modify(root, |s| {
             let t = team(s, project_id, id)?;
             // Retries a picked agent too: the forgotten lead it replaces can't take the message.
@@ -5641,7 +5672,7 @@ pub fn continue_lead(
         replace_lead_for(root, project_id, id, &fresh, true, &mut call)?;
     }
     let records: Vec<Record> = serde_json::from_value(call(Request::List)?)?;
-    reconcile_inner(root, project_id, &records, Restoring::No, false)?;
+    reconcile_inner(root, project_id, &records, Restoring::No, false, false)?;
     let t = list(root, project_id)?
         .into_iter()
         .find(|t| t.id == id)
@@ -6499,6 +6530,167 @@ mod tests {
             })
             .unwrap();
         }
+    }
+    #[test]
+    fn archive_survives_torn_lines_downgrade_and_duplicate_commands() {
+        let f = Fixture::new();
+        let a = || assignment("inspect", ResultKind::Report, &[]);
+        f.delegate(vec![a()]);
+        let path = file(&f.dir).unwrap();
+        let archive_path = path.with_file_name("orchestration-archive.jsonl");
+        fs::write(&archive_path, b"{\"kind\":").unwrap();
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            s.runs[0].state = State::Complete;
+            for i in 2..=26 {
+                let mut run = s.runs[0].clone();
+                run.id = format!("round{i}");
+                run.jobs[0].id = format!("job{i}");
+                t.rounds.push(run.id.clone());
+                s.runs.push(run);
+            }
+            for i in 0..260 {
+                let id = if i == 4 {
+                    "note-auto-pinned".to_string()
+                } else {
+                    format!("msg{i}")
+                };
+                let text = if i == 5 {
+                    LEAD_CONTRACT_MARKER
+                } else {
+                    "hello"
+                };
+                append(t, id, "from", "lead", None, text.into())?;
+                t.messages.last_mut().unwrap().state = match i {
+                    1 => DeliveryState::Uncertain,
+                    2 => DeliveryState::Pending,
+                    3 => DeliveryState::Sending,
+                    _ => DeliveryState::Delivered,
+                };
+            }
+            Ok(())
+        })
+        .unwrap();
+        let before = fs::read(&path).unwrap();
+        modify(&f.dir, |s| archive::compact(&f.dir, s, "p", &[])).unwrap();
+        let saved = fs::read(&path).unwrap();
+        // Crash before hot replacement leaves the hot entries authoritative.
+        fs::write(&path, before).unwrap();
+        assert_eq!(f.state().messages.len(), 260);
+        let mut legacy: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        legacy.as_object_mut().unwrap().remove("ledger");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mut t = f.state();
+        assert_eq!(t.messages.len(), 205);
+        assert!(t.finished.rounds.contains("round1"));
+        assert_eq!(t.messages[0].state, DeliveryState::Uncertain);
+        assert_eq!(t.messages[1].state, DeliveryState::Pending);
+        assert_eq!(t.messages[2].state, DeliveryState::Sending);
+        assert_eq!(t.messages[3].id, "note-auto-pinned");
+        assert_eq!(t.messages[4].text, LEAD_CONTRACT_MARKER);
+        append(&mut t, "msg0".into(), "from", "lead", None, "hello".into()).unwrap();
+        assert_eq!(t.messages.len(), 205);
+        assert!(
+            append(
+                &mut t,
+                "msg0".into(),
+                "from",
+                "lead",
+                None,
+                "different".into()
+            )
+            .is_err()
+        );
+        append(&mut t, "last".into(), "from", "lead", None, "new".into()).unwrap();
+        assert_eq!(t.messages.last().unwrap().sequence, 261);
+        assert_eq!(f.delegate(vec![a()]).id, "round1");
+        assert_eq!(super::super::list(&f.dir, "p").unwrap().len(), 20);
+        assert!(
+            f.cmd(Command::Delegate {
+                id: "another".into(),
+                assignments: vec![a()]
+            })
+            .is_err()
+        );
+        // Setting the store aside keeps the archive with it, so its identities are free again.
+        fs::write(&path, b"broken").unwrap();
+        super::super::recover(&f.dir, crate::recovery::Choice::SetAside).unwrap();
+        assert!(!archive_path.exists());
+        assert!(super::super::find(&f.dir, "p", "round1").unwrap().is_none());
+        let store = fs::read_dir(path.parent().unwrap()).unwrap().flatten();
+        assert!(store.into_iter().any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("orchestration-archive.damaged-")
+        }));
+    }
+    #[test]
+    fn polling_ignores_output_but_observes_status_and_unsettled_work() {
+        let f = Fixture::new();
+        let mut records = vec![f.lead.clone()];
+        let key = poll::records_key(&records, "p").unwrap();
+        records[0].snapshot.as_mut().unwrap().end += 1;
+        assert_eq!(key, poll::records_key(&records, "p").unwrap());
+        records[0].snapshot.as_mut().unwrap().running = false;
+        assert_ne!(key, poll::records_key(&records, "p").unwrap());
+        let mut run = f.delegate(vec![assignment("inspect", ResultKind::Report, &[])]);
+        for state in [
+            JobState::Launching,
+            JobState::Integrating,
+            JobState::Running,
+        ] {
+            run.jobs[0].state = state;
+            assert!(!poll::settled_for_polling(
+                &[],
+                std::slice::from_ref(&run),
+                &records,
+                u64::MAX
+            ));
+        }
+        // Listed as running, but launched after the sessions were sampled.
+        let mut listed = f.lead.clone();
+        listed.request_ids.push(run.jobs[0].request_id.clone());
+        run.jobs[0].state = JobState::Running;
+        run.jobs[0].session_id = Some(listed.id.clone());
+        run.jobs[0].launched_ms = 10;
+        for (sampled_ms, settled) in [(9, false), (10, true)] {
+            assert_eq!(
+                poll::settled_for_polling(
+                    &[],
+                    std::slice::from_ref(&run),
+                    std::slice::from_ref(&listed),
+                    sampled_ms
+                ),
+                settled
+            );
+        }
+        let path = file(&f.dir).unwrap().with_file_name("stamp");
+        let stamp = |text: &str| {
+            fs::write(&path, text).unwrap();
+            poll::content_stamp(&path).unwrap()
+        };
+        assert_ne!(stamp("queued"), stamp("failed"));
+        let mut teams = vec![f.team.clone()];
+        assert!(poll::settled_for_polling(&teams, &[], &records, u64::MAX));
+        append(
+            &mut teams[0],
+            "test".into(),
+            "lead",
+            "lead",
+            None,
+            "test".into(),
+        )
+        .unwrap();
+        assert!(!poll::settled_for_polling(&teams, &[], &records, u64::MAX));
+        teams[0].messages[0].state = DeliveryState::Sending;
+        assert!(!poll::settled_for_polling(&teams, &[], &records, u64::MAX));
+        teams[0].messages[0].state = DeliveryState::Delivered;
+        teams[0].recovery = true;
+        assert!(!poll::settled_for_polling(
+            &teams,
+            &[],
+            std::slice::from_ref(&f.lead),
+            u64::MAX
+        ));
     }
     fn assignment(id: &str, kind: ResultKind, deps: &[&str]) -> AssignmentDraft {
         AssignmentDraft {

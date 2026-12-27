@@ -46,14 +46,16 @@ impl Keys {
 pub(super) fn project(id: &str) -> PathBuf {
     format!("project:{id}").into()
 }
-pub(super) fn repos(root: &Path) -> Result<Vec<PathBuf>> {
-    let mut keys = Vec::new();
-    for dir in root.canonicalize()?.ancestors() {
-        if dir.join(".git").exists() {
-            keys.push(crate::git::common_dir(dir)?);
-        }
-    }
-    Ok(keys)
+/// Lock keys only: a repository Git can't read must not stop a terminal opening to repair it, and
+/// a missing folder is reported by the operation itself.
+pub(super) fn repos(root: &Path) -> Vec<PathBuf> {
+    root.canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .ancestors()
+        .map(|dir| (dir, dir.join(".git")))
+        .filter(|(_, entry)| entry.exists())
+        .map(|(dir, entry)| crate::git::common_dir(dir).unwrap_or(entry))
+        .collect()
 }
 pub(super) struct Reservation {
     pub request: String,
@@ -123,5 +125,15 @@ mod tests {
         );
         drop(a);
         assert!(attempt().is_some());
+    }
+    #[test]
+    fn unreadable_repositories_and_missing_folders_still_give_keys() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        std::fs::write(dir.join(".git"), "gitdir: /nonexistent/pruned").unwrap();
+        assert!(repos(&dir).contains(&dir.join(".git")));
+        assert!(repos(&dir.join("gone")).contains(&dir.join(".git")));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

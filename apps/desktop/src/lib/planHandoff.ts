@@ -7,7 +7,7 @@ import {
 } from './buildTransition'
 import { agentGoal } from './untrusted'
 import { requireDeviceAuth } from './providerAuth'
-import { createProviderRun, providerRuns, startProviderJob } from './orchestration'
+import { createProviderRun, findProviderRun, providerRuns, startProviderJob } from './orchestration'
 import { roleDevice, roleDevices } from './agentRoles'
 import { findStory, startedStatus, updateStory } from './stories'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
@@ -315,9 +315,13 @@ async function handoffPlannerPlan(
     if (!project) throw new Error('Open the project first')
     const work = task === s.activeTask ? s : s.taskWorkspaces[task ?? '']
     const goal = auto ? agentGoal(auto) : plan.text
-    const existing = (await providerRuns(projectId)).find(
+    const existing = (
+      target?.providerRunId
+        ? [await findProviderRun(projectId, target.providerRunId)]
+        : await providerRuns(projectId)
+    ).find(
       (r) =>
-        r.kind === 'implementation' &&
+        r?.kind === 'implementation' &&
         !r.chatTeam &&
         r.task === task &&
         r.goal === goal &&

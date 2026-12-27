@@ -84,20 +84,22 @@ impl Input {
             };
             drop(queues);
             if let Err((message, uncertain)) = send(req, instance) {
+                // Only this window lost the terminal. Input queued by the one that has it stands.
+                if !uncertain && message.contains(AUTHORITY) {
+                    continue;
+                }
                 let pending = self.queues.lock().unwrap().remove(id);
-                if !message.contains(AUTHORITY) {
-                    let mut viewers = std::collections::HashSet::new();
-                    if let Some(v) = viewer {
-                        viewers.insert(v);
+                let mut viewers = std::collections::HashSet::new();
+                if let Some(v) = viewer {
+                    viewers.insert(v);
+                }
+                for req in pending.into_iter().flat_map(|q| q.items) {
+                    if let Request::Write { viewer, .. } = req {
+                        viewers.insert(viewer);
                     }
-                    for req in pending.into_iter().flat_map(|q| q.items) {
-                        if let Request::Write { viewer, .. } = req {
-                            viewers.insert(viewer);
-                        }
-                    }
-                    for v in viewers {
-                        report(&v, id, message.clone(), uncertain);
-                    }
+                }
+                for v in viewers {
+                    report(&v, id, message.clone(), uncertain);
                 }
                 return;
             }
@@ -156,5 +158,45 @@ mod tests {
         assert!(reported.recv_timeout(Duration::from_secs(3)).unwrap());
         input.clear();
         assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn a_window_without_authority_loses_only_its_own_input() {
+        let input = Arc::new(Input::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (unlock, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let send: Arc<SendInput> = Arc::new(move |request, _| {
+            let Request::Write { viewer, data, .. } = request else {
+                panic!()
+            };
+            tx.send(data).unwrap();
+            if viewer == "popout" {
+                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                return Err((AUTHORITY.into(), false));
+            }
+            Ok(())
+        });
+        let (error, reported) = std::sync::mpsc::channel();
+        let report: Arc<Report> = Arc::new(move |_, _, message, _| error.send(message).unwrap());
+        for (viewer, data) in [("popout", "reply"), ("main", "typed"), ("main", "more")] {
+            input
+                .push(
+                    Request::Write {
+                        id: "a".into(),
+                        data: data.into(),
+                        viewer: viewer.into(),
+                    },
+                    "service".into(),
+                    send.clone(),
+                    report.clone(),
+                )
+                .unwrap();
+        }
+        unlock.send(()).unwrap();
+        for expected in ["reply", "typed", "more"] {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), expected);
+        }
+        assert!(reported.try_recv().is_err());
+        input.clear();
     }
 }

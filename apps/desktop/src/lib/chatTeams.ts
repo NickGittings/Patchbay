@@ -1,3 +1,4 @@
+import { chatRevisions, ownershipReleases } from './chatRevisions'
 import { LEAD_REDIRECT } from './autoSettings'
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { leadAutoCatalog, catalogKey, type AutoCatalog } from './leadAutoCatalog'
@@ -64,7 +65,24 @@ import { logSimple } from './simpleActions'
 import { claimAgentChat, selectChatAgent } from './agentChats'
 import { forgetSimpleUi, returnQueuedToDraft, simpleKey, useSimpleUi } from './simpleUi'
 
-export const readChatTeams = (projectId: string) => invoke<ChatTeam[]>('chat_teams', { projectId })
+interface ChatPoll {
+  revision: string
+  teams: ChatTeam[] | null
+  runs: ProviderRun[] | null
+}
+export async function readChatTeams(projectId: string) {
+  const known = chatRevisions.get(projectId)
+  const response = await invoke<ChatPoll>('chat_teams', { projectId, known })
+  if (response.teams && response.runs && known === chatRevisions.get(projectId)) {
+    const { teams, runs } = response
+    chatRevisions.set(projectId, response.revision)
+    useChatTeams.setState((s) => ({
+      teams: { ...s.teams, [projectId]: teams },
+      runs: { ...s.runs, [projectId]: runs },
+    }))
+  }
+  return useChatTeams.getState().teams[projectId] ?? []
+}
 
 /** Mirrors core `orchestration::RESTART_NOTICE`, set when a restart pauses a team. */
 export const RESTART_NOTICE = 'Paused after restart'
@@ -1086,7 +1104,7 @@ export async function refreshChatTeams(projectId: string) {
     )
   }
   let teams = await readChatTeams(projectId)
-  useChatTeams.setState((s) => ({ teams: { ...s.teams, [projectId]: teams } }))
+
   teams = await retireWorktreeLeads(projectId, teams)
   for (const savedTeam of teams) {
     // A retired worktree lead has nothing left to drive.
@@ -1207,7 +1225,17 @@ export function autoOwnership(
   const auto = state ? workspaceOf(state, task).auto : undefined
   const id = ownerId ?? auto?.ownershipId ?? auto?.runId
   if (!id) return Promise.resolve()
-  return invoke<void>('auto_worktree_ownership', { projectId, task, id, acquire })
+  const key = JSON.stringify([task, id])
+  const releases = ownershipReleases.get(projectId) ?? new Map<string, symbol | true>()
+  ownershipReleases.set(projectId, releases)
+  if (!acquire && releases.get(key) === true) return Promise.resolve()
+  // A release counts only if nothing acquired this id again while it was in flight.
+  const release = Symbol()
+  if (acquire) releases.delete(key)
+  else releases.set(key, release)
+  return invoke<void>('auto_worktree_ownership', { projectId, task, id, acquire }).then(() => {
+    if (!acquire && releases.get(key) === release) releases.set(key, true)
+  })
 }
 
 /**
