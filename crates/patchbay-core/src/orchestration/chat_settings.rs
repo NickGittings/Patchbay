@@ -339,6 +339,10 @@ const START_MERGE_SCHEMA: &[SettingSpec] = &[
 
 const START_AUTO_SCHEMA: &[SettingSpec] = &[
     SettingSpec {
+        key: "instruction",
+        kind: SettingKind::NonEmptyString,
+    },
+    SettingSpec {
         key: "worktree",
         kind: SettingKind::NonEmptyString,
     },
@@ -831,21 +835,14 @@ pub(crate) fn validate_settings(
                 );
             }
         }
-        WorkflowAction::StartMerge => {
-            let merge_anyway = normalized.get("mergeAnyway") == Some(&Value::Bool(true));
-            let commit_source = normalized
-                .get("commitSource")
-                .and_then(Value::as_array)
-                .is_some_and(|items| !items.is_empty());
-            if merge_anyway || commit_source {
-                ensure!(
-                    normalized
-                        .get("instruction")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.trim().is_empty()),
-                    "startMerge with mergeAnyway or commitSource requires `instruction` quoting a user message from this conversation"
-                );
-            }
+        WorkflowAction::StartMerge | WorkflowAction::StartAuto
+            if action == WorkflowAction::StartMerge
+                || normalized["merge"]["cleanup"] == "delete" =>
+        {
+            ensure!(
+                normalized.get("instruction").is_some(),
+                "{action_name} requires `instruction` quoting a user message from this conversation"
+            );
         }
         WorkflowAction::SetWorktreeCleanup => {
             ensure!(
@@ -968,7 +965,23 @@ mod tests {
             )
             .is_err()
         );
-        assert!(validate_settings(WorkflowAction::StartMerge, "startMerge", &json!({})).is_ok());
+        assert!(validate_settings(WorkflowAction::StartMerge, "startMerge", &json!({})).is_err());
+        assert!(
+            validate_settings(
+                WorkflowAction::StartAuto,
+                "startAuto",
+                &json!({"merge":{"cleanup":"delete"}})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_settings(
+                WorkflowAction::StartAuto,
+                "startAuto",
+                &json!({"merge":{"cleanup":"delete"},"instruction":"delete it"})
+            )
+            .is_ok()
+        );
         assert!(
             validate_settings(
                 WorkflowAction::StartMerge,

@@ -161,3 +161,19 @@ test('tool approvals and other agents’ questions are not the user’s messages
   logLeadAnswers(asked('builder'), ['Yes'], 100)
   expect(useStore.getState().simple?.log ?? []).toEqual([])
 })
+
+test('missing citation explains when older conversation prompts were trimmed', () => {
+  const standing = prompt('standing', 10, 'Merge when both are clean')
+  const actions: SimpleEntry[] = Array.from({ length: 205 }, (_, i) => ({
+    id: `a-${i}`,
+    atMs: 20 + i,
+    kind: 'action',
+    action: 'plan',
+    stage: 'plan',
+  }))
+  const simple = restoredSimple({ startedMs: 1, log: [standing, ...actions] })!
+  useStore.getState().patchTask('p', null, { simple })
+  expect(() => verifyLeadConsent(team, 'Merge when both are clean', 'Merging')).toThrow(
+    'Older messages are no longer kept for citation',
+  )
+})

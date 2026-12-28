@@ -1,4 +1,5 @@
 import { settledSessions } from '../lib/settledSessions'
+import { useLeadConfirmRows } from './LeadConfirmRows'
 import { useComposerProviders } from '../lib/useComposerProviders'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useShallow } from 'zustand/react/shallow'
@@ -201,6 +202,7 @@ export default function ChatStatusTray({
 
   const coordination = useCoordinationTrayRows(team, openTerminal, conversationScope)
   const limitRows = useLimitTrayRows(records, task, conversationScope)
+  const confirmations = useLeadConfirmRows(team)
   const leftoverRows = useLeftoverTrayRows(team, projectBranch, conversationScope)
   const leadEditAlert = useLeadEditAlerts((a) => (task === null ? a.alerts[projectId] : undefined))
   const activityMissing = missingHooks(hookProviders, hooks, reporting)
@@ -215,7 +217,13 @@ export default function ChatStatusTray({
   const activeStatusLabel = ui.connection ?? status.label
   const statusSeverity = composerStatusSeverity(activeStatusLabel)
 
-  const rows: TrayRow[] = [...extraRows, ...coordination.rows, ...limitRows, ...leftoverRows]
+  const rows: TrayRow[] = [
+    ...extraRows,
+    ...confirmations,
+    ...coordination.rows,
+    ...limitRows,
+    ...leftoverRows,
+  ]
 
   if (leadEditAlert) {
     rows.push({

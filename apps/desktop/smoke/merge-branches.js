@@ -108,6 +108,11 @@
         if (request?.state === 'failed') throw new Error(request.result)
         return request
       })
+      const confirm = await until('confirm lead merge', () => {
+        const row = document.querySelector('.chat-lead-confirm')
+        return row && button('Merge', row)
+      })
+      confirm.click()
     } else {
       const start = await until('Review merge enabled', () =>
         visible('.review-merge-button:not(:disabled)'),

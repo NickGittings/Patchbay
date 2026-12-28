@@ -1,9 +1,21 @@
 import { chatRevisions, ownershipReleases } from './chatRevisions'
+import {
+  confirmationKey,
+  dropTeamConfirmations,
+  needsConfirmation,
+  saveConfirmation,
+  useLeadConfirm,
+} from './leadConfirm'
 import { LEAD_REDIRECT } from './autoSettings'
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { leadAutoCatalog, catalogKey, type AutoCatalog } from './leadAutoCatalog'
 import { chatWorkflowEnabled } from './chatWorkflowSettings'
-import { verifyLeadConsent } from './leadConsent'
+import {
+  ensureConversationHistory,
+  matchLeadConsent,
+  needsConversationHistory,
+  verifyLeadConsent,
+} from './leadConsent'
 import { checkLeadEditGuard } from './leadEditGuard'
 import { readOnlyLeadEnabled } from './leadReadOnly'
 import { autoWorktreeCleanupEnabled, setAutoWorktreeCleanup } from './worktreeCleanup'
@@ -932,6 +944,9 @@ async function applyTeamHandoffNow(team: ChatTeam) {
         const earlier = { ...simple, log: simple.log.filter((entry) => !fresh(entry)) }
         const cleared = clearedSimple(earlier, sessions, startedMs - 1)
         simple = { ...cleared, log: incoming, chatId: handoff.chat ?? crypto.randomUUID() }
+        if (!handoff.chat || handoff.completeTask) {
+          dropTeamConfirmations(team.projectId, team.id)
+        }
         if (handoff.chat)
           void clearChatUnread(team.projectId, handoff.chat).catch((error) => {
             // The failed save above already told the user about the same history.
@@ -1340,6 +1355,72 @@ function stageClosing(team: ChatTeam, stage: NonNullable<ChatTeam['requests']>[n
   )
 }
 
+export async function answerLeadMerge(team: ChatTeam, id: string, approve: boolean) {
+  const request = team.requests?.find((r) => r.id === id)
+  if (!request || team.state !== 'running' || !PENDING_REQUESTS.includes(request.state)) return
+  const key = confirmationKey(team, request)
+  const entry = useLeadConfirm.getState().entries[key]
+  if (!entry || entry.confirmed) return
+  if (approve) saveConfirmation(key, { ...entry, confirmed: true })
+  else
+    await controlTeam(team, {
+      kind: 'requestState',
+      id,
+      state: 'failed',
+      result: "The user declined. Don't retry unless they ask.",
+    })
+  await refreshChatTeams(team.projectId)
+}
+
+// Stay under core's 64 KiB `MESSAGE_LIMIT` in orchestration/chat.rs when recording request errors.
+const REQUEST_RESULT_LIMIT = 60 * 1024
+const resultEncoder = new TextEncoder()
+function boundRequestResult(text: string): string {
+  if (resultEncoder.encode(text).length <= REQUEST_RESULT_LIMIT) return text
+  const marker = '… (truncated)'
+  const budget = REQUEST_RESULT_LIMIT - resultEncoder.encode(marker).length
+  let used = 0
+  let end = 0
+  for (const ch of text) {
+    const size = resultEncoder.encode(ch).length
+    if (used + size > budget) break
+    used += size
+    end += ch.length
+  }
+  return text.slice(0, end) + marker
+}
+
+const historyReadNotified = new Set<string>()
+function notifyHistoryReadWait(team: ChatTeam, requestId: string, error: unknown) {
+  const key = `${team.projectId}\n${requestId}`
+  if (historyReadNotified.has(key)) return
+  historyReadNotified.add(key)
+  const state = useStore.getState()
+  const prefix =
+    state.project?.id === team.projectId
+      ? ''
+      : `${projectOf(team.projectId)?.name ?? team.projectId}: `
+  state.setMessage(
+    `${prefix}Waiting on saved chat history before verifying a lead request: ${String(error)}`,
+    undefined,
+    undefined,
+    'warning',
+    'Chat history unavailable',
+  )
+}
+
+function mayVerifyConsent(request: NonNullable<ChatTeam['requests']>[number]) {
+  return (
+    needsConfirmation(request) ||
+    request.action === 'startMerge' ||
+    request.action === 'startAuto' ||
+    request.action === 'closeAgent' ||
+    request.action === 'setWorktreeCleanup' ||
+    (request.action === SET_AUTO_STAGE && request.settings.autonomous !== true) ||
+    request.action === SKIP_AUTO_STAGE
+  )
+}
+
 /** Claim durably before invoking existing workflow controls. Lost replies are never replayed. */
 async function driveLeadRequests(team: ChatTeam) {
   if (team.reset) {
@@ -1431,6 +1512,69 @@ async function driveLeadRequests(team: ChatTeam) {
       continue
     }
     if (!['queued', 'waiting'].includes(request.state)) continue
+    const confirmKey = needsConfirmation(request) ? confirmationKey(team, request) : undefined
+    const existingConfirm = confirmKey ? useLeadConfirm.getState().entries[confirmKey] : undefined
+    const waitKey = `${team.projectId}\n${request.id}`
+    if (
+      !existingConfirm &&
+      mayVerifyConsent(request) &&
+      typeof request.settings.instruction === 'string' &&
+      request.settings.instruction.trim() &&
+      !matchLeadConsent(team, request.settings.instruction) &&
+      needsConversationHistory(team.projectId)
+    ) {
+      try {
+        await ensureConversationHistory(team.projectId)
+        historyReadNotified.delete(waitKey)
+      } catch (error) {
+        notifyHistoryReadWait(team, request.id, error)
+        continue
+      }
+    } else {
+      historyReadNotified.delete(waitKey)
+    }
+    if (confirmKey) {
+      if (!existingConfirm) {
+        try {
+          const { mergeConsentLabel, preflightLeadMerge } = await import('./leadStages')
+          const { cited } = verifyLeadConsent(
+            team,
+            request.settings.instruction,
+            mergeConsentLabel(request),
+          )
+          const { source, destination } = await preflightLeadMerge(scoped, request)
+          if (!useLeadConfirm.getState().entries[confirmKey]) {
+            saveConfirmation(confirmKey, {
+              source: source.branch!,
+              destination,
+              cited,
+              confirmed: false,
+            })
+            const state = useStore.getState()
+            const prefix =
+              state.project?.id === team.projectId
+                ? ''
+                : (projectOf(team.projectId)?.name ?? team.projectId) + ': '
+            state.setMessage(
+              prefix + 'Confirm merge in Chat: ' + source.branch + ' → ' + destination,
+              undefined,
+              undefined,
+              'info',
+              'Merge confirmation',
+            )
+          }
+        } catch (error) {
+          await controlTeam(team, {
+            kind: 'requestState',
+            id: request.id,
+            state: 'failed',
+            result: boundRequestResult(String(error)),
+          }).catch(() => {})
+          continue
+        }
+      }
+      if (!useLeadConfirm.getState().entries[confirmKey]?.confirmed) continue
+    }
     const taskContext = request.action === 'startTask' ? openChatTaskContext(team) : {}
     try {
       await controlTeam(team, {
@@ -1606,9 +1750,11 @@ async function driveLeadRequests(team: ChatTeam) {
           ].some((reason) => String(error).includes(reason))
             ? 'waiting'
             : 'failed',
-        result: [WORKTREE_BUSY, LEGACY_WORKTREE_BUSY].some((r) => String(error).includes(r))
-          ? `${String(error)}. Ask the user whether to stop that merge agent, then try again.`
-          : String(error),
+        result: boundRequestResult(
+          [WORKTREE_BUSY, LEGACY_WORKTREE_BUSY].some((r) => String(error).includes(r))
+            ? `${String(error)}. Ask the user whether to stop that merge agent, then try again.`
+            : String(error),
+        ),
       }).catch(() => {})
     }
   }

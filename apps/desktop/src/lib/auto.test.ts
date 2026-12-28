@@ -8072,6 +8072,14 @@ test('lead can skip paused validation only on request', async () => {
   expect(autoRun('p', 't')?.stage).toBe('review')
   expect(autoRun('p', 't')?.validationFindings).toBeUndefined()
 })
+test('the lead catalog distinguishes scheduled and user pauses', async () => {
+  load()
+  const { leadAutoCatalog } = await import('./leadAutoCatalog')
+  setRun({ status: 'paused', pauseKind: 'scheduled', resumeTrigger: { kind: 'time', atMs: 1 } })
+  expect((await leadAutoCatalog('p', null, []))?.runs[0]?.needsUser).toBe(false)
+  setRun({ status: 'paused', pauseKind: 'user', resumeTrigger: undefined })
+  expect((await leadAutoCatalog('p', null, []))?.runs[0]?.needsUser).toBe(true)
+})
 test('lead sees validation outcomes and names the checks accepted on request', async () => {
   load()
   const id = 'lint:secrets'

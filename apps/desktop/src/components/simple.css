@@ -1168,6 +1168,12 @@
 .chat-tray-row[data-tone='info'] {
   border-left-color: var(--accent);
 }
+.chat-lead-confirm {
+  align-items: flex-start;
+}
+.chat-lead-confirm .merge-commit-changes {
+  margin-top: 0.25rem;
+}
 @keyframes tray-row-in {
   from {
     opacity: 0;

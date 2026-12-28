@@ -113,6 +113,8 @@ for line in sys.stdin:
         request = words[1]
         # The project's one lead names the worktree a stage runs in.
         stage_settings = {'worktree': words[2]} if len(words) > 2 else {}
+        if request == 'merge':
+            stage_settings['instruction'] = line.strip()
         action = {'build': 'startBuild', 'review': 'startReview', 'fix': 'startFix',
                   'review-again': 'startReview', 'merge': 'startMerge'}[request]
         report('UserPromptSubmit')

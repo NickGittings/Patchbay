@@ -85,6 +85,8 @@ export interface LeadAutoRun {
   story?: string
   /** The branch of a worktree the request created, which the lead names to the user. */
   branch?: string
+  /** Verified user citation for `merge.cleanup: "delete"`, saved before creating the worktree. */
+  cited?: string
 }
 
 export function savedAutoRun(result: string | null | undefined): LeadAutoRun | null {
@@ -92,6 +94,7 @@ export function savedAutoRun(result: string | null | undefined): LeadAutoRun | n
     const run = JSON.parse(result ?? '') as Partial<LeadAutoRun> | null
     return run &&
       (run.runId === undefined || typeof run.runId === 'string') &&
+      (run.cited === undefined || typeof run.cited === 'string') &&
       (typeof run.task === 'string' || run.task === null)
       ? (run as LeadAutoRun)
       : null

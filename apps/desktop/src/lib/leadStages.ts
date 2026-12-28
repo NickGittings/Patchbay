@@ -1,3 +1,4 @@
+import { confirmationKey, needsConfirmation, useLeadConfirm } from './leadConfirm'
 import { flushFixSelection, selectionSummary } from './fixSelection'
 import { projectOf, projectStateOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId, type MergeRequest } from '../types'
@@ -14,6 +15,7 @@ import {
   gitBranches,
   gitWorktrees,
   mergeOutcome,
+  mergeSourceChanges,
   planRead,
   reviewFixSelectionRead,
   reviewRead,
@@ -281,9 +283,7 @@ async function startLeadFix(team: ChatTeam, request: Workflow): Promise<Launched
   return { ...launched, agentLabel: resolved.label }
 }
 
-async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
-  const project = projectOf(team.projectId)
-  if (!project) throw new Error('Project is unavailable')
+export async function leadMergeBranches(team: ChatTeam, request: Workflow) {
   const [worktrees, branches] = await Promise.all([
     gitWorktrees(team.projectId),
     gitBranches(team.projectId),
@@ -296,44 +296,161 @@ async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<Launch
       ? named.trim()
       : defaultMergeDestination(source, worktrees, branches)
   if (!destination) throw new Error('Ask the user which branch to merge into')
-  // The merge agent works in the destination, which Auto may own too.
-  const target = worktrees.find((w) => w.branch === destination)
-  if (target) refuseWhileAutoRuns(team.projectId, taskOfWorktree(target, team.projectId))
-  const { sessionRecords, sessions } = useStore.getState()
-  if (target && mergeDestinationRunning(sessionRecords, sessions, target.path))
-    throw new Error(
-      'A merge agent is already running in this destination. Ask the user how to proceed.',
-    )
-  // The same review gate as the user's merges. The lead merges regardless or commits source
-  // changes only when citing a user message from this conversation (`instruction`).
+  return { source, destination, worktrees }
+}
+
+export function mergeConsentLabel(request: Workflow): string {
   const mergeAnyway = request.settings.mergeAnyway === true
   const commitPaths = strings(request.settings.commitSource)
   const commitsSource = !!commitPaths?.length
-  const consentLabel =
-    mergeAnyway && commitsSource
-      ? 'Merging without a clean review and committing uncommitted changes'
-      : mergeAnyway
-        ? 'Merging without a clean review'
-        : commitsSource
-          ? 'Committing uncommitted changes before merge'
-          : undefined
-  const consent = consentLabel
-    ? verifyLeadConsent(team, request.settings.instruction, consentLabel)
-    : undefined
-  const resolved = resolveStageAgent('merge', request.settings)
-  let expectedSourceHead: string | undefined
+  return mergeAnyway && commitsSource
+    ? 'Merging without a clean review and committing uncommitted changes'
+    : mergeAnyway
+      ? 'Merging without a clean review'
+      : commitsSource
+        ? 'Committing uncommitted changes before merge'
+        : 'Merging'
+}
+
+const MAX_COMMIT_SOURCE_JSON_BYTES = 16 * 1024
+const CHANGES_PREVIEW_LIMIT = 20
+const CHANGES_PREVIEW_BYTES = 2 * 1024
+const utf8Encoder = new TextEncoder()
+const utf8Bytes = (text: string) => utf8Encoder.encode(text).length
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (utf8Bytes(text) <= maxBytes) return text
+  const marker = '… (truncated)'
+  const budget = Math.max(0, maxBytes - utf8Bytes(marker))
+  let used = 0
+  let end = 0
+  for (const ch of text) {
+    const size = utf8Bytes(ch)
+    if (used + size > budget) break
+    used += size
+    end += ch.length
+  }
+  return text.slice(0, end) + marker
+}
+
+function formatSourceChangesError(prefix: string, changes: readonly string[]): string {
+  const json = JSON.stringify(changes)
+  if (utf8Bytes(json) <= MAX_COMMIT_SOURCE_JSON_BYTES) {
+    return `${prefix} Retry with "instruction" quoting their message and exactly these as commitSource:\n${json}`
+  }
+  const lines: string[] = []
+  let bytes = 0
+  for (const entry of changes.slice(0, CHANGES_PREVIEW_LIMIT)) {
+    const line = truncateUtf8(entry, CHANGES_PREVIEW_BYTES)
+    const size = utf8Bytes(line) + (lines.length ? 1 : 0)
+    if (lines.length && bytes + size > CHANGES_PREVIEW_BYTES) break
+    lines.push(line)
+    bytes += size
+  }
+  const remaining = changes.length - lines.length
+  const suffix = remaining > 0 ? `\n… and ${remaining} more` : ''
+  return `${prefix} There are ${changes.length} uncommitted changes, too many to list in a single confirmation. Tell the user to inspect git status and commit or stash them first (do not retry with a truncated commitSource):\n${lines.join('\n')}${suffix}`
+}
+
+function sameChanges(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every((entry, i) => entry === b[i])
+}
+
+/**
+ * Run every read-only merge check before asking for confirmation (or launching), collecting all
+ * blockers together so the user doesn't approve a merge that fails on a check that was already red.
+ */
+export async function preflightLeadMerge(team: ChatTeam, request: Workflow) {
+  const project = projectOf(team.projectId)
+  if (!project) throw new Error('Project is unavailable')
+  const { source, destination, worktrees } = await leadMergeBranches(team, request)
+  const blockers: string[] = []
+  if (source.branch === destination) blockers.push('Choose a different destination branch.')
+  const target = worktrees.find((w) => w.branch === destination)
+  const autoBlock = (task: string | null | undefined) => {
+    try {
+      refuseWhileAutoRuns(team.projectId, task)
+    } catch (error) {
+      blockers.push(String(error instanceof Error ? error.message : error))
+    }
+  }
+  autoBlock(team.task)
+  const targetTask = target ? taskOfWorktree(target, team.projectId) : undefined
+  if (target && targetTask !== team.task) autoBlock(targetTask)
+  const { sessionRecords, sessions } = useStore.getState()
+  if (target && mergeDestinationRunning(sessionRecords, sessions, target.path))
+    blockers.push(
+      'A merge agent is already running in this destination. Ask the user how to proceed.',
+    )
+  const mergeAnyway = request.settings.mergeAnyway === true
+  const commitPaths = strings(request.settings.commitSource)
+  const commitsSource = !!commitPaths?.length
+  let resolved: ReturnType<typeof resolveStageAgent> | undefined
   try {
-    expectedSourceHead = await requireMergeReadiness(
-      team.projectId,
-      source,
-      destination,
-      mergeAnyway,
-    )
+    resolved = resolveStageAgent('merge', request.settings)
   } catch (error) {
-    if (!(error instanceof MergeNotReady)) throw error
-    throw new Error(
-      `${error.message} Tell the user. Retry with "mergeAnyway": true and "instruction" quoting their message only if they ask to merge regardless.`,
+    blockers.push(String(error instanceof Error ? error.message : error))
+  }
+  let expectedSourceHead: string | undefined
+  if (source.branch !== destination) {
+    try {
+      expectedSourceHead = await requireMergeReadiness(
+        team.projectId,
+        source,
+        destination,
+        mergeAnyway,
+      )
+    } catch (error) {
+      if (!(error instanceof MergeNotReady)) throw error
+      blockers.push(
+        `${error.message} Tell the user. Retry with "mergeAnyway": true and "instruction" quoting their message only if they ask to merge regardless.`,
+      )
+    }
+  }
+  const changes = await mergeSourceChanges(project, source.path, source.branch!)
+  if (!commitsSource && changes.length) {
+    blockers.push(
+      formatSourceChangesError(
+        `${source.branch} has uncommitted changes. Patchbay asks for confirmation before committing.`,
+        changes,
+      ),
     )
+  } else if (commitsSource && !changes.length) {
+    blockers.push(`${source.branch} no longer has uncommitted changes. Retry without commitSource.`)
+  } else if (commitsSource && !sameChanges(commitPaths, changes)) {
+    blockers.push(
+      formatSourceChangesError(`The uncommitted changes in ${source.branch} changed.`, changes),
+    )
+  }
+  if (blockers.length) throw new Error(blockers.join('\n'))
+  return {
+    project,
+    source,
+    destination,
+    target,
+    resolved: resolved!,
+    expectedSourceHead,
+    commitPaths,
+  }
+}
+
+async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<LaunchedStage> {
+  const consentLabel = mergeConsentLabel(request)
+  const confirmChoice = needsConfirmation(request)
+    ? useLeadConfirm.getState().entries[confirmationKey(team, request)]
+    : undefined
+  const cited = confirmChoice
+    ? confirmChoice.cited
+    : verifyLeadConsent(team, request.settings.instruction, consentLabel).cited
+  const { project, source, destination, target, resolved, expectedSourceHead, commitPaths } =
+    await preflightLeadMerge(team, request)
+  if (needsConfirmation(request)) {
+    if (
+      !confirmChoice?.confirmed ||
+      confirmChoice.source !== source.branch ||
+      confirmChoice.destination !== destination
+    )
+      throw new Error('The user must confirm this merge in Chat.')
   }
   const started = await startMerge({
     lead: true,
@@ -355,19 +472,20 @@ async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<Launch
   })
   if (started.kind === 'uncommitted')
     throw new Error(
-      `${source.branch} has uncommitted changes. Ask the user whether the merge agent should commit them. If they agree, retry with "instruction" quoting their message and exactly these as commitSource:\n${JSON.stringify(started.changes)}`,
+      formatSourceChangesError(
+        `${source.branch} has uncommitted changes. Patchbay asks for confirmation before committing.`,
+        started.changes,
+      ),
     )
   if (started.kind !== 'started') throw new Error('The merge did not start')
-  if (consent) {
-    logSimple(team.projectId, null, {
-      kind: 'action',
-      action: AUTO_CONTROL,
-      stage: 'merge',
-      origin: 'lead',
-      text: `${consentLabel} (${source.branch} → ${destination})`,
-      cited: consent.cited,
-    })
-  }
+  logSimple(team.projectId, null, {
+    kind: 'action',
+    action: AUTO_CONTROL,
+    stage: 'merge',
+    origin: 'lead',
+    text: `${consentLabel} (${source.branch} → ${destination})`,
+    cited,
+  })
   const { request: merge, sessionId: sid, requestId } = started
   await recordLead(team, 'merge', { sessionId: sid, requestId }, merge)
   return {
@@ -375,7 +493,7 @@ async function startLeadMerge(team: ChatTeam, request: Workflow): Promise<Launch
     requestId,
     merge,
     agentLabel: resolved.label,
-    ...(consent ? { cited: consent.cited } : {}),
+    ...(cited ? { cited } : {}),
   }
 }
 

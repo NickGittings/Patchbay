@@ -1,3 +1,6 @@
+import { verifyLeadConsent } from './leadConsent'
+import { AUTO_CONTROL } from './simple'
+import { logSimple } from './simpleActions'
 import { projectStateOf, useStore, workspaceOf } from '../store'
 import {
   AUTO_AGENT_ROLES,
@@ -11,6 +14,7 @@ import {
 import { assigned, autoRoleAgents } from './agentRoles'
 import { agentDevices } from './plan'
 import {
+  resumesByItself,
   EFFORT,
   REDIRECT_STAGES,
   MAX_ROUNDS,
@@ -89,10 +93,6 @@ export function savedFollow(value: unknown): LeadAutoFollow | null {
 
 /** The id a run keeps through resumes, skips and stops, which a request saves to follow it. */
 const lineage = (run: AutoRun | null | undefined) => run?.ownershipId ?? run?.runId
-
-/** A pause Auto resumes without the user: a usage reset, a schedule or an autonomous restart. */
-const resumesByItself = (run: AutoRun) =>
-  !!run.resumeTrigger || (run.pauseKind === 'restored' && !!run.autonomous && !!run.restartPending)
 
 /**
  * What settles a lead's Auto request, or null while the run still works or waits on something
@@ -329,7 +329,7 @@ async function validateLeadMerge(
 }
 
 /** The request's Auto settings, its story and whether it creates a worktree. */
-export async function prepare(team: ChatTeam, request: Workflow) {
+export async function prepare(team: ChatTeam, request: Workflow, options?: { cited?: string }) {
   const state = projectStateOf(team.projectId)
   if (!state) throw new Error('Project is unavailable')
   // `worktree` chose where the run works (`requestTeam`); it is no Auto setting.
@@ -344,6 +344,7 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     workers: requestedWorkers,
     overrides: requestedOverrides,
     merge: requestedMerge,
+    instruction,
     ...requested
   } = request.settings
   if (requested.stage !== undefined && !REDIRECT_STAGES.some((s) => s === requested.stage))
@@ -425,11 +426,14 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     fallback: team.lead.preset.id,
   })
   const inherited: AutoRun['merge'] = fresh ? ASK_MERGE : (previous?.merge ?? ASK_MERGE)
+  // Never inherit `delete` silently: a new run deletes only when asked with consent.
+  const safeInherited: AutoRun['merge'] =
+    inherited.cleanup === 'delete' ? { ...inherited, cleanup: 'ask' } : inherited
   // With Auto deciding cleanup, only a choice the lead names or a Keep picked then overrides it.
   const decides = autoWorktreeCleanupEnabled()
-  const { cleanup: _cleanup, ...undecided } = inherited
-  const keptByChoice = inherited.cleanup === 'keep' && inherited.keepChosen
-  const baseMerge = decides && !keptByChoice ? undecided : inherited
+  const { cleanup: _cleanup, ...undecided } = safeInherited
+  const keptByChoice = safeInherited.cleanup === 'keep' && safeInherited.keepChosen
+  const baseMerge = decides && !keptByChoice ? undecided : safeInherited
   const appDefaults = resolveAutoDefaults(useStore.getState().workspaceSettings, state.chatMode)
   const prevDefaults = new Set(previous?.defaultOverrides ?? [])
   // A fresh story worktree never inherits the lead worktree's overrides; on the same worktree,
@@ -497,7 +501,13 @@ export async function prepare(team: ChatTeam, request: Workflow) {
     workers: resolved.workers,
   } as import('./auto').AutoSettings
   if (settings.merge.mode !== 'ask') throw new Error('Lead-started Auto requires merge approval')
-  return { state, fresh, story, stories, settings, explicitMerge }
+  const consent =
+    settings.merge.cleanup === 'delete'
+      ? options?.cited !== undefined
+        ? { cited: options.cited }
+        : verifyLeadConsent(team, instruction, 'Deleting the worktree after Auto merges')
+      : undefined
+  return { state, fresh, story, stories, settings, explicitMerge, consent }
 }
 
 // Branches chosen for worktrees still being created, so concurrent starts never pick the same one.
@@ -542,17 +552,32 @@ async function stopRefusedRun(team: ChatTeam, request: Workflow, task: string | 
   }
 }
 
+function logDelete(team: ChatTeam, cited: string) {
+  logSimple(team.projectId, null, {
+    kind: 'action',
+    action: AUTO_CONTROL,
+    stage: 'merge',
+    origin: 'lead',
+    text: 'Auto will delete the worktree after merging',
+    cited,
+  })
+}
+
 /**
  * Start the lead's Auto request, optionally in a new worktree for its story. It stays running
  * until `settleLeadAuto` sees the run finish, reach the merge gate or need the user, and that
  * result wakes the lead.
  */
 export async function startLeadAuto(team: ChatTeam, request: Workflow) {
-  const { state, fresh, story, stories, settings, explicitMerge } = await prepare(team, request)
+  const { state, fresh, story, stories, settings, explicitMerge, consent } = await prepare(
+    team,
+    request,
+  )
   await validateLeadMerge(team, state, fresh, settings, explicitMerge)
   if (!fresh || !story || !stories) {
     const { startAuto } = await import('./auto')
     await startAuto(team.projectId, team.task, settings)
+    if (consent) logDelete(team, consent.cited)
     // Linked once the run started, as the Auto panel does.
     if (story) await stories!.linkAutoStory(team.projectId, team.task, story.id)
     const runId = lineage(workspaceOf(projectStateOf(team.projectId) ?? state, team.task).auto)
@@ -577,7 +602,12 @@ export async function startLeadAuto(team: ChatTeam, request: Workflow) {
     team.projectId,
     fresh.branch ?? (branchFor(story.title) || `story-${story.id}`),
   )
-  const run: LeadAutoRun = { task: null, story: story.id, branch }
+  const run: LeadAutoRun = {
+    task: null,
+    story: story.id,
+    branch,
+    ...(consent ? { cited: consent.cited } : {}),
+  }
   try {
     // Saved before anything is created, so a restart finds this branch's worktree or makes it.
     await save(team, request, run)
@@ -606,7 +636,7 @@ async function storyBase(
 async function storyWorktree(team: ChatTeam, request: Workflow, run: LeadAutoRun) {
   const existing = projectStateOf(team.projectId)?.tasks.find((t) => t.branch === run.branch)
   if (existing) return existing.id
-  const { settings, story, stories, state } = await prepare(team, request)
+  const { settings, story, stories, state } = await prepare(team, request, { cited: run.cited })
   const { createBackgroundTask } = await import('./tasks')
   try {
     const created = await createBackgroundTask(team.projectId, {
@@ -739,9 +769,10 @@ function launch(team: ChatTeam, request: Workflow, saved: LeadAutoRun) {
       }
       if (!(await proceed())) return
       try {
-        const { settings } = await prepare(team, request)
+        const { settings, consent } = await prepare(team, request, { cited: run.cited })
         const { startAuto } = await import('./auto')
         await startAuto(team.projectId, run.task, settings)
+        if (consent) logDelete(team, consent.cited)
       } catch (error) {
         return await fail('Auto did not start', error)
       }

@@ -294,3 +294,7 @@ export function canOverrideValidation(run: AutoRun) {
     incompleteChecks(run).length > 0
   )
 }
+
+/** A pause Auto resumes without the user: a usage reset, a schedule or an autonomous restart. */
+export const resumesByItself = (run: AutoRun) =>
+  !!run.resumeTrigger || (run.pauseKind === 'restored' && !!run.autonomous && !!run.restartPending)

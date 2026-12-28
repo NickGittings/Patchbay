@@ -154,10 +154,12 @@ test('only a saved run with an identity is tracked', () => {
   expect(savedAutoRun('Workflow control applied')).toBeNull()
   expect(savedAutoRun(JSON.stringify({ runId: 'r' }))).toBeNull()
   // A new worktree's run is saved before Auto starts there.
-  expect(savedAutoRun(JSON.stringify({ task: 'wt', branch: 'b' }))).toEqual({
+  expect(savedAutoRun(JSON.stringify({ task: 'wt', branch: 'b', cited: 'Delete it' }))).toEqual({
     task: 'wt',
     branch: 'b',
+    cited: 'Delete it',
   })
+  expect(savedAutoRun(JSON.stringify({ task: 'wt', branch: 'b', cited: 123 }))).toBeNull()
   expect(savedAutoRun('null')).toBeNull()
 })
 
@@ -200,7 +202,12 @@ const project = (stories: Story[], auto?: AutoRun, task = 'wt', chatMode = false
     chatMode,
     stories,
     tasks: [{ id: 'wt', branch: 'import' }],
-    taskWorkspaces: auto ? { [task]: { auto } } : {},
+    taskWorkspaces: {
+      ...(auto ? { [task]: { auto } } : {}),
+      '': {
+        simple: { log: [{ id: 'user', kind: 'prompt', text: 'Delete after merge', atMs: 1 }] },
+      },
+    },
   } as unknown as ReturnType<typeof projectStateOf>)
 
 beforeEach(() => {
@@ -755,11 +762,20 @@ describe('prepare Advanced and merge settings', () => {
     },
   )
 
+  test('Auto delete needs a citation before creating a worktree', async () => {
+    project([], undefined, 'lead', true)
+    await expect(prepared({ merge: { cleanup: 'delete' } })).rejects.toThrow('instruction')
+  })
+
   test('takes a merge destination and cleanup, preserving omitted fields from the previous run', async () => {
     project([], undefined, 'lead', true)
     expect(
-      (await prepared({ merge: { mode: 'ask', destinationBranch: ' dev ', cleanup: 'delete' } }))
-        .settings.merge,
+      (
+        await prepared({
+          instruction: 'Delete after merge',
+          merge: { mode: 'ask', destinationBranch: ' dev ', cleanup: 'delete' },
+        })
+      ).settings.merge,
     ).toEqual({ mode: 'ask', destinationBranch: 'dev', cleanup: 'delete' })
     expect((await prepared({ merge: { cleanup: 'keep' } })).settings.merge).toEqual({
       mode: 'ask',
@@ -776,7 +792,25 @@ describe('prepare Advanced and merge settings', () => {
       destinationBranch: 'release/1.2',
       cleanup: 'keep',
     })
+    // An earlier run's delete cleanup is never inherited silently.
     expect((await prepared({ merge: { destinationBranch: 'main' } })).settings.merge).toEqual({
+      mode: 'ask',
+      destinationBranch: 'main',
+      cleanup: 'ask',
+    })
+    expect((await prepared({})).settings.merge).toEqual({
+      mode: 'ask',
+      destinationBranch: 'release/1.2',
+      cleanup: 'ask',
+    })
+    expect(
+      (
+        await prepared({
+          instruction: 'Delete after merge',
+          merge: { destinationBranch: 'main', cleanup: 'delete' },
+        })
+      ).settings.merge,
+    ).toEqual({
       mode: 'ask',
       destinationBranch: 'main',
       cleanup: 'delete',
@@ -846,7 +880,10 @@ describe('prepare Advanced and merge settings', () => {
       return []
     })
     await expect(
-      startLeadAuto(rootTeam(), request({ settings: { merge: { cleanup: 'delete' } } })),
+      startLeadAuto(
+        rootTeam(),
+        request({ settings: { instruction: 'Delete after merge', merge: { cleanup: 'delete' } } }),
+      ),
     ).rejects.toThrow('Auto runs in place in the project folder, with no merge')
 
     // Destination equal to the current branch fails clearly.
@@ -863,9 +900,75 @@ describe('prepare Advanced and merge settings', () => {
     })
     await startLeadAuto(
       rootTeam(),
-      request({ settings: { merge: { destinationBranch: 'main', cleanup: 'delete' } } }),
+      request({
+        settings: {
+          instruction: 'Delete after merge',
+          merge: { destinationBranch: 'main', cleanup: 'delete' },
+        },
+      }),
     )
     expect(controlTeam).toHaveBeenCalledOnce()
+
+    // Story worktree startAuto with delete saves its verified citation and prepare reuses it.
+    vi.mocked(controlTeam).mockReset()
+    const deleteStory = story({ title: 'Delete story', description: '', acceptance: [] })
+    project([deleteStory], undefined, '', true)
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'story_list') return [deleteStory]
+      if (cmd === 'git_branches') return ['main', 'dev']
+      return []
+    })
+    await startLeadAuto(
+      rootTeam(),
+      request({
+        settings: {
+          story: 's1',
+          newWorktree: true,
+          instruction: 'Delete after merge',
+          merge: { destinationBranch: 'main', cleanup: 'delete' },
+        },
+      }),
+    )
+    const savedCall = vi.mocked(controlTeam).mock.calls[0]?.[1]
+    expect(savedCall).toMatchObject({ kind: 'requestState', state: 'running' })
+    const savedRun = savedAutoRun((savedCall as { result?: string }).result)
+    expect(savedRun?.cited).toBe('Delete after merge')
+    // Re-running prepare with the saved citation works even after the conversation is cleared.
+    project([deleteStory], undefined, '', false)
+    const reused = await prepare(
+      rootTeam(),
+      request({
+        settings: {
+          story: 's1',
+          newWorktree: true,
+          instruction: 'Delete after merge',
+          merge: { destinationBranch: 'main', cleanup: 'delete' },
+        },
+      }),
+      { cited: savedRun!.cited },
+    )
+    expect(reused.consent).toEqual({ cited: 'Delete after merge' })
+
+    // An in-place run after a previous delete run neither demands instruction nor logs delete.
+    const simpleActions = await import('./simpleActions')
+    const logSpy = vi.spyOn(simpleActions, 'logSimple')
+    project(
+      [],
+      run({ merge: { mode: 'ask', destinationBranch: 'main', cleanup: 'delete' } }),
+      '',
+      true,
+    )
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'git_branches') return ['main']
+      if (cmd === 'git_worktrees')
+        return [{ path: '/p', branch: 'main', head: 'abc', current: true, main: true }]
+      return []
+    })
+    await expect(
+      startLeadAuto(rootTeam(), request({ settings: { goal: 'Check' } })),
+    ).resolves.toBeUndefined()
+    expect(logSpy).not.toHaveBeenCalled()
+    logSpy.mockRestore()
   })
 })
 
