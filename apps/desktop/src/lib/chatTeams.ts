@@ -70,18 +70,36 @@ interface ChatPoll {
   teams: ChatTeam[] | null
   runs: ProviderRun[] | null
 }
-export async function readChatTeams(projectId: string) {
-  const known = chatRevisions.get(projectId)
-  const response = await invoke<ChatPoll>('chat_teams', { projectId, known })
-  if (response.teams && response.runs && known === chatRevisions.get(projectId)) {
-    const { teams, runs } = response
+export async function readChatTeams(projectId: string): Promise<ChatTeam[]> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const known = chatRevisions.get(projectId)
+    const response = await invoke<ChatPoll>('chat_teams', { projectId, known })
+    if (response.teams && response.runs) {
+      if (known === chatRevisions.get(projectId)) {
+        const { teams, runs } = response
+        chatRevisions.set(projectId, response.revision)
+        useChatTeams.setState((s) => ({
+          teams: { ...s.teams, [projectId]: teams },
+          runs: { ...s.runs, [projectId]: runs },
+        }))
+      }
+      return response.teams
+    }
+    if (known === chatRevisions.get(projectId)) {
+      return useChatTeams.getState().teams[projectId] ?? []
+    }
+  }
+  const response = await invoke<ChatPoll>('chat_teams', { projectId, known: undefined })
+  const teams = response.teams ?? []
+  if (response.teams && response.runs && chatRevisions.get(projectId) === undefined) {
+    const runs = response.runs
     chatRevisions.set(projectId, response.revision)
     useChatTeams.setState((s) => ({
       teams: { ...s.teams, [projectId]: teams },
       runs: { ...s.runs, [projectId]: runs },
     }))
   }
-  return useChatTeams.getState().teams[projectId] ?? []
+  return teams
 }
 
 /** Mirrors core `orchestration::RESTART_NOTICE`, set when a restart pauses a team. */
@@ -395,6 +413,7 @@ export function teamFor(projectId: string, task: string | null) {
   return useChatTeams.getState().teams[projectId]?.find((t) => t.task === task)
 }
 export function cacheTeam(team: ChatTeam) {
+  chatRevisions.delete(team.projectId)
   useSimpleUi
     .getState()
     .patch(simpleKey(team.projectId, team.task), { coordinationReset: !!team.reset })

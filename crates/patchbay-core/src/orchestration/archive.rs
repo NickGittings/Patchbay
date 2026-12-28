@@ -1,6 +1,7 @@
 //! Append durable copies before removing settled entries from the coordination store.
 use super::*;
 use chat::{DeliveryState, Message};
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 pub(super) const ARCHIVE: &str = "orchestration-archive.jsonl";
 const AUTO_NOTE: &str = "note-auto-";
@@ -8,6 +9,9 @@ const AUTO_NOTE: &str = "note-auto-";
 pub(super) struct Ledger {
     messages: BTreeMap<String, BTreeMap<String, String>>,
     runs: BTreeMap<String, Vec<String>>,
+    /// `None` only when deserializing a ledger written before output paths were indexed.
+    #[serde(default)]
+    outputs: Option<BTreeMap<String, BTreeSet<String>>>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -29,6 +33,15 @@ pub(super) fn digest(
     format!("{:x}", Sha256::digest(bytes))[..32].to_owned()
 }
 impl Ledger {
+    fn empty() -> Self {
+        Self {
+            outputs: Some(BTreeMap::new()),
+            ..Self::default()
+        }
+    }
+    pub(super) fn needs_outputs_rebuild(&self) -> bool {
+        self.outputs.is_none()
+    }
     fn add(&mut self, entry: &Entry) {
         match entry {
             Entry::Message { team, message: m } => {
@@ -42,6 +55,12 @@ impl Ledger {
                     run.id.clone(),
                     run.jobs.iter().map(|j| j.id.clone()).collect(),
                 );
+                if let Some(outputs) = &mut self.outputs {
+                    let set = outputs.entry(run.project_id.clone()).or_default();
+                    for job in &run.jobs {
+                        set.extend(job.outputs.iter().cloned());
+                    }
+                }
             }
         }
     }
@@ -60,10 +79,17 @@ fn each(path: &Path, mut visit: impl FnMut(Entry)) -> Result<()> {
     Ok(())
 }
 pub(super) fn attach(path: &Path, s: &mut Store) -> Result<()> {
-    if s.ledger.is_none() {
-        let mut ledger = Ledger::default();
+    let archive_exists = path.with_file_name(ARCHIVE).try_exists()?;
+    if s.ledger.is_none()
+        || (archive_exists && s.ledger.as_ref().is_some_and(Ledger::needs_outputs_rebuild))
+    {
+        let mut ledger = Ledger::empty();
         each(path, |entry| ledger.add(&entry))?;
         s.ledger = Some(ledger);
+    } else if let Some(ledger) = &mut s.ledger
+        && ledger.outputs.is_none()
+    {
+        ledger.outputs = Some(BTreeMap::new());
     }
     let ledger = s.ledger.as_ref().unwrap();
     for t in &mut s.teams {
@@ -92,6 +118,31 @@ pub(super) fn lookup(root: &Path, s: &Store, id: &str) -> Result<Option<Run>> {
         }
     })?;
     Ok(Some(result.context("Archived run is unreadable")?))
+}
+pub(super) fn recorded_outputs(root: &Path, project_id: &str, s: &Store) -> Result<Vec<String>> {
+    let mut outputs: Vec<String> = s
+        .runs
+        .iter()
+        .filter(|r| r.project_id == project_id)
+        .flat_map(|r| &r.jobs)
+        .flat_map(|j| j.outputs.iter().cloned())
+        .collect();
+    if let Some(indexed) = s.ledger.as_ref().and_then(|l| l.outputs.as_ref()) {
+        if let Some(set) = indexed.get(project_id) {
+            outputs.extend(set.iter().cloned());
+        }
+        return Ok(outputs);
+    }
+    each(&file(root)?, |entry| {
+        if let Entry::Run { run } = entry
+            && run.project_id == project_id
+        {
+            for job in run.jobs {
+                outputs.extend(job.outputs);
+            }
+        }
+    })?;
+    Ok(outputs)
 }
 pub(super) fn used(s: &Store, team: &chat::Team, id: &str) -> bool {
     s.ledger.as_ref().is_some_and(|l| {
@@ -132,11 +183,16 @@ fn append(path: &Path, entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 fn eligible(r: &Run, s: &Store, records: &[Record]) -> bool {
+    if r.jobs.iter().any(|j| j.result_kind == ResultKind::Task) {
+        return false;
+    }
     let team = s
         .teams
         .iter()
         .find(|t| Some(&t.id) == r.chat_team.as_ref() && t.project_id == r.project_id);
-    r.jobs.iter().chain(&r.coordinator).all(|j| {
+    // A Chat round's coordinator holds the live lead, which stays running across rounds.
+    let own = r.coordinator.iter().filter(|_| r.chat_team.is_none());
+    r.jobs.iter().chain(own).all(|j| {
         !records.iter().any(|rec| {
             (Some(&rec.id) == j.session_id.as_ref() || rec.request_ids.contains(&j.request_id))
                 && rec.snapshot.as_ref().is_some_and(|snap| snap.running)
@@ -155,6 +211,19 @@ fn eligible(r: &Run, s: &Store, records: &[Record]) -> bool {
     })
 }
 pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Record]) -> Result<()> {
+    let mut latest_regular = HashSet::new();
+    let mut seen_regular = HashSet::new();
+    for r in s.runs.iter().rev() {
+        if r.project_id == project && r.chat_team.is_none() {
+            let kind = match r.kind {
+                Kind::Scan => 0u8,
+                Kind::Implementation => 1u8,
+            };
+            if seen_regular.insert((r.task.as_deref(), kind)) {
+                latest_regular.insert(r.id.as_str());
+            }
+        }
+    }
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for r in &s.runs {
         if r.project_id == project && matches!(r.state, State::Complete | State::Stopped) {
@@ -165,7 +234,7 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
     let mut archived = HashSet::new();
     for group in groups.values().filter(|g| g.len() > 25) {
         for r in &group[..group.len() - 20] {
-            if eligible(r, s, records) {
+            if !latest_regular.contains(r.id.as_str()) && eligible(r, s, records) {
                 archived.insert(r.id.clone());
                 entries.push(Entry::Run {
                     run: Box::new((*r).clone()),
@@ -181,7 +250,9 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
         let marker = t
             .messages
             .iter()
-            .rfind(|m| m.text.contains(chat::LEAD_CONTRACT_MARKER))
+            .rfind(|m| {
+                m.recipient == chat::LEAD_RECIPIENT && m.text.contains(chat::LEAD_CONTRACT_MARKER)
+            })
             .map(|m| &m.id);
         for m in &t.messages[..t.messages.len() - 200] {
             if m.state != DeliveryState::Delivered
@@ -212,7 +283,7 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
         return Ok(());
     }
     append(&file(root)?.with_file_name(ARCHIVE), &entries)?;
-    let ledger = s.ledger.get_or_insert_with(Ledger::default);
+    let ledger = s.ledger.get_or_insert_with(Ledger::empty);
     let mut removed: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for entry in entries {
         ledger.add(&entry);

@@ -2216,3 +2216,36 @@ test('a release overtaken by a resume, or saved before recovery, is sent again',
   await autoOwnership('race', null, false, 'owner')
   expect(call).toHaveBeenCalledTimes(4)
 })
+
+test('cacheTeam clears the revision and readChatTeams returns fresh responses even across races', async () => {
+  const { cacheTeam, readChatTeams } = await import('./chatTeams')
+  const { chatRevisions } = await import('./chatRevisions')
+  const call = vi.mocked((await import('@tauri-apps/api/core')).invoke)
+  const first = team({ id: 't1', projectId: 'fresh', state: 'running' })
+  const newer = team({ id: 't1', projectId: 'fresh', state: 'paused' })
+  chatRevisions.clear()
+  call.mockReset().mockResolvedValueOnce({ revision: 'r1', teams: [first], runs: [] })
+  expect(await readChatTeams('fresh')).toEqual([first])
+  expect(chatRevisions.get('fresh')).toBe('r1')
+  // External team writes drop the revision so the next poll refreshes instead of receiving null.
+  cacheTeam(first)
+  expect(chatRevisions.get('fresh')).toBeUndefined()
+  // A response returned after another write changed the revision still reaches its caller.
+  let resolvePoll!: (value: unknown) => void
+  call
+    .mockReturnValueOnce(new Promise((resolve) => (resolvePoll = resolve)))
+    .mockResolvedValueOnce({ revision: 'r3', teams: [newer], runs: [] })
+  const pending = readChatTeams('fresh')
+  chatRevisions.set('fresh', 'r2')
+  resolvePoll({ revision: 'r1', teams: [first], runs: [] })
+  expect(await pending).toEqual([first])
+  // A null response after the revision changed mid-flight retries and returns fresh teams.
+  call
+    .mockReset()
+    .mockImplementationOnce(async () => {
+      chatRevisions.delete('fresh')
+      return { revision: 'r2', teams: null, runs: null }
+    })
+    .mockResolvedValueOnce({ revision: 'r3', teams: [newer], runs: [] })
+  expect(await readChatTeams('fresh')).toEqual([newer])
+})

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { useStore } from '../store'
 import type { AutoRun, SessionState } from '../types'
 import { autoRun, stopAuto } from './auto'
+import { chatRevisions } from './chatRevisions'
 import { controlTeam, requestTeam, useChatTeams, type ChatTeam } from './chatTeams'
 import { autoJobSessions, autoSessions, LEAD_STAGE_ACTIONS, savedStage } from './leadStageRun'
 import { settleLeadStage } from './leadStages'
@@ -84,7 +85,10 @@ export async function cancelJob(team: ChatTeam, assignment: string) {
   const { projectId } = team
   const saved = await controlTeam(team, { kind: 'cancel', assignment })
   const runs = await providerRuns(projectId).catch(() => undefined)
-  if (runs) useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+  if (runs) {
+    chatRevisions.delete(projectId)
+    useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+  }
   return saved
 }
 

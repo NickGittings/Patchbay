@@ -7,7 +7,10 @@ import { terminalResize, terminalWrite } from './ipc'
 import { useStore } from '../store'
 import { isMac } from './platform'
 
+const NOT_RUNNING_SUFFIX = ' is not running'
+
 export function inputFailure({ sessionId, message, uncertain }: import('./ipc').InputFailure) {
+  if (!uncertain && message.includes(`${sessionId}${NOT_RUNNING_SUFFIX}`)) return
   useStore.setState((s) => ({
     inputFailures: {
       ...s.inputFailures,
@@ -470,8 +473,10 @@ function entry(sessionId: string): Entry {
     // Both typing and automatic replies go through the service's single-viewer authority.
     // Hidden, detached terminals retain output without replying to live queries.
     term.onData((d) => {
+      const state = useStore.getState()
       if (
-        !useStore.getState().serviceConnected ||
+        !state.serviceConnected ||
+        !state.sessions[sessionId]?.running ||
         created.replaying ||
         document.visibilityState !== 'visible' ||
         !visibleHost(created)

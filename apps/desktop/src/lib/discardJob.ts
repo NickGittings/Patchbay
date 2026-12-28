@@ -1,3 +1,4 @@
+import { chatRevisions } from './chatRevisions'
 import { controlTeam, useChatTeams, type ChatTeam } from './chatTeams'
 import { providerRuns } from './orchestration'
 
@@ -10,6 +11,9 @@ export async function discardJob(team: ChatTeam, assignment: string) {
   const saved = await controlTeam(team, { kind: 'discard', assignment })
   // The discard is saved either way; a failed read is left to the next pass.
   const runs = await providerRuns(projectId).catch(() => undefined)
-  if (runs) useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+  if (runs) {
+    chatRevisions.delete(projectId)
+    useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+  }
   return saved
 }

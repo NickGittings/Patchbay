@@ -40,7 +40,19 @@ vi.mock('./ipc', () => ({
   terminalResize: vi.fn(async () => {}),
   terminalWrite: vi.fn(async () => {}),
 }))
-vi.mock('../store', () => ({ useStore: { getState: () => ({ serviceConnected: true }) } }))
+const storeState = vi.hoisted(() => ({
+  serviceConnected: true,
+  sessions: { session: { running: true } } as Record<string, { running: boolean }>,
+  inputFailures: {} as Record<string, string | undefined>,
+}))
+vi.mock('../store', () => ({
+  useStore: {
+    getState: () => storeState,
+    setState: (
+      update: Partial<typeof storeState> | ((s: typeof storeState) => Partial<typeof storeState>),
+    ) => Object.assign(storeState, typeof update === 'function' ? update(storeState) : update),
+  },
+}))
 const ipc = await import('./ipc')
 const {
   attach,
@@ -69,6 +81,9 @@ beforeEach(() => {
   observed.terminals.length = 0
   observed.keyHandlers.length = 0
   vi.clearAllMocks()
+  storeState.serviceConnected = true
+  storeState.sessions = { session: { running: true } }
+  storeState.inputFailures = {}
   vi.stubGlobal('document', {
     documentElement: {},
     visibilityState: 'visible',
@@ -143,6 +158,23 @@ test('reset clears TUI modes and cursor shape without suppressing input', async 
   expect(term.modes.applicationCursorKeysMode).toBe(false)
   expect(term.modes.bracketedPasteMode).toBe(false)
   expect(term.modes.mouseTrackingMode).toBe('none')
+})
+
+test('input is ignored for exited sessions and non-uncertain exit errors are suppressed', async () => {
+  const { inputFailure } = await import('./terminals')
+  seed()
+  const term = observed.terminals[0]
+  vi.spyOn(term, 'open').mockImplementation(() => {})
+  attach('session', { isConnected: true, replaceChildren: vi.fn() } as unknown as HTMLElement, {
+    focus: false,
+  })
+  storeState.sessions = { session: { running: false } }
+  term.input('after exit', true)
+  expect(ipc.terminalWrite).not.toHaveBeenCalled()
+  inputFailure({ sessionId: 'session', message: 'session is not running', uncertain: false })
+  expect(storeState.inputFailures.session).toBeUndefined()
+  inputFailure({ sessionId: 'session', message: 'session is not running', uncertain: true })
+  expect(storeState.inputFailures.session).toContain('session is not running')
 })
 
 test('terminal hosts require visible geometry and cannot reclaim through hidden ancestors', async () => {

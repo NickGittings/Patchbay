@@ -16,7 +16,6 @@ pub(super) struct Files {
     saved: BTreeMap<PathBuf, (u64, u64)>,
     current: BTreeSet<PathBuf>,
     previous: BTreeSet<PathBuf>,
-    prepared: bool,
     floor: u64,
 }
 fn path(dir: &Path, id: &str, generation: u64) -> PathBuf {
@@ -108,6 +107,10 @@ impl Files {
     }
     pub(super) fn persist(&mut self, svc: &Service) -> Result<()> {
         let dir = &svc.dir;
+        let output_dir = dir.join("session-output");
+        if !output_dir.is_dir() {
+            self.saved.clear();
+        }
         let mut pending = Vec::new();
         let mut records = BTreeMap::new();
         for r in svc.records.lock().unwrap().values() {
@@ -116,11 +119,18 @@ impl Files {
             if live.is_some() {
                 meta.snapshot = live;
             }
-            for (s, source) in meta
+            for (slot, (s, source)) in meta
                 .snapshot
                 .iter_mut()
                 .zip(std::iter::once(r.snapshot.as_ref()))
-                .chain(meta.history.iter_mut().zip(r.history.iter().map(Some)))
+                .map(|pair| (None, pair))
+                .chain(
+                    meta.history
+                        .iter_mut()
+                        .zip(r.history.iter().map(Some))
+                        .enumerate()
+                        .map(|(i, pair)| (Some(i), pair)),
+                )
             {
                 let p = path(dir, &r.id, s.generation);
                 if self.saved.get(&p) == Some(&(s.started_ms, s.end)) {
@@ -141,11 +151,13 @@ impl Files {
                 {
                     *s = snapshot;
                 }
-                if s.data.is_empty() && s.end > 0 {
+                if s.data.is_empty() {
                     continue;
                 }
                 s.truncated |= s.end > u64::try_from(s.data.len())?;
                 pending.push((
+                    r.id.clone(),
+                    slot,
                     p,
                     Header {
                         version: 1,
@@ -158,19 +170,36 @@ impl Files {
             }
             records.insert(r.id.clone(), meta);
         }
-        for (p, h, data) in pending {
-            if !self.prepared {
-                crate::workspace::private_dir(&dir.join("session-output"))?;
-                self.prepared = true;
+        if !pending.is_empty() && !output_dir.is_dir() {
+            crate::workspace::private_dir(&output_dir)?;
+        }
+        for (id, slot, p, h, data) in pending {
+            let outcome = (|| -> Result<()> {
+                if !self.saved.contains_key(&p) && p.try_exists()? {
+                    read(&p)?;
+                }
+                let mut bytes = serde_json::to_vec(&h)?;
+                bytes.push(b'\n');
+                bytes.extend_from_slice(&data);
+                crate::workspace::write_prepared(&p, &bytes)
+            })();
+            match outcome {
+                Ok(()) => {
+                    self.saved.insert(p, (h.started_ms, h.end));
+                }
+                Err(error) => {
+                    eprintln!("Could not persist session output {}: {error}", p.display());
+                    if let Some(rec) = records.get_mut(&id) {
+                        let target = match slot {
+                            None => rec.snapshot.as_mut(),
+                            Some(i) => rec.history.get_mut(i),
+                        };
+                        if let Some(s) = target {
+                            s.data = data;
+                        }
+                    }
+                }
             }
-            if !self.saved.contains_key(&p) && p.try_exists()? {
-                read(&p)?;
-            }
-            let mut bytes = serde_json::to_vec(&h)?;
-            bytes.push(b'\n');
-            bytes.extend(data);
-            crate::workspace::write_prepared(&p, &bytes)?;
-            self.saved.insert(p, (h.started_ms, h.end));
         }
         let file = dir.join("sessions.json");
         let copied = file.try_exists()? && recovery::keep_previous(&file).is_ok();

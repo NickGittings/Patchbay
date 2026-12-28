@@ -4187,18 +4187,43 @@ async fn chat_output_files(
                 }
             }
         }
-        let recorded_outputs: HashSet<PathBuf> =
-            patchbay_core::orchestration::list(&root, &project_id)
-                .unwrap_or_default()
-                .into_iter()
-                .flat_map(|run| run.jobs)
-                .flat_map(|job| job.outputs)
-                .filter_map(|p| std::fs::canonicalize(Path::new(&p)).ok())
-                .collect();
+        let capped_paths: Vec<String> = paths.into_iter().take(200).collect();
+        let needs_extra = capped_paths.iter().any(|raw| {
+            let path = Path::new(raw);
+            path.is_absolute()
+                && std::fs::canonicalize(path)
+                    .is_ok_and(|canon| !allowed_roots.iter().any(|root| canon.starts_with(root)))
+        });
+        let mut recorded_outputs: HashSet<PathBuf> = HashSet::new();
+        if needs_extra {
+            if let Ok(runs) = patchbay_core::orchestration::list(&root, &project_id) {
+                recorded_outputs.extend(
+                    runs.into_iter()
+                        .flat_map(|r| r.jobs)
+                        .flat_map(|j| j.outputs)
+                        .filter_map(|p| std::fs::canonicalize(Path::new(&p)).ok()),
+                );
+            }
+            let still_needs_archive = capped_paths.iter().any(|raw| {
+                let path = Path::new(raw);
+                path.is_absolute()
+                    && std::fs::canonicalize(path).is_ok_and(|canon| {
+                        !output_path_authorized(&canon, &allowed_roots, &recorded_outputs)
+                    })
+            });
+            if still_needs_archive
+                && let Ok(all) = patchbay_core::orchestration::recorded_outputs(&root, &project_id)
+            {
+                recorded_outputs.extend(
+                    all.into_iter()
+                        .filter_map(|p| std::fs::canonicalize(Path::new(&p)).ok()),
+                );
+            }
+        }
         let scope = app.asset_protocol_scope();
-        let mut results = Vec::with_capacity(paths.len().min(200));
+        let mut results = Vec::with_capacity(capped_paths.len());
         let mut newly_allowed = Vec::new();
-        for raw in paths.into_iter().take(200) {
+        for raw in capped_paths {
             let (entry, canonical) = stat_chat_output(&raw, &allowed_roots, &recorded_outputs);
             if let Some(canon) = canonical {
                 let _ = scope.allow_file(&canon);

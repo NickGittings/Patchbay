@@ -533,7 +533,12 @@ fn load_adopting(root: &Path) -> Result<(Store, bool)> {
         }
         Err(e) => return Err(e),
     };
-    let rebuild = store.ledger.is_none() && path.with_file_name(archive::ARCHIVE).try_exists()?;
+    let rebuild = (store.ledger.is_none()
+        || store
+            .ledger
+            .as_ref()
+            .is_some_and(archive::Ledger::needs_outputs_rebuild))
+        && path.with_file_name(archive::ARCHIVE).try_exists()?;
     archive::attach(&path, &mut store)?;
     let mut adopted = rebuild;
     let mut damaged = Vec::new();
@@ -998,11 +1003,27 @@ pub fn list(root: &Path, project_id: &str) -> Result<Vec<Run>> {
 /// # Errors
 /// Fails if history cannot be read.
 pub fn find(root: &Path, project_id: &str, id: &str) -> Result<Option<Run>> {
+    let path = file(root)?;
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(None);
+    }
     let _guard = store_lock(root)?;
     Ok(archive::lookup(root, &load(root)?, id)?.filter(|r| r.project_id == project_id))
 }
 pub fn read(root: &Path, project_id: &str, id: &str) -> Result<Run> {
     find(root, project_id, id)?.ok_or_else(|| anyhow!("Unknown provider run"))
+}
+/// Recorded job outputs across hot and archived provider runs for `project_id`.
+///
+/// # Errors
+/// Fails if the orchestration store or archive cannot be read.
+pub fn recorded_outputs(root: &Path, project_id: &str) -> Result<Vec<String>> {
+    let path = file(root)?;
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(vec![]);
+    }
+    let _guard = store_lock(root)?;
+    archive::recorded_outputs(root, project_id, &load(root)?)
 }
 /// Validation and review of a target wait for its complete implementation assignment list.
 /// A paused run still holds them back, and the refusal says how to release it.
@@ -1242,9 +1263,9 @@ pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Res
     let scan_rev = if matches!(control, Control::ContinueScan | Control::Retry { .. }) {
         let snap = {
             let _guard = store_lock(root)?;
-            load(root)?.runs.into_iter().find(|r| {
-                r.id == id
-                    && r.project_id == project_id
+            let store = load(root)?;
+            archive::lookup(root, &store, id)?.filter(|r| {
+                r.project_id == project_id
                     && r.kind == Kind::Scan
                     && r.chat_team.is_none()
                     && match control {
@@ -1263,6 +1284,51 @@ pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Res
         None
     };
     modify(root, |store| {
+        if !store.runs.iter().any(|r| r.id == id)
+            && let Some(archived) = archive::lookup(root, store, id)?
+        {
+            ensure!(
+                archived.project_id == project_id,
+                "Run belongs to another project"
+            );
+            ensure!(
+                archived.chat_team.is_none(),
+                "Use Chat Sub-builder controls for chat-owned rounds"
+            );
+            if matches!(control, Control::Stop) {
+                return Ok(archived);
+            }
+            ensure!(archived.state != State::Stopped, "This run was stopped");
+            if archived.state == State::Complete {
+                match control {
+                    Control::Pause | Control::Resume => return Ok(archived),
+                    Control::ContinueScan => {
+                        ensure!(
+                            archived.kind == Kind::Scan
+                                && archived.jobs.iter().any(|j| j.report.is_some()),
+                            "No completed scan reports are available"
+                        );
+                        let current_rev = match scan_rev {
+                            Some((target, branch_name, source_roots, rev))
+                                if archived.target == target
+                                    && archived.branch == branch_name
+                                    && archived.source_roots == source_roots =>
+                            {
+                                rev?
+                            }
+                            _ => anyhow::bail!("Run target changed while checking scan reports"),
+                        };
+                        ensure!(
+                            current_rev == archived.source_revision,
+                            "Scan reports are stale; start a new round"
+                        );
+                        return Ok(archived);
+                    }
+                    _ => {}
+                }
+            }
+            anyhow::bail!("Unknown provider run");
+        }
         let r = get(store, id)?;
         ensure!(r.project_id == project_id, "Run belongs to another project");
         ensure!(

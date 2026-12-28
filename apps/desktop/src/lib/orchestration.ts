@@ -1,3 +1,4 @@
+import { chatRevisions } from './chatRevisions'
 import {
   refreshChatTeams,
   routeCompletedTaskResults,
@@ -230,7 +231,10 @@ export async function driveProviderRuns(
   try {
     let launched = false
     const runs = polled ?? (await providerRuns(projectId))
-    if (!polled) useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+    if (!polled) {
+      chatRevisions.delete(projectId)
+      useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+    }
     await routeCompletedTaskResults(projectId, useChatTeams.getState().teams[projectId] ?? [], runs)
     const project = projectOf(projectId)
     if (!project) return runs
@@ -279,6 +283,7 @@ export async function driveProviderRuns(
     if (!launched) return runs
     await reconcileFreshSessions().catch(() => {})
     const updated = await providerRuns(projectId)
+    chatRevisions.delete(projectId)
     useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: updated } }))
     return updated
   } finally {
@@ -304,9 +309,15 @@ export function watchProviderRuns() {
       if (String(error).includes(DRIVEN_ELSEWHERE)) elsewhere = true
       else failed = true
     }
-    await refreshChatTeams(id).catch(refused)
-    if (!failed && !elsewhere)
-      await driveProviderRuns(id, useChatTeams.getState().runs[id] ?? []).catch(refused)
+    let chatFailed = false
+    await refreshChatTeams(id).catch((error) => {
+      chatFailed = true
+      refused(error)
+    })
+    if (!elsewhere) {
+      const polled = chatFailed ? undefined : (useChatTeams.getState().runs[id] ?? [])
+      await driveProviderRuns(id, polled).catch(refused)
+    }
     if (elsewhere !== !!useStore.getState().drivenElsewhere[id]) {
       const next = { ...useStore.getState().drivenElsewhere }
       if (elsewhere) next[id] = true

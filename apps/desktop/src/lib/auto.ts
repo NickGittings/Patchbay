@@ -1930,7 +1930,13 @@ export async function resumeAutoWithAgent(
   await requireDeviceAuth(device, projectId, task)
   await checkAutoHooks(deviceId)
   if (autoRun(projectId, task) !== run) return
-  const jobs = run.implementationRun || run.scanRound ? await providerRuns(projectId) : []
+  const ids = [
+    ...new Set([run.implementationRun, run.scanRound].filter((id): id is string => !!id)),
+  ]
+  const live = ids.length ? await providerRuns(projectId) : []
+  const jobs = (await Promise.all(ids.map((id) => findProviderRun(projectId, id, live)))).filter(
+    (r): r is ProviderRun => !!r,
+  )
   await loadBackupModels([device])
   if (autoRun(projectId, task) !== run) return
   const { own, preset, role, record, model, onLimited } = stoppedPreset(run, jobs)
@@ -3695,7 +3701,8 @@ async function drive(projectId: string, task: string | null) {
         }
       }
       const id = run.stage === 'scan' ? run.scanRound : run.implementationRun
-      const providerRun = (await driveProviderRuns(projectId)).find((r) => r.id === id)
+      const runs = await driveProviderRuns(projectId)
+      const providerRun = id ? await findProviderRun(projectId, id, runs) : undefined
       if (!live()) return
       if (!providerRun) throw new Error('The provider run is missing')
       const limitedWork = limitedJobs(providerRun)

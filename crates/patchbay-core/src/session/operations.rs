@@ -46,6 +46,9 @@ impl Keys {
 pub(super) fn project(id: &str) -> PathBuf {
     format!("project:{id}").into()
 }
+pub(super) fn task(id: &str) -> PathBuf {
+    format!("task:{id}").into()
+}
 /// Lock keys only: a repository Git can't read must not stop a terminal opening to repair it, and
 /// a missing folder is reported by the operation itself.
 pub(super) fn repos(root: &Path) -> Vec<PathBuf> {
@@ -87,13 +90,8 @@ impl Drop for Ticket<'_> {
     }
 }
 impl Service {
-    pub(super) fn operation(&self, keys: Vec<PathBuf>) -> Result<Guard<'_>> {
-        let guard = self.operation.acquire(keys, None).unwrap();
-        anyhow::ensure!(
-            !self.stopping.load(Ordering::Acquire) && !self.shutdown.load(Ordering::Acquire),
-            "Sessions are stopping; retry after they finish"
-        );
-        Ok(guard)
+    pub(super) fn operation(&self, keys: Vec<PathBuf>) -> Guard<'_> {
+        self.operation.acquire(keys, None).unwrap()
     }
     pub(super) fn session_key(&self, id: &str) -> PathBuf {
         self.records

@@ -22,7 +22,7 @@ pub(crate) mod operations;
 mod output;
 pub(crate) use briefing::PendingBriefing;
 pub use briefing::with_pending_briefing;
-use operations::{Reservation, project as project_key, repos};
+use operations::{Reservation, project as project_key, repos, task as task_key};
 
 // Snapshots and live events retain final assistant replies as well as tool activity.
 // Protocol 10 added activity and generation-bound prompt delivery; 12 names each live reply's
@@ -2017,7 +2017,7 @@ impl Service {
         self.pty
             .prepare_stop_until(&self.pty.current_runs(&ids, true), deadline);
         // Launches take the operation lock, so none of the task's can start meanwhile.
-        let keys = self
+        let mut keys: Vec<_> = self
             .records
             .lock()
             .unwrap()
@@ -2025,7 +2025,8 @@ impl Service {
             .filter(|r| r.metadata.task.as_deref() == Some(task))
             .map(|r| project_key(&r.metadata.project_id))
             .collect();
-        let _operation = self.operation(keys)?;
+        keys.push(task_key(task));
+        let _operation = self.operation(keys);
         let ids = task_ids();
         let runs = self.pty.begin_stop(|id| ids.iter().any(|i| i == id));
         self.pty.finish_stop_all(&runs)?;
@@ -2078,7 +2079,10 @@ impl Service {
             crate::context::runtime_command(metadata.kind, &spec.command, &spec.env)?;
         let mut keys = repos(&spec.cwd);
         keys.push(project_key(&metadata.project_id));
-        let _operation = self.operation(keys)?;
+        if let Some(task) = &metadata.task {
+            keys.push(task_key(task));
+        }
+        let _operation = self.operation(keys);
         let admission = self.admission.lock().unwrap();
         anyhow::ensure!(
             !self.stopping.load(Ordering::Acquire),
@@ -2961,7 +2965,7 @@ impl Service {
                 expected_branch,
                 action,
             } => {
-                let _operation = self.operation(repos(Path::new(&root)))?;
+                let _operation = self.operation(repos(Path::new(&root)));
                 serde_json::to_value(crate::branches::apply_if_idle(
                     &root,
                     &expected_head,
@@ -2971,7 +2975,7 @@ impl Service {
                 )?)?
             }
             Request::MergeCleanup { project, request } => {
-                let _operation = self.operation(repos(Path::new(&project.root)))?;
+                let _operation = self.operation(repos(Path::new(&project.root)));
                 crate::merges::cleanup_if_idle(&project, &request, &self.summaries())?;
                 serde_json::Value::Null
             }
@@ -3052,7 +3056,7 @@ impl Service {
             } => {
                 control.invalidate(&self.dir, &project_id, task.as_deref())?;
                 let cancel = matches!(*control, crate::build::Control::Cancel { .. });
-                let _operation = self.operation(vec![project_key(&project_id)])?;
+                let _operation = self.operation(vec![project_key(&project_id)]);
                 let status =
                     control.apply(&self.dir, &project_id, task.as_deref(), &self.summaries())?;
                 if let Some(status) = &status {
@@ -3075,7 +3079,7 @@ impl Service {
                     let mut keys = repos(Path::new(&root));
                     keys.push(project_key(&project_id));
                     keys
-                })?;
+                });
                 crate::build::check_idle(&self.dir, &self.summaries(), |r| {
                     r.metadata.project_id == project_id && r.metadata.task == task
                 })?;
@@ -3274,7 +3278,7 @@ impl Service {
                 let stop = || {
                     // A stop command can take a while; launches elsewhere needn't wait for it.
                     self.pty.prepare_stop(&runs);
-                    let _operation = self.operation(vec![self.session_key(&id)])?;
+                    let _operation = self.operation(vec![self.session_key(&id)]);
                     self.pty.stop(&id);
                     Ok::<_, anyhow::Error>(())
                 };
@@ -3374,7 +3378,7 @@ impl Service {
                 self.resume_with_purpose(&id, request_id, None, manual, None)?,
             )?,
             Request::Forget { id } => {
-                let _operation = self.operation(vec![self.session_key(&id)])?;
+                let _operation = self.operation(vec![self.session_key(&id)]);
                 anyhow::ensure!(
                     !self.pty.is_running(&id),
                     "Stop running work before forgetting it"
@@ -3404,7 +3408,7 @@ impl Service {
                 // Match graph launch's lock order: action state before service operation.
                 // Keep graph state held until the lease blocks every affected launch.
                 self.actions_for(&project_id).with_maintenance_guard(&ids, &component_ids, || {
-                    let _operation = self.operation(vec![project_key(&project_id)])?;
+                    let _operation = self.operation(vec![project_key(&project_id)]);
                     self.check_maintenance_block(&project_id, &component_ids)?;
                     anyhow::ensure!(!self.records.lock().unwrap().values().any(|r| r.metadata.project_id == project_id && component_ids.contains(&r.metadata.component_id) && self.pty.is_running(&r.id)), "Stop this component's live sessions in every task before changing its folder or removing it");
                     let token = uuid::Uuid::new_v4().to_string();
@@ -3446,7 +3450,7 @@ impl Service {
                     .collect();
                 self.pty.run_stop_commands_together(&prepared);
                 let result = actions.with_maintenance_guard(&ids, &component_ids, || {
-                    let _operation = self.operation(vec![project_key(&project_id)])?;
+                    let _operation = self.operation(vec![project_key(&project_id)]);
                     self.check_maintenance_block(&project_id, &component_ids)?;
                     let token = uuid::Uuid::new_v4().to_string();
                     self.maintenance.lock().unwrap().insert(
@@ -4615,6 +4619,96 @@ mod tests {
         assert!(damaged.list()[0].snapshot.as_ref().unwrap().truncated);
         damaged.persist().unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"bad");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn output_persist_skips_empty_recreates_folder_and_isolates_unreadable_file() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        seed_history(&service, &dir, 2);
+        let folder = dir.join("session-output");
+        std::fs::create_dir_all(&folder).unwrap();
+        let empty_file = folder.join(format!(
+            "{}-1.out",
+            crate::workspace::session_id("output", "0", "")
+        ));
+        let bad_file = folder.join(format!(
+            "{}-1.out",
+            crate::workspace::session_id("output", "1", "")
+        ));
+        std::fs::write(
+            &empty_file,
+            b"{\"version\":99,\"startedMs\":1,\"end\":0,\"truncated\":false}\n",
+        )
+        .unwrap();
+        std::fs::write(&bad_file, b"future-or-corrupt").unwrap();
+        {
+            let mut records = service.records.lock().unwrap();
+            let zero = records.get_mut("0").unwrap().snapshot.as_mut().unwrap();
+            zero.data.clear();
+            zero.end = 0;
+            records.get_mut("0").unwrap().history.clear();
+            let non_empty = records.get_mut("1").unwrap();
+            non_empty.history.clear();
+            non_empty.snapshot.as_mut().unwrap().data = b"keep-me".to_vec();
+            non_empty.snapshot.as_mut().unwrap().end = 7;
+        }
+        service.persist().unwrap();
+        assert!(
+            std::fs::read(&empty_file)
+                .unwrap()
+                .starts_with(b"{\"version\":99")
+        );
+        assert_eq!(std::fs::read(&bad_file).unwrap(), b"future-or-corrupt");
+        let saved = read_records(&dir.join("sessions.json")).unwrap();
+        assert_eq!(saved["1"].snapshot.as_ref().unwrap().data, b"keep-me");
+        assert!(saved["0"].snapshot.as_ref().unwrap().data.is_empty());
+        // Deleting session-output while running recreates it on the next persist.
+        std::fs::remove_dir_all(&folder).unwrap();
+        {
+            let mut records = service.records.lock().unwrap();
+            let s = records.get_mut("0").unwrap().snapshot.as_mut().unwrap();
+            s.data = b"fresh".to_vec();
+            s.end = 5;
+        }
+        service.persist().unwrap();
+        assert!(folder.is_dir());
+        assert!(empty_file.is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn deleted_output_folder_rewrites_unchanged_output() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        seed_history(&service, &dir, 1);
+        let folder = dir.join("session-output");
+        let file = folder.join(format!(
+            "{}-1.out",
+            crate::workspace::session_id("output", "0", "")
+        ));
+        {
+            let mut records = service.records.lock().unwrap();
+            let rec = records.get_mut("0").unwrap();
+            rec.history.clear();
+            let s = rec.snapshot.as_mut().unwrap();
+            s.data = b"saved-once".to_vec();
+            s.end = 10;
+        }
+        service.persist().unwrap();
+        assert!(file.is_file());
+        // Delete folder while running: unchanged output must be rewritten on the next persist.
+        std::fs::remove_dir_all(&folder).unwrap();
+        service.persist().unwrap();
+        assert!(file.is_file());
+        let reloaded = Service::load(&dir).unwrap();
+        assert_eq!(
+            reloaded.records.lock().unwrap()["0"]
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .data,
+            b"saved-once"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
     fn seed_history(service: &Service, dir: &Path, count: usize) {
@@ -6232,7 +6326,7 @@ mod tests {
                         id: "unknown".into(),
                     },
                 )
-                .unwrap_err();
+                .unwrap();
             assert!(started.elapsed() < Duration::from_millis(500));
             assert!(f.service.admission.try_lock().is_ok());
             assert!(f.service.actions.try_lock().is_ok());
@@ -7380,7 +7474,7 @@ mod tests {
             }
         };
         // Everything a launch, a prompt and an interrupt of `a` hold, held at once.
-        let operation = service.operation(vec![project_key("a")]).unwrap();
+        let operation = service.operation(vec![project_key("a")]);
         let input = service.input(&ids[0]).unwrap();
         let (metadata, spec) = restart_fixture(&dir, "cat");
         service
@@ -7407,6 +7501,48 @@ mod tests {
         );
         assert!(early.is_err(), "lookup answered during its own launch");
         assert_eq!(found.unwrap().id, ids[0]);
+    }
+
+    #[test]
+    fn end_task_waits_for_in_flight_first_launch_and_stops_it() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let (mut metadata, spec) = restart_fixture(&dir, "cat");
+        metadata.task = Some("t".into());
+        // Hold the task key as `start_with_command` does before inserting into `records`.
+        let guard = service.operation(vec![task_key("t")]);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let ending = service.clone();
+        let waiter = std::thread::spawn(move || done_tx.send(ending.end_task("t", true)).unwrap());
+        assert!(done_rx.recv_timeout(Duration::from_millis(100)).is_err());
+        let id = "first-task-session".to_string();
+        service.records.lock().unwrap().insert(
+            id.clone(),
+            Record {
+                id: id.clone(),
+                metadata,
+                spec,
+                snapshot: None,
+                history: vec![],
+                launch_command: String::new(),
+                restart_context: None,
+                interrupted: false,
+                request_ids: vec!["r1".into()],
+                role_briefed: false,
+                conversation_briefing: None,
+                handed_to: None,
+                briefing_backup: None,
+            },
+        );
+        drop(guard);
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        waiter.join().unwrap();
+        assert!(!service.records.lock().unwrap().contains_key(&id));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]

@@ -388,3 +388,26 @@ test('an unresolved project does not delay other projects or overlap itself', as
     vi.useRealTimers()
   }
 })
+
+test('a Chat refresh error still drives provider runs', async () => {
+  const { watchProviderRuns } = await import('./orchestration')
+  setup()
+  useStore.setState({ serviceConnected: true, projectOrder: ['p'] })
+  const calls: string[] = []
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    calls.push(command)
+    if (command === 'chat_teams') throw new Error('lead replacement failed')
+    if (command === 'provider_runs') return [] as never
+    return null as never
+  })
+  vi.useFakeTimers()
+  const stop = watchProviderRuns()
+  try {
+    await vi.advanceTimersByTimeAsync(1)
+    expect(calls).toContain('chat_teams')
+    expect(calls).toContain('provider_runs')
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
+})

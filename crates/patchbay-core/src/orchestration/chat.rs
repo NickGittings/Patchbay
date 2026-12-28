@@ -6555,12 +6555,15 @@ mod tests {
                 } else {
                     format!("msg{i}")
                 };
-                let text = if i == 5 {
-                    LEAD_CONTRACT_MARKER
+                let (to, text) = if i == 5 {
+                    ("lead", LEAD_CONTRACT_MARKER)
+                } else if i == 6 {
+                    ("worker", LEAD_CONTRACT_MARKER)
                 } else {
-                    "hello"
+                    ("lead", "hello")
                 };
-                append(t, id, "from", "lead", None, text.into())?;
+                let assigned = (i == 7).then(|| s.runs[0].jobs[0].id.clone());
+                append(t, id, "from", to, assigned, text.into())?;
                 t.messages.last_mut().unwrap().state = match i {
                     1 => DeliveryState::Uncertain,
                     2 => DeliveryState::Pending,
@@ -6572,7 +6575,11 @@ mod tests {
         })
         .unwrap();
         let before = fs::read(&path).unwrap();
-        modify(&f.dir, |s| archive::compact(&f.dir, s, "p", &[])).unwrap();
+        // A running lead sits in every Chat round's coordinator and must not block archiving.
+        modify(&f.dir, |s| {
+            archive::compact(&f.dir, s, "p", std::slice::from_ref(&f.lead))
+        })
+        .unwrap();
         let saved = fs::read(&path).unwrap();
         // Crash before hot replacement leaves the hot entries authoritative.
         fs::write(&path, before).unwrap();
@@ -6587,7 +6594,9 @@ mod tests {
         assert_eq!(t.messages[1].state, DeliveryState::Pending);
         assert_eq!(t.messages[2].state, DeliveryState::Sending);
         assert_eq!(t.messages[3].id, "note-auto-pinned");
+        assert_eq!(t.messages[4].recipient, "lead");
         assert_eq!(t.messages[4].text, LEAD_CONTRACT_MARKER);
+        assert!(!t.messages.iter().any(|m| m.id == "msg6" || m.id == "msg7"));
         append(&mut t, "msg0".into(), "from", "lead", None, "hello".into()).unwrap();
         assert_eq!(t.messages.len(), 205);
         assert!(
@@ -6622,6 +6631,170 @@ mod tests {
             let name = e.file_name().to_string_lossy().into_owned();
             name.starts_with("orchestration-archive.damaged-")
         }));
+    }
+    #[test]
+    fn archive_keeps_task_rounds_and_latest_regular_run_and_supports_outputs_and_stop() {
+        let f = Fixture::new();
+        let a = || assignment("inspect", ResultKind::Report, &[]);
+        f.delegate(vec![a()]);
+        let mut archived_output = String::new();
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            s.runs[0].state = State::Complete;
+            s.runs[0].jobs[0].result_kind = ResultKind::Task;
+            for i in 2..=27 {
+                let mut run = s.runs[0].clone();
+                run.id = format!("round{i}");
+                run.jobs[0].id = format!("job{i}");
+                run.jobs[0].result_kind = ResultKind::Report;
+                if i == 2 {
+                    archived_output = "/tmp/archived-report.md".into();
+                    run.jobs[0].outputs = vec![archived_output.clone()];
+                }
+                t.rounds.push(run.id.clone());
+                s.runs.push(run);
+            }
+            // Regular runs: one old scan on worktree "old-wt", plus 26 builds on "busy-wt".
+            let mut old_scan = s.runs[0].clone();
+            old_scan.id = "old-scan".into();
+            old_scan.chat_team = None;
+            old_scan.coordinator = None;
+            old_scan.task = Some("old-wt".into());
+            old_scan.kind = Kind::Scan;
+            old_scan.jobs[0].id = "old-scan-job".into();
+            old_scan.jobs[0].result_kind = ResultKind::Report;
+            old_scan.jobs[0].outputs = vec!["/tmp/scan-out.md".into()];
+            s.runs.push(old_scan.clone());
+            for i in 1..=26 {
+                let mut build = old_scan.clone();
+                build.id = format!("build{i}");
+                build.task = Some("busy-wt".into());
+                build.kind = Kind::Implementation;
+                build.jobs[0].id = format!("build-job{i}");
+                build.jobs[0].outputs = if i == 1 {
+                    vec!["/tmp/archived-build.md".into()]
+                } else {
+                    vec![]
+                };
+                s.runs.push(build);
+            }
+            Ok(())
+        })
+        .unwrap();
+        modify(&f.dir, |s| {
+            archive::compact(&f.dir, s, "p", std::slice::from_ref(&f.lead))
+        })
+        .unwrap();
+        let hot = super::super::list(&f.dir, "p").unwrap();
+        assert!(hot.iter().any(|r| r.id == "round1"));
+        assert!(hot.iter().any(|r| r.id == "old-scan"));
+        assert!(!hot.iter().any(|r| r.id == "round2"));
+        assert!(!hot.iter().any(|r| r.id == "build1"));
+        let outputs = super::super::recorded_outputs(&f.dir, "p").unwrap();
+        assert!(outputs.contains(&archived_output));
+        assert!(outputs.contains(&"/tmp/archived-build.md".to_string()));
+        let stopped =
+            super::super::control(&f.dir, "p", "build1", super::super::Control::Stop).unwrap();
+        assert_eq!(stopped.id, "build1");
+        assert_eq!(stopped.state, State::Complete);
+        let paused =
+            super::super::control(&f.dir, "p", "build1", super::super::Control::Pause).unwrap();
+        assert_eq!(paused.state, State::Complete);
+        let resumed =
+            super::super::control(&f.dir, "p", "build1", super::super::Control::Resume).unwrap();
+        assert_eq!(resumed.state, State::Complete);
+        // Ledger indexes archived outputs, so recorded_outputs does not need to re-parse the archive.
+        let archive_path = super::super::file(&f.dir)
+            .unwrap()
+            .with_file_name(archive::ARCHIVE);
+        fs::write(&archive_path, b"corrupt-after-indexing").unwrap();
+        let indexed_outputs = super::super::recorded_outputs(&f.dir, "p").unwrap();
+        assert!(indexed_outputs.contains(&archived_output));
+        assert!(indexed_outputs.contains(&"/tmp/archived-build.md".to_string()));
+    }
+    #[test]
+    fn find_without_store_does_not_create_lock_file() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        run(git(&dir).args(["init", "-b", "main"])).unwrap();
+        let lock = super::super::file(&dir)
+            .unwrap()
+            .with_file_name("orchestration.lock");
+        assert!(super::super::find(&dir, "p", "missing").unwrap().is_none());
+        assert!(!lock.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn archived_controls_and_legacy_ledger_outputs_rebuild() {
+        let f = Fixture::new();
+        let a = || assignment("inspect", ResultKind::Report, &[]);
+        f.delegate(vec![a()]);
+        modify(&f.dir, |s| {
+            let base = s.runs[0].clone();
+            s.runs.clear();
+            for i in 1..=26 {
+                let mut scan = base.clone();
+                scan.id = format!("scan{i}");
+                scan.chat_team = None;
+                scan.coordinator = None;
+                scan.task = Some("wt".into());
+                scan.kind = Kind::Scan;
+                scan.source_revision = super::super::source_revision(&scan).unwrap();
+                scan.state = if i == 2 {
+                    State::Stopped
+                } else {
+                    State::Complete
+                };
+                scan.jobs[0].id = format!("scan-job{i}");
+                scan.jobs[0].report = Some(super::super::ScanReport {
+                    references: vec![],
+                    findings: if i == 1 {
+                        "findings".into()
+                    } else {
+                        String::new()
+                    },
+                    uncertainties: String::new(),
+                    suggested_work: String::new(),
+                });
+                scan.jobs[0].outputs = if i == 1 {
+                    vec!["/tmp/legacy-scan-out.md".into()]
+                } else {
+                    vec![]
+                };
+                s.runs.push(scan);
+            }
+            Ok(())
+        })
+        .unwrap();
+        modify(&f.dir, |s| archive::compact(&f.dir, s, "p", &[])).unwrap();
+        // Stopped archived run rejects Pause/Resume/ContinueScan.
+        for ctrl in [
+            super::super::Control::Pause,
+            super::super::Control::Resume,
+            super::super::Control::ContinueScan,
+        ] {
+            let err = super::super::control(&f.dir, "p", "scan2", ctrl).unwrap_err();
+            assert!(err.to_string().contains("This run was stopped"), "{err}");
+        }
+        // Complete archived scan accepts ContinueScan when source_revision matches.
+        let continued =
+            super::super::control(&f.dir, "p", "scan1", super::super::Control::ContinueScan)
+                .unwrap();
+        assert_eq!(continued.id, "scan1");
+        assert_eq!(continued.state, State::Complete);
+        // Simulate a legacy ledger JSON written without the `outputs` field.
+        let store_path = super::super::file(&f.dir).unwrap();
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
+        raw["ledger"].as_object_mut().unwrap().remove("outputs");
+        fs::write(&store_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let outputs = super::super::recorded_outputs(&f.dir, "p").unwrap();
+        assert!(outputs.contains(&"/tmp/legacy-scan-out.md".to_string()));
+        // Persisting via modify saves the rebuilt outputs index.
+        modify(&f.dir, |_| Ok(())).unwrap();
+        let after: serde_json::Value =
+            serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
+        assert!(after["ledger"].get("outputs").is_some());
     }
     #[test]
     fn polling_ignores_output_but_observes_status_and_unsettled_work() {

@@ -1,4 +1,5 @@
-import { useChatTeams, readChatTeams } from '../lib/chatTeams'
+import { chatRevisions } from '../lib/chatRevisions'
+import { useChatTeams } from '../lib/chatTeams'
 import './provider-runs.css'
 import { useMemo, useState } from 'react'
 import { projectOf, useStore } from '../store'
@@ -10,6 +11,7 @@ import {
   controlProviderRun,
   createProviderRun,
   driveProviderRuns,
+  providerRuns,
   scanDrift,
   type ProviderRun,
 } from '../lib/orchestration'
@@ -71,7 +73,13 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
     setError('')
     try {
       await work()
-      if (projectId) await readChatTeams(projectId)
+      if (projectId) {
+        const runs = await providerRuns(projectId).catch(() => undefined)
+        if (runs) {
+          chatRevisions.delete(projectId)
+          useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+        }
+      }
     } catch (e) {
       setError(String(e))
     } finally {
