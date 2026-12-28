@@ -1,3 +1,7 @@
+import { markQuitting, chooseLimitResume, usageResumeOf, usageResumes } from './usageResume'
+import { sessionResume } from './ipc'
+import { continueChat } from './chatTeams'
+vi.mock('./workspace', () => ({ flushWorkspace: vi.fn() }))
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 vi.mock('./providerAuth', () => ({
   requireDeviceAuth: vi.fn(async () => {}),
@@ -14,6 +18,7 @@ vi.mock('./ipc', () => ({
   mergeOutcome: vi.fn(async () => 'notMerged'),
   planRead: vi.fn(async () => ({ text: '', savedMs: null })),
   reviewRead: vi.fn(async () => null),
+  sessionResume: vi.fn(),
   terminalPrompt: vi.fn(async () => {}),
 }))
 vi.mock('./usage', async (original) => ({
@@ -26,6 +31,8 @@ vi.mock('./chatAgent', () => ({ changeChatAgent: vi.fn(async () => {}) }))
 vi.mock('./chatTeams', async () => {
   const { create } = await import('zustand')
   return {
+    continueChat: vi.fn(),
+    leadDeliveryPending: vi.fn(() => false),
     controlTeam: vi.fn(async () => {}),
     projectTeam: vi.fn(() => undefined),
     requestWorktree: (team: { task: string | null }) => team.task,
@@ -64,8 +71,12 @@ vi.mock('./reviewGate', () => ({ reviewRecordForFix: vi.fn(() => ({ id: 'reviewe
 vi.mock('./reviewHandoff', () => ({
   fixReviewFindings: vi.fn(async () => ({ sessionId: 'next', requestId: 'n' })),
 }))
-vi.mock('./sessions', () => ({ startTerminal: vi.fn(async () => 'n') }))
+vi.mock('./sessions', () => ({
+  reconcileFreshSessions: vi.fn(),
+  startTerminal: vi.fn(async () => 'n'),
+}))
 vi.mock('./simpleComposer', () => ({
+  waitForPrompt: vi.fn(),
   normalizeLines: (text: string) => text.trim(),
   withTerminalAuthority: vi.fn(async (_: string, act: () => unknown) => act()),
 }))
@@ -176,11 +187,12 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(START)
   vi.clearAllMocks()
+  vi.mocked(projectTeam).mockReturnValue(undefined)
   vi.stubGlobal('document', { hasFocus: () => true })
   useStore.setState(useStore.getInitialState())
   useLimits.setState({ busy: {}, waits: {}, failed: {}, done: {}, reserved: {} })
   useUsage.setState({ usage: null, error: null })
-  useChatTeams.setState({ teams: {}, runs: {} })
+  useChatTeams.setState({ teams: { p: [] }, runs: {} })
   useStore.setState({
     project: { projectId: 'p', id: 'p', name: 'P', root: '/p', components: [], links: [] } as never,
     projectOrder: ['p'],
@@ -216,6 +228,9 @@ test('a stage the user has moved past is no longer offered', () => {
     },
   })
   expect(limitedWork('p')).toEqual([])
+  nearReset(START + 60000)
+  stop = followLimits()
+  expect(useStore.getState().usageOffers).toEqual([])
 })
 
 test.each([
@@ -1157,4 +1172,188 @@ test.each([
   vi.mocked(planRead)
     .mockReset()
     .mockResolvedValue({ text: '', savedMs: null } as never)
+})
+
+test.each(['lead', 'implement', 'agent', 'task', 'worker'])(
+  'offers a reset for %s and respects the saved answer',
+  async (kind) => {
+    mode('ask')
+    if (kind === 'lead') vi.mocked(projectTeam).mockReturnValue(leadTeam())
+    if (kind === 'task' || kind === 'worker')
+      useChatTeams.setState({
+        runs: {
+          p: [
+            {
+              id: 'r',
+              kind: 'implementation',
+              chatTeam: 'team',
+              state: 'paused',
+              jobs: [
+                {
+                  id: 'j',
+                  state: 'failed',
+                  sessionId: 's',
+                  resultKind: kind === 'task' ? 'task' : 'report',
+                },
+              ],
+            } as never,
+          ],
+        },
+      })
+    stopped(kind === 'implement' ? kind : null)
+    nearReset(START + 60000)
+    stop = followLimits()
+    const [offer] = useStore.getState().usageOffers
+    expect(offer.sid).toBe('s')
+    chooseLimitResume(offer, 'stay')
+    expect(useStore.getState().usageOffers).toEqual([])
+    useStore.setState((s) => ({
+      workspaceSettings: { ...s.workspaceSettings, agentBackups: { mode: 'auto' } },
+    }))
+    await vi.advanceTimersByTimeAsync(90000)
+    expect(terminalPrompt).not.toHaveBeenCalled()
+    expect(implementPlannerPlan).not.toHaveBeenCalled()
+    expect(retryOnAgent).not.toHaveBeenCalled()
+  },
+)
+test('an old stop or a user-closed agent has no offer', () => {
+  stopped(null)
+  nearReset(START + 6 * 3600000)
+  stop = followLimits()
+  expect(useStore.getState().usageOffers).toEqual([])
+  nearReset(START + 60000)
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  userStops()
+  expect(usageResumeOf(offer.key)).toBeUndefined()
+  expect(useStore.getState().usageOffers).toEqual([])
+})
+test.each(['lead', 'stage', 'agent', 'job'])(
+  'a due %s resumes once after a restart and a paused team waits',
+  async (kind) => {
+    const team = {
+      ...(leadTeam(kind === 'lead' ? 's' : 'lead') as ChatTeam),
+      state: 'paused' as ChatTeam['state'],
+    }
+    vi.mocked(projectTeam).mockReturnValue(team)
+    if (kind === 'job')
+      useChatTeams.setState({
+        runs: {
+          p: [
+            {
+              id: 'r',
+              kind: 'implementation',
+              chatTeam: 'team',
+              state: 'paused',
+              jobs: [
+                {
+                  id: 'j',
+                  state: 'failed',
+                  sessionId: 's',
+                  terminal: { id: 'claude' },
+                  resultKind: 'task',
+                },
+              ],
+            } as never,
+          ],
+        },
+      })
+    stopped(kind === 'stage' ? 'implement' : null)
+    nearReset(START + 60000)
+    stop = followLimits()
+    const [offer] = useStore.getState().usageOffers
+    chooseLimitResume(offer, 'resume')
+    stop()
+    if (kind === 'agent' || kind === 'lead') userStops()
+    vi.setSystemTime(START + 70000)
+    stop = followLimits()
+    await flush()
+    expect(terminalPrompt).not.toHaveBeenCalled()
+    expect(retryOnAgent).not.toHaveBeenCalled()
+    const reopened = () =>
+      session((s) => ({ ...s, running: true, generation: 2, status: undefined }))
+    if (kind === 'lead')
+      vi.mocked(continueChat).mockImplementationOnce(async () => {
+        reopened()
+        return { session: { id: 's' }, generation: 2 } as never
+      })
+    if (kind === 'agent')
+      vi.mocked(sessionResume).mockImplementationOnce(async () => {
+        reopened()
+        return 's'
+      })
+    if (kind !== 'job')
+      vi.mocked(terminalPrompt).mockImplementationOnce(async () => {
+        reopened()
+      })
+    team.state = 'running'
+    await vi.advanceTimersByTimeAsync(45000)
+    expect(continueChat).toHaveBeenCalledTimes(kind === 'lead' ? 1 : 0)
+    expect(sessionResume).toHaveBeenCalledTimes(kind === 'agent' ? 1 : 0)
+    expect(retryOnAgent).toHaveBeenCalledTimes(kind === 'job' ? 1 : 0)
+    expect(terminalPrompt).toHaveBeenCalledTimes(kind === 'job' ? 0 : 1)
+    expect(usageResumeOf(offer.key)).toBeUndefined()
+  },
+)
+test('a later reset keeps the saved wake id', async () => {
+  stopped(null)
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  const choice = { wakeId: 'a'.repeat(32) }
+  chooseLimitResume(offer, choice)
+  nearReset(START + 120000)
+  await vi.advanceTimersByTimeAsync(75000)
+  expect(usageResumeOf(offer.key)).toMatchObject({ choice, atMs: START + 120000 })
+  expect(terminalPrompt).not.toHaveBeenCalled()
+})
+
+test('Auto ownership suppresses a wake offer', () => {
+  stopped('implement')
+  useStore.setState({ auto: { sessionId: 's', status: 'running' } as never })
+  nearReset(START + 60000)
+  stop = followLimits()
+  expect(useStore.getState().usageOffers).toEqual([])
+})
+test('Always schedules fresh stops and changing to Never keeps just the resume', () => {
+  useStore.setState({ workspaceSettings: { autoWake: 'always' } })
+  stopped(null, {}, {}, START - 1)
+  nearReset(START + 60000)
+  stop = followLimits()
+  expect(usageResumes()).toEqual({})
+  stopped(null)
+  const [schedule] = Object.values(usageResumes())
+  expect(schedule.choice).toMatchObject({ wakeId: expect.any(String) })
+  useStore.setState((s) => ({ workspaceSettings: { ...s.workspaceSettings, autoWake: 'never' } }))
+  expect(Object.values(usageResumes())[0].choice).toBe('resume')
+  expect(useStore.getState().usageOffers).toEqual([])
+})
+test('fresh clearance resumes early and an uncertain prompt is never retried', async () => {
+  stopped('implement')
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  vi.mocked(terminalPrompt).mockRejectedValueOnce(new Error('uncertain'))
+  useUsage.setState({
+    usage: {
+      claude: { fiveHour: { usedPercent: 0, resetsAtMs: offer.atMs }, observedMs: START + 10 },
+    } as never,
+  })
+  await flush()
+  expect(terminalPrompt).toHaveBeenCalledOnce()
+  expect(usageResumeOf(offer.key)).toBeUndefined()
+  expect(useLimits.getState().failed[offer.key]).toContain('uncertain')
+  await vi.advanceTimersByTimeAsync(90000)
+  expect(terminalPrompt).toHaveBeenCalledOnce()
+})
+test('stopping the service on quit preserves the saved choice', () => {
+  stopped(null)
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  markQuitting()
+  userStops()
+  expect(usageResumeOf(offer.key)?.choice).toBe('resume')
 })

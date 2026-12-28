@@ -1,4 +1,6 @@
-import { expect, test } from 'vitest'
+vi.mock('./windows', () => ({}))
+import { taskRuns } from './chatTeams'
+import { expect, test, vi } from 'vitest'
 import { leadThread } from './leadThread'
 import { liveEntries, savedItems } from './chatHistory'
 import type { ChatTeam } from './chatTeams'
@@ -121,7 +123,12 @@ test('the user’s messages stay even when an earlier lead received them', () =>
 
 test('a files item appears at report time, is hidden after a clear boundary, and is kept in Chat history', () => {
   const team = taskTeam()
-  const runs = [taskRun()]
+  const runs = taskRuns('p', {
+    teams: {},
+    runs: { p: [taskRun()] },
+    archivedTasks: { p: [taskRun({ outputs: ['stale'] })] },
+  })
+  expect(runs).toHaveLength(1)
   const conversation: TimelineItem[] = [
     {
       kind: 'agent',

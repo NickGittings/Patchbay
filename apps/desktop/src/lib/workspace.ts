@@ -1,3 +1,4 @@
+import { markQuitting } from './usageResume'
 import { AUTO_WAKE, type WakePreference } from './autoState'
 import { AUTO_DEFAULTS, normalizeAutoDefaults, type AutoDefaults } from './autoSettings'
 import { UPDATE_CHECK_SETTING } from './updates'
@@ -339,6 +340,7 @@ export function initializeWorkspace() {
     // restore must not swallow Cmd+Q. Flushing is a no-op until restore finishes.
     await listen(QUIT_REQUEST_EVENT, async () => {
       if (!(await guardAllEditorWindows())) return
+      markQuitting()
       await flushMapSaves()
       await flushWorkspace()
       await quitPatchbay(quitStopsSessions(initialStopOnQuit))

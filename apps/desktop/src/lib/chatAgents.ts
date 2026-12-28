@@ -53,6 +53,7 @@ export function chatAgentCards({
   team,
   teams,
   runs,
+  identityRuns = runs,
   jobs,
   allJobs,
   includeSharedPlanners = false,
@@ -69,6 +70,7 @@ export function chatAgentCards({
   worktree: SimpleWorktree
   team: ChatTeam | undefined
   teams: readonly ChatTeam[] | undefined
+  identityRuns?: readonly ProviderRun[]
   runs: readonly ProviderRun[] | undefined
   jobs: readonly ProviderJob[]
   allJobs: readonly ProviderJob[]
@@ -86,7 +88,7 @@ export function chatAgentCards({
   /** Non-job sessions the user stopped from the canvas (sessionId → stopped generation). */
   stoppedSessions?: ReadonlyMap<string, number | undefined>
 }): AgentCard[] {
-  const identity = (record: SessionRecord | undefined) => chatIdentity(record, teams, runs)
+  const identity = (record: SessionRecord | undefined) => chatIdentity(record, teams, identityRuns)
   const launches = leadLaunches(team, autoOf)
   const isLead = (record: SessionRecord) => record.id === team?.lead.sessionId
   // Before the live session map fills, the record's last snapshot says whether it runs.

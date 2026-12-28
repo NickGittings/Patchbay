@@ -1,3 +1,4 @@
+import { usageResumeOf } from './usageResume'
 import { create } from 'zustand'
 import type { SessionState } from '../types'
 import { savedBackups } from './agentBackups'
@@ -45,7 +46,7 @@ export function limitPending(
   const stoppedMs = session.status?.agent?.limitStoppedMs
   const key = limitKey(sid, session)
   const { busy, waits, failed, done } = useLimits.getState()
-  if (stoppedMs == null || failed[key] || done[key]) return false
+  if (usageResumeOf(key) || stoppedMs == null || failed[key] || done[key]) return false
   // A switch under way stops the agent itself.
   if (busy[key]) return true
   if (limitClosed(session)) return false

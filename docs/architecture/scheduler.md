@@ -129,6 +129,15 @@ choices preserve the run's recurring `resumeOnUsageReset` preference. A new paus
 the choice. Explicit time schedules do not request a wake. Keep awake while plugged in
 remains a separate opt-in idle sleep inhibitor, including during eligible scheduled waits.
 
+Outside Auto, `followLimits` applies the same preference to agents with a known reset.
+Always applies only to stops since launch. A backup gets first chance until it fails or waits.
+An explicit answer replaces that wait. Never still allows scheduling a resume without waking.
+The workspace saves the answer, spent windows, deadline and optional wake ID per stop.
+Quitting removes the OS registration. Reopening restores future wakes with the same IDs
+and checks overdue schedules once the service and team are ready. Paused teams wait.
+Fresh readings can clear a wait early or extend its deadline. Stops more than seven days
+overdue expire. These schedules do not extend Keep awake while plugged in.
+
 The main window's `followAutoWake` serializes complete snapshots of future wake requests
 across open projects. Restore, focus, suspended timers and changed deadlines reconcile the
 snapshots. A cancellation during OS authorization sends a follow-up snapshot. The desktop

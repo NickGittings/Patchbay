@@ -16,11 +16,13 @@ vi.mock('../lib/limitState', async (original) => ({
   useLimits: () => ({ busy: {}, waits: {}, failed: state.failed, done: {} }),
 }))
 vi.mock('./LimitNotice', () => ({
+  LimitResume: () => null,
   LimitPrimary: ({ state }: { state: LimitNoticeState }) => `Continue ${state.work.label}`,
   LimitMenuItems: () => null,
   AlwaysSwitchItem: () => 'Always switch automatically',
 }))
 vi.mock('../lib/useLimitedWork', () => ({
+  useOtherLimits: () => [],
   useLimitedWork: () => state.stages,
   backupLabel: (d: { name: string }) => d.name,
 }))

@@ -1,5 +1,20 @@
+import {
+  chooseLimitResume,
+  clearLimitResume,
+  cancelLimitWake,
+  usageResumeOf,
+  usageResumes,
+  scheduled,
+  wakeChoice,
+  isQuitting,
+  type UsageOffer,
+} from './usageResume'
+
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import {
+  WORKER_SCOPE,
+  COORDINATOR_SCOPE,
+  SCAN_SCOPE,
   PLAN_SCOPE,
   plannerSessionId,
   type Continuation,
@@ -9,6 +24,7 @@ import {
   type SessionState,
 } from '../types'
 import {
+  spentWindows,
   backupContext,
   backupPresets,
   decideBackup,
@@ -26,11 +42,13 @@ import { checkHooks, hooksUsable } from './agentHooks'
 import { jobRole, jobTerminal, recordedModel, type ModelRole } from './agentModels'
 import { profileHookProvider } from './agentProfiles'
 import { autoJobSessions, autoSessions, LEAD_STAGE_ACTIONS, savedStage } from './leadStageRun'
-import { autoRuns } from './autoState'
+import { wakePreference, autoRuns } from './autoState'
 import { notifyUsage, recordSwitch } from './backupNotice'
 import { limitStopped } from './chat'
 import { changeChatAgent } from './chatAgent'
 import {
+  continueChat,
+  leadDeliveryPending,
   controlTeam,
   projectTeam,
   requestWorktree,
@@ -39,6 +57,7 @@ import {
   type ChatTeam,
 } from './chatTeams'
 import {
+  sessionResume,
   agentProvider,
   gitWorktrees,
   mergeOutcome,
@@ -68,12 +87,12 @@ import { requireDeviceAuth } from './providerAuth'
 import { startMerge, startReviewAgents } from './reviewAgents'
 import { reviewRecordForFix } from './reviewGate'
 import { fixReviewFindings } from './reviewHandoff'
-import { startTerminal } from './sessions'
+import { reconcileFreshSessions, startTerminal } from './sessions'
 import { launchOrigin, workflowLog, type SimpleEntry, type SimpleStage } from './simple'
-import { normalizeLines, withTerminalAuthority } from './simpleComposer'
+import { waitForPrompt, normalizeLines, withTerminalAuthority } from './simpleComposer'
 import { recordStageLaunch, refuseWhileAutoRuns, type StageAction } from './stageRecord'
 import { stopAndWait } from './stopAndWait'
-import { refreshUsage } from './usage'
+import { useUsage, usageClearedSince, refreshUsage } from './usage'
 
 type ActionEntry = Extract<SimpleEntry, { kind: 'action' }>
 const STAGE_ROLES: Record<StageAction, { role: ModelRole; label: string; stage: SimpleStage }> = {
@@ -189,7 +208,10 @@ function councilEntry(found: ReturnType<typeof councilMember>, record: SessionRe
  * user added by hand has no stage in the log: Patchbay can't say what it was asked for. A job the
  * user stopped or discarded counts only with `dismissed`, for a retry they ask for.
  */
-export function limitedWork(projectId: string, { dismissed = false } = {}): LimitedWork[] {
+export function limitedWork(
+  projectId: string,
+  { dismissed = false, others }: { dismissed?: boolean; others?: LimitedAgent[] } = {},
+): LimitedWork[] {
   const state = projectStateOf(projectId)
   if (!state) return []
   const { sessions, sessionRecords } = useStore.getState()
@@ -268,10 +290,12 @@ export function limitedWork(projectId: string, { dismissed = false } = {}): Limi
         ? [m.preset.device ?? m.preset.id]
         : [],
     )
+    let hasStage = false
     for (const { task, log } of worktrees) {
       const entry =
         stageEntry(log, record.id, session.generation) ??
         (council?.task === task ? council.entry : undefined)
+      if (entry) hasStage = true
       if (!entry || superseded(log, entry) || launchOrigin(entry) === 'auto') continue
       const { label, role, stage } = STAGE_ROLES[entry.action as StageAction]
       // Reviewers together are different agents on purpose.
@@ -293,8 +317,76 @@ export function limitedWork(projectId: string, { dismissed = false } = {}): Limi
         { ...base, task, label, role, stage, exclude: [...used, ...beside, ...unlaunched], entry },
       ]
     }
+    if (
+      others &&
+      !hasStage &&
+      !member &&
+      record.metadata.kind === 'agent' &&
+      ![WORKER_SCOPE, COORDINATOR_SCOPE, SCAN_SCOPE].includes(record.metadata.componentId) &&
+      !runs.some((r) => [...r.jobs, r.coordinator].some((j) => j?.sessionId === record.id))
+    ) {
+      const team = projectTeam(projectId)
+      const lead = team?.lead.sessionId === record.id
+      if (!lead || !team.reset)
+        others.push({
+          ...base,
+          kind: lead ? 'lead' : 'agent',
+          task: lead ? team.task : (record.metadata.task ?? null),
+        })
+    }
     return []
   })
+}
+
+type LimitedAgent = Pick<
+  LimitedWork,
+  'key' | 'sid' | 'session' | 'record' | 'preset' | 'projectId' | 'task'
+> &
+  ({ kind: 'work'; work: LimitedWork } | { kind: 'lead' | 'agent' })
+export function limitedAgents(projectId: string) {
+  const agents: LimitedAgent[] = []
+  for (const work of limitedWork(projectId, { others: agents }))
+    agents.push({ ...work, kind: 'work', work })
+  return agents.filter((a) => !limitClosed(a.session) || scheduled(a.key))
+}
+const DAY = 24 * 60 * 60_000
+function resetOffer(a: LimitedAgent, now: number, extend = false): UsageOffer | undefined {
+  const context = backupContext(now)
+  const atMs = presetResetMs(a.preset, context)
+  const stoppedMs = a.session.status?.agent?.limitStoppedMs
+  if (!atMs || atMs <= now || !stoppedMs) return
+  const spent = spentWindows(a.preset, context)
+  if (
+    !extend &&
+    !spent.some(
+      (w) => stoppedMs >= w.window.resetsAtMs - (w.key === 'weekly' ? 7 * DAY : 5 * 3600000),
+    )
+  )
+    return
+  const windows = spent
+    .filter((w, i) => spent.findIndex((other) => other.key === w.key) === i)
+    .map(({ key, provider }) => ({ key, provider }))
+  return {
+    key: a.key,
+    projectId: a.projectId,
+    sid: a.sid,
+    stoppedMs,
+    atMs,
+    providers: [...new Set(windows.map((w) => w.provider))],
+    windows,
+    owner:
+      a.kind === 'lead' ? 'Chat lead' : a.kind === 'work' ? a.work.label : a.record.metadata.name,
+  }
+}
+export function limitOffer(a: LimitedAgent, now = Date.now()) {
+  const { busy, waits } = useLimits.getState()
+  if (
+    busy[a.key] ||
+    usageResumeOf(a.key) ||
+    (a.kind !== 'agent' && limitPending(a.sid, a.session) && !waits[a.key])
+  )
+    return
+  return resetOffer(a, now)
 }
 
 /** The backups on offer for `work`, best first, each with the model it would run. */
@@ -343,16 +435,17 @@ const leadRequest = (projectId: string, sid: string) =>
 export async function continueStage(
   work: LimitedWork,
   device: DeviceManifest,
-  { automatic = false } = {},
+  { automatic = false, resumed = false } = {},
 ) {
   const { busy, done } = useLimits.getState()
-  if (busy[work.key] || done[work.key]) return
+  if ((!resumed && busy[work.key]) || done[work.key]) return
   setBusy(work.key, true)
   reserve(work.sid, device.id)
   try {
-    await switchWork(work, device, automatic)
+    await switchWork(work, device, automatic, resumed)
     fail(work.key, undefined)
     finish(work.key)
+    clearLimitResume(work.key)
   } catch (error) {
     fail(work.key, error instanceof Error ? error.message : String(error))
     throw error
@@ -378,7 +471,12 @@ export async function retryJobOnAgent(team: ChatTeam, job: string, device: Devic
   )
 }
 
-async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: boolean) {
+async function switchWork(
+  work: LimitedWork,
+  device: DeviceManifest,
+  automatic: boolean,
+  resumed: boolean,
+) {
   const { projectId, task, record, entry } = work
   /** `ours`: Patchbay stopped the agent for this switch, so that isn't the user's answer. */
   const current = (ours = false) => {
@@ -391,7 +489,7 @@ async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: 
     if (!ours && session && limitClosed(session))
       throw new Error(`${work.preset.name} was stopped, so nothing was switched.`)
   }
-  await requireDeviceAuth(device, projectId, task, undefined, !automatic)
+  await requireDeviceAuth(device, projectId, task, undefined, !automatic && !resumed)
   current()
   const continuation: Continuation = {
     agent: work.preset.name,
@@ -399,7 +497,9 @@ async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: 
     ...(record.snapshot?.startedMs !== undefined ? { sinceMs: record.snapshot.startedMs } : {}),
   }
   const preset = takingOver(device, continuation)
-  const text = switchText(work.label, work.preset.name, device.name)
+  const text = resumed
+    ? work.label + ' continued on ' + device.name + ' after its usage reset'
+    : switchText(work.label, work.preset.name, device.name)
   const mark = work.job?.job.id ?? launchOf(record)
   const used = [...new Set([...(tried.get(mark) ?? []), work.preset.id])]
   if (work.job) {
@@ -421,7 +521,7 @@ async function switchWork(work: LimitedWork, device: DeviceManifest, automatic: 
         await controlProviderRun(projectId, run.id, { kind: 'resume' })
     }
     tried.set(job.id, used)
-    recordSwitch(projectId, task, work.stage, text, automatic)
+    recordSwitch(projectId, task, work.stage, text, automatic || resumed)
     return
   }
   if (!entry) throw new Error('This agent’s stage is no longer known.')
@@ -741,45 +841,119 @@ const RESUME_MS = 30_000
  * Prompt an agent on once the reset it waited for has come. The stop stays busy until the agent's
  * next turn clears its mark, so nobody following the agent takes the old stop for a new failure.
  */
-async function finishWait(sid: string, key: string) {
+async function finishWait(sid: string, key: string, wanted: () => boolean, agent?: LimitedAgent) {
+  const failed = (reason: string) => {
+    fail(key, reason)
+    if (agent) {
+      clearLimitResume(key)
+      notifyUsage(agent.preset.name + ': ' + reason)
+    }
+  }
+
   setBusy(key, true)
   let extendedMs: number | undefined
   try {
     const record = useStore.getState().sessionRecords.find((r) => r.id === sid)
     await refreshUsage({ force: record?.metadata.adapter === 'antigravity' })
     // Automatic mode may have been turned off, or the user may have answered, meanwhile.
-    if (savedBackups().mode !== 'auto') return
+    if (!wanted()) return
     const session = useStore.getState().sessions[sid]
     if (!session || limitKey(sid, session) !== key) return
-    if (limitClosed(session)) return fail(key, CLOSED)
-    // It exited by itself: judged again as a new stop, which a backup can take over.
-    if (!session.running) return
-    if (session.generation === undefined)
-      return fail(key, 'Could not continue after the reset. Continue in its terminal.')
-    const preset = record && recordPreset(record)
-    const context = backupContext()
-    if (preset && presetResetMs(preset, context) !== undefined) {
-      // The provider moved its reset. One no longer near is judged again as a new stop.
-      extendedMs = nearResetMs(preset, context)
+    if (
+      agent &&
+      ((agent.session.running && limitClosed(session)) ||
+        !limitedAgents(agent.projectId).some((a) => a.key === key && a.kind === agent.kind))
+    )
       return
+    let target = sid
+    let generation = session.generation
+    if (agent) {
+      const { projectId, task } = agent
+      const team = projectTeam(projectId)
+      if (team && team.state !== 'running') return
+      const next = resetOffer(agent, Date.now(), true)
+      if (next) {
+        chooseLimitResume(next, usageResumeOf(key)!.choice)
+        return
+      }
+      refuseWhileAutoRuns(projectId, task)
+      if (agent.kind === 'work' && agent.work.job) {
+        await continueStage(agent.work, agent.preset, { resumed: true })
+        return
+      }
+      if (
+        agent.kind === 'lead' &&
+        (!team ||
+          team.lead.sessionId !== sid ||
+          team.reset ||
+          leadDeliveryPending(projectId, task, sid, generation ?? 0))
+      )
+        return
+      if (!session.running) {
+        if (agent.kind === 'lead' && team) {
+          const result = await continueChat(team)
+          target = result.session.id
+          generation = result.generation
+        } else {
+          await sessionResume(sid, crypto.randomUUID(), false)
+          await reconcileFreshSessions()
+          generation = useStore.getState().sessions[sid]?.generation
+        }
+        if (generation === undefined) throw new Error('No restored session')
+        const context = { projectId, task, recipient: target, generation }
+        const current = () => useStore.getState().sessions[target]
+        await waitForPrompt(context, {
+          current: () => (current()?.generation === generation ? context : undefined),
+          session: current,
+        })
+        if (!wanted() || (team && projectTeam(projectId)?.state !== 'running')) return
+        refuseWhileAutoRuns(projectId, task)
+      }
+    } else {
+      if (limitClosed(session)) return fail(key, CLOSED)
+      // It exited by itself: judged again as a new stop, which a backup can take over.
+      if (!session.running) return
+      if (session.generation === undefined)
+        return fail(key, 'Could not continue after the reset. Continue in its terminal.')
+      const preset = record && recordPreset(record)
+      const context = backupContext()
+      if (preset && presetResetMs(preset, context) !== undefined) {
+        // The provider moved its reset. One no longer near is judged again as a new stop.
+        extendedMs = nearResetMs(preset, context)
+        return
+      }
     }
+    if (generation === undefined) throw new Error('Missing session generation')
     await withTerminalAuthority(
-      sid,
-      () => terminalPrompt(sid, session.generation!, CONTINUE_PROMPT),
+      target,
+      () => terminalPrompt(target, generation!, CONTINUE_PROMPT),
       { take: false },
     )
     wait(key, undefined)
+    if (agent?.kind === 'work') {
+      const team = projectTeam(agent.projectId)
+      if (team)
+        await controlTeam(team, {
+          kind: 'note',
+          id: crypto.randomUUID(),
+          text: agent.work.label + ' continued after its usage reset.',
+          sessions: [sid],
+        })
+    }
     const deadline = Date.now() + RESUME_MS
     for (;;) {
       const now = useStore.getState().sessions[sid]
-      if (!now || limitKey(sid, now) !== key) return
-      if (!now.running) return fail(key, CLOSED)
+      if (!now || limitKey(sid, now) !== key) {
+        if (agent) clearLimitResume(key)
+        return
+      }
+      if (!now.running) return failed(CLOSED)
       if (Date.now() >= deadline)
-        return fail(key, 'It did not start again after its reset. Continue in its terminal.')
+        return failed('It did not start again after its reset. Continue in its terminal.')
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
   } catch (error) {
-    fail(key, `Could not continue after the reset: ${String(error)}`)
+    failed(`Could not continue after the reset: ${String(error)}`)
   } finally {
     if (extendedMs === undefined) wait(key, undefined)
     else waitFor(key, sid, extendedMs)
@@ -855,11 +1029,118 @@ const TICK_MS = 15_000
 /** The main window answers each new stop once, in automatic mode, and ends waits at their reset. */
 export function followLimits() {
   let disposed = false
-  setLimitsFollowed(Date.now())
-  const check = () => {
+  const since = Date.now()
+  setLimitsFollowed(since)
+  const seenRunning = new Set<string>()
+  const attempted = new Set<string>()
+  const driveResumes = (now: number) => {
     const state = useStore.getState()
-    if (disposed || state.restoring || !state.serviceConnected) return
+    const preference = wakePreference()
+    const offers: UsageOffer[] = []
+    const saved = usageResumes()
+    for (const [key, r] of Object.entries(saved)) {
+      if (preference === 'never' && typeof r.choice === 'object') cancelLimitWake(r.choice.wakeId)
+      if (useLimits.getState().busy[key]) continue
+      const session = state.sessions[r.sid]
+      if (
+        r.atMs < now - 7 * DAY ||
+        useLimits.getState().done[key] ||
+        !state.sessionRecords.some((record) => record.id === r.sid) ||
+        (session &&
+          (limitKey(r.sid, session) !== key || (limitClosed(session) && seenRunning.has(key))))
+      ) {
+        clearLimitResume(key)
+        continue
+      }
+    }
+    // A user closure may have just removed the permission to reopen an exited agent.
+    for (const agent of state.projectOrder.flatMap((id) => limitedAgents(id))) {
+      const { key, sid, session } = agent
+      if (session.running) seenRunning.add(key)
+      if (useLimits.getState().busy[key]) continue
+      const r = usageResumeOf(key)
+      if (r) {
+        if (useLimits.getState().waits[key]) wait(key, undefined)
+        // Until the first team poll a restored lead would look like a standalone terminal.
+        if (
+          r.choice === 'stay' ||
+          !useChatTeams.getState().teams[agent.projectId] ||
+          state.drivenElsewhere[agent.projectId]
+        )
+          continue
+        const team = projectTeam(agent.projectId)
+        if (team && team.state !== 'running') continue
+        if (
+          agent.kind === 'lead' &&
+          (!team || leadDeliveryPending(agent.projectId, agent.task, sid, session.generation ?? 0))
+        )
+          continue
+        if (
+          now >= r.atMs ||
+          usageClearedSince(
+            useUsage.getState().usage,
+            r.windows,
+            r.stoppedMs,
+            state.usageSettings,
+            now,
+          )
+        ) {
+          attempted.add(key)
+          void finishWait(
+            sid,
+            key,
+            () => {
+              const current = useStore.getState()
+              return (
+                !disposed &&
+                current.serviceConnected &&
+                current.serviceRetirement === 'idle' &&
+                scheduled(key) &&
+                !isQuitting()
+              )
+            },
+            agent,
+          )
+        }
+      } else {
+        const offer = limitOffer(agent, now)
+        if (!offer) continue
+        if (preference === 'ask') offers.push(offer)
+        if (preference === 'always' && offer.stoppedMs >= since && !attempted.has(key))
+          chooseLimitResume(offer, wakeChoice())
+      }
+    }
+    if (JSON.stringify(offers) !== JSON.stringify(useStore.getState().usageOffers))
+      useStore.setState({ usageOffers: offers })
+  }
+  // Saving a choice updates the workspace synchronously. Finish this pass before checking again.
+  let checking = false
+  const check = () => {
+    if (checking) {
+      queueMicrotask(check)
+      return
+    }
+    checking = true
+    try {
+      checkLimits()
+    } finally {
+      checking = false
+    }
+  }
+  const checkLimits = () => {
+    const state = useStore.getState()
+    // Service retirement stops sessions just like quit. The next connection can restore them.
+    if (state.serviceRetirement !== 'idle') seenRunning.clear()
+    if (
+      disposed ||
+      isQuitting() ||
+      (state.serviceRetirement && state.serviceRetirement !== 'idle') ||
+      state.restoring ||
+      !state.serviceConnected
+    )
+      return
     const now = Date.now()
+    driveResumes(now)
     for (const handover of handovers.values())
       if (!leadReviewer(handover.projectId, handover.sid))
         handover.failed('Its review ended before a backup started.')
@@ -880,7 +1161,7 @@ export function followLimits() {
         wait(key, undefined)
         if (limitClosed(session) && !useLimits.getState().done[key]) fail(key, CLOSED)
       } else if (atMs <= now && !busy[key]) {
-        void finishWait(sid, key)
+        void finishWait(sid, key, () => savedBackups().mode === 'auto' && !usageResumeOf(key))
       }
     }
     if (!automatic) return
@@ -899,15 +1180,41 @@ export function followLimits() {
     }
   }
   const stop = useStore.subscribe((s, previous) => {
-    if (s.sessions !== previous.sessions || s.workspaceSettings !== previous.workspaceSettings)
+    if (
+      s.sessions !== previous.sessions ||
+      s.serviceConnected !== previous.serviceConnected ||
+      s.serviceRetirement !== previous.serviceRetirement ||
+      s.projectOrder !== previous.projectOrder ||
+      s.usageSettings !== previous.usageSettings ||
+      s.auto !== previous.auto ||
+      s.simple !== previous.simple ||
+      s.taskWorkspaces !== previous.taskWorkspaces ||
+      s.restoring !== previous.restoring ||
+      s.sessionRecords !== previous.sessionRecords ||
+      s.workspaceSettings !== previous.workspaceSettings
+    )
       check()
   })
   const stopTeams = useChatTeams.subscribe(check)
+  const stopUsage = useUsage.subscribe((s, p) => {
+    if (s.usage !== p.usage) check()
+  })
+  const stopLimits = useLimits.subscribe((s, p) => {
+    if (
+      s.waits !== p.waits ||
+      s.failed !== p.failed ||
+      Object.keys(p.busy).some((key) => !s.busy[key] && !scheduled(key))
+    )
+      queueMicrotask(check)
+  })
+  check()
   const timer = setInterval(check, TICK_MS)
   return () => {
     disposed = true
     stop()
     stopTeams()
+    stopUsage()
+    stopLimits()
     clearInterval(timer)
     setLimitsFollowed(undefined)
   }
@@ -936,6 +1243,7 @@ const handovers = new Map<string, Handover>()
  * stop: one whose stage was superseded is never switched, so nobody should wait for it.
  */
 export function switchPending(projectId: string, sid: string, session: SessionState) {
+  if (scheduled(limitKey(sid, session))) return true
   if (!limitPending(sid, session)) return false
   const { busy, waits } = useLimits.getState()
   const key = limitKey(sid, session)
@@ -956,6 +1264,7 @@ export function switchPending(projectId: string, sid: string, session: SessionSt
  */
 export async function reviewerBackup(projectId: string, sid: string) {
   const work = limitedWork(projectId).find((w) => w.sid === sid)
+  if (work && scheduled(work.key)) return 'pending' as const
   if (!work || !limitPending(sid, work.session)) return undefined
   const { busy, waits } = useLimits.getState()
   if (busy[work.key] || waits[work.key]) return 'pending' as const

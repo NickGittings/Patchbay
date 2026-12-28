@@ -296,7 +296,7 @@ pub enum WorkflowState {
 }
 
 impl WorkflowState {
-    fn settled_label(self) -> Option<&'static str> {
+    pub(super) fn settled_label(self) -> Option<&'static str> {
         match self {
             Self::Completed => Some("completed"),
             Self::Failed => Some("failed"),
@@ -6699,20 +6699,29 @@ mod tests {
         }));
     }
     #[test]
-    fn archive_keeps_task_rounds_and_latest_regular_run_and_supports_outputs_and_stop() {
+    fn archive_keeps_unsettled_task_rounds_and_latest_regular_run_and_supports_outputs_and_stop() {
         let f = Fixture::new();
-        let a = || assignment("inspect", ResultKind::Report, &[]);
+        let a = || assignment("inspect", ResultKind::Task, &[]);
         f.delegate(vec![a()]);
         let mut archived_output = String::new();
         modify(&f.dir, |s| {
             let t = &mut s.teams[0];
             s.runs[0].state = State::Complete;
-            s.runs[0].jobs[0].result_kind = ResultKind::Task;
             for i in 2..=27 {
                 let mut run = s.runs[0].clone();
                 run.id = format!("round{i}");
                 run.jobs[0].id = format!("job{i}");
-                run.jobs[0].result_kind = ResultKind::Report;
+                if i == 3 {
+                    let request = serde_json::json!({
+                        "id": "job3",
+                        "state": "running",
+                        "action": "startTask",
+                        "settings": {}
+                    });
+                    t.requests.push(serde_json::from_value(request).unwrap());
+                } else {
+                    run.jobs[0].result_kind = ResultKind::Report;
+                }
                 if i == 2 {
                     archived_output = "/tmp/archived-report.md".into();
                     run.jobs[0].outputs = vec![archived_output.clone()];
@@ -6752,7 +6761,11 @@ mod tests {
         })
         .unwrap();
         let hot = super::super::list(&f.dir, "p").unwrap();
-        assert!(hot.iter().any(|r| r.id == "round1"));
+        assert!(hot.iter().any(|r| r.id == "round3"));
+        let tasks = super::super::archived_task_runs(&f.dir, "p").unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, "round1");
+        assert_eq!(f.delegate(vec![a()]).id, "round1");
         assert!(hot.iter().any(|r| r.id == "old-scan"));
         assert!(!hot.iter().any(|r| r.id == "round2"));
         assert!(!hot.iter().any(|r| r.id == "build1"));
@@ -6787,6 +6800,11 @@ mod tests {
             .unwrap()
             .with_file_name("orchestration.lock");
         assert!(super::super::find(&dir, "p", "missing").unwrap().is_none());
+        assert!(
+            super::super::archived_task_runs(&dir, "p")
+                .unwrap()
+                .is_empty()
+        );
         assert!(!lock.exists());
         fs::remove_dir_all(dir).unwrap();
     }

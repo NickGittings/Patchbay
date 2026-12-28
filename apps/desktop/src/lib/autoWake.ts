@@ -1,3 +1,4 @@
+import { usageResumes } from './usageResume'
 import { invoke } from '@tauri-apps/api/core'
 import { create } from 'zustand'
 import { projectStateOf, useStore } from '../store'
@@ -27,7 +28,7 @@ export function needsWakeResync(
 
 export function pendingWakes(state = useStore.getState(), now = Date.now()) {
   if (wakePreference(state.workspaceSettings) === 'never') return []
-  return state.projectOrder.flatMap((projectId) => {
+  const auto = state.projectOrder.flatMap((projectId) => {
     const project = projectStateOf(projectId, state)
     return project
       ? autoRuns(project).flatMap(({ task, run }) => {
@@ -56,6 +57,25 @@ export function pendingWakes(state = useStore.getState(), now = Date.now()) {
         })
       : []
   })
+  const agents = Object.values(usageResumes(state.workspaceSettings)).flatMap(
+    ({ projectId, choice, sid, atMs }) => {
+      if (typeof choice !== 'object' || atMs <= now || !state.projectOrder.includes(projectId))
+        return []
+      const record = state.sessionRecords?.find((r) => r.id === sid)
+      return [
+        {
+          projectId,
+          projectName: projectStateOf(projectId, state)?.project?.name ?? projectId,
+          worktree: record?.metadata.name ?? 'Agent',
+          task: record?.metadata.task ?? null,
+          run: undefined,
+          id: choice.wakeId,
+          atMs,
+        },
+      ]
+    },
+  )
+  return [...auto, ...agents]
 }
 
 let refresh: ((setup: boolean) => Promise<void>) | undefined
@@ -120,7 +140,7 @@ export function followAutoWake() {
     useWake.setState(report)
     flushWaiters(batch)
     for (const { projectId, task, run, id, atMs } of current) {
-      if (desired[id] !== atMs) continue
+      if (!run || desired[id] !== atMs) continue
       const error = report.errors[id]
       if (error && old.errors[id] !== error)
         logUsageWake(projectId, task, run, 'Wake unavailable: ' + error)
@@ -128,7 +148,7 @@ export function followAutoWake() {
         logUsageWake(projectId, task, run, 'Wake scheduled for ' + new Date(atMs).toLocaleString())
     }
     for (const { projectId, task, id, atMs, run: owner } of owners) {
-      if (live.has(id) || desired[id] || !old.registered[id]) continue
+      if (!owner || live.has(id) || desired[id] || !old.registered[id]) continue
       const state = projectStateOf(projectId)
       const run = state && autoRuns(state).find((r) => r.task === task)?.run
       if (

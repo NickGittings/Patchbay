@@ -80,6 +80,7 @@ function useWorktreeSnapshot() {
       tasks: s.tasks,
       auto: s.auto,
       wake: wakePreference(s.workspaceSettings),
+      usageOffers: s.usageOffers,
       sessionRecords: s.sessionRecords,
       taskActivities: s.taskActivities,
       seenActivities: s.seenActivities,

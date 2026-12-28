@@ -1,3 +1,4 @@
+import { taskRuns } from './chatTeams'
 import { projectStateOf, useStore } from '../store'
 import { PROJECT_DRAFT, isReservedScope, plannerChatTask, type SessionRecord } from '../types'
 import { sessionOwner, terminalChatDestination } from './attention'
@@ -53,9 +54,9 @@ export function agentSearchInputs(s: Snapshot): unknown[] {
 
 /** Chat membership names an agent best; any other implementing agent counts as a builder. */
 function roleLabel(record: SessionRecord) {
-  const { teams, runs } = useChatTeams.getState()
+  const { teams } = useChatTeams.getState()
   const { projectId } = record.metadata
-  const { role } = chatIdentity(record, teams[projectId], runs[projectId])
+  const { role } = chatIdentity(record, teams[projectId], taskRuns(projectId))
   // A plain chat agent reads as an Agent here too, not its scope's Build.
   if (role !== 'Agent' || record.spec.purpose === 'chat') return role
   return sessionRole(record.metadata).role

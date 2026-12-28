@@ -310,6 +310,7 @@ export interface ProjectEntry {
   unavailableLayout?: Record<string, unknown>
 }
 interface State {
+  usageOffers: import('./lib/usageResume').UsageOffer[]
   workspaceSettings: Record<string, unknown>
   notificationHistory: Notice[]
   messageKind: NoticeKind
@@ -903,6 +904,7 @@ const createState: StateCreator<State> = (set, get) => ({
   menus: {},
   extensionBadges: {},
   extensionViews: {},
+  usageOffers: [],
   workspaceSettings: {},
   notificationHistory: [],
   messageKind: 'info',

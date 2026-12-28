@@ -11,6 +11,7 @@ import { recordAutoControl } from './stageRecord'
 import { cardStoppable, stopCard, stopLane, useStoppedCards } from './stopAgents'
 
 vi.mock('./chatTeams', () => ({
+  setChatRuns: vi.fn(),
   controlTeam: vi.fn(),
   requestTeam: vi.fn((team: ChatTeam) => team),
   useChatTeams: {

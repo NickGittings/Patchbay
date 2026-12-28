@@ -4734,6 +4734,7 @@ pub fn run() {
                 orchestration::orchestration_recover,
                 session_history_recover,
                 orchestration::provider_runs,
+                orchestration::archived_task_runs,
                 orchestration::provider_run_read,
                 orchestration::provider_run_create,
                 orchestration::provider_run_control,

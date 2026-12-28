@@ -12,8 +12,13 @@ import {
 } from '../lib/agentBackups'
 import { recordedModel, useModelLists } from '../lib/agentModels'
 import { limitKey, useLimits } from '../lib/limitState'
-import { backupLabel, useLimitedWork, type LimitNoticeState } from '../lib/useLimitedWork'
-import { AlwaysSwitchItem, LimitMenuItems, LimitPrimary } from './LimitNotice'
+import {
+  useOtherLimits,
+  backupLabel,
+  useLimitedWork,
+  type LimitNoticeState,
+} from '../lib/useLimitedWork'
+import { LimitResume, AlwaysSwitchItem, LimitMenuItems, LimitPrimary } from './LimitNotice'
 import { agentDevices } from '../lib/plan'
 import { chatAutoActive, chatRecipient, limitStopped, recipientProvider } from '../lib/chat'
 import { changeChatAgent } from '../lib/chatAgent'
@@ -84,6 +89,7 @@ export function useLimitTrayRows(
       content: (
         <>
           {state.text}
+          <LimitResume limit={state.work.key} />
           {state.error && <> {state.error}</>}
         </>
       ),
@@ -96,6 +102,24 @@ export function useLimitTrayRows(
           }
         : {}),
     }))
+  for (const a of useOtherLimits())
+    if (a.sid !== recipient?.id) {
+      const text = a.record.metadata.name + ' stopped at its usage limit.'
+      stageRows.push({
+        id: 'limit:' + a.key,
+        priority: 47,
+        tone: 'warning',
+        role: 'status',
+        className: 'chat-limit-notice',
+        content: (
+          <>
+            {text}
+            <LimitResume limit={a.key} />
+          </>
+        ),
+        announcement: text,
+      })
+    }
   // A stage agent picked as the recipient is stopped work like any other.
   const recipientStage = stages.find(
     (state) => state.work.sid === recipient?.id && !hasTeamRow(state),
@@ -154,6 +178,7 @@ export function useLimitTrayRows(
             ? `Resets ${resetLabel(resetsAt, now)} · in ${resetsIn(resetsAt, now)}.`
             : 'Send again once it resets.'}
           {waits[key] ? ' Patchbay continues it after the reset.' : ''}
+          <LimitResume limit={key} />
           {failed[key] && <> {failed[key]}</>}
         </>
       ),

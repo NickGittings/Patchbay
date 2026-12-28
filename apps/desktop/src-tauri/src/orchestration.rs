@@ -118,6 +118,15 @@ pub(crate) fn drive(scoped: &ProjectAccess, root: &Path, id: &str) -> CmdResult<
 }
 
 #[tauri::command]
+pub async fn archived_task_runs(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<Run>> {
+    let (root, _) = task_repo(&state, &project_id)?;
+    blocking(move || orchestration::archived_task_runs(&root, &project_id).map_err(err)).await
+}
+
+#[tauri::command]
 pub async fn provider_run_read(
     project_id: String,
     id: String,

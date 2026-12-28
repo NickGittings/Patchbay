@@ -48,6 +48,7 @@ type ChatState = {
   runs: Record<string, unknown[]>
 }
 vi.mock('./chatTeams', () => ({
+  taskRuns: (id: string) => mock.chat.runs[id],
   useChatTeams: {
     getState: () => mock.chat,
     subscribe: (listener: (next: ChatState, prev: ChatState) => void) => {
@@ -1544,4 +1545,32 @@ test('a lead of a finished team alerts again, and an incoming lead is already si
 test('a summary keeps whole emoji when it shortens a line', () => {
   const text = `${'a'.repeat(78)}🚀 and more`
   expect(oneLine(text)).toBe(`${'a'.repeat(78)}🚀…`)
+})
+
+test('a wake offer alerts once even for a Chat lead and clears on answer', async () => {
+  setTeams({ other: [{ lead: { sessionId: 'one' }, state: 'running' }] })
+  stop = followNotifications()
+  const usageOffers = [
+    {
+      projectId: 'other',
+      sid: 'one',
+      key: 'stop',
+      atMs: 100000,
+      stoppedMs: 2000,
+      owner: 'Chat lead',
+    } as never,
+  ]
+  update({ usageOffers })
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.state.notificationToast?.sessions[0]).toMatchObject({
+    sid: 'one',
+    kind: 'needsInput',
+    limit: 'stop',
+    heading: 'Schedule a wake for Chat lead?',
+  })
+  update({ usageOffers: [...usageOffers] })
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.toast).toHaveBeenCalledOnce()
+  update({ usageOffers: [] })
+  expect(mock.dismiss).toHaveBeenCalledWith('one')
 })

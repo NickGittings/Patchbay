@@ -1,8 +1,17 @@
+import { limitedAgents, limitOffer } from '../lib/limitSwitch'
+import { useLimits } from '../lib/limitState'
+import { usageResumeOf, chooseLimitResume, wakeChoice, cancelLimitWake } from '../lib/usageResume'
+import { retryWake, useWake } from '../lib/autoWake'
+import { wakePreference } from '../lib/autoState'
+import { sessionView } from '../types'
+import { useUsage } from '../lib/usage'
+
 import { savedBackups } from '../lib/agentBackups'
 import { continueStage } from '../lib/limitSwitch'
 import {
   backupLabel,
   switchAutomatically,
+  useOtherLimits,
   useLimitedWork,
   type LimitNoticeState,
 } from '../lib/useLimitedWork'
@@ -58,23 +67,103 @@ export function AlwaysSwitchItem() {
 export default function LimitNotice({ stages }: { stages?: string[] }) {
   const task = useStore((s) => s.activeTask)
   const notices = useLimitedWork(task).filter((n) => !stages || stages.includes(n.work.stage))
-  return notices.map((state) => (
-    <div
-      key={state.work.key}
-      className="auto-callout limit-notice"
-      data-tone="attention"
-      role="status"
-    >
-      <p>{state.text}</p>
-      {state.error && <p role="alert">{state.error}</p>}
-      {state.backups.length > 0 && (
-        <div className="auto-wake-actions">
-          <LimitPrimary state={state} />
-          <Menu label="•••" triggerLabel="More backup options" title="More backup options">
-            <LimitMenuItems state={state} />
-          </Menu>
+  const others = useOtherLimits().filter(
+    (a) =>
+      (a.kind === 'lead' || a.task === task) &&
+      (!stages || stages.includes(sessionView(a.record.metadata.componentId) ?? 'build')),
+  )
+  return (
+    <>
+      {others.map((a) => (
+        <div key={a.key} className="auto-callout limit-notice" role="status">
+          {a.record.metadata.name} stopped at its usage limit.
+          <LimitResume limit={a.key} />
         </div>
+      ))}
+      {notices.map((state) => (
+        <div
+          key={state.work.key}
+          className="auto-callout limit-notice"
+          data-tone="attention"
+          role="status"
+        >
+          <p>{state.text}</p>
+          <LimitResume limit={state.work.key} />
+          {state.error && <p role="alert">{state.error}</p>}
+          {state.backups.length > 0 && (
+            <div className="auto-wake-actions">
+              <LimitPrimary state={state} />
+              <Menu label="•••" triggerLabel="More backup options" title="More backup options">
+                <LimitMenuItems state={state} />
+              </Menu>
+            </div>
+          )}
+        </div>
+      ))}
+    </>
+  )
+}
+
+export function LimitResume({ limit }: { limit: string }) {
+  const id = useStore((s) => s.project?.id)
+  const settings = useStore((s) => s.workspaceSettings)
+  const { registered, errors } = useWake()
+  const busy = useLimits((s) => s.busy[limit])
+  useUsage((s) => s.usage)
+  const agent = id && limitedAgents(id).find((a) => a.key === limit)
+  if (!agent || busy) return null
+  const saved = usageResumeOf(limit)
+  const offer = saved
+    ? { ...saved, key: limit, owner: agent.record.metadata.name }
+    : limitOffer(agent)
+  if (!offer) return null
+  const choice = saved?.choice
+  if (choice === 'stay')
+    return <span className="auto-hint"> Staying paused after this usage limit.</span>
+  const wake = typeof choice === 'object' ? choice.wakeId : undefined
+  return (
+    <span className="auto-wake-actions">
+      {!choice && <>Usage resets {new Date(offer.atMs).toLocaleString()}. </>}
+      {choice && <>Resume scheduled for {new Date(offer.atMs).toLocaleString()}. </>}
+      {wake ? (
+        <>
+          {errors[wake]
+            ? 'Wake unavailable. ' + errors[wake]
+            : registered[wake] === offer.atMs
+              ? 'Computer wake scheduled. Keep Patchbay open.'
+              : 'Scheduling computer wake…'}
+          {errors[wake] && (
+            <button type="button" onClick={() => void retryWake()}>
+              Retry wake
+            </button>
+          )}
+          <button type="button" onClick={() => cancelLimitWake(wake)}>
+            Cancel wake
+          </button>
+        </>
+      ) : (
+        !choice && (
+          <>
+            {wakePreference(settings) !== 'never' && (
+              <button
+                type="button"
+                onClick={() => {
+                  chooseLimitResume(offer, wakeChoice())
+                  void retryWake()
+                }}
+              >
+                Wake and resume
+              </button>
+            )}
+            <button type="button" onClick={() => chooseLimitResume(offer, 'resume')}>
+              Resume without waking
+            </button>
+          </>
+        )
       )}
-    </div>
-  ))
+      <button type="button" onClick={() => chooseLimitResume(offer, 'stay')}>
+        Stay paused
+      </button>
+    </span>
+  )
 }

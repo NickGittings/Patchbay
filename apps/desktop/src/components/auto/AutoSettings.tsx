@@ -1,3 +1,4 @@
+import { cancelLimitWake } from '../../lib/usageResume'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../../store'
@@ -33,12 +34,12 @@ const options = [
   [
     'always',
     'Always wake and resume',
-    'Authorizes automatic resume at usage reset even when the run’s resume option is off. If waking fails, Auto can resume once the computer is awake.',
+    'Resume agents and Auto runs at reset, even when the run’s resume option is off. If waking fails, work can resume once the computer is awake.',
   ],
   [
     'never',
     'Never wake',
-    'Skip wake prompts and follow each run’s resume setting. Saving cancels pending computer wakes and keeps existing resume schedules.',
+    'Skip wake prompts. Agents can still resume without waking. Auto follows each run’s resume setting. Saving cancels pending computer wakes and keeps existing resume schedules.',
   ],
 ] as const
 
@@ -248,7 +249,10 @@ function PendingWake({ id, now }: { id: string; now: number }) {
           {errors[id] ? 'Wake failed' : registered[id] === atMs ? 'Scheduled' : 'Scheduling…'}
         </p>
       </div>
-      <button type="button" onClick={() => cancelUsageWake(projectId, task, id)}>
+      <button
+        type="button"
+        onClick={() => (request.run ? cancelUsageWake(projectId, task, id) : cancelLimitWake(id))}
+      >
         Cancel wake
       </button>
     </div>

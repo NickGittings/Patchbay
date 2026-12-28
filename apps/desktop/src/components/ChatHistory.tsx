@@ -1,3 +1,4 @@
+import { useTaskRuns } from '../lib/chatTeams'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import Dialog from './Dialog'
 import SimpleAgent from './SimpleAgent'
@@ -13,7 +14,7 @@ import {
   useChatHistory,
   type SavedChat,
 } from '../lib/chatHistory'
-import { useChatTeams } from '../lib/chatTeams'
+
 import { ago } from '../lib/review'
 import { useClockNow } from '../lib/clock'
 import { isMac } from '../lib/platform'
@@ -430,7 +431,7 @@ function ChatPreview({
   openDiff: (file: SimpleDiff) => void
 }) {
   const records = useStore((s) => s.sessionRecords)
-  const runs = useChatTeams((s) => s.runs[projectId])
+  const runs = useTaskRuns(projectId)
   const items = savedItems(chat, runs)
   return (
     <>
