@@ -1,3 +1,4 @@
+import { wakeChoice } from './usageResume'
 import { LEAD_BUSY_ELSEWHERE, autoOwnership, completeAutoTask } from './chatTeams'
 import { requireDeviceAuth, ProviderSetupRequired } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
@@ -4807,9 +4808,6 @@ async function drive(projectId: string, task: string | null) {
     if (reservedSession && launchingSessions.get(reservedSession) === key)
       launchingSessions.delete(reservedSession)
   }
-}
-function wakeChoice() {
-  return { wakeId: crypto.randomUUID().replaceAll('-', '') }
 }
 
 /** Remove only the OS request. The user can separately cancel the resume. */

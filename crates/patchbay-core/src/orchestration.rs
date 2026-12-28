@@ -1013,6 +1013,17 @@ pub fn find(root: &Path, project_id: &str, id: &str) -> Result<Option<Run>> {
 pub fn read(root: &Path, project_id: &str, id: &str) -> Result<Run> {
     find(root, project_id, id)?.ok_or_else(|| anyhow!("Unknown provider run"))
 }
+/// Archived quick-task rounds for Chat history, excluding hot copies.
+///
+/// # Errors
+/// Fails if the orchestration store or archive cannot be read.
+pub fn archived_task_runs(root: &Path, project_id: &str) -> Result<Vec<Run>> {
+    if !file(root)?.try_exists()? {
+        return Ok(vec![]);
+    }
+    let _guard = store_lock(root)?;
+    archive::task_runs(root, &load(root)?, project_id)
+}
 /// Recorded job outputs across hot and archived provider runs for `project_id`.
 ///
 /// # Errors

@@ -127,3 +127,15 @@ test('auto toast placement moves to the top in Chat and keeps explicit corners',
   expect(toastPlacement('auto', false)).toBe('bottom-right')
   for (const chat of [true, false]) expect(toastPlacement('bottom-left', chat)).toBe('bottom-left')
 })
+
+test('wake offers merge and dismiss independently of regular alerts for the same session', () => {
+  const regular = { sid: 'one', label: 'one', message: 'one needs input' }
+  const wake = { sid: 'one', label: 'one', limit: 'k1', message: 'usage resets' }
+  const merged = mergeNotificationToast(
+    { message: regular.message, sessions: [regular] },
+    { message: wake.message, sessions: [wake] },
+  )!
+  expect(merged.sessions).toHaveLength(2)
+  expect(removeNotificationSession(merged, 'one', 'k1')?.sessions).toEqual([regular])
+  expect(removeNotificationSession(merged, 'one')?.sessions).toEqual([wake])
+})

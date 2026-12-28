@@ -14,9 +14,13 @@ import type {
   SessionRecord,
   WorkspaceDocument,
 } from '../types'
-function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+function invoke<T>(
+  command: string,
+  args: Record<string, unknown> = {},
+  interactive = true,
+): Promise<T> {
   const projectId = useStore.getState().project?.id
-  return authenticateInvocation(command, args).then(() =>
+  return authenticateInvocation(command, args, interactive).then(() =>
     tauriInvoke<T>(command, { projectId, ...args }),
   )
 }
@@ -654,7 +658,13 @@ export const sessionResume = (
   sessionId: string,
   requestId: string = crypto.randomUUID(),
   manual = false,
-) => invoke<string>('session_resume', { sessionId, requestId, ...(manual ? { manual } : {}) })
+  interactive = true,
+) =>
+  invoke<string>(
+    'session_resume',
+    { sessionId, requestId, ...(manual ? { manual } : {}) },
+    interactive,
+  )
 export const sessionConversation = (sessionId: string, conversationId: string) =>
   invoke<void>('session_conversation', { sessionId, conversationId })
 export const sessionForget = (sessionId: string) => invoke<void>('session_forget', { sessionId })

@@ -125,21 +125,55 @@ export async function attemptTeamAutoResume(
   }
 }
 
+const failedJobIds = (team: ChatTeam, runs: readonly ProviderRun[]) =>
+  runs
+    .filter((r) => r.chatTeam === team.id && r.state === 'paused')
+    .flatMap((r) => r.jobs)
+    .filter((j) => j.state === 'failed' && !j.discarded)
+    .map((j) => j.id)
+    .join('\0')
+
 /**
  * Watch loaded project teams across both Chat and Full Navigation so interrupted teams auto-resume
  * visibly even when Chat is closed.
  */
 export function watchTeamAutoResume() {
-  const check = () => {
-    const { teams } = useChatTeams.getState()
-    const { notices, clear } = useTeamAutoResume.getState()
+  const lastFailed = new Map<string, string>()
+  const check = (teamsChanged: boolean, runsChanged: boolean) => {
+    const { teams, runs } = useChatTeams.getState()
+    const { notices, setNotice, clear } = useTeamAutoResume.getState()
     for (const [projectId, list] of Object.entries(teams)) {
       const home = list.find((t) => t.task === LEAD_HOME_TASK)
       if (!home) continue
       if (home.state === 'paused' && home.error === RESTART_NOTICE) {
-        void attemptTeamAutoResume(home)
+        const projectRuns = runs[projectId] ?? []
+        const nextFailed = failedJobIds(home, projectRuns)
+        const previousFailed = lastFailed.get(home.id)
+        lastFailed.set(home.id, nextFailed)
+        if (runsChanged && previousFailed !== undefined && previousFailed !== nextFailed) {
+          const notice = notices[projectId]
+          if (notice && notice.teamId === home.id && notice.kind === 'refused') {
+            const blocker = teamAutoResumeBlocker(
+              home,
+              projectRuns,
+              useStore.getState().sessions[home.lead.sessionId],
+            )
+            const reason = blocker?.message
+            if (notice.reason !== reason) {
+              setNotice(projectId, {
+                teamId: notice.teamId,
+                kind: notice.kind,
+                activeCount: notice.activeCount,
+                ...(notice.dismissed ? { dismissed: true } : {}),
+                ...(reason ? { reason } : {}),
+              })
+            }
+          }
+        }
+        if (teamsChanged) void attemptTeamAutoResume(home)
       } else {
         attempted.delete(home.id)
+        lastFailed.delete(home.id)
         const notice = notices[projectId]
         if (notice && notice.teamId === home.id && notice.kind === 'refused') {
           clear(projectId)
@@ -147,8 +181,10 @@ export function watchTeamAutoResume() {
       }
     }
   }
-  check()
+  check(true, false)
   return useChatTeams.subscribe((state, prev) => {
-    if (state.teams !== prev.teams) check()
+    const teamsChanged = state.teams !== prev.teams
+    const runsChanged = state.runs !== prev.runs
+    if (teamsChanged || runsChanged) check(teamsChanged, runsChanged)
   })
 }

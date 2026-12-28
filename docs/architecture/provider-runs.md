@@ -75,6 +75,9 @@ ownership (`forgetCoordination`) when a project closes, state is recovered or th
 `archive::compact` moves settled history to `orchestration-archive.jsonl` beside the store: past 25
 settled runs per team (or per project for regular runs) down to 20, and past 250 messages per team
 down to 200. Undelivered or uncertain messages, and runs with live sessions or open questions, stay.
+Quick-task rounds also stay until their matching team requests settle. The requests retain the
+owning chat IDs. `archived_task_runs` returns archived task rounds for that project once per run
+ID, excluding copies still in the hot store.
 It appends and syncs the archive before saving the store, so a crash leaves duplicates, never a loss,
 and the hot copy wins. `Store.ledger` keeps archived message digests, run IDs and job IDs for duplicate
 checks; it is rebuilt from the archive when missing, as after an older build rewrote the store.

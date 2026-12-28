@@ -1,3 +1,4 @@
+import { usageResumeOf } from './usageResume'
 import { settledSessions } from './settledSessions'
 import { useEffect, useMemo } from 'react'
 import { useStore } from '../store'
@@ -8,11 +9,31 @@ import { AGENT_BACKUPS } from './backupSettings'
 import { useChatTeams } from './chatTeams'
 import { useClockNow } from './clock'
 import { useLimits } from './limitState'
-import { backupsFor, limitedWork, type LimitedWork } from './limitSwitch'
+import { limitedAgents, limitOffer, backupsFor, limitedWork, type LimitedWork } from './limitSwitch'
 import { agentDevices } from './plan'
 import { worktreeName } from './worktreeLabel'
 import { exhaustedWindows, resetLabel, resetsIn, USAGE_PROVIDERS, useUsage } from './usage'
 import { saveWorkspaceSettings } from './workspace'
+
+export function useOtherLimits() {
+  const id = useStore((s) => s.project?.id)
+  useStore((s) => settledSessions(s.sessions))
+  useStore((s) => s.sessionRecords)
+  useStore((s) => s.devices)
+  useStore((s) => s.simple)
+  useStore((s) => s.auto)
+  useStore((s) => s.taskWorkspaces)
+  useStore((s) => s.usageSettings)
+  useStore((s) => s.workspaceSettings)
+  useStore((s) => s.usageOffers)
+  useChatTeams((s) => s.runs[id ?? ''])
+  useChatTeams((s) => s.teams[id ?? ''])
+  useLimits()
+  useUsage((s) => s.usage)
+  return id
+    ? limitedAgents(id).filter((a) => a.kind !== 'work' && (usageResumeOf(a.key) || limitOffer(a)))
+    : []
+}
 
 export interface LimitNoticeState {
   work: LimitedWork

@@ -102,7 +102,7 @@ function ToastCard({ card }: { card: Notice }) {
               if (!current) return useStore.getState().dismissToastCard(card.id)
               if (revealNotification(current.sid, current.auto)) {
                 if (!current.auto) focusTerminal(current.sid)
-                useStore.getState().dismissNotificationSession(current.sid)
+                useStore.getState().dismissNotificationSession(current.sid, current.limit)
               }
             }}
           >

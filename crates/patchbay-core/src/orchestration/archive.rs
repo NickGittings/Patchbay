@@ -119,6 +119,19 @@ pub(super) fn lookup(root: &Path, s: &Store, id: &str) -> Result<Option<Run>> {
     })?;
     Ok(Some(result.context("Archived run is unreadable")?))
 }
+pub(super) fn task_runs(root: &Path, s: &Store, project: &str) -> Result<Vec<Run>> {
+    let mut runs = BTreeMap::new();
+    each(&file(root)?, |entry| {
+        if let Entry::Run { run } = entry
+            && run.project_id == project
+            && run.jobs.iter().any(|j| j.result_kind == ResultKind::Task)
+            && !s.runs.iter().any(|r| r.id == run.id)
+        {
+            runs.insert(run.id.clone(), *run);
+        }
+    })?;
+    Ok(runs.into_values().collect())
+}
 pub(super) fn recorded_outputs(root: &Path, project_id: &str, s: &Store) -> Result<Vec<String>> {
     let mut outputs: Vec<String> = s
         .runs
@@ -183,9 +196,6 @@ fn append(path: &Path, entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 fn eligible(r: &Run, s: &Store, records: &[Record]) -> bool {
-    if r.jobs.iter().any(|j| j.result_kind == ResultKind::Task) {
-        return false;
-    }
     let team = s
         .teams
         .iter()
@@ -197,16 +207,22 @@ fn eligible(r: &Run, s: &Store, records: &[Record]) -> bool {
             (Some(&rec.id) == j.session_id.as_ref() || rec.request_ids.contains(&j.request_id))
                 && rec.snapshot.as_ref().is_some_and(|snap| snap.running)
         }) && team.is_none_or(|t| {
-            !t.information_requests.iter().any(|q| {
-                q.response.is_none()
-                    && q.error.is_none()
-                    && (q.recipient == j.id || Some(&q.recipient) == j.session_id.as_ref())
-            }) && !t.messages.iter().any(|m| {
-                m.state != DeliveryState::Delivered
-                    && (m.sender == j.id
-                        || m.recipient == j.id
-                        || m.assignment.as_ref() == Some(&j.id))
-            })
+            (j.result_kind != ResultKind::Task
+                || !t
+                    .requests
+                    .iter()
+                    .any(|req| req.id == j.id && req.state.settled_label().is_none()))
+                && !t.information_requests.iter().any(|q| {
+                    q.response.is_none()
+                        && q.error.is_none()
+                        && (q.recipient == j.id || Some(&q.recipient) == j.session_id.as_ref())
+                })
+                && !t.messages.iter().any(|m| {
+                    m.state != DeliveryState::Delivered
+                        && (m.sender == j.id
+                            || m.recipient == j.id
+                            || m.assignment.as_ref() == Some(&j.id))
+                })
         })
     })
 }

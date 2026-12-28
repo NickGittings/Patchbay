@@ -1,5 +1,6 @@
 import { chatRevisions } from './chatRevisions'
 import {
+  setChatRuns,
   refreshChatTeams,
   routeCompletedTaskResults,
   useChatTeams,
@@ -233,7 +234,7 @@ export async function driveProviderRuns(
     const runs = polled ?? (await providerRuns(projectId))
     if (!polled) {
       chatRevisions.delete(projectId)
-      useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+      setChatRuns(projectId, runs)
     }
     await routeCompletedTaskResults(projectId, useChatTeams.getState().teams[projectId] ?? [], runs)
     const project = projectOf(projectId)
@@ -284,7 +285,7 @@ export async function driveProviderRuns(
     await reconcileFreshSessions().catch(() => {})
     const updated = await providerRuns(projectId)
     chatRevisions.delete(projectId)
-    useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: updated } }))
+    setChatRuns(projectId, updated)
     return updated
   } finally {
     driving.delete(projectId)

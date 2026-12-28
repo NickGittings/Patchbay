@@ -1,3 +1,4 @@
+import { useTaskRuns } from '../lib/chatTeams'
 import { settledSessions } from '../lib/settledSessions'
 import { CHAT_EDITOR_CLASS } from '../lib/chatMentions'
 import { useLayoutEffect, useEffect, useRef, useState } from 'react'
@@ -117,7 +118,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
   const focused = task !== chatTask
   const chatTeam = useChatTeams((state) => state.teams[projectId]?.find((t) => t.task === chatTask))
   const allTeams = useChatTeams((state) => state.teams[projectId])
-  const allRuns = useChatTeams((state) => state.runs[projectId])
+  const allRuns = useTaskRuns(projectId)
   const restartState = useTeamAutoResume((state) => state.notices[projectId])
   const chatUi = useSimpleUi((u) => u.worktrees[chatKey] ?? EMPTY_SIMPLE_UI)
   const chatSimple = useStore((state) => simpleOf(state, chatTask))
@@ -165,7 +166,7 @@ export default function ChatMode({ reader }: { reader: ReturnType<typeof useSimp
     s.auto.gateError
       ? mergeApprovalPrompt(s.auto, s.auto.gateError)
       : undefined
-  const runs = allRuns
+  const runs = useChatTeams((state) => state.runs[projectId])
   const offered = useAgentQuestions((q) => q.pending)
   // The lead, and the workers it is running: their approvals and questions are answered here too.
   const conversation = chatModel.records.filter(

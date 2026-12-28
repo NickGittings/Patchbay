@@ -14,11 +14,16 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock('./LimitNotice', () => ({
+  LimitResume: () => null,
   default: () => null,
   LimitPrimary: () => null,
   LimitMenuItems: () => null,
 }))
-vi.mock('../lib/useLimitedWork', () => ({ useLimitedWork: () => [], backupLabel: () => '' }))
+vi.mock('../lib/useLimitedWork', () => ({
+  useOtherLimits: () => [],
+  useLimitedWork: () => [],
+  backupLabel: () => '',
+}))
 vi.mock('../store', () => {
   const store = {
     project: { id: 'p', root: '/repo', name: 'Repo', components: [] },

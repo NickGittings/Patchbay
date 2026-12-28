@@ -1,4 +1,5 @@
-import { chatRevisions, ownershipReleases } from './chatRevisions'
+import { useMemo } from 'react'
+import { coordinationReset, chatRevisions, ownershipReleases } from './chatRevisions'
 import {
   confirmationKey,
   dropTeamConfirmations,
@@ -90,14 +91,12 @@ export async function readChatTeams(projectId: string): Promise<ChatTeam[]> {
       if (known === chatRevisions.get(projectId)) {
         const { teams, runs } = response
         chatRevisions.set(projectId, response.revision)
-        useChatTeams.setState((s) => ({
-          teams: { ...s.teams, [projectId]: teams },
-          runs: { ...s.runs, [projectId]: runs },
-        }))
+        setChatRuns(projectId, runs, teams)
       }
       return response.teams
     }
     if (known === chatRevisions.get(projectId)) {
+      loadArchivedTasks(projectId)
       return useChatTeams.getState().teams[projectId] ?? []
     }
   }
@@ -106,10 +105,7 @@ export async function readChatTeams(projectId: string): Promise<ChatTeam[]> {
   if (response.teams && response.runs && chatRevisions.get(projectId) === undefined) {
     const runs = response.runs
     chatRevisions.set(projectId, response.revision)
-    useChatTeams.setState((s) => ({
-      teams: { ...s.teams, [projectId]: teams },
-      runs: { ...s.runs, [projectId]: runs },
-    }))
+    setChatRuns(projectId, runs, teams)
   }
   return teams
 }
@@ -420,7 +416,70 @@ export function focusTeam(team: ChatTeam | undefined, task: string | null) {
 export const useChatTeams = create<{
   teams: Record<string, ChatTeam[]>
   runs: Record<string, ProviderRun[]>
-}>(() => ({ teams: {}, runs: {} }))
+  archivedTasks: Record<string, ProviderRun[]>
+}>(() => ({ teams: {}, runs: {}, archivedTasks: {} }))
+
+const archiveReads = new Map<string, symbol>()
+coordinationReset.add((id) => {
+  if (id === undefined) archiveReads.clear()
+  else archiveReads.delete(id)
+  useChatTeams.setState((s) => {
+    const archivedTasks = { ...s.archivedTasks }
+    if (id !== undefined) delete archivedTasks[id]
+    return { archivedTasks: id === undefined ? {} : archivedTasks }
+  })
+})
+function mergeRuns(archived: readonly ProviderRun[] = [], hot: readonly ProviderRun[] = []) {
+  return [...new Map([...archived, ...hot].map((r) => [r.id, r])).values()]
+}
+export function taskRuns(id: string, state = useChatTeams.getState()) {
+  return mergeRuns(state.archivedTasks?.[id], state.runs[id])
+}
+export function useTaskRuns(id: string) {
+  const hot = useChatTeams((s) => s.runs[id])
+  const archived = useChatTeams((s) => s.archivedTasks[id])
+  return useMemo(() => mergeRuns(archived, hot), [archived, hot])
+}
+function loadArchivedTasks(id: string, refresh = false) {
+  if (!refresh && archiveReads.has(id)) return
+  const token = Symbol()
+  archiveReads.set(id, token)
+  void invoke<ProviderRun[]>('archived_task_runs', { projectId: id })
+    .then((runs) => {
+      if (archiveReads.get(id) !== token) return
+      const s = useChatTeams.getState()
+      const known = new Set(taskRuns(id, s).map((r) => r.id))
+      const added = runs.filter((r) => !known.has(r.id))
+      if (!added.length) return
+      useChatTeams.setState({
+        archivedTasks: { ...s.archivedTasks, [id]: mergeRuns(added, s.archivedTasks[id]) },
+      })
+      return routeCompletedTaskResults(id, s.teams[id] ?? [], added)
+    })
+    .catch(() => {
+      if (archiveReads.get(id) === token) archiveReads.delete(id)
+    })
+}
+export function setChatRuns(id: string, runs: ProviderRun[], teams?: ChatTeam[]) {
+  const s = useChatTeams.getState()
+  const hot = new Set(runs.map((r) => r.id))
+  const vanished = (s.runs[id] ?? []).filter(
+    (r) => !hot.has(r.id) && r.jobs.some((j) => j.resultKind === 'task'),
+  )
+  const carried = vanished.filter((r) => r.state !== 'running' && r.state !== 'paused')
+  const archivedActive = vanished.some((r) => r.state === 'running' || r.state === 'paused')
+  useChatTeams.setState({
+    teams: teams ? { ...s.teams, [id]: teams } : s.teams,
+    runs: { ...s.runs, [id]: runs },
+    archivedTasks: carried.length
+      ? { ...s.archivedTasks, [id]: mergeRuns(s.archivedTasks[id], carried) }
+      : s.archivedTasks,
+  })
+  if (carried.length) void routeCompletedTaskResults(id, teams ?? s.teams[id] ?? [], carried)
+  if (archivedActive) loadArchivedTasks(id, true)
+  else if (teams) loadArchivedTasks(id)
+}
+
 export function teamFor(projectId: string, task: string | null) {
   return useChatTeams.getState().teams[projectId]?.find((t) => t.task === task)
 }
@@ -505,8 +564,9 @@ export async function requireTeamPreset(
   terminal: TerminalSpec,
   project: Project,
   task: string | null,
+  interactive = true,
 ) {
-  await requireProviderAuth({ terminal, project, task })
+  await requireProviderAuth({ terminal, project, task }, interactive)
   const provider =
     profileHookProvider(terminal.command) ?? terminal.adapter ?? (await agentProvider(terminal))
   if (!provider || !hooksUsable(await checkHooks(provider)))
@@ -515,10 +575,15 @@ export async function requireTeamPreset(
     )
 }
 /** Retry a failed assignment on a different agent. */
-export async function retryOnAgent(team: ChatTeam, assignment: string, terminal: TerminalSpec) {
+export async function retryOnAgent(
+  team: ChatTeam,
+  assignment: string,
+  terminal: TerminalSpec,
+  interactive = true,
+) {
   const project = projectOf(team.projectId)
   if (!project) throw new Error('Open the project before changing agent')
-  await requireTeamPreset(terminal, project, team.task)
+  await requireTeamPreset(terminal, project, team.task, interactive)
   const job = useChatTeams
     .getState()
     .runs[team.projectId]?.flatMap((run) => run.jobs)
@@ -614,11 +679,11 @@ export interface ChatContinuation {
 }
 const continuations = new Map<string, Promise<ChatContinuation>>()
 /** Resolve the same durable lead. Never infer failure classes from provider error text. */
-export function continueChat(team: ChatTeam) {
+export function continueChat(team: ChatTeam, { interactive = true } = {}) {
   const key = simpleKey(team.projectId, team.task)
   const pending = continuations.get(key)
   if (pending) return pending
-  const continuation = resolveChat(team).finally(() => {
+  const continuation = resolveChat(team, interactive).finally(() => {
     continuations.delete(key)
     useSimpleUi.getState().patch(key, { connection: undefined })
   })
@@ -641,7 +706,7 @@ export function continuationContext(projectId: string, task: string | null) {
     ),
   ])
 }
-async function resolveChat(team: ChatTeam) {
+async function resolveChat(team: ChatTeam, interactive = true) {
   const key = simpleKey(team.projectId, team.task)
   const project = projectOf(team.projectId)
   if (!project) throw new Error('Open the project to reconnect. Your draft was kept.')
@@ -651,7 +716,7 @@ async function resolveChat(team: ChatTeam) {
   useSimpleUi.getState().patch(key, { connection: live ? 'Connecting…' : 'Restoring context…' })
   if (!live) {
     try {
-      await requireTeamPreset(team.lead.preset, project, team.task)
+      await requireTeamPreset(team.lead.preset, project, team.task, interactive)
     } catch (error) {
       throw new ChatConnectionError(
         error instanceof ProviderSetupRequired ? 'authentication' : 'configuration',
@@ -746,7 +811,7 @@ export async function saveProjectChat(projectId: string, mark: string) {
       useStore.getState().sessions,
       conversationLeads(simple, team?.lead.sessionId),
       team,
-      useChatTeams.getState().runs[projectId],
+      taskRuns(projectId),
     ),
     lead: team && {
       sessionId: team.lead.sessionId,
@@ -903,7 +968,7 @@ async function applyTeamHandoffNow(team: ChatTeam) {
       // The backend already replaced the lead; a failed save is reported visibly without wedging
       // the handoff so Clear lead context, New chat and opening chats still take effect.
       try {
-        const runs = useChatTeams.getState().runs[team.projectId]
+        const runs = taskRuns(team.projectId)
         await archiveChat(team.projectId, {
           chatId: before.chatId ?? `chat-${handoff.id}`,
           entries: liveEntries(

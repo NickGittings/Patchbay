@@ -426,3 +426,24 @@ test('the project folder is the worktree the project is open in, even a linked o
   expect(where('/trees/open')).toBeNull()
   expect(where('/repo')).toBe('/repo')
 })
+
+test('wake offers replace the terminal attention item', () => {
+  const sid = sessionId('web', 'agent')
+  const s = snapshot(
+    { [sid]: needsInput(200) },
+    {
+      project: { id: 'p' },
+      usageOffers: [{ projectId: 'p', sid, owner: 'Chat lead', stoppedMs: 300 }],
+      sessionRecords: [
+        {
+          id: sid,
+          metadata: { componentId: 'web', name: 'Claude', terminalId: 'agent' },
+          spec: { command: 'claude' },
+        },
+      ],
+    },
+  )
+  expect(attentionItems(s)).toMatchObject([
+    { sid, owner: 'Chat lead', status: { health: 'input', attention: 4 } },
+  ])
+})

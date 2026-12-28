@@ -4582,8 +4582,16 @@ mod tests {
         atomic_write(&path, &legacy).unwrap();
         std::fs::write(&folder, b"blocked").unwrap();
         let migration = Service::load(&dir).unwrap();
-        assert!(migration.persist().is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), legacy);
+        migration.persist().unwrap();
+        assert_eq!(
+            read_records(&path).unwrap()["0"].history[0].data,
+            records["0"].history[0].data
+        );
+        let migration = Service::load(&dir).unwrap();
+        assert_eq!(
+            migration.records.lock().unwrap()["0"].history[0].data,
+            records["0"].history[0].data
+        );
         std::fs::remove_file(&folder).unwrap();
         migration.persist().unwrap();
         let mut old = read_records(&path).unwrap();

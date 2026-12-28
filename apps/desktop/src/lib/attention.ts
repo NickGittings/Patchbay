@@ -55,7 +55,13 @@ type Snapshot = Pick<
   Partial<
     Pick<
       ReturnType<typeof useStore.getState>,
-      'auto' | 'rootTerminals' | 'taskWorkspaces' | 'activeTask' | 'sessionRecords'
+      | 'auto'
+      | 'rootTerminals'
+      | 'taskWorkspaces'
+      | 'activeTask'
+      | 'sessionRecords'
+      | 'usageOffers'
+      | 'project'
     >
   >
 
@@ -228,10 +234,41 @@ export function attentionItems(s: Snapshot, now = Date.now()): AttentionItem[] {
       })),
   ]
   const autoItems = autoAttentionItems(s)
+  const offers = (s.usageOffers ?? []).filter(
+    (o) => o.projectId === (s.project ?? useStore.getState().project)?.id,
+  )
+  const limits = offers.flatMap((offer): AttentionItem[] => {
+    const record = s.sessionRecords?.find((r) => r.id === offer.sid)
+    if (!record) return []
+    const task = recordTask(record, s.tasks)
+    const { componentId, terminalId, name } = record.metadata
+    return [
+      {
+        sid: offer.sid,
+        componentId,
+        owner: offer.owner,
+        task: task?.id ?? null,
+        taskTitle: task?.title,
+        terminal: { id: terminalId, name, kind: 'agent', command: record.spec.command },
+        status: {
+          health: 'input',
+          attention: 4,
+          label: 'Usage limit',
+          detail: 'Wake this computer and resume at reset?',
+        },
+        sinceMs: offer.stoppedMs,
+      },
+    ]
+  })
   return [
     ...autoItems,
+    ...limits,
     ...terminals
-      .filter((t, index) => terminals.findIndex((other) => other.sid === t.sid) === index)
+      .filter(
+        (t, index) =>
+          !limits.some((l) => l.sid === t.sid) &&
+          terminals.findIndex((other) => other.sid === t.sid) === index,
+      )
       .map((t) => {
         const session = s.sessions[t.sid]
         return {

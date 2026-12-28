@@ -1,3 +1,6 @@
+import { pendingWakes } from './autoWake'
+import { cancelLimitWake, usageResumeOf } from './usageResume'
+vi.mock('./workspace', () => ({ flushWorkspace: vi.fn() }))
 import { beforeEach, expect, test, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { emptyTaskWorkspace, useStore } from '../store'
@@ -197,4 +200,27 @@ test('needsWakeResync only triggers when a ready helper has errors or unregister
     needsWakeResync('ready', { registered: {}, errors: {} }, [{ id: a, atMs: deadline }]),
   ).toBe(true)
   expect(needsWakeResync('ready', { registered: {}, errors: { [a]: 'failed' } }, [])).toBe(true)
+})
+
+test('a restored agent shares the wake list and cancelling only removes the wake', () => {
+  const key = JSON.stringify(['s', 1, 10])
+  useStore.setState({
+    workspaceSettings: {
+      usageResumes: {
+        [key]: {
+          projectId: 'p',
+          sid: 's',
+          atMs: deadline,
+          stoppedMs: 10,
+          windows: [{ provider: 'claude', key: 'weekly' }],
+          providers: ['claude'],
+          choice: { wakeId: b },
+        },
+      },
+    },
+  })
+  expect(pendingWakes().map((w) => w.id)).toEqual([a, b])
+  cancelLimitWake(b)
+  expect(pendingWakes().map((w) => w.id)).toEqual([a])
+  expect(usageResumeOf(key)?.choice).toBe('resume')
 })

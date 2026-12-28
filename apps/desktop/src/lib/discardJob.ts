@@ -1,5 +1,5 @@
 import { chatRevisions } from './chatRevisions'
-import { controlTeam, useChatTeams, type ChatTeam } from './chatTeams'
+import { controlTeam, setChatRuns, type ChatTeam } from './chatTeams'
 import { providerRuns } from './orchestration'
 
 /**
@@ -13,7 +13,7 @@ export async function discardJob(team: ChatTeam, assignment: string) {
   const runs = await providerRuns(projectId).catch(() => undefined)
   if (runs) {
     chatRevisions.delete(projectId)
-    useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+    setChatRuns(projectId, runs)
   }
   return saved
 }

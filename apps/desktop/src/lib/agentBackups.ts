@@ -121,13 +121,13 @@ export function presetSpent(
   )
 }
 
-/** When every window holding `preset` back has reset, if it is known. */
-export function presetResetMs(
+/** Provider windows that currently prevent a launch on this preset. */
+export function spentWindows(
   preset: Pick<DeviceManifest, 'command' | 'adapter' | 'source'>,
   { usage, usageSettings, now }: Pick<BackupContext, 'usage' | 'usageSettings' | 'now'>,
-): number | undefined {
+) {
   const provider = presetProvider(preset)
-  const spent = [
+  return [
     ...exhaustedWindows(usage, provider, now),
     ...(usageSettings.gateAuto
       ? usageWarnings(usage, usageSettings, now).filter(
@@ -135,6 +135,10 @@ export function presetResetMs(
         )
       : []),
   ]
+}
+/** When every blocking window has reset, if known. */
+export function presetResetMs(...args: Parameters<typeof spentWindows>) {
+  const spent = spentWindows(...args)
   return spent.length ? Math.max(...spent.map((w) => w.window.resetsAtMs)) : undefined
 }
 

@@ -1,3 +1,4 @@
+vi.mock('./LimitNotice', () => ({ LimitResume: () => null }))
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'

@@ -1,3 +1,4 @@
+import { taskRuns } from './chatTeams'
 import { invoke } from '@tauri-apps/api/core'
 import { isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification'
 import { projectStateOf, useStore } from '../store'
@@ -42,6 +43,8 @@ export type NotificationEvent = AgentEvent & {
   body: string
   toastBody: string
   project?: { id: string; name: string }
+  /** A usage wake offer, current only while this stop awaits an answer. */
+  limit?: string
   /** Set for an Auto run's pause instead of a session event. */
   auto?: AutoPauseTarget
 }
@@ -250,7 +253,7 @@ export function describe(
   } = identity
   const teams = useChatTeams.getState()
   const projectTeams = teams.teams[projectId ?? '']
-  const projectRuns = teams.runs[projectId ?? '']
+  const projectRuns = taskRuns(projectId ?? '', teams)
   const { role, roleKey } = chatIdentity(record, projectTeams, projectRuns)
   const owner = namedByRole(record, roleKey) ? role : sessionOwner(componentId, state?.nodes ?? [])
   // Planners record a planning scope, which names the main checkout and the draft by internal ids.
@@ -469,6 +472,7 @@ export function followNotifications() {
   rememberManualTurns(useStore.getState())
   // The last observed state of each Auto run, so each pause alerts once.
   const autoStates = new Map<string, string>()
+  const limitKeys = new Set<string>()
   const autoProjects = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
@@ -477,6 +481,7 @@ export function followNotifications() {
     s.notifications.enabled && s.notifications[e.kind]
   const eligible = (s: Snapshot, e: NotificationEvent) => {
     if (!enabled(s, e)) return false
+    if (e.limit) return s.usageOffers.some((o) => o.key === e.limit)
     if (e.auto)
       return (
         autoPauseCurrent(s, e.auto) &&
@@ -508,7 +513,7 @@ export function followNotifications() {
     const events = batch.filter((e) => eligible(useStore.getState(), e))
     if (!events.length) return
     for (const e of events)
-      if (!e.auto) delivered.set(e.sid, { ...delivered.get(e.sid), [e.kind]: e.atMs })
+      if (!e.auto && !e.limit) delivered.set(e.sid, { ...delivered.get(e.sid), [e.kind]: e.atMs })
     const delivery = summarize(events)
     // Keep an in-app copy even after a successful native send: desktop permission APIs
     // cannot detect OS suppression (for example macOS notification settings or Focus).
@@ -522,6 +527,7 @@ export function followNotifications() {
         kind: e.kind,
         atMs: e.atMs,
         project: e.project,
+        limit: e.limit,
         auto: e.auto,
       })),
     })
@@ -543,8 +549,10 @@ export function followNotifications() {
         delivered.get(sid)?.needsInput !== undefined &&
         s.sessions[sid]?.status?.agent?.state === 'needsInput',
     )
+  const pendingKey = (entry: Pick<NotificationEvent, 'sid' | 'limit'>) =>
+    entry.limit ? `limit\0${entry.limit}` : entry.sid
   const queue = (entry: NotificationEvent) => {
-    pending.set(entry.sid, entry)
+    pending.set(pendingKey(entry), entry)
     timer ??= setTimeout(() => void flush(), 750)
   }
 
@@ -588,6 +596,27 @@ export function followNotifications() {
       // restoring is a baseline, including worktrees the task list doesn't hold yet.
       const known = autoProjects.has(id) && !s.restoring
       autoProjects.add(id)
+      for (const offer of s.usageOffers ?? []) {
+        if (offer.projectId !== id || limitKeys.has(offer.key)) continue
+        limitKeys.add(offer.key)
+        if (!known) continue
+        const { owner, sid, key, stoppedMs } = offer
+        const name = state.project?.name ?? id
+        const message = 'Usage resets ' + new Date(offer.atMs).toLocaleString()
+        const entry: NotificationEvent = {
+          kind: 'needsInput',
+          sid,
+          limit: key,
+          owner,
+          label: owner,
+          title: 'Schedule a wake for ' + owner + '?',
+          atMs: stoppedMs,
+          project: { id, name },
+          body: name + ' · ' + message,
+          toastBody: message,
+        }
+        if (enabled(s, entry)) queue(entry)
+      }
       const listed = new Set([null, ...(state.tasks ?? []).map((t) => t.id)])
       for (const { task, run } of autoRuns(state)) {
         // Pauses come from the listed worktrees only; an unlisted one's state is first recorded
@@ -640,17 +669,23 @@ export function followNotifications() {
   considerAuto(useStore.getState())
 
   const prune = (s: Snapshot) => {
-    const stale = (s.notificationToast?.sessions ?? []).filter(({ sid, kind, atMs, auto }) => {
-      if (auto) return !autoPauseCurrent(s, auto)
-      const identity = sessionIdentity(s, sid)
-      return (
-        !alerting(identity) ||
-        (kind &&
-          atMs !== undefined &&
-          (!isCurrent(s, sid, { kind, atMs }) || !revealable(identity, s)))
-      )
-    })
-    for (const { sid } of stale) useStore.getState().dismissNotificationSession(sid)
+    const stale = (s.notificationToast?.sessions ?? []).filter(
+      ({ sid, kind, atMs, auto, limit }) => {
+        if (limit) return !s.usageOffers.some((o) => o.key === limit)
+        if (auto) return !autoPauseCurrent(s, auto)
+        const identity = sessionIdentity(s, sid)
+        return (
+          !alerting(identity) ||
+          (kind &&
+            atMs !== undefined &&
+            (!isCurrent(s, sid, { kind, atMs }) || !revealable(identity, s)))
+        )
+      },
+    )
+    for (const { sid, limit } of stale) {
+      if (limit !== undefined) useStore.getState().dismissNotificationSession(sid, limit)
+      else useStore.getState().dismissNotificationSession(sid)
+    }
   }
 
   const unsubscribe = useStore.subscribe((s, prev) => {
@@ -699,7 +734,7 @@ export function followNotifications() {
       s.projects !== prev.projects ||
       s.project !== prev.project ||
       s.restoring !== prev.restoring
-    if (autoChanged) considerAuto(s)
+    if (autoChanged || s.usageOffers !== prev.usageOffers) considerAuto(s)
     if (
       s.notificationToast?.sessions.length &&
       (s.sessions !== prev.sessions ||
@@ -707,6 +742,7 @@ export function followNotifications() {
         s.sessionRecords !== prev.sessionRecords ||
         s.notificationToast !== prev.notificationToast ||
         s.workspaceSettings !== prev.workspaceSettings ||
+        s.usageOffers !== prev.usageOffers ||
         // Auto links follow their runs.
         s.auto !== prev.auto ||
         s.taskWorkspaces !== prev.taskWorkspaces)

@@ -170,11 +170,13 @@ impl Files {
             }
             records.insert(r.id.clone(), meta);
         }
-        if !pending.is_empty() && !output_dir.is_dir() {
-            crate::workspace::private_dir(&output_dir)?;
-        }
+        let folder_failed = !pending.is_empty()
+            && !output_dir.is_dir()
+            && crate::workspace::private_dir(&output_dir)
+                .inspect_err(|error| eprintln!("Could not create session output folder: {error}"))
+                .is_err();
         for (id, slot, p, h, data) in pending {
-            let outcome = (|| -> Result<()> {
+            let outcome = (!folder_failed).then(|| -> Result<()> {
                 if !self.saved.contains_key(&p) && p.try_exists()? {
                     read(&p)?;
                 }
@@ -182,13 +184,15 @@ impl Files {
                 bytes.push(b'\n');
                 bytes.extend_from_slice(&data);
                 crate::workspace::write_prepared(&p, &bytes)
-            })();
+            });
             match outcome {
-                Ok(()) => {
+                Some(Ok(())) => {
                     self.saved.insert(p, (h.started_ms, h.end));
                 }
-                Err(error) => {
-                    eprintln!("Could not persist session output {}: {error}", p.display());
+                failure => {
+                    if let Some(Err(error)) = failure {
+                        eprintln!("Could not persist session output {}: {error}", p.display());
+                    }
                     if let Some(rec) = records.get_mut(&id) {
                         let target = match slot {
                             None => rec.snapshot.as_mut(),

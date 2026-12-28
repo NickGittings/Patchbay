@@ -1,3 +1,4 @@
+import { useTaskRuns } from './chatTeams'
 import { useContext, useEffect, useMemo } from 'react'
 import { useStore } from '../store'
 import { WorktreeReaderContext } from './useStageModel'
@@ -36,6 +37,7 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
     [simple, workspaces, activeTask],
   )
   const teams = useChatTeams((s) => (worktree ? s.teams[worktree.projectId] : undefined))
+  const identityRuns = useTaskRuns(worktree?.projectId ?? '')
   const runs = useChatTeams((s) => (worktree ? s.runs[worktree.projectId] : undefined))
   const team = teams?.find((t) => t.task === LEAD_HOME_TASK)
   const work = useTeamWork(team)
@@ -61,6 +63,7 @@ export function useChatAgents(worktree: SimpleWorktree | undefined) {
         team,
         teams,
         runs,
+        identityRuns,
         jobs: work.jobs,
         allJobs: work.allJobs,
         project: true,

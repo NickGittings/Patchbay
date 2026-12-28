@@ -139,3 +139,18 @@ test('a notice retains its dismissal identity after all agent links resolve', ()
   state().dismissNotificationNotice(id)
   expect(state().notificationToast).toBeNull()
 })
+
+test('wake-offer links keep distinct event ids and dismissals from session alerts', () => {
+  const regular = { sid: 'one', label: 'One', kind: 'needsInput' as const, atMs: 100 }
+  const wake = { ...regular, limit: 'stop' }
+  expect(linkEventId(wake)).not.toBe(linkEventId(regular))
+  const state = () => useStore.getState()
+  state().setNotificationToast({ message: 'Both', sessions: [regular, wake] })
+  expect(state().notificationHistory).toHaveLength(2)
+  expect(state().toastCards).toHaveLength(2)
+  state().dismissNotificationSession('one', 'stop')
+  expect(state().notificationToast?.sessions).toEqual([expect.objectContaining({ sid: 'one' })])
+  expect(state().notificationToast?.sessions[0].limit).toBeUndefined()
+  expect(state().toastCards).toHaveLength(1)
+  expect(state().toastCards[0].link?.limit).toBeUndefined()
+})

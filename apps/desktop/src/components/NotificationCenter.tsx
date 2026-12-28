@@ -145,7 +145,9 @@ export default function NotificationCenter() {
                             )
                           if (current && revealNotification(current.sid, current.auto)) {
                             if (!current.auto) focusTerminal(current.sid)
-                            useStore.getState().dismissNotificationSession(current.sid)
+                            useStore
+                              .getState()
+                              .dismissNotificationSession(current.sid, current.limit)
                             setOpen(false)
                           }
                         }}
@@ -177,7 +179,7 @@ export default function NotificationCenter() {
                     title="Dismiss"
                     onClick={() => {
                       const state = useStore.getState()
-                      if (live && link) state.dismissNotificationSession(link.sid)
+                      if (live && link) state.dismissNotificationSession(link.sid, link.limit)
                       state.dismissNotificationNotice(entry.id)
                       if (entry.messageId === state.messageId) state.setMessage('')
                       useStore.setState((s) => ({

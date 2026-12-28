@@ -1,3 +1,4 @@
+import { taskRuns } from '../lib/chatTeams'
 import { settledSessions } from '../lib/settledSessions'
 import { useEffect, useState, type CSSProperties } from 'react'
 import { chatIdentity, namedByRole } from '../lib/chatIdentity'
@@ -38,7 +39,7 @@ export default function TaskTerminals({
   const maximized = useStore((s) => s.maximizedTerminal)
   const focused = useStore((s) => s.activeSession)
   const teams = useChatTeams((s) => s.teams)
-  const runs = useChatTeams((s) => s.runs)
+  const coordination = useChatTeams()
   const [editing, setEditing] = useState<string[]>([])
   const pins = useStore((s) => s.buildPins)
   const inTab = (e: TabbedTerminal) => tab === 'all' || e.tab === tab
@@ -63,7 +64,7 @@ export default function TaskTerminals({
     const s = useStore.getState()
     const record = records.find((r) => r.id === sid)
     const owner = record?.metadata.projectId ?? ''
-    const identity = record && chatIdentity(record, teams[owner], runs[owner])
+    const identity = record && chatIdentity(record, teams[owner], taskRuns(owner, coordination))
     const role =
       identity && (identity.roleKey === 'lead' || namedByRole(record, identity.roleKey))
         ? identity.role

@@ -1,3 +1,4 @@
+import { taskRuns } from './chatTeams'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import type { SessionRecord } from '../types'
 import { recordWorktree } from './attention'
@@ -120,7 +121,7 @@ export async function closeLeadAgent(team: ChatTeam, request: Workflow) {
   const worktrees = await gitWorktrees(projectId).catch(() => [])
   const task = recordWorktree(record, state.tasks, worktrees)
   const projectBranch = worktrees.find((w) => w.current)?.branch
-  const agent = chatIdentity(record, teams[projectId], projectRuns).title
+  const agent = chatIdentity(record, teams[projectId], taskRuns(projectId)).title
   const where =
     stageWhere({ projectId, task }) ||
     ` in the project folder${projectBranch ? ` (branch ${projectBranch})` : ''}`

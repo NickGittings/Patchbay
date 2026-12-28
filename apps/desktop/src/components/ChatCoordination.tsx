@@ -1,3 +1,4 @@
+import { LimitResume } from './LimitNotice'
 import type { ReactNode } from 'react'
 import { useStore } from '../store'
 import { RECOVERY_NOTICE, type ChatTeam } from '../lib/chatTeams'
@@ -168,6 +169,7 @@ export function useCoordinationTrayRows(
       content: (
         <>
           {job.terminal.name} · failed{job.error && <> · {job.error}</>}
+          {limit && <LimitResume limit={limit.work.key} />}
           {limit?.error && <> · {limit.error}</>}
         </>
       ),

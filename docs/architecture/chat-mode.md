@@ -164,6 +164,10 @@ Chat history (`ChatHistory.tsx`) also shows unread badges (`SavedChat.unread`: c
 
 ### Quick tasks
 
+Chat reads archived task rounds after the first coordination poll and carries settled rounds
+forward when they leave the active list. `taskRuns` combines them for result cards, saved
+history and Task labels, preferring active copies. Retry and scheduling use active runs only.
+
 One-off jobs that aren't feature work — code questions, screenshots, clips, PDFs, spreadsheets and exports — go through `WorkflowAction::StartTask`, without stages, planning, review or a checkpoint. This is **Chat-only by design**: regular views have no persistent lead.
 
 An explicit request to run a task, or to do something in a separate worktree, also goes to `startTask` in both modes, code changes included, with no story proposal or stages. For a separate worktree the lead requests `createWorktree` first and passes the returned id as `worktree`. Requests that name a stage (plan, build, review, fix, merge, Auto) still use it, and board items go through `startAuto` or `startPlan` to keep their story link. The lead checks for agents already changing code in an existing worktree first, since tasks skip the scope checks below. Afterwards it offers a review or merge against the worktree's base without starting either. Running leads learn this rule only from a fresh briefing.
@@ -179,6 +183,12 @@ An explicit request to run a task, or to do something in a separate worktree, al
 The lead launches with Chat's own model for its preset and Sub-builders and quick tasks with their role's ([Models per role](views-and-auto.md#models-per-role)). `syncTeamCatalog` sends the choices with the roles, and core stores them as `Team.agent_models` and applies them as it creates each round and, when a choice changes, to assignments not launched yet, so the lead never picks models. A running lead keeps its model, New chat and recovery included, until it is picked again in the lead picker: choosing the current preset restarts it when the saved model differs, after the usual confirmation.
 
 ### Usage limits
+
+When a reset is known, Chat and the regular views offer **Wake and resume**, **Resume without
+waking** and **Stay paused**. A scheduled resume prompts the existing conversation, restores
+an exited one or retries the original job. A manual stop cancels it. A resumed stage tells
+the lead which session continued. The driver reports uncertain prompt delivery for manual
+follow-up. An agent added by hand can resume its own conversation even without a backup.
 
 `AgentReport.limitStoppedMs` records a turn ended by a usage limit: Codex's `task_complete` with
 `usage_limit_exceeded` (read by `agent_context::CodexReader`, accepted only at or after the current
@@ -201,7 +211,7 @@ reason, and **Retry with…** reruns its assignment on another agent while keepi
 
 A team's failed job has its own tray row; other limited provider jobs (scans, coordinated builds without a team) use the limit notice. **Retry with…** in Chat and on the Agents canvas goes through `retryJobOnAgent`: a job stopped at its limit is handed over by `continueStage`, with the policy's backups listed first, and any other failure uses `retryOnAgent`. Both rows, and the recipient's, show why a switch failed.
 
-In `auto` mode `followLimits`, in the main window, answers each stop once (`limitKey`: session, generation, stop time). It checks again after reading usage and sign-in that automatic mode is still on and the stop is unanswered, and `switchWork` checks again before and after it stops the agent. Stops from before the app started only ask. So does one whose agent the user stopped, also while it waited for its reset, and a job they stopped or discarded is only handed over when they retry it, also when stopping it ended its team's round. Only a running agent waits for its reset; one that exited goes to a backup. `finishWait` reads usage again first: a reset moved within `waitMinutes` extends the wait, and a later one is judged as a new stop. After the reset prompt the stop stays pending until the agent's next turn clears its mark; without one in 30 seconds the user decides. `settleLeadStage` waits while a switch is possible; afterwards the lead's request points at the new session. Otherwise the request fails, naming the limit, and tells the lead not to start its own replacement. The lead's reviews and councils replace their own members (`council.ts`, `reviewerBackup`): the stop stays busy until the backup's launch is saved, which records the switch, or fails to start, which leaves it to the user. Turning automatic mode off cancels scheduled waits. `switchPending`, which `settleLeadStage` uses, also requires that `limitedWork` still covers the stage. A replaced lead takes the coordination handoff, and the user sends their last message again.
+In `auto` mode `followLimits`, in the main window, answers each stop once (`limitKey`: session, generation, stop time). It checks again after reading usage and sign-in that automatic mode is still on and the stop is unanswered, and `switchWork` checks again before and after it stops the agent. Stops from before the app started only ask. So does one whose agent the user stopped, also while it waited for its reset, and a job they stopped or discarded is only handed over when they retry it, also when stopping it ended its team's round. Only a running agent waits for its reset; one that exited goes to a backup. `finishWait` reads usage again first: a reset moved within `waitMinutes` extends the wait, and a later one is judged as a new stop. After the reset prompt the stop stays pending until the agent's next turn clears its mark; without one in 30 seconds the user decides. `settleLeadStage` waits while a switch is possible; afterwards the lead's request points at the new session. Otherwise the request fails, naming the limit, and tells the lead not to start its own replacement. The lead's reviews and councils replace their own members (`council.ts`, `reviewerBackup`): the stop stays busy until the backup's launch is saved, which records the switch, or fails to start, which leaves it to the user. Turning automatic mode off cancels the backup policy's temporary waits and preserves explicit resume choices. `switchPending`, which `settleLeadStage` uses, also requires that `limitedWork` still covers the stage. A replaced lead takes the coordination handoff, and the user sends their last message again.
 
 ### Persistent lead and coordinated sub-builders
 
@@ -743,7 +753,7 @@ Chat Changes uses the same worktree-specific Undo and Delete actions as Review. 
 
 Chat and the regular views use the same Auto panel, Attention entry and notification for a
 usage pause. The user can authorize wakes per pause or in Settings → Auto. The lead's automatic usage resume
-option grants no power permissions. Standalone recipients retain their existing limit tray.
+option grants no power permissions. The same preference covers individual agents in the limit tray. Each unanswered offer counts once as needs-input attention, including the Chat lead.
 See [Scheduler](scheduler.md#waking-for-a-usage-reset).
 
 ### Lead control of Auto

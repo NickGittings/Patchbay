@@ -1238,6 +1238,8 @@ export interface NotificationLink {
   atMs?: number
   /** Named in the toast only while another project is active. */
   project?: { id: string; name: string }
+  /** A usage wake offer, current only while this stop awaits an answer. */
+  limit?: string
   /** An Auto run's pause: the link opens its worktree's Auto panel while the pause lasts. */
   auto?: AutoPauseTarget
 }

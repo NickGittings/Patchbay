@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
 import { LEAD_HOME_TASK, RESTART_NOTICE, useChatTeams, type ChatTeam } from './chatTeams'
-import { continueTeam } from './chatWork'
+import { continueTeam, teamAutoResumeBlocker } from './chatWork'
 import { sendTeamNotification } from './notifications'
 import type { ProviderRun } from './orchestration'
 import {
@@ -110,6 +110,55 @@ test('watchTeamAutoResume runs on team load and clears refusal once the team lea
 
     useChatTeams.setState({ teams: { p: [{ ...team, state: 'running', error: null }] } })
     expect(useTeamAutoResume.getState().notices.p).toBeUndefined()
+  } finally {
+    stop()
+  }
+})
+
+test('watchTeamAutoResume updates or clears a stale refusal when failed jobs change', async () => {
+  const team = pausedTeam()
+  const failedRun = {
+    id: 'r1',
+    chatTeam: 'team-1',
+    state: 'paused',
+    jobs: [{ id: 'j1', state: 'failed', discarded: false }],
+  } as unknown as ProviderRun
+  const retriedRun = {
+    id: 'r1',
+    chatTeam: 'team-1',
+    state: 'running',
+    jobs: [{ id: 'j1', state: 'pending', discarded: false }],
+  } as unknown as ProviderRun
+  vi.mocked(continueTeam).mockRejectedValueOnce(new WorkBlocker('Helper job j1 failed.'))
+  const stop = watchTeamAutoResume()
+  try {
+    useChatTeams.setState({ teams: { p: [team] }, runs: { p: [failedRun] } })
+    await vi.waitFor(() =>
+      expect(useTeamAutoResume.getState().notices.p?.reason).toBe('Helper job j1 failed.'),
+    )
+
+    vi.mocked(teamAutoResumeBlocker).mockReturnValueOnce(new WorkBlocker('Helper job j2 failed.'))
+    useChatTeams.setState({
+      runs: {
+        p: [
+          {
+            id: 'r1',
+            chatTeam: 'team-1',
+            state: 'paused',
+            jobs: [{ id: 'j2', state: 'failed', discarded: false }],
+          } as unknown as ProviderRun,
+        ],
+      },
+    })
+    expect(useTeamAutoResume.getState().notices.p?.reason).toBe('Helper job j2 failed.')
+
+    vi.mocked(teamAutoResumeBlocker).mockReturnValueOnce(undefined)
+    useChatTeams.setState({ runs: { p: [retriedRun] } })
+    expect(useTeamAutoResume.getState().notices.p).toEqual({
+      teamId: 'team-1',
+      kind: 'refused',
+      activeCount: 0,
+    })
   } finally {
     stop()
   }

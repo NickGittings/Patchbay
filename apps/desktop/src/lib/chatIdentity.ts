@@ -1,3 +1,4 @@
+import { useTaskRuns } from './chatTeams'
 import {
   COORDINATOR_SCOPE,
   MERGE_SCOPE,
@@ -149,6 +150,6 @@ export function chatIdentity(
 
 export function useChatIdentity(record: SessionRecord | undefined) {
   const teams = useChatTeams((s) => s.teams[record?.metadata.projectId ?? ''])
-  const runs = useChatTeams((s) => s.runs[record?.metadata.projectId ?? ''])
+  const runs = useTaskRuns(record?.metadata.projectId ?? '')
   return chatIdentity(record, teams, runs)
 }
