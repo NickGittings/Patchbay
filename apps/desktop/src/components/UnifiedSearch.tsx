@@ -62,12 +62,13 @@ export default function UnifiedSearch({
   )
   const chatTeams = useChatTeams((s) => s.teams)
   const chatRuns = useChatTeams((s) => s.runs)
+  const archivedTasks = useChatTeams((s) => s.archivedTasks)
   // Recomputed only when something a row shows changes, not on every key or file response.
   const agents = useMemo(
     () => (searchesAgents ? agentSearchResults(useStore.getState(), query, agentIds) : []),
     // The extra dependencies are what agentSearchResults reads through getState.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [searchesAgents, query, agentIds, agentInputs, chatTeams, chatRuns],
+    [searchesAgents, query, agentIds, agentInputs, chatTeams, chatRuns, archivedTasks],
   )
   const [response, setResponse] = useState<{
     scope: string

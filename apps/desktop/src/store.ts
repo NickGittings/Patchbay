@@ -22,6 +22,7 @@ import {
 import { create, type StateCreator } from 'zustand'
 import {
   addToastCards,
+  matchesNotificationSession,
   mergeNotificationToast,
   removeNotificationNotice,
   removeNotificationSession,
@@ -318,7 +319,7 @@ interface State {
   notificationToast: NotificationToast | null
   notificationToastId: number
   setNotificationToast: (toast: State['notificationToast']) => void
-  dismissNotificationSession: (sid: string) => void
+  dismissNotificationSession: (sid: string, limit?: string) => void
   dismissNotificationNotice: (id: string) => void
   /** Cards shown by `Toast`, one per notice or link; each hides on its own after a few seconds. */
   toastCards: Notice[]
@@ -931,10 +932,13 @@ const createState: StateCreator<State> = (set, get) => ({
           : removeToastCards(s.toastCards, (card) => card.messageId === undefined),
       }
     }),
-  dismissNotificationSession: (sid) =>
+  dismissNotificationSession: (sid, limit) =>
     set((s) => ({
-      notificationToast: removeNotificationSession(s.notificationToast, sid),
-      toastCards: removeToastCards(s.toastCards, (card) => card.link?.sid === sid),
+      notificationToast: removeNotificationSession(s.notificationToast, sid, limit),
+      toastCards: removeToastCards(
+        s.toastCards,
+        (card) => !!card.link && matchesNotificationSession(card.link, sid, limit),
+      ),
     })),
   dismissNotificationNotice: (id) =>
     set((s) => ({

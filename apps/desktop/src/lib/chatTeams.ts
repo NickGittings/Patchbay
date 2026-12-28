@@ -440,8 +440,8 @@ export function useTaskRuns(id: string) {
   const archived = useChatTeams((s) => s.archivedTasks[id])
   return useMemo(() => mergeRuns(archived, hot), [archived, hot])
 }
-function loadArchivedTasks(id: string) {
-  if (archiveReads.has(id)) return
+function loadArchivedTasks(id: string, refresh = false) {
+  if (!refresh && archiveReads.has(id)) return
   const token = Symbol()
   archiveReads.set(id, token)
   void invoke<ProviderRun[]>('archived_task_runs', { projectId: id })
@@ -463,13 +463,11 @@ function loadArchivedTasks(id: string) {
 export function setChatRuns(id: string, runs: ProviderRun[], teams?: ChatTeam[]) {
   const s = useChatTeams.getState()
   const hot = new Set(runs.map((r) => r.id))
-  const carried = (s.runs[id] ?? []).filter(
-    (r) =>
-      !hot.has(r.id) &&
-      r.state !== 'running' &&
-      r.state !== 'paused' &&
-      r.jobs.some((j) => j.resultKind === 'task'),
+  const vanished = (s.runs[id] ?? []).filter(
+    (r) => !hot.has(r.id) && r.jobs.some((j) => j.resultKind === 'task'),
   )
+  const carried = vanished.filter((r) => r.state !== 'running' && r.state !== 'paused')
+  const archivedActive = vanished.some((r) => r.state === 'running' || r.state === 'paused')
   useChatTeams.setState({
     teams: teams ? { ...s.teams, [id]: teams } : s.teams,
     runs: { ...s.runs, [id]: runs },
@@ -478,7 +476,8 @@ export function setChatRuns(id: string, runs: ProviderRun[], teams?: ChatTeam[])
       : s.archivedTasks,
   })
   if (carried.length) void routeCompletedTaskResults(id, teams ?? s.teams[id] ?? [], carried)
-  if (teams) loadArchivedTasks(id)
+  if (archivedActive) loadArchivedTasks(id, true)
+  else if (teams) loadArchivedTasks(id)
 }
 
 export function teamFor(projectId: string, task: string | null) {

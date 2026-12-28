@@ -549,8 +549,10 @@ export function followNotifications() {
         delivered.get(sid)?.needsInput !== undefined &&
         s.sessions[sid]?.status?.agent?.state === 'needsInput',
     )
+  const pendingKey = (entry: Pick<NotificationEvent, 'sid' | 'limit'>) =>
+    entry.limit ? `limit\0${entry.limit}` : entry.sid
   const queue = (entry: NotificationEvent) => {
-    pending.set(entry.sid, entry)
+    pending.set(pendingKey(entry), entry)
     timer ??= setTimeout(() => void flush(), 750)
   }
 
@@ -680,7 +682,10 @@ export function followNotifications() {
         )
       },
     )
-    for (const { sid } of stale) useStore.getState().dismissNotificationSession(sid)
+    for (const { sid, limit } of stale) {
+      if (limit !== undefined) useStore.getState().dismissNotificationSession(sid, limit)
+      else useStore.getState().dismissNotificationSession(sid)
+    }
   }
 
   const unsubscribe = useStore.subscribe((s, prev) => {

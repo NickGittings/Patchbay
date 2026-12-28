@@ -1,4 +1,10 @@
-import { markQuitting, chooseLimitResume, usageResumeOf, usageResumes } from './usageResume'
+import {
+  markQuitting,
+  resetQuitting,
+  chooseLimitResume,
+  usageResumeOf,
+  usageResumes,
+} from './usageResume'
 import { sessionResume } from './ipc'
 import { continueChat } from './chatTeams'
 vi.mock('./workspace', () => ({ flushWorkspace: vi.fn() }))
@@ -206,6 +212,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(START)
   vi.clearAllMocks()
+  resetQuitting()
   vi.mocked(projectTeam).mockReturnValue(undefined)
   vi.stubGlobal('document', { hasFocus: () => true })
   useStore.setState(useStore.getInitialState())
@@ -1540,6 +1547,7 @@ test('after restart with RESTART_NOTICE, a scheduled job resume retries, unblock
   chooseLimitResume(workerOffer, 'resume')
   vi.mocked(controlTeam).mockImplementationOnce(async (_team, control) => {
     if (control.kind === 'resume') {
+      expect(useLimits.getState().busy[workerOffer.key]).toBe(true)
       team.state = 'running'
       team.error = null
       useChatTeams.setState({ teams: { p: [{ ...team }] } })
@@ -2030,6 +2038,8 @@ test('after restart with RESTART_NOTICE, two scheduled jobs on the same team bot
   vi.mocked(retryOnAgent).mockImplementation(async (_team, assignment) => {
     const job = coreJobs.find((j) => j.id === assignment)
     if (job) job.state = 'running'
+    if (team.state !== 'paused' || team.error !== 'Paused after restart') team.error = null
+    useChatTeams.setState({ teams: { p: [{ ...team }] } })
     return team
   })
   vi.mocked(readChatTeams).mockImplementation(async () => {
@@ -2224,4 +2234,226 @@ test('stopping the service on quit preserves the saved choice', () => {
   markQuitting()
   userStops()
   expect(usageResumeOf(offer.key)?.choice).toBe('resume')
+})
+
+test('cancelling a scheduled job resume while its session stops does not retry the job', async () => {
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    task: 't',
+    state: 'running' as ChatTeam['state'],
+    error: null,
+    lead: { sessionId: 'lead', generation: 1 },
+    messages: [],
+    requests: [],
+  } as unknown as ChatTeam
+  vi.mocked(projectTeam).mockImplementation(() => team)
+  useChatTeams.setState({
+    teams: { p: [team] },
+    runs: {
+      p: [
+        {
+          id: 'r',
+          kind: 'implementation',
+          chatTeam: 'team',
+          state: 'paused',
+          jobs: [
+            {
+              id: 'j',
+              state: 'failed',
+              sessionId: 'worker',
+              terminal: { id: 'claude' },
+              resultKind: 'report',
+            },
+          ],
+        } as never,
+      ],
+    },
+  })
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 'worker',
+        requestIds: ['worker-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__worker__',
+          terminalId: 'w',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+    ],
+    sessions: {
+      worker: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+    },
+  })
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  let releaseStop!: () => void
+  vi.mocked(stopAndWait).mockImplementationOnce(
+    () => new Promise<boolean>((resolve) => (releaseStop = () => resolve(true))),
+  )
+  vi.setSystemTime(START + 70000)
+  await vi.advanceTimersByTimeAsync(16000)
+  expect(stopAndWait).toHaveBeenCalledWith('worker', expect.any(String))
+  // User cancels while stopAndWait is pending.
+  chooseLimitResume(offer, 'stay')
+  releaseStop()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(retryOnAgent).not.toHaveBeenCalled()
+  expect(controlTeam).not.toHaveBeenCalled()
+  expect(usageResumeOf(offer.key)?.choice).toBe('stay')
+})
+
+test('cancelling after a non-team retry still resumes the paused run and finishes bookkeeping', async () => {
+  const run = {
+    id: 'non-team-run',
+    kind: 'scan',
+    state: 'paused',
+    jobs: [
+      {
+        id: 'scan-job',
+        state: 'failed',
+        sessionId: 'scanner',
+        terminal: { id: 'claude', name: 'claude' },
+        resultKind: 'report',
+      },
+    ],
+  } as never
+  useChatTeams.setState({ teams: { p: [] }, runs: { p: [run] } })
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 'scanner',
+        requestIds: ['scan-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__scanner__',
+          terminalId: 'sc',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+    ],
+    sessions: {
+      scanner: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+    },
+  })
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  let releaseRuns!: () => void
+  vi.mocked(providerRuns).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseRuns = () =>
+          resolve([
+            {
+              id: 'non-team-run',
+              kind: 'scan',
+              state: 'paused',
+              jobs: [
+                {
+                  id: 'scan-job',
+                  state: 'pending',
+                  sessionId: 'scanner',
+                  terminal: { id: 'claude', name: 'claude' },
+                  resultKind: 'report',
+                },
+              ],
+            } as never,
+          ])
+      }),
+  )
+  vi.setSystemTime(START + 70000)
+  await vi.advanceTimersByTimeAsync(16000)
+  expect(controlProviderRun).toHaveBeenCalledWith('p', 'non-team-run', {
+    kind: 'retry',
+    job: 'scan-job',
+    terminal: expect.objectContaining({ id: 'claude' }),
+  })
+  // User cancels while findProviderRun is in flight after retry already committed.
+  chooseLimitResume(offer, 'stay')
+  releaseRuns()
+  await vi.advanceTimersByTimeAsync(100)
+  expect(controlProviderRun).toHaveBeenCalledWith('p', 'non-team-run', { kind: 'resume' })
+  expect(useLimits.getState().done[offer.key]).toBe(true)
+  expect(usageResumeOf(offer.key)).toBeUndefined()
+})
+
+test('a failed team note after prompting does not report a resumed stage as failed', async () => {
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    task: 't',
+    state: 'running' as ChatTeam['state'],
+    error: null,
+    lead: { sessionId: 'lead', generation: 1 },
+    messages: [],
+    requests: [],
+  } as unknown as ChatTeam
+  vi.mocked(projectTeam).mockImplementation(() => team)
+  stopped('implement')
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  vi.mocked(controlTeam).mockRejectedValueOnce(new Error('note write failed'))
+  vi.mocked(terminalPrompt).mockImplementationOnce(async () => {
+    session((s) => ({
+      ...s,
+      status: {
+        agent: { state: 'working', authoritative: true, sinceMs: START + 70001 },
+      } as SessionState['status'],
+    }))
+  })
+  vi.setSystemTime(START + 70000)
+  await vi.advanceTimersByTimeAsync(16000)
+  expect(terminalPrompt).toHaveBeenCalledWith('s', 1, expect.any(String))
+  expect(controlTeam).toHaveBeenCalledWith(
+    team,
+    expect.objectContaining({ kind: 'note', sessions: ['s'] }),
+  )
+  expect(useLimits.getState().failed[offer.key]).toBeUndefined()
+  expect(usageResumeOf(offer.key)).toBeUndefined()
 })

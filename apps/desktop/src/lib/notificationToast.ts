@@ -5,6 +5,13 @@ import type { Notice } from './notificationHistory'
 const linkText = (entry: NotificationLink) =>
   [entry.heading, entry.message].filter(Boolean).join(' — ')
 
+/** Distinct key for toast merging: wake offers stay separate from their session's regular alerts. */
+const notificationLinkKey = (entry: NotificationLink) =>
+  entry.limit ? `limit\0${entry.limit}` : entry.sid
+
+export const matchesNotificationSession = (entry: NotificationLink, sid: string, limit?: string) =>
+  entry.sid === sid && (limit === undefined ? !entry.limit : entry.limit === limit)
+
 export function mergeNotificationToast(
   current: NotificationToast | null,
   incoming: NotificationToast | null,
@@ -37,12 +44,15 @@ export function mergeNotificationToast(
   }
   const sessions = new Map(
     current.sessions.map((entry) => [
-      entry.sid,
+      notificationLinkKey(entry),
       { ...entry, message: entry.message ?? current.message },
     ]),
   )
   for (const entry of incoming.sessions)
-    sessions.set(entry.sid, { ...entry, message: entry.message ?? incoming.message })
+    sessions.set(notificationLinkKey(entry), {
+      ...entry,
+      message: entry.message ?? incoming.message,
+    })
   const entries = [...sessions.values()]
   const notice = incoming.notice ?? current.notice
   const noticeId = incoming.notice ? incoming.noticeId : current.noticeId
@@ -61,9 +71,13 @@ export function mergeNotificationToast(
 export function removeNotificationSession(
   current: NotificationToast | null,
   sid: string,
+  limit?: string,
 ): NotificationToast | null {
-  if (!current?.sessions.some((entry) => entry.sid === sid)) return current
-  const sessions = current.sessions.filter((entry) => entry.sid !== sid)
+  if (!current?.sessions.some((entry) => matchesNotificationSession(entry, sid, limit)))
+    return current
+  const sessions = current.sessions.filter(
+    (entry) => !matchesNotificationSession(entry, sid, limit),
+  )
   return sessions.length
     ? {
         ...current,

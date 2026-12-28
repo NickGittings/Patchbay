@@ -1,4 +1,4 @@
-import { markQuitting } from './usageResume'
+import { markQuitting, registerUsageResumeFlush } from './usageResume'
 import { AUTO_WAKE, type WakePreference } from './autoState'
 import { AUTO_DEFAULTS, normalizeAutoDefaults, type AutoDefaults } from './autoSettings'
 import { UPDATE_CHECK_SETTING } from './updates'
@@ -166,6 +166,7 @@ export function flushWorkspace(
     })
   return writing
 }
+registerUsageResumeFlush(flushWorkspace)
 export function restoredLayout(
   layout: Record<string, unknown>,
   nested = false,

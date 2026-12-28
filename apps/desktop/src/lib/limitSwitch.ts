@@ -438,23 +438,30 @@ const leadRequest = (projectId: string, sid: string) =>
 export async function continueStage(
   work: LimitedWork,
   device: DeviceManifest,
-  { automatic = false, resumed = false } = {},
-) {
+  {
+    automatic = false,
+    resumed = false,
+    wanted,
+  }: { automatic?: boolean; resumed?: boolean; wanted?: () => boolean } = {},
+): Promise<boolean> {
   const { busy, done } = useLimits.getState()
-  if ((!resumed && busy[work.key]) || done[work.key]) return
-  setBusy(work.key, true)
+  if ((!resumed && busy[work.key]) || done[work.key]) return false
+  if (!resumed) setBusy(work.key, true)
   reserve(work.sid, device.id)
   try {
-    await switchWork(work, device, automatic, resumed)
+    const switched = await switchWork(work, device, automatic, resumed, wanted)
+    if (!switched) return false
     fail(work.key, undefined)
     finish(work.key)
     clearLimitResume(work.key)
+    return true
   } catch (error) {
+    if (wanted && !wanted()) return false
     fail(work.key, error instanceof Error ? error.message : String(error))
     throw error
   } finally {
     reserve(work.sid, undefined)
-    setBusy(work.key, false)
+    if (!resumed) setBusy(work.key, false)
   }
 }
 
@@ -479,7 +486,8 @@ async function switchWork(
   device: DeviceManifest,
   automatic: boolean,
   resumed: boolean,
-) {
+  wanted?: () => boolean,
+): Promise<boolean> {
   const { projectId, task, record, entry } = work
   /** `ours`: Patchbay stopped the agent for this switch, so that isn't the user's answer. */
   const current = (ours = false) => {
@@ -493,6 +501,7 @@ async function switchWork(
       throw new Error(`${work.preset.name} was stopped, so nothing was switched.`)
   }
   await requireDeviceAuth(device, projectId, task, undefined, !automatic && !resumed)
+  if (wanted && !wanted()) return false
   current()
   const continuation: Continuation = {
     agent: work.preset.name,
@@ -508,6 +517,7 @@ async function switchWork(
   if (work.job) {
     const { run, job } = work.job
     await stopAndWait(work.sid, `${work.preset.name} is still stopping. Try again.`)
+    if (wanted && !wanted()) return false
     current(true)
     const team = run.chatTeam && projectTeam(projectId)
     if (run.chatTeam && !team) throw new Error('The lead’s team is no longer available.')
@@ -525,7 +535,7 @@ async function switchWork(
     }
     tried.set(job.id, used)
     recordSwitch(projectId, task, work.stage, text, automatic || resumed)
-    return
+    return true
   }
   if (!entry) throw new Error('This agent’s stage is no longer known.')
   refuseWhileAutoRuns(projectId, task)
@@ -539,7 +549,7 @@ async function switchWork(
       refuseWhileAutoRuns(projectId, taskOfWorktree({ path: entry.request.destination }, projectId))
     if (ours) startedMs = Date.now()
   })
-  if (!launched) return
+  if (!launched) return false
   if (launched.requestId) tried.set(launched.requestId, used)
   recordSwitch(projectId, task, work.stage, text, automatic)
   // Once its request has settled the lead hears of the stage as the user's, not its workflow's.
@@ -558,6 +568,7 @@ async function switchWork(
     ...(launched.round ? { round: launched.round } : {}),
   }).catch(() => {})
   await followLeadStage(projectId, work.sid, launched, startedMs, text)
+  return true
 }
 
 /** A lead's running stage goes on under its new agent, so the lead still hears how it ends. */
@@ -908,7 +919,13 @@ const teamBlocksResume = (agent: LimitedAgent, team: ChatTeam | undefined) =>
  * Prompt an agent on once the reset it waited for has come. The stop stays busy until the agent's
  * next turn clears its mark, so nobody following the agent takes the old stop for a new failure.
  */
-async function finishWait(sid: string, key: string, wanted: () => boolean, agent?: LimitedAgent) {
+async function finishWait(
+  sid: string,
+  key: string,
+  wanted: () => boolean,
+  agent?: LimitedAgent,
+  alive: () => boolean = () => true,
+) {
   const failed = (reason: string) => {
     fail(key, reason)
     if (agent) {
@@ -919,6 +936,7 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
 
   setBusy(key, true)
   let extendedMs: number | undefined
+  let switched = false
   try {
     const record = useStore.getState().sessionRecords.find((r) => r.id === sid)
     await refreshUsage({ force: record?.metadata.adapter === 'antigravity' })
@@ -947,7 +965,8 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
       refuseWhileAutoRuns(projectId, task)
       if (agent.kind === 'work' && agent.work.job) {
         const job = agent.work.job
-        await continueStage(agent.work, agent.preset, { resumed: true })
+        switched = await continueStage(agent.work, agent.preset, { resumed: true, wanted })
+        if (!switched || !alive()) return
         const latest = projectTeam(projectId)
         if (
           team &&
@@ -958,6 +977,7 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
         ) {
           // Refresh runs so concurrent or sequential job retries see the latest core state.
           await readChatTeams(projectId).catch(() => {})
+          if (!alive()) return
           const refreshed = projectTeam(projectId)
           if (
             refreshed?.id === team.id &&
@@ -1033,7 +1053,7 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
           id: crypto.randomUUID(),
           text: agent.work.label + ' continued after its usage reset.',
           sessions: [sid],
-        })
+        }).catch(() => {})
     }
     const deadline = Date.now() + RESUME_MS
     for (;;) {
@@ -1060,6 +1080,7 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
   } catch (error) {
+    if (!(switched ? alive() : wanted())) return
     failed(`Could not continue after the reset: ${String(error)}`)
   } finally {
     if (extendedMs === undefined) wait(key, undefined)
@@ -1193,21 +1214,16 @@ export function followLimits() {
           )
         ) {
           attempted.add(key)
-          void finishWait(
-            sid,
-            key,
-            () => {
-              const current = useStore.getState()
-              return (
-                !disposed &&
-                current.serviceConnected &&
-                current.serviceRetirement === 'idle' &&
-                scheduled(key) &&
-                !isQuitting()
-              )
-            },
-            agent,
-          )
+          const alive = () => {
+            const current = useStore.getState()
+            return (
+              !disposed &&
+              current.serviceConnected &&
+              current.serviceRetirement === 'idle' &&
+              !isQuitting()
+            )
+          }
+          void finishWait(sid, key, () => alive() && scheduled(key), agent, alive)
         }
       } else {
         const offer = limitOffer(agent, now)

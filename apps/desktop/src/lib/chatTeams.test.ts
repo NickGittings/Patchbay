@@ -2571,3 +2571,31 @@ test('a completed task stays visible after compaction, reload and a duplicate ho
   setChatRuns(id, [run])
   expect(taskRuns(id)).toEqual([run])
 })
+
+test('a running or paused quick task that vanishes between polls reloads archived task runs', async () => {
+  const { setChatRuns, taskRuns } = await import('./chatTeams')
+  const { forgetCoordination } = await import('./chatRevisions')
+  const id = 'compact-active'
+  forgetCoordination(id)
+  const call = vi.mocked((await import('@tauri-apps/api/core')).invoke)
+  call.mockReset().mockResolvedValueOnce([])
+  const activeRun = {
+    id: 'old-task',
+    state: 'paused',
+    jobs: [{ id: 'j', resultKind: 'task', state: 'complete', summary: 'done' }],
+  } as never
+  const archivedRun = {
+    id: 'old-task',
+    state: 'complete',
+    jobs: [{ id: 'j', resultKind: 'task', state: 'complete', summary: 'done' }],
+  } as never
+  // Initial load with teams fetches archived_task_runs once.
+  setChatRuns(id, [activeRun], [])
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1))
+  expect(call).toHaveBeenCalledWith('archived_task_runs', { projectId: id })
+  // Next poll no longer contains the previously paused run; re-fetching picks up its archive copy.
+  call.mockResolvedValueOnce([archivedRun])
+  setChatRuns(id, [])
+  await vi.waitFor(() => expect(taskRuns(id)).toEqual([archivedRun]))
+  expect(call).toHaveBeenCalledTimes(2)
+})

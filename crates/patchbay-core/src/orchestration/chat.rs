@@ -3566,7 +3566,9 @@ pub fn control(
                 j.stopped = false;
                 r.state = State::Running;
                 r.error = None;
-                t.error = None;
+                if t.state != State::Paused || t.error.as_deref() != Some(RESTART_NOTICE) {
+                    t.error = None;
+                }
             }
             Control::Discard { assignment } => {
                 let (r, index) = s
@@ -7272,6 +7274,68 @@ mod tests {
                 expected
             );
         }
+    }
+    #[test]
+    fn retry_preserves_restart_notice_while_team_stays_paused() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("a", ResultKind::Code, &[])]);
+        modify(&f.dir, |s| {
+            let t = s.teams.iter_mut().find(|t| t.id == f.team.id).unwrap();
+            t.state = State::Paused;
+            t.error = Some(RESTART_NOTICE.into());
+            s.runs[0].state = State::Paused;
+            s.runs[0].error = Some(RESTART_NOTICE.into());
+            s.runs[0].jobs[0].state = JobState::Failed;
+            Ok(())
+        })
+        .unwrap();
+        let retried = control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Retry {
+                assignment: "a".into(),
+                terminal: None,
+            },
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        assert_eq!(retried.state, State::Paused);
+        assert_eq!(retried.error.as_deref(), Some(RESTART_NOTICE));
+        let resumed = control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Resume,
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        assert_eq!(resumed.state, State::Running);
+        assert!(resumed.error.is_none());
+
+        // Non-restart errors are still cleared when retrying a failed job.
+        modify(&f.dir, |s| {
+            let t = s.teams.iter_mut().find(|t| t.id == f.team.id).unwrap();
+            t.state = State::Paused;
+            t.error = Some("Other failure".into());
+            s.runs[0].state = State::Paused;
+            s.runs[0].jobs[0].state = JobState::Failed;
+            Ok(())
+        })
+        .unwrap();
+        let cleared = control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::Retry {
+                assignment: "a".into(),
+                terminal: None,
+            },
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        assert_eq!(cleared.state, State::Paused);
+        assert!(cleared.error.is_none());
     }
     #[test]
     fn stopped_shared_rounds_release_scope_for_new_assignments() {

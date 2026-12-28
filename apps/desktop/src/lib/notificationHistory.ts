@@ -23,7 +23,11 @@ export const noticeHeadings: Record<NoticeKind, string> = {
 export const linkKind = (link: NotificationLink): NoticeKind =>
   link.kind === 'failed' ? 'error' : (link.kind ?? 'info')
 export const linkEventId = (link: NotificationLink) =>
-  JSON.stringify([link.sid, link.kind, link.atMs, link.auto?.signature])
+  JSON.stringify(
+    link.limit
+      ? [link.sid, link.kind, link.atMs, link.auto?.signature, link.limit]
+      : [link.sid, link.kind, link.atMs, link.auto?.signature],
+  )
 
 export function appendNotices(history: Notice[], incoming: Notice[]): Notice[] {
   const ids = new Set(history.map((entry) => entry.id))

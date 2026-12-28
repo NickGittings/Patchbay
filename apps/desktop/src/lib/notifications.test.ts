@@ -148,8 +148,12 @@ beforeEach(() => {
   mock.toast.mockImplementation((toast) => {
     mock.state.notificationToast = mergeNotificationToast(mock.state.notificationToast, toast)
   })
-  mock.dismiss.mockImplementation((sid) => {
-    mock.state.notificationToast = removeNotificationSession(mock.state.notificationToast, sid)
+  mock.dismiss.mockImplementation((sid, limit) => {
+    mock.state.notificationToast = removeNotificationSession(
+      mock.state.notificationToast,
+      sid,
+      limit,
+    )
   })
   mock.state = {
     sessions: { one: working, two: working, three: working },
@@ -1572,5 +1576,30 @@ test('a wake offer alerts once even for a Chat lead and clears on answer', async
   await vi.advanceTimersByTimeAsync(750)
   expect(mock.toast).toHaveBeenCalledOnce()
   update({ usageOffers: [] })
-  expect(mock.dismiss).toHaveBeenCalledWith('one')
+  expect(mock.dismiss).toHaveBeenCalledWith('one', 'stop')
+})
+
+test('a wake offer does not collide with or dismiss a regular alert for the same session', async () => {
+  stop = followNotifications()
+  const usageOffers = [
+    {
+      projectId: 'other',
+      sid: 'one',
+      key: 'stop',
+      atMs: 100000,
+      stoppedMs: 1100,
+      owner: 'Claude',
+    } as never,
+  ]
+  transition('one', report('needsInput', 1100))
+  update({ usageOffers })
+  await vi.advanceTimersByTimeAsync(750)
+  const sessions = mock.state.notificationToast?.sessions ?? []
+  expect(sessions).toHaveLength(2)
+  expect(sessions.some((l) => l.sid === 'one' && !l.limit)).toBe(true)
+  expect(sessions.some((l) => l.sid === 'one' && l.limit === 'stop')).toBe(true)
+  update({ usageOffers: [] })
+  expect(mock.dismiss).toHaveBeenCalledWith('one', 'stop')
+  expect(mock.state.notificationToast?.sessions).toHaveLength(1)
+  expect(mock.state.notificationToast?.sessions[0].limit).toBeUndefined()
 })

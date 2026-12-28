@@ -74,11 +74,15 @@ export function scheduled(key: string) {
   const r = usageResumeOf(key)
   return !!r && r.choice !== 'stay'
 }
+let flush: (() => unknown) | undefined
+export function registerUsageResumeFlush(fn: () => unknown) {
+  flush = fn
+}
 function save(entries: Record<string, UsageResume>) {
   useStore.setState((s) => ({
     workspaceSettings: { ...s.workspaceSettings, [USAGE_RESUMES]: entries },
   }))
-  void import('./workspace').then(({ flushWorkspace }) => flushWorkspace())
+  void flush?.()
 }
 export function chooseLimitResume(
   { key, projectId, sid, atMs, stoppedMs, providers, windows }: UsageOffer,
@@ -105,5 +109,8 @@ export function clearLimitResume(key: string) {
 let quitting = false
 export const markQuitting = () => {
   quitting = true
+}
+export const resetQuitting = () => {
+  quitting = false
 }
 export const isQuitting = () => quitting

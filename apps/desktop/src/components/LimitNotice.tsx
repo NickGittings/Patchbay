@@ -118,13 +118,16 @@ export function LimitResume({ limit }: { limit: string }) {
     : limitOffer(agent)
   if (!offer) return null
   const choice = saved?.choice
-  if (choice === 'stay')
-    return <span className="auto-hint"> Staying paused after this usage limit.</span>
   const wake = typeof choice === 'object' ? choice.wakeId : undefined
   return (
     <span className="auto-wake-actions">
       {!choice && <>Usage resets {new Date(offer.atMs).toLocaleString()}. </>}
-      {choice && <>Resume scheduled for {new Date(offer.atMs).toLocaleString()}. </>}
+      {choice === 'stay' && (
+        <span className="auto-hint">Staying paused after this usage limit.</span>
+      )}
+      {choice && choice !== 'stay' && (
+        <>Resume scheduled for {new Date(offer.atMs).toLocaleString()}. </>
+      )}
       {wake ? (
         <>
           {errors[wake]
@@ -142,7 +145,7 @@ export function LimitResume({ limit }: { limit: string }) {
           </button>
         </>
       ) : (
-        !choice && (
+        (!choice || choice === 'stay') && (
           <>
             {wakePreference(settings) !== 'never' && (
               <button
@@ -161,9 +164,11 @@ export function LimitResume({ limit }: { limit: string }) {
           </>
         )
       )}
-      <button type="button" onClick={() => chooseLimitResume(offer, 'stay')}>
-        Stay paused
-      </button>
+      {choice !== 'stay' && (
+        <button type="button" onClick={() => chooseLimitResume(offer, 'stay')}>
+          Stay paused
+        </button>
+      )}
     </span>
   )
 }
