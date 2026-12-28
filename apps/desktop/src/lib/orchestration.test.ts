@@ -12,6 +12,7 @@ import { useChatTeams } from './chatTeams'
 import type { AutoRun } from '../types'
 import { reconcileFreshSessions } from './sessions'
 import { restoredAuto } from './autoRestore'
+import { returnedRuns } from './mainWindow'
 import {
   controlProviderRun,
   createProviderRun,
@@ -67,6 +68,7 @@ const run = (patch: Partial<ProviderRun> = {}): ProviderRun => ({
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(reconcileFreshSessions).mockResolvedValue(undefined)
+  returnedRuns.clear()
   useStore.setState(useStore.getInitialState())
 })
 function setup() {
@@ -196,6 +198,18 @@ test.each(['scan', 'implementation'] as const)(
     useStore.getState().patchTask('p', null, { auto: { ...auto, autonomous: true } })
     await driveProviderRuns('p')
     expect(starts()).toHaveLength(4)
+
+    // A run returned from a closed project window keeps launching jobs while unselected.
+    useStore.getState().patchTask('p', null, { auto })
+    returnedRuns.set('p', 'other-run')
+    await driveProviderRuns('p')
+    expect(starts()).toHaveLength(4)
+    returnedRuns.set('p', auto.runId)
+    await driveProviderRuns('p')
+    expect(starts()).toHaveLength(5)
+    useStore.getState().patchTask('p', null, { auto: { ...auto, status: 'paused' } })
+    await driveProviderRuns('p')
+    expect(starts()).toHaveLength(5)
   },
 )
 test('Stop is routed through the backend so launch ownership and late replies are reconciled together', async () => {

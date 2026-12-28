@@ -1,4 +1,4 @@
-import { transferring } from './mainWindow'
+import { continuingRun, transferring } from './mainWindow'
 import { chatRevisions } from './chatRevisions'
 import {
   refreshChatTeams,
@@ -251,7 +251,10 @@ export async function driveProviderRuns(
         const foreground = active.project?.id === projectId && active.activeTask === owner.task
         if (
           !['running', 'waitingOnYou'].includes(owner.run.status) ||
-          (!foreground && owner.run.background !== true && owner.run.autonomous !== true)
+          (!foreground &&
+            owner.run.background !== true &&
+            owner.run.autonomous !== true &&
+            !continuingRun(projectId, owner.run.runId))
         )
           continue
       }

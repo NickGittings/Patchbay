@@ -42,8 +42,9 @@ export const guardEditorClose = () => closeGuard()
 
 /** Keep answering quit requests even when a recovery screen replaces the editor. */
 export async function listenForEditorClose() {
-  const { emitTo, listen } = await import('@tauri-apps/api/event')
-  return listen<{ reply: string; requester: string }>(
+  const { emitTo } = await import('@tauri-apps/api/event')
+  const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow')
+  return getCurrentWebviewWindow().listen<{ reply: string; requester: string }>(
     EDITOR_CLOSE_REQUEST_EVENT,
     async ({ payload }) => {
       const allowed = await guardEditorClose()
