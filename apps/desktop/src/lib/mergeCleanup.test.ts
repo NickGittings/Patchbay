@@ -773,11 +773,30 @@ test.each([
   expect(await failedCleanup(cleanupJobs()[0], why)).toEqual({ message: why, unknown: false })
 })
 
-test.each([true, false])('announces a merge once unless Auto covers it (%s)', (auto) => {
-  trackMergeCleanup(project, request, 'session', 'merge', 'ask')
-  const job = { ...cleanupJobs()[0], auto }
-  announceMerge(job)
-  announceMerge(job)
-  expect(cleanupJobs()[0].notified).toBe(true)
-  expect(useStore.getState().notificationHistory).toHaveLength(auto ? 0 : 1)
-})
+test.each([
+  { auto: false, status: undefined, reason: undefined, expected: 1 },
+  { auto: true, status: 'done', reason: 'Branch is integrated', expected: 0 },
+  { auto: true, status: 'done', reason: 'Stopped early', expected: 1 },
+  { auto: true, status: 'stopped', reason: 'Branch is integrated', expected: 1 },
+])(
+  'announces a merge once unless a finished integrated Auto run covers it (%o)',
+  ({ auto, status, reason, expected }) => {
+    useStore.setState({
+      auto: status
+        ? ({
+            runId: 'run-1',
+            ownershipId: 'run-1',
+            sessionId: 'session',
+            status,
+            reason,
+          } as never)
+        : null,
+    })
+    trackMergeCleanup(project, request, 'session', 'merge', 'ask')
+    const job = { ...cleanupJobs()[0], auto, ...(auto ? { autoOwnershipId: 'run-1' } : {}) }
+    announceMerge(job)
+    announceMerge(job)
+    expect(cleanupJobs()[0].notified).toBe(true)
+    expect(useStore.getState().notificationHistory).toHaveLength(expected)
+  },
+)

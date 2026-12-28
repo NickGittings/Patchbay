@@ -71,6 +71,21 @@ export const TASK_END_BRANCH = 'main'
 export const mergeEndsTask = (request: Pick<MergeRequest, 'destinationBranch'>) =>
   request.destinationBranch === TASK_END_BRANCH
 
+const cleaning = new Map<string, number>()
+
+export const cleaningProject = (projectId: string) => (cleaning.get(projectId) ?? 0) > 0
+
+export async function runProjectCleanup<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+  cleaning.set(projectId, (cleaning.get(projectId) ?? 0) + 1)
+  try {
+    return await work()
+  } finally {
+    const next = (cleaning.get(projectId) ?? 1) - 1
+    if (next > 0) cleaning.set(projectId, next)
+    else cleaning.delete(projectId)
+  }
+}
+
 export function cleanupJobs(): CleanupJob[] {
   return (useStore.getState().workspaceSettings.mergeCleanupJobs as CleanupJob[] | undefined) ?? []
 }
@@ -161,7 +176,14 @@ function autoRunFor(projectId: string, sessionId: string | undefined, ownershipI
 export function announceMerge(job: CleanupJob) {
   if (job.notified || cleanupJobs().some((j) => j.id === job.id && j.notified)) return
   patchCleanup(job.id, { notified: true })
-  if (job.auto && useStore.getState().notifications.autoRuns) return
+  const run = cleanupRun(job)
+  if (
+    job.auto &&
+    run?.status === 'done' &&
+    run.reason === 'Branch is integrated' &&
+    useStore.getState().notifications.autoRuns
+  )
+    return
   void notifyUser('merged', {
     heading: 'Merged',
     message: job.request.sourceBranch + ' → ' + job.request.destinationBranch,

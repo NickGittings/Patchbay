@@ -11,6 +11,7 @@ import { restoredUsage } from './usageSettings'
 import { UPDATE_CHECK_SETTING } from './updates'
 import { AUTO_DEFAULTS } from './autoSettings'
 import { listDevices } from './ipc'
+import { sharedChanged } from './sharedChanged'
 import { flushWorkspace, workspaceDocument, workspaceSaveBlocked } from './workspace'
 
 /** The workspace settings that travel (mirrors `settings_bundle::PORTABLE_SETTINGS`). Others,
@@ -106,7 +107,7 @@ export function importNotes(imported: ImportedSettings): string[] {
 export async function exportSettings() {
   const s = useStore.getState()
   const blocked = workspaceSaveBlocked()
-  if (blocked) return s.setMessage(blocked, true)
+  if (blocked) return s.setMessage(blocked, true, undefined, 'warning')
   try {
     const path = await settingsExport(workspaceDocument().settings ?? {})
     if (path) s.setMessage(`Settings exported to ${path}`, true)
@@ -118,7 +119,7 @@ export async function exportSettings() {
 export async function importSettings() {
   const s = useStore.getState()
   const blocked = workspaceSaveBlocked()
-  if (blocked) return s.setMessage(blocked, true)
+  if (blocked) return s.setMessage(blocked, true, undefined, 'warning')
   let imported: ImportedSettings | null
   try {
     imported = await settingsImport()
@@ -135,6 +136,7 @@ export async function importSettings() {
     const devices = await listDevices()
     useStore.getState().setDevices(devices)
     await flushWorkspace(true)
+    sharedChanged(undefined)
     const missing = missingPresets(useStore.getState(), devices)
     if (missing.length)
       notes.push(`Missing presets, reassign them in Agent roles: ${missing.join(', ')}.`)

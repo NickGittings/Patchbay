@@ -183,7 +183,7 @@ export function refreshProjectDrafts(id: string) {
     for (const [key, ui] of Object.entries(folded)) {
       if (JSON.parse(key)[0] === id) {
         current[key] = ui
-        nextLast[key] = partializeEntry(ui)
+        nextLast[key] = partializeEntry(saved[key] ?? ui)
       }
     }
     lastDrafts = nextLast
@@ -214,7 +214,7 @@ export const useSimpleUi = create<{
         if (!saved) return current
         const folded = foldWorktreeDrafts(saved)
         lastDrafts = Object.fromEntries(
-          Object.entries(folded).map(([key, ui]) => [key, partializeEntry(ui)]),
+          Object.entries(saved).map(([key, ui]) => [key, partializeEntry(ui)]),
         )
         return { ...current, worktrees: folded }
       },
@@ -267,6 +267,23 @@ export function returnQueuedToDraft(key: string) {
     ...appendDraft(ui, ui.queued),
   })
   return true
+}
+/** Return any queued prompt for a project to its composer draft without dropping existing text. */
+export function returnProjectQueuedToDrafts(projectId: string) {
+  for (const [key, ui] of Object.entries(useSimpleUi.getState().worktrees)) {
+    if (ui.queued && JSON.parse(key)[0] === projectId) returnQueuedToDraft(key)
+  }
+}
+/** Drop in-memory Chat state for a moved project without erasing its stored draft. */
+export function dropProjectSimpleUi(projectId: string) {
+  const { worktrees } = useSimpleUi.getState()
+  const nextLast = { ...lastDrafts }
+  for (const key of Object.keys(nextLast))
+    if (JSON.parse(key)[0] === projectId) delete nextLast[key]
+  const kept = Object.entries(worktrees).filter(([key]) => JSON.parse(key)[0] !== projectId)
+  lastDrafts = nextLast
+  if (kept.length !== Object.keys(worktrees).length)
+    useSimpleUi.setState({ worktrees: Object.fromEntries(kept) })
 }
 /** Clear drafts and transient Chat state for removed worktrees. */
 export function forgetSimpleUi(

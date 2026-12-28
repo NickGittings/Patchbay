@@ -265,3 +265,41 @@ test('refreshProjectDrafts keeps other windows’ newer drafts intact across sub
     vi.unstubAllGlobals()
   }
 })
+
+test('folding a legacy worktree draft clears the old key on the next save and dropProjectSimpleUi preserves storage', async () => {
+  const { refreshProjectDrafts, dropProjectSimpleUi } = await import('./simpleUi')
+  const home = simpleKey('fold-proj', null)
+  const old = simpleKey('fold-proj', 'old-wt')
+  let value = JSON.stringify({
+    state: {
+      worktrees: {
+        [old]: { ...emptySimpleUi(), draft: 'legacy text' },
+      },
+    },
+  })
+  vi.stubGlobal('window', {
+    localStorage: {
+      getItem: () => value,
+      setItem: (_key: string, data: string) => {
+        value = data
+      },
+    },
+  })
+  try {
+    refreshProjectDrafts('fold-proj')
+    expect(useSimpleUi.getState().worktrees[home].draft).toBe('legacy text')
+    // Sending/clearing the folded draft must also clear the legacy worktree key in storage.
+    useSimpleUi.getState().patch(home, { draft: '' })
+    const saved = JSON.parse(value).state.worktrees
+    expect(saved[home].draft).toBe('')
+    expect(saved[old].draft).toBe('')
+
+    // dropProjectSimpleUi removes in-memory entries without erasing localStorage.
+    useSimpleUi.getState().patch(home, { draft: 'keep me' })
+    dropProjectSimpleUi('fold-proj')
+    expect(useSimpleUi.getState().worktrees[home]).toBeUndefined()
+    expect(JSON.parse(value).state.worktrees[home].draft).toBe('keep me')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

@@ -51,6 +51,9 @@ mod smoke;
 
 /// Emitted with a window's label when it closes, so the others can pick a new active window.
 const PROJECTS_CHANGED_EVENT: &str = "patchbay://projects-changed";
+pub(crate) const PROJECT_RETURNED_EVENT: &str = "patchbay://project-returned";
+const SETTINGS_EVENT: &str = "patchbay://settings";
+pub(crate) const WAKE_REPORT_EVENT: &str = "patchbay://wake-report";
 const WINDOW_CLOSED_EVENT: &str = "patchbay://window-closed";
 const FILE_ACCESS_EVENT: &str = "patchbay://file-access";
 const GIT_DIRTY_EVENT: &str = "patchbay://git-dirty";
@@ -4905,6 +4908,7 @@ pub fn run() {
                 extension_terminal_start,
                 extension_storage_get,
                 extension_storage_set,
+                extension_storage_set_key,
                 extension_file_read,
                 extension_file_preview,
                 extension_file_write,
@@ -5358,6 +5362,29 @@ async fn extension_storage_set(
     .await
 }
 
+#[tauri::command]
+async fn extension_storage_set_key(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    extension_id: String,
+    key: String,
+    value: Option<serde_json::Value>,
+    remove: Option<bool>,
+) -> CmdResult<()> {
+    workspace_window_only(&window)?;
+    let extensions = state.extensions.clone();
+    blocking(move || {
+        extensions.get().allowed(&extension_id, None).map_err(err)?;
+        let next = if remove.unwrap_or(false) {
+            None
+        } else {
+            Some(value.unwrap_or(serde_json::Value::Null))
+        };
+        extensions::storage_set_key(&extension_id, &key, next.as_ref()).map_err(err)
+    })
+    .await
+}
+
 /// A task's worktree, which becomes the only root for an extension acting there.
 fn task_worktree_root(root: &Path, task: &str) -> CmdResult<PathBuf> {
     let task = tasks::stored(root, task).map_err(err)?;
@@ -5662,12 +5689,14 @@ async fn restore_window(
                 .load(std::sync::atomic::Ordering::Acquire)
         {
             let mut doc = Workspace::load(&workspace_path()?).map_err(err)?;
-            for p in &doc.projects {
-                if !Path::new(&p.root).is_dir()
-                    && let Some(w) = doc.windows.as_object_mut()
-                {
-                    w.remove(&workspace::window_label(&p.id));
-                }
+            if let Some(w) = doc.windows.as_object_mut() {
+                w.retain(|k, _| match k.strip_prefix("project-") {
+                    Some(id) => doc
+                        .projects
+                        .iter()
+                        .any(|p| p.id == id && Path::new(&p.root).is_dir()),
+                    None => true,
+                });
             }
             state
                 .service
@@ -5805,7 +5834,7 @@ async fn workspace_save(
             .keys()
             .filter(|l| is_workspace_window(l) && *l != window.label())
         {
-            let _ = window.emit_to(label.as_str(), "patchbay://settings", &changes);
+            let _ = window.emit_to(label.as_str(), SETTINGS_EVENT, &changes);
         }
     }
     Ok(())
@@ -5980,8 +6009,24 @@ async fn project_close(
 }
 #[tauri::command]
 fn windows_projects(state: State<AppState>) -> serde_json::Value {
+    let open: std::collections::HashSet<String> =
+        state.projects.read().unwrap().keys().cloned().collect();
     let doc = state.workspace.lock().unwrap();
-    serde_json::Value::Array(doc.projects.iter().map(|p|serde_json::json!({"id":p.id,"name":p.name,"root":p.root,"owner":doc.owner(&p.id),"active":doc.active_project.as_ref()==Some(&p.id)})).collect())
+    serde_json::Value::Array(
+        doc.projects
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "root": p.root,
+                    "owner": doc.owner(&p.id),
+                    "active": doc.active_project.as_ref() == Some(&p.id),
+                    "unavailable": !open.contains(&p.id),
+                })
+            })
+            .collect(),
+    )
 }
 #[tauri::command]
 fn workspace_window_show(window: WebviewWindow, label: String) -> CmdResult<()> {
@@ -6008,16 +6053,22 @@ async fn project_window_open(
     if window.app_handle().get_webview_window(&label).is_some() {
         return workspace_window_show(window, label);
     }
-    let title = state
-        .workspace
-        .lock()
-        .unwrap()
-        .projects
-        .iter()
-        .find(|p| p.id == project_id)
-        .ok_or("Project unavailable")?
-        .name
-        .clone();
+    let title = {
+        let mut doc = state.workspace.lock().unwrap();
+        let Some(project) = doc.projects.iter().find(|p| p.id == project_id) else {
+            if let Some(w) = doc.windows.as_object_mut()
+                && w.remove(&label).is_some()
+                && state
+                    .workspace_ready
+                    .load(std::sync::atomic::Ordering::Acquire)
+                && let Ok(path) = workspace_path()
+            {
+                let _ = doc.save(&path);
+            }
+            return Err("Project unavailable".into());
+        };
+        project.name.clone()
+    };
     let geometry = window_register(&window, &state, &label, &project_id, "")?;
     if state.project(&project_id).is_ok() {
         state.moving.lock().unwrap().insert(project_id.clone());

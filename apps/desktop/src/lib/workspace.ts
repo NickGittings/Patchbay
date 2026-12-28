@@ -4,7 +4,7 @@ import { projectTake, projectWindowOpen } from './ipc'
 import { AUTO_WAKE, type WakePreference } from './autoState'
 import { AUTO_DEFAULTS, normalizeAutoDefaults, type AutoDefaults } from './autoSettings'
 import { UPDATE_CHECK_SETTING } from './updates'
-import { guardAllEditorWindows } from './fileEditor'
+import { confirmQuitFlushes, guardAllEditorWindows } from './fileEditor'
 import { AUTO_WORKTREE_CLEANUP } from './worktreeCleanup'
 import { mergeRestoredUsage, restoredUsage } from './usageSettings'
 import {
@@ -26,11 +26,12 @@ import type { OpenedProject, Project, WorkspaceDocument } from '../types'
 import { quitPatchbay, workspaceLoad, workspaceSave } from './ipc'
 import { openComponentWindow } from './windows'
 import { reconcileSessions } from './sessions'
-import { flushMapSaves, initializeMapAutosave } from './mapSave'
+import { initializeMapAutosave } from './mapSave'
 import { quitStopsSessions, STOP_SESSIONS_ON_QUIT } from './quitSettings'
 
 const RETIRED_IMPLEMENT_SETTING = 'implementSubagents'
-const QUIT_REQUEST_EVENT = 'patchbay://quit-request'
+export const QUIT_REQUEST_EVENT = 'patchbay://quit-request'
+const WAKE_REPORT_EVENT = 'patchbay://wake-report'
 
 let initialized: Promise<void> | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -335,8 +336,14 @@ export function applySettings(changes: NonNullable<WorkspaceDocument['settings']
   synced = { ...synced, ...changes }
   applyingSettings = true
   try {
+    const {
+      agentRoles: _roles,
+      notifications: _notifications,
+      usage: _usage,
+      ...workspaceChanges
+    } = changes
     useStore.setState((s) => ({
-      workspaceSettings: { ...s.workspaceSettings, ...changes },
+      workspaceSettings: { ...s.workspaceSettings, ...workspaceChanges },
       notifications: changes.notifications
         ? restoredNotifications(changes.notifications)
         : s.notifications,
@@ -421,7 +428,7 @@ async function takeProject(id: string) {
 async function followShared() {
   const { SHARED_EVENT } = await import('./sharedChanged')
   const { useWake } = await import('./autoWake')
-  await listen<ReturnType<typeof useWake.getState>>('patchbay://wake-report', ({ payload }) =>
+  await listen<ReturnType<typeof useWake.getState>>(WAKE_REPORT_EVENT, ({ payload }) =>
     useWake.setState(payload),
   )
   await listen<string>(SHARED_EVENT, async ({ payload }) => {
@@ -456,8 +463,10 @@ export function initializeWorkspace() {
     let savedStopOnQuit: unknown
     // Listen before restoring: the backend defers every quit to this listener, so a slow
     // restore must not swallow Cmd+Q. Flushing is a no-op until restore finishes.
-    await listen<NonNullable<WorkspaceDocument['settings']>>(SETTINGS_EVENT, ({ payload }) =>
-      applySettings(payload),
+    const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow')
+    await getCurrentWebviewWindow().listen<NonNullable<WorkspaceDocument['settings']>>(
+      SETTINGS_EVENT,
+      ({ payload }) => applySettings(payload),
     )
     if (isMainWindow()) {
       await listen<string>(
@@ -468,18 +477,22 @@ export function initializeWorkspace() {
           ),
       )
       await listen(QUIT_REQUEST_EVENT, async () => {
-        if (!(await guardAllEditorWindows())) return
-        await flushMapSaves()
-        await flushWorkspace()
+        if (!(await guardAllEditorWindows()) || !(await confirmQuitFlushes())) {
+          const main = getCurrentWindow()
+          if (!(await main.isVisible().catch(() => true))) {
+            await main.show().catch(() => {})
+            await main.unminimize().catch(() => {})
+            await main.setFocus().catch(() => {})
+          }
+          return
+        }
         await quitPatchbay(quitStopsSessions(initialStopOnQuit))
       })
     }
     await getCurrentWindow().onCloseRequested(async (event) => {
       event.preventDefault()
       if (await (await import('./projectWindows')).closeWorkspaceWindow()) return
-      if (!(await guardAllEditorWindows())) return
-      await flushMapSaves()
-      await flushWorkspace()
+      if (!(await guardAllEditorWindows()) || !(await confirmQuitFlushes())) return
       await getCurrentWindow().destroy()
     })
     let loaded: Awaited<ReturnType<typeof workspaceLoad>> | undefined

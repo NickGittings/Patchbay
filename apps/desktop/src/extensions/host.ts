@@ -799,9 +799,7 @@ async function api(
       const queue = (storageQueues.get(id) ?? Promise.resolve())
         .catch(() => {})
         .then(async () => {
-          const data = await ipc.extensionStorageGet(id)
-          data[key] = args[1]
-          await ipc.extensionStorageSet(id, data)
+          await ipc.extensionStorageSetKey(id, key, args[1])
         })
       storageQueues.set(id, queue)
       await queue

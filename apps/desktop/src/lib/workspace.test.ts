@@ -10,9 +10,12 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ onCloseRequested: vi.fn() }),
 }))
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({ listen: vi.fn(async () => () => {}) }),
+}))
 vi.mock('./windows', () => ({ openComponentWindow: vi.fn() }))
 vi.mock('./sessions', () => ({ reconcileSessions: vi.fn() }))
-const { workspaceDocument, restoredLayout } = await import('./workspace')
+const { workspaceDocument, restoredLayout, applySettings } = await import('./workspace')
 const defaultAgentSettings = { agentRoles: {} }
 beforeEach(() => {
   useStore.setState(useStore.getInitialState())
@@ -503,4 +506,18 @@ test('switching to a new worktree clears the previous planner override and switc
   expect(useStore.getState().planModels).toEqual({ planner: 'first' })
   const layout = restoredLayout(workspaceDocument().projects[0].layout)
   expect(layout.taskWorkspaces?.other.planModels).toEqual({ planner: 'second' })
+})
+
+test('applySettings keeps agentRoles, notifications, and usage out of workspaceSettings', () => {
+  useStore.setState({ workspaceSettings: { existing: true } })
+  applySettings({
+    existing: false,
+    agentRoles: { build: ['claude'] },
+    notifications: { enabled: false },
+    usage: { enabled: false },
+  })
+  const state = useStore.getState()
+  expect(state.workspaceSettings).toEqual({ existing: false })
+  expect(state.agentRoles).toEqual({ build: ['claude'] })
+  expect(state.notifications.enabled).toBe(false)
 })

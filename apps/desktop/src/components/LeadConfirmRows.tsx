@@ -20,7 +20,7 @@ export function useLeadConfirmRows(team?: ChatTeam): CoordinationTrayRow[] {
       try {
         await answerLeadMerge(team, request.id, approve)
       } catch (error) {
-        useStore.getState().setMessage(String(error))
+        useStore.getState().setMessage(String(error), false, undefined, 'error')
       } finally {
         setBusy(false)
       }

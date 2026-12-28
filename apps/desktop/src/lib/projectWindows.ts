@@ -12,7 +12,7 @@ import {
 import { guardEditorClose } from './fileEditor'
 import { flushMapSaves } from './mapSave'
 import { forgetMainWorktree } from './mainWorktree'
-import { flushWorkspace } from './workspace'
+import { flushWorkspace, QUIT_REQUEST_EVENT } from './workspace'
 
 export const PROJECTS_EVENT = 'patchbay://projects-changed'
 const MOVE_EVENT = 'patchbay://move-project'
@@ -27,13 +27,27 @@ export const followOpen = (open: () => unknown) =>
   })
 const fail = (e: unknown) => useStore.getState().setMessage(String(e), false, undefined, 'error')
 export async function quiesceProject(id: string) {
-  const [{ drivingProject }, { launchingProject }, { pollingProject }] = await Promise.all([
+  const [
+    { drivingProject },
+    { launchingProject },
+    { pollingProject },
+    { cleaningProject },
+    { flushingProject },
+  ] = await Promise.all([
     import('./auto'),
     import('./sessions'),
     import('./orchestration'),
+    import('./mergeCleanup'),
+    import('./simpleQueue'),
   ])
   const end = Date.now() + 15000
-  while (drivingProject(id) || launchingProject(id) || pollingProject(id)) {
+  while (
+    drivingProject(id) ||
+    launchingProject(id) ||
+    pollingProject(id) ||
+    cleaningProject(id) ||
+    flushingProject(id)
+  ) {
     if (Date.now() >= end)
       throw Error(
         'An agent is still starting or running a check. Try moving the project again shortly.',
@@ -41,21 +55,25 @@ export async function quiesceProject(id: string) {
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
 }
-export async function releaseProject(id: string) {
+export async function releaseProject(id: string, showMain = false) {
   if (transferring.has(id) || !useStore.getState().projects[id]) return
   transferring.add(id)
   try {
     if (!(await guardEditorClose())) return
     await quiesceProject(id)
     if (!(await flushMapSaves(id))) throw Error('Save the map before moving this project.')
+    const { returnProjectQueuedToDrafts, dropProjectSimpleUi } = await import('./simpleUi')
+    returnProjectQueuedToDrafts(id)
     await flushWorkspace(true)
     if (!isMainWindow()) {
+      if (showMain) await workspaceWindowShow(MAIN_WINDOW_LABEL)
       await getCurrentWindow().destroy()
       return
     }
     // Keep the quiescent tab until the native window exists so a build failure needs no reload.
     await projectWindowOpen(id)
     useStore.getState().closeProject(id)
+    dropProjectSimpleUi(id)
     forgetMainWorktree(id)
     useStore.setState((s) => ({
       workspaceSettings: {
@@ -69,19 +87,22 @@ export async function releaseProject(id: string) {
     fail(e)
   } finally {
     transferring.delete(id)
+    if (useStore.getState().projects[id])
+      void import('./simpleQueue').then((m) => m.flushProjectQueued(id))
   }
 }
 export async function showProject(id: string, separate = false) {
   try {
     const s = useStore.getState()
     if (s.projects[id]) {
-      if (separate && isMainWindow()) await releaseProject(id)
-      else s.activateProject(id)
+      if (separate && isMainWindow()) {
+        if (!s.projects[id].unavailable) await releaseProject(id)
+      } else s.activateProject(id)
       return
     }
     const other = (await windowsProjects()).find((p) => p.id === id)
     if (!other) return
-    if (other.owner !== MAIN_WINDOW_LABEL || (!separate && other.active))
+    if (other.owner !== MAIN_WINDOW_LABEL || other.unavailable || (!separate && other.active))
       await workspaceWindowShow(other.owner)
     else await emitTo(MAIN_WINDOW_LABEL, MOVE_EVENT, id)
   } catch (e) {
@@ -100,11 +121,12 @@ export async function closeWorkspaceWindow() {
   )
   if (own) {
     if (!others && main && !(await main.isVisible()))
-      await emitTo(MAIN_WINDOW_LABEL, 'patchbay://quit-request')
+      await emitTo(MAIN_WINDOW_LABEL, QUIT_REQUEST_EVENT)
     else await releaseProject(own)
     return true
   }
   if (others) {
+    if (!(await guardEditorClose())) return true
     await getCurrentWindow().hide()
     return true
   }
@@ -133,8 +155,15 @@ export async function followProjectWindows() {
     if (!record || record.metadata.projectId !== ownProjectId()) return
     const { componentId, terminalId, task, projectId } = record.metadata
     try {
-      if (!payload.reopen) await (await import('./sessionNavigation')).openSession(record)
-      else if ((await import('../types')).isReviewAgentScope(componentId))
+      if (!payload.reopen) {
+        const outcome = await (await import('./sessionNavigation')).openSession(record)
+        if (outcome !== 'revealed')
+          fail(
+            outcome === 'ended'
+              ? `${record.metadata.name} is no longer running.`
+              : `${record.metadata.name}'s project or worktree is no longer available.`,
+          )
+      } else if ((await import('../types')).isReviewAgentScope(componentId))
         (await import('./attention')).revealTerminal({ sid: record.id, componentId })
       else
         await (

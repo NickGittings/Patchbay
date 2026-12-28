@@ -41,6 +41,9 @@ export function useOpenProject() {
           : locked.length
             ? `Locked (folder missing or not allowed): ${locked.join(', ')}. Pick their folders with Browse… or Add repo….`
             : '',
+        false,
+        undefined,
+        !detected && locked.length ? 'warning' : 'info',
       )
       if (detected) useStore.setState({ dirty: true })
       fitSoon(fitView)
@@ -138,6 +141,9 @@ export async function closeProjectTab(id: string) {
         .getState()
         .setMessage(
           'Map could not be saved. Retry or resolve the map conflict before closing this project.',
+          false,
+          undefined,
+          'error',
         )
       return
     }

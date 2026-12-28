@@ -10,7 +10,11 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({ label: 'main' }),
 }))
-vi.mock('../lib/ipc', () => ({ extensionStorageGet: vi.fn(), extensionStorageSet: vi.fn() }))
+vi.mock('../lib/ipc', () => ({
+  extensionStorageGet: vi.fn(),
+  extensionStorageSet: vi.fn(),
+  extensionStorageSetKey: vi.fn(),
+}))
 
 const { useStore } = await import('../store')
 const ipc = await import('../lib/ipc')
@@ -68,6 +72,15 @@ beforeEach(async () => {
   vi.mocked(ipc.extensionStorageSet).mockImplementation(async (_id, data) => {
     stored = data
   })
+  vi.mocked(ipc.extensionStorageSetKey).mockImplementation(async (_id, key, value) => {
+    if (value === undefined) {
+      const next = { ...stored }
+      delete next[key]
+      stored = next
+    } else {
+      stored = { ...stored, [key]: value }
+    }
+  })
   vi.stubGlobal('window', {
     addEventListener: (_type: string, fn: typeof receive) => (receive = fn),
     removeEventListener: () => {},
@@ -119,11 +132,23 @@ afterEach(() => {
 
 test('a failed storage write fails only its own call', async () => {
   const frame = await activate()
-  vi.mocked(ipc.extensionStorageSet).mockRejectedValueOnce(new Error('disk full'))
+  vi.mocked(ipc.extensionStorageSetKey).mockRejectedValueOnce(new Error('disk full'))
   expect((await call(frame, 'storage.set', 'a', 1)).error).toContain('disk full')
   expect(await call(frame, 'storage.get', 'a')).toMatchObject({ result: null })
   await call(frame, 'storage.set', 'a', 2)
   expect(await call(frame, 'storage.get', 'a')).toMatchObject({ result: 2 })
+})
+
+test('storage.set clears a key for undefined while keeping explicit null', async () => {
+  const frame = await activate()
+  await call(frame, 'storage.set', 'a', 'hello')
+  expect(await call(frame, 'storage.get', 'a')).toMatchObject({ result: 'hello' })
+  await call(frame, 'storage.set', 'a', null)
+  expect(Object.hasOwn(stored, 'a')).toBe(true)
+  expect(stored.a).toBeNull()
+  await call(frame, 'storage.set', 'a', undefined)
+  expect(Object.hasOwn(stored, 'a')).toBe(false)
+  expect(await call(frame, 'storage.get', 'a')).toMatchObject({ result: null })
 })
 
 test('a host left behind by a worktree switch finishes its storage work, then stops', async () => {

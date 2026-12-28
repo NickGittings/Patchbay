@@ -14,6 +14,8 @@ vi.mock('./workspace', () => ({
   flushWorkspace: (strict?: boolean) => flush(strict),
   workspaceDocument: () => ({ settings: { agentRoles: { review: ['codex'] } } }),
 }))
+const shared = vi.fn()
+vi.mock('./sharedChanged', () => ({ sharedChanged: (v: unknown) => shared(v) }))
 vi.mock('./ipc', () => ({ listDevices: async () => [{ id: 'profile-1' }] }))
 const {
   PORTABLE_SETTINGS,
@@ -30,6 +32,7 @@ beforeEach(() => {
   blocked = null
   invoke.mockReset()
   flush.mockClear()
+  shared.mockClear()
   store.setState(
     {
       agentRoles: {},
@@ -125,7 +128,10 @@ test('export and import wait while the workspace cannot be saved', async () => {
   await exportSettings()
   await importSettings()
   expect(invoke).not.toHaveBeenCalled()
-  expect(messages.map((m) => m.text)).toEqual([blocked, blocked])
+  expect(messages).toEqual([
+    { text: blocked, kind: 'warning' },
+    { text: blocked, kind: 'warning' },
+  ])
 })
 
 test('export sends the workspace settings block and reports the path', async () => {
@@ -161,6 +167,7 @@ test('import applies, saves, refreshes devices and names profiles that need keys
     mergeCleanupJobs: [{ id: 'pending' }],
   })
   expect(flush).toHaveBeenCalledWith(true)
+  expect(shared).toHaveBeenCalledOnce()
   expect(refreshed).toHaveBeenCalledOnce()
   expect(store.getState().devices).toEqual([{ id: 'profile-1' }])
   expect(messages[0].text).toContain('Router')

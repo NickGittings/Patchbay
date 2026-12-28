@@ -5087,6 +5087,20 @@ fn reconcile_inner(
                         .insert(record.id.clone(), snapshot.generation);
                 }
             }
+            if !t.auto_agents.is_empty() {
+                let active_auto: HashSet<&str> = active_auto_agents(&t.auto_catalog).collect();
+                let working: HashSet<&str> = records
+                    .iter()
+                    .filter(|r| {
+                        r.snapshot.as_ref().is_some_and(|s| s.running)
+                            && (!ready(r) || awaits_background(r))
+                    })
+                    .map(|r| r.id.as_str())
+                    .collect();
+                t.auto_agents.retain(|id| {
+                    active_auto.contains(id.as_str()) || working.contains(id.as_str())
+                });
+            }
             if let Some(reset) = t.reset.clone() {
                 if !restoring
                     && check_work_busy
@@ -16142,5 +16156,93 @@ mod tests {
             .find(|r| r.id == "running-confirm")
             .unwrap();
         assert_eq!(running.state, WorkflowState::Running);
+    }
+
+    #[test]
+    fn former_auto_terminal_reports_subsequent_user_work_after_run_ends() {
+        let f = Fixture::new();
+        let load = || modify(&f.dir, |s| Ok(team(s, "p", &f.team.id)?.clone())).unwrap();
+        let mut builder = f.lead.clone();
+        builder.id = "auto-builder".into();
+        builder.metadata.name = "Builder".into();
+        let snap = builder.snapshot.as_mut().unwrap();
+        snap.running = true;
+        snap.generation = 1;
+        snap.status.agent = Some(crate::status::AgentReport {
+            state: crate::status::AgentState::Review,
+            since_ms: 10,
+            message: None,
+            prompt: None,
+            provider: Some(crate::adapters::Adapter::Codex),
+            conversation_id: None,
+            turn_id: None,
+            authoritative: true,
+            approval_pending: false,
+            questions: None,
+            limit_stopped_ms: None,
+            background_work: false,
+        });
+
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.auto_agents.insert("auto-builder".into());
+            t.auto_catalog = serde_json::json!({
+                "runs": [{
+                    "runId": "r1",
+                    "status": "running",
+                    "sessions": ["auto-builder"],
+                }]
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        // Still active while the Auto run is unfinished.
+        reconcile_poll(&f.dir, "p", &[f.lead.clone(), builder.clone()], false).unwrap();
+        assert!(load().auto_agents.contains("auto-builder"));
+
+        // Run ends while the terminal is ready/idle: reconcile drops it from auto_agents.
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.auto_catalog = serde_json::json!({
+                "runs": [{
+                    "runId": "r1",
+                    "status": "stopped",
+                    "sessions": ["auto-builder"],
+                }]
+            });
+            Ok(())
+        })
+        .unwrap();
+        reconcile_poll(&f.dir, "p", &[f.lead.clone(), builder.clone()], false).unwrap();
+        assert!(!load().auto_agents.contains("auto-builder"));
+
+        // User starts a new task in that terminal and it finishes: the lead IS notified.
+        builder
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .state = crate::status::AgentState::Working;
+        reconcile_poll(&f.dir, "p", &[f.lead.clone(), builder.clone()], false).unwrap();
+        builder
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .state = crate::status::AgentState::Review;
+        reconcile_poll(&f.dir, "p", &[f.lead.clone(), builder], false).unwrap();
+        assert!(
+            load()
+                .messages
+                .iter()
+                .any(|m| m.id.starts_with("external-finished-auto-builder-"))
+        );
     }
 }

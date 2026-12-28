@@ -39,7 +39,9 @@ export default function RecoveryBanners() {
           <button
             onClick={() =>
               !isMainWindow()
-                ? void import('../lib/projectWindows').then((m) => m.releaseProject(active.id))
+                ? void import('../lib/projectWindows').then((m) =>
+                    m.releaseProject(active.id, true),
+                  )
                 : void projectRelink(active.id)
                     .then((opened) => {
                       if (opened) {

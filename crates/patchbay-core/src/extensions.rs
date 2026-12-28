@@ -1753,17 +1753,52 @@ fn storage_dir() -> Result<PathBuf> {
         .context("missing parent")?
         .join("extension-data"))
 }
+static STORAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// An extension's stored object (empty if it has stored nothing).
 /// # Errors
 /// Fails on I/O or a corrupt storage file.
 pub fn storage_get(id: &str) -> Result<serde_json::Value> {
+    let _guard = STORAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     storage_get_in(&storage_dir()?, id)
 }
 /// Replace an extension's stored object, atomically.
 /// # Errors
 /// Fails for a non-object or one over 1 MiB, or on I/O.
 pub fn storage_set(id: &str, data: &serde_json::Value) -> Result<()> {
+    let _guard = STORAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     storage_set_in(&storage_dir()?, id, data)
+}
+/// Update or remove (`None`) one key in an extension's stored object under the storage lock.
+/// # Errors
+/// Fails for an invalid key, a non-object or one over 1 MiB, or on I/O.
+pub fn storage_set_key(id: &str, key: &str, value: Option<&serde_json::Value>) -> Result<()> {
+    let _guard = STORAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    storage_set_key_in(&storage_dir()?, id, key, value)
+}
+fn storage_set_key_in(
+    dir: &Path,
+    id: &str,
+    key: &str,
+    value: Option<&serde_json::Value>,
+) -> Result<()> {
+    if key.is_empty() || key.len() > 200 || matches!(key, "__proto__" | "constructor" | "prototype")
+    {
+        bail!("Invalid storage key");
+    }
+    let mut data = storage_get_in(dir, id)?;
+    let Some(map) = data.as_object_mut() else {
+        bail!("storage must be an object of at most 1 MiB");
+    };
+    match value {
+        Some(v) => {
+            map.insert(key.to_owned(), v.clone());
+        }
+        None => {
+            map.remove(key);
+        }
+    }
+    storage_set_in(dir, id, &data)
 }
 fn storage_get_in(dir: &Path, id: &str) -> Result<serde_json::Value> {
     match std::fs::read(storage_path(dir, id)?) {
@@ -3030,5 +3065,31 @@ mod tests {
         let allowed = registry.network_hosts("acme.docker").unwrap();
         assert!(crate::net::allowed_url(&allowed, "https://tfs.corp.example:8443/tfs").is_ok());
         assert!(crate::net::allowed_url(&allowed, "https://tfs.corp.example/tfs").is_err());
+    }
+
+    #[test]
+    fn storage_set_key_preserves_other_keys_handles_null_and_remove_and_rejects_invalid_keys() {
+        let dir =
+            std::env::temp_dir().join(format!("patchbay-ext-storage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        storage_set_key_in(&dir, "acme.tracker", "a", Some(&serde_json::json!(1))).unwrap();
+        storage_set_key_in(&dir, "acme.tracker", "b", Some(&serde_json::json!("two"))).unwrap();
+        storage_set_key_in(&dir, "acme.tracker", "c", Some(&serde_json::Value::Null)).unwrap();
+        assert_eq!(
+            storage_get_in(&dir, "acme.tracker").unwrap(),
+            serde_json::json!({ "a": 1, "b": "two", "c": null })
+        );
+        storage_set_key_in(&dir, "acme.tracker", "a", None).unwrap();
+        assert_eq!(
+            storage_get_in(&dir, "acme.tracker").unwrap(),
+            serde_json::json!({ "b": "two", "c": null })
+        );
+        for bad in ["", "__proto__", "constructor", "prototype"] {
+            assert!(
+                storage_set_key_in(&dir, "acme.tracker", bad, Some(&serde_json::json!(true)))
+                    .is_err()
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

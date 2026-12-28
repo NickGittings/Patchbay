@@ -101,20 +101,24 @@ export default function ProjectSwitcher() {
       {elsewhere.map((p) => (
         <div key={p.id} className="panel-list-row">
           <button className="grow" title={p.root} onClick={() => activate(p.id)}>
-            {p.name}{' '}
+            {p.name} {p.unavailable && <span className="worktree-tag bad">Unavailable</span>}
             <span className="worktree-tag">
               {p.owner === MAIN_WINDOW_LABEL ? 'Main window' : 'Own window'}
             </span>
           </button>
-          <button
-            title="Open in new window"
-            onClick={() => {
-              close()
-              void showProject(p.id, true)
-            }}
-          >
-            ↗
-          </button>
+          {p.owner === MAIN_WINDOW_LABEL && !p.unavailable && (
+            <button
+              className="panel-row-actions"
+              title="Open in new window"
+              aria-label={'Open ' + p.name + ' in new window'}
+              onClick={() => {
+                close()
+                void showProject(p.id, true)
+              }}
+            >
+              ↗
+            </button>
+          )}
         </div>
       ))}
       {!elsewhere.length && !order.length && <p className="panel-empty">No open projects.</p>}

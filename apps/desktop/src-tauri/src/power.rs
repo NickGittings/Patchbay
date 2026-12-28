@@ -26,8 +26,8 @@ struct Report {
 
 #[derive(Default)]
 struct Control {
-    demands: std::collections::HashSet<String>,
-    sender: Option<mpsc::Sender<bool>>,
+    demands: std::collections::HashMap<String, Instant>,
+    sender: Option<mpsc::Sender<Option<Instant>>>,
     closed: bool,
 }
 
@@ -37,8 +37,25 @@ pub struct PowerManager(Mutex<Control>);
 impl PowerManager {
     pub fn transfer(&self, label: &str) {
         let mut c = self.0.lock().unwrap();
-        if c.demands.remove(label) {
-            c.demands.insert("main".into());
+        if let Some(seen) = c.demands.remove(label) {
+            c.demands
+                .entry("main".into())
+                .and_modify(|existing| {
+                    if seen > *existing {
+                        *existing = seen;
+                    }
+                })
+                .or_insert(seen);
+        }
+    }
+
+    pub fn drop_window(&self, label: &str) {
+        let mut c = self.0.lock().unwrap();
+        if c.demands.remove(label).is_some() && !c.closed && c.sender.is_some() {
+            let latest = latest_demand(&mut c.demands, Instant::now());
+            if let Some(sender) = c.sender.as_ref() {
+                let _ = sender.send(latest);
+            }
         }
     }
 
@@ -48,6 +65,14 @@ impl PowerManager {
             control.sender.take(); // Disconnect wakes the worker and drops its assertion.
         }
     }
+}
+
+fn latest_demand(
+    demands: &mut std::collections::HashMap<String, Instant>,
+    now: Instant,
+) -> Option<Instant> {
+    demands.retain(|_, seen| now.saturating_duration_since(*seen) < LEASE);
+    demands.values().copied().max()
 }
 
 #[tauri::command]
@@ -69,20 +94,18 @@ pub fn set_auto_keep_awake_demand(
         let app = window.app_handle().clone();
         std::thread::spawn(move || {
             let mut awake = None;
-            let mut demand = false;
-            let mut refreshed = Instant::now();
+            let mut refreshed: Option<Instant> = None;
             loop {
                 match receiver.recv_timeout(POLL) {
                     Ok(value) => {
-                        demand = value;
-                        refreshed = Instant::now();
+                        refreshed = value;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
                 let report = reconcile(
                     &mut awake,
-                    demand && refreshed.elapsed() < LEASE,
+                    refreshed.is_some_and(|t| t.elapsed() < LEASE),
                     external_power,
                     acquire,
                 );
@@ -91,16 +114,18 @@ pub fn set_auto_keep_awake_demand(
         });
         control.sender = Some(sender);
     }
+    let now = Instant::now();
     if enabled && needed {
-        control.demands.insert(window.label().into());
+        control.demands.insert(window.label().into(), now);
     } else {
         control.demands.remove(window.label());
     }
+    let latest = latest_demand(&mut control.demands, now);
     control
         .sender
         .as_ref()
         .unwrap()
-        .send(!control.demands.is_empty())
+        .send(latest)
         .map_err(|e| e.to_string())
 }
 
@@ -218,16 +243,48 @@ mod tests {
     #[test]
     fn independent_windows_keep_power_demand() {
         let manager = super::PowerManager::default();
+        let now = std::time::Instant::now();
         manager
             .0
             .lock()
             .unwrap()
             .demands
-            .extend(["project-b".to_owned(), "project-c".to_owned()]);
+            .extend([("project-b".to_owned(), now), ("project-c".to_owned(), now)]);
         manager.transfer("project-b");
         let mut c = manager.0.lock().unwrap();
-        assert!(c.demands.remove("main"));
-        assert!(c.demands.contains("project-c"));
+        assert!(c.demands.remove("main").is_some());
+        assert!(c.demands.contains_key("project-c"));
+    }
+
+    #[test]
+    fn stale_window_demand_is_not_renewed_by_other_reports() {
+        let now = Instant::now();
+        let stale = now.checked_sub(LEASE + Duration::from_secs(1)).unwrap();
+        let fresh = now.checked_sub(Duration::from_secs(5)).unwrap();
+        let mut demands = std::collections::HashMap::from([
+            ("project-hung".to_owned(), stale),
+            ("main".to_owned(), fresh),
+        ]);
+        assert_eq!(latest_demand(&mut demands, now), Some(fresh));
+        assert!(!demands.contains_key("project-hung"));
+        demands.remove("main");
+        assert_eq!(latest_demand(&mut demands, now), None);
+    }
+
+    #[test]
+    fn dropping_closed_window_removes_demand_without_transferring_to_main() {
+        let manager = super::PowerManager::default();
+        let now = Instant::now();
+        manager
+            .0
+            .lock()
+            .unwrap()
+            .demands
+            .insert("project-closed".to_owned(), now);
+        manager.drop_window("project-closed");
+        let c = manager.0.lock().unwrap();
+        assert!(!c.demands.contains_key("project-closed"));
+        assert!(!c.demands.contains_key("main"));
     }
 
     use super::*;

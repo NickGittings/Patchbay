@@ -404,3 +404,27 @@ test('live transfers preserve running state while a restart pauses', () => {
   expect(restoredAuto(saved, true)?.status).toBe('running')
   expect(restoredAuto(saved)?.status).toBe('paused')
 })
+
+test('live transfers preserve usageWait.keep, backup and taskDoneAtMs', () => {
+  const backup = {
+    agents: { review: { device: 'codex', preset: 'codex', startedMs: 1 } },
+    tried: ['claude'],
+  }
+  const usagePaused = {
+    ...saved,
+    status: 'paused',
+    pauseKind: 'usage',
+    usageWait: { providers: ['claude'], atMs: 1000, keep: true },
+    backup,
+  }
+  expect(restoredAuto(usagePaused, true)).toMatchObject({
+    status: 'paused',
+    pauseKind: 'usage',
+    usageWait: { providers: ['claude'], atMs: 1000, keep: true },
+    backup,
+  })
+  expect(restoredAuto(usagePaused)?.usageWait?.keep).toBeUndefined()
+  expect(restoredAuto({ ...saved, status: 'done', taskDoneAtMs: 555 }, true)?.taskDoneAtMs).toBe(
+    555,
+  )
+})

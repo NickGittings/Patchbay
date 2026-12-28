@@ -210,6 +210,10 @@ impl WakeManager {
         }
     }
 
+    pub fn drop_window(&self, label: &str) {
+        self.0.lock().unwrap().demands.remove(label);
+    }
+
     pub fn close(&self) {
         if let Ok(mut control) = self.0.lock() {
             if control.closed {
@@ -265,7 +269,7 @@ pub async fn sync_auto_wakes(
         control.sync(&control.combined(), setup)
     })
     .await?;
-    let _ = app.emit("patchbay://wake-report", &report);
+    let _ = app.emit(crate::WAKE_REPORT_EVENT, &report);
     Ok(report)
 }
 

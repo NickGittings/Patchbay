@@ -319,6 +319,15 @@ export function restoredAuto(value: unknown, live = false): AutoRun | null {
           waitingFor: r.waitingFor,
           stopPending: r.stopPending,
           reason: r.reason,
+          ...(usageWait &&
+          r.usageWait?.keep === true &&
+          !finished &&
+          r.status === 'paused' &&
+          r.pauseKind === 'usage'
+            ? { usageWait: { ...usageWait, keep: true } }
+            : {}),
+          ...(r.backup ? { backup: r.backup } : {}),
+          ...(finite(r.taskDoneAtMs) !== undefined ? { taskDoneAtMs: finite(r.taskDoneAtMs) } : {}),
         }
       : {}),
   }

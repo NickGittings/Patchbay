@@ -641,6 +641,13 @@ export const extensionStorageGet = (extensionId: string) =>
   invoke<Record<string, unknown>>('extension_storage_get', { extensionId })
 export const extensionStorageSet = (extensionId: string, data: Record<string, unknown>) =>
   invoke<void>('extension_storage_set', { extensionId, data })
+export const extensionStorageSetKey = (extensionId: string, key: string, value: unknown) =>
+  invoke<void>('extension_storage_set_key', {
+    extensionId,
+    key,
+    value: value === undefined ? null : value,
+    remove: value === undefined,
+  })
 export const extensionFileRead = (
   extensionId: string,
   path: string,
@@ -772,7 +779,7 @@ export const extensionSecretHas = (extensionId: string, name: string) =>
 export const extensionSecretDelete = (extensionId: string, name: string) =>
   invoke<void>('extension_secret_delete', { extensionId, name })
 export const setExtensionHosts = (id: string, hosts: string[]) =>
-  invoke<ExtensionRegistry>('set_extension_hosts', { id, hosts })
+  invoke<ExtensionRegistry>('set_extension_hosts', { id, hosts }).then(sharedChanged)
 
 /** The task a fix for review session `sessionId` runs in; `null` for the project folder. */
 /** Refuses a clean review unless `cleanOk`: Auto fixing validation failures beside it. */
@@ -1309,5 +1316,6 @@ export type WindowProject = {
   name: string
   owner: string
   active: boolean
+  unavailable?: boolean
 }
 export const windowsProjects = () => invoke<WindowProject[]>('windows_projects')

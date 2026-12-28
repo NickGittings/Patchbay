@@ -44,30 +44,45 @@ pub fn event(window: &Window, event: &WindowEvent) {
     if matches!(event, WindowEvent::Destroyed) {
         if window.label() != "main" && !state.quitting.load(Ordering::Acquire) {
             if let Some(id) = window.label().strip_prefix("project-") {
-                window
-                    .state::<crate::wake::WakeManager>()
-                    .transfer(window.label());
-                window
-                    .state::<crate::power::PowerManager>()
-                    .transfer(window.label());
+                let alive = document.projects.iter().any(|p| p.id == id);
+                if alive {
+                    window
+                        .state::<crate::wake::WakeManager>()
+                        .transfer(window.label());
+                    window
+                        .state::<crate::power::PowerManager>()
+                        .transfer(window.label());
+                    state.returning.lock().unwrap().insert(id.into());
+                    state.moving.lock().unwrap().insert(id.into());
+                } else {
+                    window
+                        .state::<crate::wake::WakeManager>()
+                        .drop_window(window.label());
+                    window
+                        .state::<crate::power::PowerManager>()
+                        .drop_window(window.label());
+                }
+                document
+                    .windows
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(window.label());
+                state.layout_dirty.store(true, Ordering::Release);
+                drop(document);
+                if alive {
+                    let _ = window.emit_to("main", crate::PROJECT_RETURNED_EVENT, id);
+                }
+                let _ = window.emit(crate::PROJECTS_CHANGED_EVENT, ());
                 if last_project {
-                    if document.projects.iter().any(|p| p.id == id) {
-                        drop(document);
+                    if alive {
                         let _ = window.emit_to("main", crate::QUIT_REQUEST_EVENT, ());
-                        return;
-                    }
-                    if let Some(main) = window.app_handle().get_webview_window("main") {
+                    } else if let Some(main) = window.app_handle().get_webview_window("main") {
                         let _ = main.show();
                         let _ = main.unminimize();
                         let _ = main.set_focus();
                     }
                 }
-                if document.projects.iter().any(|p| p.id == id) {
-                    state.returning.lock().unwrap().insert(id.into());
-                    state.moving.lock().unwrap().insert(id.into());
-                    let _ = window.emit_to("main", "patchbay://project-returned", id);
-                }
-                let _ = window.emit(crate::PROJECTS_CHANGED_EVENT, ());
+                return;
             }
             document
                 .windows
