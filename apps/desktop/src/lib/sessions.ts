@@ -7,7 +7,8 @@ import { teamFor, resetLead, useChatTeams } from './chatTeams'
 import { readOnlyLeadEnabled } from './leadReadOnly'
 import { beginAgentChat, claimAgentChat, endAgentChat } from './agentChats'
 import { leadTileClosed, withClosedLead } from './simple'
-import { leadStageSessions } from './leadStageRun'
+import { sessionLive } from './sessionList'
+import { sessionProtection } from './sessionProtection'
 import { launchedRun, logLaunch } from './simpleActions'
 import { requireProviderAuth } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
@@ -22,7 +23,7 @@ import { launchFailureText, warnReservedFolder } from './reservedWorktree'
 import { executeExtensionCommand } from '../extensions/host'
 import { extensionTerminalRun } from './ipc'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
-import { LEAD_HOME_TASK } from './chatHome'
+
 import { showsSession } from './windows'
 import {
   MAP_AGENT_TERMINAL,
@@ -1037,23 +1038,6 @@ export function stopTerminal(sessionId: string) {
   void stop.catch((e) => useStore.getState().setMessage(String(e), undefined, undefined, 'error'))
 }
 
-/** The Chat lead, or the project folder's Chat agent while no team coordinates it. */
-function isChatLead(
-  projectId: string,
-  state: Parameters<typeof workspaceOf>[0],
-  sid: string,
-  task: string | null,
-) {
-  const home = teamFor(projectId, LEAD_HOME_TASK)
-  // A stopped per-worktree team is retired: Chat never resumes its lead.
-  const own = teamFor(projectId, task)
-  const teams = [home, own?.state === 'stopped' ? undefined : own]
-  // A queued replacement is already the lead to be: core needs its record to finish the switch.
-  if (teams.some((team) => team?.lead.sessionId === sid || team?.reset?.nextSession === sid))
-    return true
-  return !home && workspaceOf(state, LEAD_HOME_TASK).simple?.selectedAgent === sid
-}
-
 /** Remember the lead run the user closed, so its tile stays away until a later run. */
 function markLeadClosed(
   projectId: string,
@@ -1099,10 +1083,24 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
   const saved = s.nodes.some(
     (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminalId),
   )
-  const lead = !saved && !!s.project && isChatLead(s.project.id, s, sid, s.activeTask)
-  const keepsRecord = saved || lead
-  s.removeTaskTerminal(componentId, terminalId)
-  if (lead) markLeadClosed(s.project!.id, s, sid, s.activeTask)
+  const identity = sessionMetadata.get(sid)
+  const record = s.sessionRecords.find((r) => r.id === sid) ?? {
+    id: sid,
+    metadata: {
+      projectId: identity?.projectId ?? s.project!.id,
+      componentId,
+      task: identity ? identity.task : s.activeTask,
+      kind:
+        s.runtimeTerminals[sid]?.terminal.kind ??
+        s.rootTerminals.find((t) => t.id === terminalId)?.kind ??
+        ('agent' as const),
+    },
+  }
+  const protection = sessionProtection(record)
+  const keepsRecord = saved || !!protection
+  if (protection?.kind !== 'auto') s.removeTaskTerminal(componentId, terminalId, identity)
+  if (protection?.kind === 'lead')
+    markLeadClosed(record.metadata.projectId, s, sid, record.metadata.task ?? null)
   // An exited run Build kept for its output leaves with its tile.
   closeTile(sid)
   dropRuntimeTerminal(sid)
@@ -1113,10 +1111,63 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
     }
     await cancelPreparing(sid)
     if (!(await stopAndWait(sid, 'Terminal is still stopping; remove it again.'))) return
-    if (sessionMetadata.has(sid)) await forgetSessionRecord(sid)
+    if (sessionMetadata.has(sid) && !sessionProtection(record)) await forgetSessionRecord(sid)
   } catch (e) {
     useStore.getState().setMessage(String(e), undefined, undefined, 'error')
   }
+}
+
+export function finishedProtection(record: SessionRecord) {
+  const { id } = record
+  const session = useStore.getState().sessions[id]
+  if (launching(id) || session?.disconnected || (session?.running ?? sessionLive(record)))
+    return { kind: 'running', reason: 'Still running' }
+  if (
+    session?.generation !== undefined &&
+    record.snapshot &&
+    record.snapshot.generation !== session.generation
+  )
+    return { kind: 'changed', reason: 'This terminal has restarted' }
+  return sessionProtection(record)
+}
+
+export async function forgetFinished(record: SessionRecord) {
+  const { id } = record
+  const protection = finishedProtection(record)
+  if (protection) throw new Error(protection.reason)
+  if (closingSessions.has(id)) throw new Error('Already closing')
+  closingSessions.add(id)
+  try {
+    await forgetSessionRecord(id)
+  } finally {
+    closingSessions.delete(id)
+  }
+}
+
+export async function discardFinished(records: SessionRecord[]) {
+  const failures: string[] = []
+  for (const record of records) {
+    const {
+      id,
+      metadata: { componentId, terminalId, projectId, task, name },
+    } = record
+    try {
+      await forgetFinished(record)
+      useStore
+        .getState()
+        .removeTaskTerminal(componentId, terminalId, { projectId, task: task ?? null })
+      closeTile(id)
+      dropRuntimeTerminal(id)
+    } catch (e) {
+      failures.push(name + ' — ' + String(e))
+    }
+  }
+  try {
+    await reconcileFreshSessions()
+  } catch (e) {
+    failures.push('Session refresh failed — ' + String(e))
+  }
+  if (failures.length) throw new Error('Could not discard ' + failures.join(', '))
 }
 
 /**
@@ -1126,33 +1177,23 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
  * running lead stage or an unfinished Auto run owns. A closed project can't tell whether it needs an agent, so its agents
  * keep their records too.
  */
-export async function closeSession({ id: sid, metadata }: SessionRecord) {
+export async function closeSession(record: SessionRecord) {
+  const { id: sid, metadata } = record
   if (closingSessions.has(sid)) return
-  const { projectId, componentId, terminalId, kind } = metadata
+  const { projectId, componentId, terminalId } = metadata
   const task = metadata.task ?? null
   const inWorktree = componentId === TASK_ROOT_SCOPE || !isReservedScope(componentId)
-  const owners = () => {
-    const state = projectStateOf(projectId)
-    return {
-      lead: !!state && isChatLead(projectId, state, sid, task),
-      auto: autoControlsAgent(projectId, sid),
-      stage: (useChatTeams.getState().teams[projectId] ?? []).some((team) =>
-        leadStageSessions(team).includes(sid),
-      ),
-      unknown: !state && kind === 'agent',
-    }
-  }
   closingSessions.add(sid)
   try {
-    const before = owners()
+    const before = sessionProtection(record)
     await cancelPreparing(sid)
     // A launch between its stop and its start has no process yet, so would outlive the stop.
     await Promise.allSettled([restarting.get(sid), starting.get(sid)])
     await stopAndWait(sid, `${metadata.name} is still stopping. Try closing it again.`)
     // Its owner may have changed while it stopped; either one still reads the record.
-    const now = owners()
-    const lead = before.lead || now.lead
-    const auto = before.auto || now.auto
+    const now = sessionProtection(record)
+    const lead = [before, now].some((p) => p?.kind === 'lead')
+    const auto = [before, now].some((p) => p?.kind === 'auto')
     const state = projectStateOf(projectId)
     // Only once it has stopped, so a failed close leaves the terminal where it was.
     if (lead && state) markLeadClosed(projectId, state, sid, task)
@@ -1160,13 +1201,7 @@ export async function closeSession({ id: sid, metadata }: SessionRecord) {
       useStore.getState().removeTaskTerminal(componentId, terminalId, { projectId, task })
     closeTile(sid)
     dropRuntimeTerminal(sid)
-    const keepsRecord =
-      lead ||
-      auto ||
-      before.stage ||
-      now.stage ||
-      now.unknown ||
-      (!inWorktree && componentId !== PLAN_SCOPE)
+    const keepsRecord = before || now || (!inWorktree && componentId !== PLAN_SCOPE)
     if (!keepsRecord) await forgetSessionRecord(sid)
     // A list already being read may predate this close and bring back its row and tile.
     await reconcileFreshSessions()
@@ -1350,14 +1385,8 @@ export function handleTerminalEvent(e: TerminalEvent, { output = true } = {}) {
         restoreModes(e.sessionId)
         writeNote(e.sessionId, `── exited ${e.exitCode} ──`)
       }
-      // A failure, or the run being watched, keeps its Build tile so its output can be read; a
-      // run whose tile the user closed stays closed.
-      if (
-        !exitOfClosedRun(e.sessionId, e.generation) &&
-        (e.sessionId === s.activeSession ||
-          (e.exitCode !== 0 && !s.sessions[e.sessionId]?.status?.stopped))
-      )
-        s.keepTerminal(e.sessionId)
+      // Successful background runs need a Finished button too. An explicit close wins.
+      if (!exitOfClosedRun(e.sessionId, e.generation)) s.keepTerminal(e.sessionId)
       break
     case 'reply': {
       const prev = s.sessions[e.sessionId]

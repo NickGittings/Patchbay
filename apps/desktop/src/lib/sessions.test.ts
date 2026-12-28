@@ -70,6 +70,8 @@ const { showsSession } = await import('./windows')
 const { savePlanDraft } = await import('./planDrafts')
 const {
   closeSession,
+  discardFinished,
+  forgetFinished,
   closeTerminal,
   removeTaskTerminal,
   finishForgettingSession,
@@ -122,7 +124,7 @@ beforeEach(() => {
   useStore.setState(useStore.getInitialState())
   useStore.getState().loadProject(project)
   useStore.setState({ serviceConnected: true })
-  useChatTeams.setState({ teams: {} })
+  useChatTeams.setState({ teams: { p: [] }, runs: { p: [] } })
   vi.mocked(terminals.disposeTerminal).mockClear()
 })
 afterEach(() => vi.useRealTimers())
@@ -2462,4 +2464,78 @@ test('a stale snapshot cannot confirm a lost Build reply', async () => {
     }),
   ).rejects.toThrow('Build delivery uncertain')
   expect(ipc.taskRootStart).toHaveBeenCalledOnce()
+})
+
+test.each(['auto', 'stage', 'provider'])('Build and Forget preserve a %s agent', async (owner) => {
+  const r = railRecord(TASK_ROOT_SCOPE, 'worker', { kind: 'agent' })
+  const sessionId = r.id
+  useStore.setState({ sessionRecords: [r], sessions: { [sessionId]: { running: true } } })
+  if (owner === 'auto')
+    useStore.setState({ auto: { status: 'paused', inputSessionId: sessionId } as never })
+  if (owner === 'stage')
+    useChatTeams.setState({
+      teams: {
+        p: [
+          {
+            task: null,
+            lead: { sessionId: 'lead' },
+            requests: [
+              {
+                action: 'startBuild',
+                state: 'running',
+                result: JSON.stringify({ sessionId, startedMs: 1 }),
+              },
+            ],
+          } as never,
+        ],
+      },
+    })
+  if (owner === 'provider')
+    useChatTeams.setState({ runs: { p: [{ state: 'paused', jobs: [{ sessionId }] } as never] } })
+  await removeTaskTerminal(TASK_ROOT_SCOPE, 'worker', sessionId)
+  expect(ipc.terminalStop).toHaveBeenCalledWith(sessionId)
+  useStore.getState().setSession(sessionId, { running: false })
+  await expect(forgetFinished(r)).rejects.toThrow()
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+test('discard rechecks each record, keeps failed tiles and removes successful ones only after forget', async () => {
+  const bad = railRecord(TASK_ROOT_SCOPE, 'bad')
+  const good = railRecord('web', 'dev')
+  const live = railRecord(TASK_ROOT_SCOPE, 'live')
+  useStore.setState({
+    serviceInstance: 'test',
+    keptTerminals: [bad.id, good.id, live.id],
+    sessions: {
+      [bad.id]: { running: false },
+      [good.id]: { running: false },
+      [live.id]: { running: false },
+    },
+    componentTerminals: [{ componentId: 'web', terminalId: 'dev' }],
+  })
+  vi.mocked(ipc.sessionForget)
+    .mockRejectedValueOnce(new Error('busy'))
+    .mockImplementationOnce(async () => {
+      expect(useStore.getState().componentTerminals).toHaveLength(1)
+      useStore.getState().setSession(live.id, { running: true })
+    })
+  await expect(discardFinished([bad, good, live])).rejects.toThrow(/bad.*live/)
+  expect(ipc.sessionForget).toHaveBeenCalledTimes(2)
+  expect(useStore.getState().componentTerminals).toEqual([])
+  expect(useStore.getState().keptTerminals).toEqual([bad.id, live.id])
+  expect(hasTerminal()).toBe(true)
+})
+
+test('a successful background exit stays listed for Finished', () => {
+  const id = sessionId('web', 'dev', null, 'p')
+  useStore.setState({ chatMode: false, sessions: { [id]: { running: true, generation: 1 } } })
+  handleTerminalEvent({ type: 'exited', sessionId: id, generation: 1, exitCode: 0, exitedMs: 100 })
+  expect(useStore.getState().keptTerminals).toContain(id)
+})
+
+test('a confirmation for an older run cannot forget a newly exited run', async () => {
+  const record = railRecord('web', 'dev')
+  record.snapshot = { generation: 1, running: false } as TerminalSnapshot
+  useStore.getState().setSession(record.id, { generation: 2, running: false })
+  await expect(forgetFinished(record)).rejects.toThrow('restarted')
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
 })

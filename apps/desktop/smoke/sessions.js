@@ -486,13 +486,19 @@
       'restarted session disappears from closed filter',
       () => !names(first).includes('Live A'),
     )
-    await click(() => row(second, 'Done A'), 'Forget')
-    await until('forgotten session disappears', () => !names(second).includes('Done A'))
-    await click(() => row(second, 'Done B'), 'Forget')
-    await until(
-      'empty closed group',
-      () => names(second).length === 0 && group(second).textContent.includes('No closed sessions'),
-    )
+    const stopConfirmingForget = smoke.answerConfirms(() => true)
+    try {
+      await click(() => row(second, 'Done A'), 'Forget')
+      await until('forgotten session disappears', () => !names(second).includes('Done A'))
+      await click(() => row(second, 'Done B'), 'Forget')
+      await until(
+        'empty closed group',
+        () =>
+          names(second).length === 0 && group(second).textContent.includes('No closed sessions'),
+      )
+    } finally {
+      stopConfirmingForget()
+    }
     assert(
       panel().querySelectorAll('.panel-section-head select').length === 2,
       'Empty closed group lost controls',

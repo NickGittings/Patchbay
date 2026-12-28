@@ -1,12 +1,16 @@
+import FinishedTerminals from './FinishedTerminals'
+import DiscardTerminalsDialog from './DiscardTerminalsDialog'
+import { terminalSeen } from '../lib/ipc'
+import { sessionProtection } from '../lib/sessionProtection'
 import { taskRuns } from '../lib/chatTeams'
 import { settledSessions } from '../lib/settledSessions'
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { chatIdentity, namedByRole } from '../lib/chatIdentity'
 import { useChatTeams } from '../lib/chatTeams'
 import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
 import { openComponentWindow } from '../lib/windows'
 import { removeTaskTerminal } from '../lib/sessions'
-import { tileLabel, type TaskTerminal } from '../lib/taskTerminals'
+import { finished, tileLabel, type TaskTerminal } from '../lib/taskTerminals'
 import { BUILD_TABS, type BuildTab, type BuildTileTab } from '../lib/buildTabs'
 import { MAP_SCOPE, parseSessionId, TASK_ROOT_SCOPE } from '../types'
 import { useStore } from '../store'
@@ -20,6 +24,7 @@ import { TILES_TRANSITIONING, tileTransitionName, transitionPanels } from '../li
 import RailIcon from './RailIcon'
 
 export interface TabbedTerminal extends TaskTerminal {
+  folded: boolean
   tab: BuildTileTab
 }
 
@@ -38,12 +43,23 @@ export default function TaskTerminals({
   const records = useStore((s) => s.sessionRecords)
   const maximized = useStore((s) => s.maximizedTerminal)
   const focused = useStore((s) => s.activeSession)
-  const teams = useChatTeams((s) => s.teams)
   const coordination = useChatTeams()
   const [editing, setEditing] = useState<string[]>([])
+  const previousUnseen = useRef<string[]>([])
+  const taskId = useStore((s) => s.activeTask)
   const pins = useStore((s) => s.buildPins)
   const inTab = (e: TabbedTerminal) => tab === 'all' || e.tab === tab
   const hasMaximized = entries.some((e) => e.sid === maximized && inTab(e))
+  const [discard, setDiscard] = useState<TabbedTerminal[]>()
+  const done = entries.filter((e) => finished(sessions[e.sid]))
+  const unseen = done
+    .filter((e) => terminalStatus(e.terminal.kind, sessions[e.sid]).unseenSince)
+    .map((e) => e.sid)
+  useEffect(() => {
+    for (const id of unseen)
+      if (!previousUnseen.current.includes(id)) useStore.getState().expandTerminalTile(id)
+    previousUnseen.current = unseen
+  }, [unseen])
   const empty = !entries.some(inTab) && BUILD_TABS.find((t) => t.id === tab)
   // A tile keeps its tab from the first edit of its command until Done, a start or a reveal.
   const finishEditing = (sid: string) => {
@@ -55,7 +71,7 @@ export default function TaskTerminals({
       if (sessions[sid]?.running) useStore.getState().releaseBuildTile(sid)
   }, [pins, sessions])
   // Leaving Build or the worktree closes its editors.
-  useEffect(() => () => useStore.setState({ buildPins: {} }), [])
+  useEffect(() => () => useStore.setState({ buildPins: {}, expandedTerminals: [] }), [])
   const tile = (entry: TabbedTerminal) => {
     const { terminal, sid, componentId, label } = entry
     const { task, projectId } = parseSessionId(sid)
@@ -64,7 +80,8 @@ export default function TaskTerminals({
     const s = useStore.getState()
     const record = records.find((r) => r.id === sid)
     const owner = record?.metadata.projectId ?? ''
-    const identity = record && chatIdentity(record, teams[owner], taskRuns(owner, coordination))
+    const identity =
+      record && chatIdentity(record, coordination.teams[owner], taskRuns(owner, coordination))
     const role =
       identity && (identity.roleKey === 'lead' || namedByRole(record, identity.roleKey))
         ? identity.role
@@ -72,6 +89,18 @@ export default function TaskTerminals({
     const prefix = tileLabel(entry, record, role)
     // Detection runs for the project, so closing its tile reaches every worktree.
     const project = componentId === MAP_SCOPE
+    const exited = finished(session)
+    const protection = sessionProtection(
+      record ?? { id: sid, metadata: { projectId, componentId, task, kind: terminal.kind } },
+    )
+    const saved = s.nodes.some(
+      (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminal.id),
+    )
+    const warning = protection
+      ? 'Its record will be kept. ' + protection.reason
+      : saved
+        ? 'Its record stays with the map terminal.'
+        : 'Output and the option to resume will be lost.'
     return (
       <section
         className={`terminal-tile health-${status.health} ${focused === sid ? 'focused' : ''} ${maximized === sid ? 'maximized' : ''}`}
@@ -80,6 +109,7 @@ export default function TaskTerminals({
         key={sid}
         hidden={!inTab(entry) || (hasMaximized && maximized !== sid)}
         style={{ '--tile-name': tileTransitionName(sid) } as CSSProperties}
+        onClickCapture={() => useStore.getState().setActiveSession(sid)}
         onFocusCapture={() => useStore.getState().setActiveSession(sid)}
       >
         <div className="terminal-tile-header">
@@ -136,27 +166,49 @@ export default function TaskTerminals({
               <RailIcon name="settings" size={14} />
             </button>
           )}
+          {exited && (
+            <button disabled={!record} onClick={() => setDiscard([entry])}>
+              Discard…
+            </button>
+          )}
           <button
             className="tile-icon"
-            aria-label={`Remove ${terminal.name}`}
+            disabled={session?.disconnected}
+            aria-label={exited ? `Collapse ${terminal.name}` : `Remove ${terminal.name}`}
             title={
-              project ? 'Close (detection runs for the whole project)' : 'Remove from this task'
+              exited
+                ? 'Collapse'
+                : project
+                  ? 'Close (detection runs for the whole project)'
+                  : 'Remove from this task'
             }
             onClick={async () => {
+              if (exited) {
+                void terminalSeen(sid).catch(() => {})
+                setEditing((open) => open.filter((id) => id !== sid))
+                s.collapseTerminalTile(sid)
+                return
+              }
               if (
                 session?.running &&
                 !(await confirmAction(
                   project
                     ? {
                         title: `Stop ${terminal.name}`,
-                        message: `${terminal.name} runs for the whole project. Stop it in every worktree?`,
+                        message: `${terminal.name} runs for the whole project. Stop it in every worktree? ${warning}`,
                         confirmLabel: 'Stop detection',
                       }
-                    : {
-                        title: `Remove ${terminal.name}`,
-                        message: `Stop ${terminal.name} and remove it from this task?`,
-                        confirmLabel: 'Stop and remove',
-                      },
+                    : protection?.kind === 'auto'
+                      ? {
+                          title: `Stop ${terminal.name}?`,
+                          message: `Its terminal and record will be kept. ${protection.reason}.`,
+                          confirmLabel: 'Stop',
+                        }
+                      : {
+                          title: `Remove ${terminal.name}`,
+                          message: `Stop ${terminal.name} and remove it from this task? ${warning}`,
+                          confirmLabel: 'Stop and remove',
+                        },
                 ))
               )
                 return
@@ -211,8 +263,23 @@ export default function TaskTerminals({
         className={`terminal-grid task-terminal-grid ${hasMaximized ? 'has-maximized' : ''}`}
         hidden={!!empty}
       >
-        {entries.map(tile)}
+        {entries.filter((e) => !e.folded).map(tile)}
       </div>
+      {!hasMaximized && (
+        <FinishedTerminals
+          entries={entries.filter((e) => inTab(e) && e.folded)}
+          onDiscard={() =>
+            setDiscard(
+              done.filter(
+                (e) => e.componentId === MAP_SCOPE || parseSessionId(e.sid).task === taskId,
+              ),
+            )
+          }
+        />
+      )}
+      {discard && (
+        <DiscardTerminalsDialog entries={discard} onClose={() => setDiscard(undefined)} />
+      )}
     </>
   )
 }

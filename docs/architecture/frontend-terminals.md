@@ -38,3 +38,11 @@ preserves the map and individual session references through tool events. Plan se
 plan separately and waits for a second of quiet before rereading planner output.
 
 Each session queues up to 256 pending requests or 1 MiB. Consecutive resizes coalesce. Failed input drops subsequent keys and shows a dismissible warning in the originating window. Check uncertain delivery before typing again. Disconnect clears queues.
+
+## Finished terminals in Build
+
+Each Build tab counts and summarizes only unfolded tiles. Exited and interrupted terminals move to Finished unless viewed, maximized, pinned for editing or expanded. Running agents stay in the grid between turns. An unseen failure stays expanded through the current Build visit, even when the pane marks it seen. Restoring a tile replays its output and exposes Restart. Expansion clears on collapse, rerun, worktree change or leaving Build.
+
+On finished tiles × collapses while preserving `keptTerminals`. On running tiles it asks before stopping and removing them. **Discard finished…** lists finished Build terminals across the worktree’s tabs, including expanded tiles. **Discard…** targets one tile. After confirmation each successful forget removes its worktree tile and leaves saved map terminals intact. Nothing expires automatically.
+
+Build and Sessions share `sessionProtection`. They preserve detection, Chat leads and queued replacements, sessions used by unfinished Auto runs, active lead stages and reviews, running or paused provider runs, and agents whose project ownership cannot yet be checked locally. Sessions **Forget** and Build discard require confirmation and recheck ownership and liveness before forgetting each record. Sessions × also preserves review, merge and coordinated records. Auto keeps its worktree terminal.

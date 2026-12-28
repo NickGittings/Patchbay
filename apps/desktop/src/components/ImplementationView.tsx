@@ -1,7 +1,7 @@
 import { settledSessions } from '../lib/settledSessions'
 import LimitNotice from './LimitNotice'
 import ProviderRunsPanel from './ProviderRunsPanel'
-import { retainedTerminal, taskTerminals } from '../lib/taskTerminals'
+import { foldsTile, retainedTerminal, taskTerminals } from '../lib/taskTerminals'
 import { BUILD_PANEL_ID, buildTabId, entryTab } from '../lib/buildTabs'
 import { useStore } from '../store'
 import { parseSessionId } from '../types'
@@ -40,10 +40,17 @@ export default function ImplementationView() {
     else if (runtimes[revealed.sid])
       entries.push(retainedTerminal(revealed.sid, runtimes[revealed.sid], nodes))
   }
-  const tabbed = entries.map((e) => ({ ...e, tab: pins[e.sid] ?? entryTab(e, nodes) }))
+  const active = useStore((s) => s.activeSession)
+  const maximized = useStore((s) => s.maximizedTerminal)
+  const expanded = useStore((s) => s.expandedTerminals)
+  const tabbed = entries.map((e) => ({
+    ...e,
+    folded: foldsTile(e, sessions[e.sid], active, maximized, pins, expanded),
+    tab: pins[e.sid] ?? entryTab(e, nodes),
+  }))
   return (
     <div className="workspace implementation-view">
-      <BuildTabs entries={tabbed} />
+      <BuildTabs entries={tabbed.filter((e) => !e.folded)} />
       <LimitNotice stages={['build']} />
       <ActivityStatus />
       <ProviderRunsPanel kind="implementation" />

@@ -1,3 +1,4 @@
+import { useChatTeams } from '../lib/chatTeams'
 import { settledSessions } from '../lib/settledSessions'
 import { plannerChatTask, MAIN_PLANNING_TASK, PROJECT_DRAFT } from '../types'
 import { createPortal } from 'react-dom'
@@ -14,7 +15,8 @@ import {
 } from '../lib/ipc'
 import {
   closeSession,
-  forgetSessionRecord,
+  finishedProtection,
+  forgetFinished,
   hydrateSession,
   reconcileSessions,
   startTerminal,
@@ -92,6 +94,7 @@ interface SessionListProps {
   perform: (action: () => Promise<unknown>) => Promise<void>
   onSelect: (record: SessionRecord, live: boolean) => Promise<void>
   closing: ReadonlySet<string>
+  onForgotten: (id: string) => void
   onClose: (record: SessionRecord) => void
   onReveal: (record: SessionRecord) => void
   onConversation: (conversation: { id: string; value: string }) => void
@@ -106,10 +109,13 @@ function SessionList({
   perform,
   onSelect,
   closing,
+  onForgotten,
   onClose,
   onReveal,
   onConversation,
 }: SessionListProps) {
+  useChatTeams()
+  useStore((s) => s.drivenElsewhere)
   const activeSession = useStore((s) => s.activeSession)
   const records = useStore((s) => s.sessionRecords)
   const remote = useStore((s) => s.remoteProjects)
@@ -231,6 +237,7 @@ function SessionList({
                   <div className="session-worktree-rows">
                     {worktree.rows.map(({ record: r, time }) => {
                       const live = sessionLive(r)
+                      const reason = live ? undefined : finishedProtection(r)?.reason
                       // Recorded but not spawned yet: there is no terminal to open.
                       const starting = live && !r.snapshot
                       const review = sessionView(r.metadata.componentId) === 'review'
@@ -372,10 +379,28 @@ function SessionList({
                               <>
                                 <MenuSeparator />
                                 <MenuItem
-                                  disabled={unavailable}
-                                  onClick={() => void perform(() => forgetSessionRecord(r.id))}
+                                  disabled={unavailable || !!reason}
+                                  title={reason}
+                                  onClick={() =>
+                                    void perform(async () => {
+                                      if (
+                                        await confirmAction({
+                                          title: 'Forget ' + r.metadata.name + '?',
+                                          message:
+                                            'Output and the option to resume will be lost.' +
+                                            (review
+                                              ? ' Fix needs the newest review session for this branch.'
+                                              : ''),
+                                          confirmLabel: 'Forget',
+                                        })
+                                      ) {
+                                        await forgetFinished(r)
+                                        onForgotten(r.id)
+                                      }
+                                    })
+                                  }
                                 >
-                                  Forget
+                                  Forget{reason && ' — ' + reason}
                                 </MenuItem>
                               </>
                             )}
@@ -537,6 +562,7 @@ export default function SessionsPanel({
           busy={busy}
           perform={perform}
           closing={closing}
+          onForgotten={hidePreview}
           onClose={(record) => void closeRow(record)}
           onSelect={async (record, live) => {
             let unavailable = false

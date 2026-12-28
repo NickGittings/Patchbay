@@ -1,3 +1,4 @@
+import { terminalStatus } from './display'
 import type { TaskWorkspace, FlowNode } from '../store'
 import { sessionRole } from './sessionList'
 import {
@@ -106,4 +107,26 @@ export function tileLabel(
     terminalId: terminal.id,
   }
   return metadata.kind === 'agent' ? sessionRole(metadata).role : undefined
+}
+
+export function finished(session?: SessionState) {
+  return !!session && !session.running && !session.disconnected
+}
+
+export function foldsTile(
+  { sid, terminal }: TaskTerminal,
+  session: SessionState | undefined,
+  active: string | null,
+  maximized: string | null,
+  pins: Record<string, string>,
+  expanded: readonly string[],
+) {
+  return (
+    finished(session) &&
+    sid !== active &&
+    sid !== maximized &&
+    !(sid in pins) &&
+    !expanded.includes(sid) &&
+    !terminalStatus(terminal.kind, session).unseenSince
+  )
 }

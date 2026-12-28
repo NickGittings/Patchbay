@@ -372,6 +372,9 @@ interface State {
    * Sessions Build keeps tiling after they exit, until their tile is closed: ones revealed,
    * failed, or exited while active (UI only).
    */
+  expandedTerminals: string[]
+  expandTerminalTile: (id: string) => void
+  collapseTerminalTile: (id: string) => void
   keptTerminals: string[]
   /** Explicit merge selection and Hide state survive Review remounts, per project. */
   reviewAgents: Record<string, { sid: string; hidden: boolean }>
@@ -817,9 +820,18 @@ const createState: StateCreator<State> = (set, get) => ({
         ? {}
         : { keptTerminals: [...s.keptTerminals, id] },
     ),
-  closeTerminalTile: (id) =>
+  expandedTerminals: [],
+  expandTerminalTile: (id) =>
+    set((s) =>
+      s.expandedTerminals.includes(id) ? s : { expandedTerminals: [...s.expandedTerminals, id] },
+    ),
+  closeTerminalTile: (id) => {
+    get().collapseTerminalTile(id)
+    set((s) => ({ keptTerminals: s.keptTerminals.filter((k) => k !== id) }))
+  },
+  collapseTerminalTile: (id) =>
     set((s) => ({
-      keptTerminals: s.keptTerminals.filter((k) => k !== id),
+      expandedTerminals: s.expandedTerminals.filter((k) => k !== id),
       revealed: s.revealed?.sid === id ? null : s.revealed,
       maximizedTerminal: s.maximizedTerminal === id ? null : s.maximizedTerminal,
       activeSession: s.activeSession === id ? null : s.activeSession,
@@ -1372,6 +1384,10 @@ const createState: StateCreator<State> = (set, get) => ({
   setSession: (id, st) => {
     set((s) => ({
       sessions: { ...s.sessions, [id]: st },
+      expandedTerminals:
+        st.running && s.expandedTerminals.includes(id)
+          ? s.expandedTerminals.filter((k) => k !== id)
+          : s.expandedTerminals,
       inputFailures:
         s.inputFailures[id] && st.generation !== s.sessions[id]?.generation
           ? { ...s.inputFailures, [id]: undefined }
