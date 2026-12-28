@@ -33,6 +33,8 @@ vi.mock('./auto', () => ({
 vi.mock('./chatWork', () => ({ leadAutoControl: vi.fn(async () => 'Auto paused.') }))
 vi.mock('./leadClose', () => ({ closeLeadAgent: vi.fn() }))
 vi.mock('./leadStages', () => ({
+  mergeConsentLabel: () => 'Merging',
+  preflightLeadMerge: vi.fn(async () => ({ source: { branch: 'feature' }, destination: 'main' })),
   leadMergeBranches: async () => ({ source: { branch: 'feature' }, destination: 'main' }),
   startLeadStage: vi.fn(),
   settleLeadStage: vi.fn(),
@@ -791,6 +793,251 @@ test('an invented citation fails before confirmation', async () => {
   await refreshChatTeams('p')
   expect(saved.requests![0].state).toBe('failed')
   expect(useLeadConfirm.getState().entries).toEqual({})
+})
+test('a failed merge preflight fails the request without asking for confirmation', async () => {
+  const { preflightLeadMerge } = await import('./leadStages')
+  vi.mocked(preflightLeadMerge).mockRejectedValueOnce(
+    new Error('Review blocked\nUncommitted files'),
+  )
+  const saved = mockRequestDriver('startMerge', {
+    mergeAnyway: true,
+    instruction: 'Retain my changes',
+  })
+  await refreshChatTeams('p')
+  expect(saved.requests![0]).toMatchObject({
+    state: 'failed',
+    result: expect.stringContaining('Uncommitted files'),
+  })
+  expect(useLeadConfirm.getState().entries).toEqual({})
+})
+test('a racing failure transition in merge confirmation does not abort later requests', async () => {
+  const saved = mockRequestDriver('startMerge', { mergeAnyway: true, instruction: 'invented' })
+  saved.requests!.push({
+    id: 'other',
+    action: 'pauseAuto',
+    state: 'queued',
+    settings: {},
+    result: null,
+  })
+  const baseInvoke = vi.mocked(invoke).getMockImplementation()!
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    const control = (args as { control?: TeamControl } | undefined)?.control
+    if (cmd === 'chat_team_control' && control?.kind === 'requestState' && control.id === 'request')
+      throw new Error('Request already claimed or finished')
+    return baseInvoke(cmd, args)
+  })
+  await expect(refreshChatTeams('p')).resolves.toBeUndefined()
+  expect(saved.requests![1].state).toBe('completed')
+})
+test('merge confirmation loads saved chat history after restart and leaves the request pending if that read fails', async () => {
+  const { useChatHistory } = await import('./chatHistory')
+  useChatHistory.setState({ chats: {}, errors: {} })
+  useStore.getState().patchTask('p', null, {
+    simple: { startedMs: 1, chatId: 'chat-a', log: [] } as never,
+  })
+  const saved = mockRequestDriver('startMerge', {
+    mergeAnyway: true,
+    instruction: 'Saved approval',
+  })
+  saved.requests!.push({
+    id: 'other',
+    action: 'pauseAuto',
+    state: 'queued',
+    settings: {},
+    result: null,
+  })
+  const baseInvoke = vi.mocked(invoke).getMockImplementation()!
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'chat_history_read') throw new Error('Disk temporarily unavailable')
+    return baseInvoke(cmd, args)
+  })
+  await refreshChatTeams('p')
+  expect(saved.requests!.map((r) => r.state)).toEqual(['queued', 'completed'])
+  expect(useLeadConfirm.getState().entries).toEqual({})
+
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'chat_history_read') {
+      return {
+        revision: '1',
+        document: {
+          version: 1,
+          chats: [
+            {
+              id: 'chat-a',
+              createdMs: 1,
+              updatedMs: 2,
+              archivedFor: [],
+              entries: [
+                {
+                  id: 'p1',
+                  kind: 'prompt',
+                  stage: 'plan',
+                  atMs: 5,
+                  text: 'Saved approval',
+                  mentions: [],
+                },
+              ],
+            },
+          ],
+        },
+      } as never
+    }
+    return baseInvoke(cmd, args)
+  })
+  await refreshChatTeams('p')
+  expect(saved.requests![0].state).toBe('queued')
+  expect(
+    useLeadConfirm.getState().entries[JSON.stringify(['p', saved.id, 'request'])],
+  ).toMatchObject({
+    cited: 'Saved approval',
+    confirmed: false,
+  })
+})
+test.each(['setWorktreeCleanup', 'startMerge'] satisfies WorkflowAction[])(
+  '%s loads saved chat history after restart before verifying consent',
+  async (action) => {
+    const { useChatHistory } = await import('./chatHistory')
+    useChatHistory.setState({ chats: {}, errors: {} })
+    useStore.getState().patchTask('p', null, {
+      simple: { startedMs: 1, chatId: 'chat-a', log: [] } as never,
+    })
+    const saved = mockRequestDriver(action, {
+      ...(action === 'setWorktreeCleanup' ? { enabled: true } : {}),
+      instruction: 'Saved permission',
+    })
+    const baseInvoke = vi.mocked(invoke).getMockImplementation()!
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'chat_history_read') throw new Error('Disk temporarily unavailable')
+      return baseInvoke(cmd, args)
+    })
+    await refreshChatTeams('p')
+    expect(saved.requests![0].state).toBe('queued')
+    if (action === 'startMerge') expect(startLeadStage).not.toHaveBeenCalled()
+
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'chat_history_read') {
+        return {
+          revision: '1',
+          document: {
+            version: 1,
+            chats: [
+              {
+                id: 'chat-a',
+                createdMs: 1,
+                updatedMs: 2,
+                archivedFor: [],
+                entries: [
+                  {
+                    id: 'p1',
+                    kind: 'prompt',
+                    stage: 'plan',
+                    atMs: 5,
+                    text: 'Saved permission',
+                    mentions: [],
+                  },
+                ],
+              },
+            ],
+          },
+        } as never
+      }
+      return baseInvoke(cmd, args)
+    })
+    await refreshChatTeams('p')
+    expect(saved.requests![0].state).toBe(
+      action === 'setWorktreeCleanup' ? 'completed' : 'starting',
+    )
+    if (action === 'startMerge') expect(startLeadStage).toHaveBeenCalledOnce()
+  },
+)
+test('merge confirmation uses the live log even when saved chat history cannot be read, and notifies once on a miss', async () => {
+  const { useChatHistory } = await import('./chatHistory')
+  useChatHistory.setState({ chats: {}, errors: {} })
+  useStore.getState().patchTask('p', null, {
+    simple: {
+      startedMs: 1,
+      chatId: 'chat-a',
+      log: [
+        {
+          id: 'live-1',
+          kind: 'prompt',
+          stage: 'plan',
+          atMs: 5,
+          text: 'Merge anyway now',
+          mentions: [],
+        },
+      ],
+    } as never,
+  })
+  const saved = mockRequestDriver('startMerge', {
+    mergeAnyway: true,
+    instruction: 'Merge anyway now',
+  })
+  const baseInvoke = vi.mocked(invoke).getMockImplementation()!
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'chat_history_read') throw new Error('Corrupt history')
+    return baseInvoke(cmd, args)
+  })
+  await refreshChatTeams('p')
+  expect(
+    useLeadConfirm.getState().entries[JSON.stringify(['p', saved.id, 'request'])],
+  ).toMatchObject({ cited: 'Merge anyway now', confirmed: false })
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'chat_history_read')).toHaveLength(
+    0,
+  )
+
+  // Missing from the live log: history read fails, request stays pending, user is notified once.
+  useLeadConfirm.setState({ entries: {} })
+  const notify = vi.spyOn(useStore.getState(), 'setMessage')
+  saved.requests![0] = {
+    ...saved.requests![0],
+    id: 'miss-req',
+    settings: { mergeAnyway: true, instruction: 'Saved only quote' },
+  }
+  await refreshChatTeams('p')
+  await refreshChatTeams('p')
+  expect(saved.requests![0].state).toBe('queued')
+  const historyNotices = notify.mock.calls.filter((call) => call[4] === 'Chat history unavailable')
+  expect(historyNotices).toHaveLength(1)
+  notify.mockRestore()
+})
+test('an existing merge confirmation is not re-verified when the open chat changes', async () => {
+  const saved = mockRequestDriver('startMerge', {
+    mergeAnyway: true,
+    instruction: 'Old chat quote',
+  })
+  const key = JSON.stringify(['p', saved.id, 'request'])
+  useLeadConfirm.setState({
+    entries: {
+      [key]: {
+        source: 'feature',
+        destination: 'main',
+        cited: 'Old chat quote',
+        confirmed: false,
+      },
+    },
+  })
+  useStore.getState().patchTask('p', null, {
+    simple: { startedMs: 100, chatId: 'chat-b', log: [] } as never,
+  })
+  await refreshChatTeams('p')
+  expect(saved.requests![0].state).toBe('queued')
+  expect(useLeadConfirm.getState().entries[key]).toMatchObject({
+    cited: 'Old chat quote',
+    confirmed: false,
+  })
+})
+test('oversized merge preflight errors are bounded before saving requestState', async () => {
+  const { preflightLeadMerge } = await import('./leadStages')
+  vi.mocked(preflightLeadMerge).mockRejectedValueOnce(new Error('x'.repeat(100 * 1024)))
+  const saved = mockRequestDriver('startMerge', {
+    mergeAnyway: true,
+    instruction: 'Retain my changes',
+  })
+  await refreshChatTeams('p')
+  expect(saved.requests![0].state).toBe('failed')
+  expect(new TextEncoder().encode(saved.requests![0].result ?? '').length).toBeLessThan(64 * 1024)
+  expect(saved.requests![0].result).toContain('(truncated)')
 })
 test.each(['startPlan', 'startBuild', 'startFix', 'startMerge'] satisfies WorkflowAction[])(
   '%s runs its stage for the team once',

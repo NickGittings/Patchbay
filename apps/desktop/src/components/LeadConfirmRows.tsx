@@ -25,18 +25,34 @@ export function useLeadConfirmRows(team?: ChatTeam): CoordinationTrayRow[] {
         setBusy(false)
       }
     }
+    const changes = Array.isArray(commitSource) ? commitSource : []
+    const title = `${mergeAnyway === true ? 'Merge without a clean review' : 'Merge'} ${entry.source} → ${entry.destination}?`
+    const announcement = changes.length
+      ? `${title} ${changes.length} uncommitted ${changes.length === 1 ? 'change' : 'changes'} will be committed first.`
+      : title
     rows.push({
       id: key,
       priority: 18,
       tone: 'warning',
       role: 'status',
       className: 'chat-lead-confirm',
+      announcement,
       content: (
         <>
-          {mergeAnyway === true ? 'Merge without a clean review' : 'Merge'} {entry.source} →{' '}
-          {entry.destination}?
-          {Array.isArray(commitSource) && commitSource.length > 0 && (
-            <div>Commit first: {commitSource.join(', ')}</div>
+          {title}
+          {changes.length > 0 && (
+            <div
+              className="merge-commit-changes"
+              role="group"
+              aria-label="Uncommitted source changes"
+            >
+              <p>
+                Commit {changes.length} uncommitted {changes.length === 1 ? 'change' : 'changes'}{' '}
+                first:
+              </p>
+              {/* Every entry stays reachable: confirming commits all of them. */}
+              <pre tabIndex={0}>{changes.join('\n')}</pre>
+            </div>
           )}
           <div>You wrote “{entry.cited}”</div>
         </>

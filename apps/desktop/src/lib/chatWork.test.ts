@@ -20,6 +20,7 @@ vi.mock('./chatTeams', () => ({
   controlTeam: vi.fn(),
   readChatTeams: vi.fn(),
   teamFor: vi.fn(),
+  PENDING_REQUESTS: ['queued', 'waiting'],
   UNSETTLED_REQUESTS: ['queued', 'waiting', 'starting', 'running'],
   useChatTeams: { getState: () => ({ runs: {} }) },
 }))
@@ -315,4 +316,34 @@ test('Resume on running work says nothing continued when the release is refused'
   expect(vi.mocked(controlTeam).mock.calls).toEqual([
     [running, { kind: 'releaseHeld', ids: ['plan'] }],
   ])
+})
+
+test('unanswered merge confirmations do not block resuming a held stage in the same worktree', () => {
+  const held = { id: 'plan', action: 'startPlan', settings: {}, state: 'held', result: null }
+  const withMerge = (state: string, settings: Record<string, unknown>) =>
+    ({
+      ...team('paused'),
+      requests: [{ id: 'merge', action: 'startMerge', settings, state, result: null }, held],
+    }) as ChatTeam
+
+  expect(
+    releasableHeld(withMerge('queued', { mergeAnyway: true, instruction: 'Merge anyway' }), [
+      'plan',
+    ]),
+  ).toEqual({ ready: ['plan'], blocked: [] })
+  expect(
+    releasableHeld(
+      withMerge('waiting', { commitSource: [' M a.ts'], instruction: 'Commit and merge' }),
+      ['plan'],
+    ),
+  ).toEqual({ ready: ['plan'], blocked: [] })
+  // Running confirmable merges and clean merges still block the worktree.
+  expect(
+    releasableHeld(withMerge('running', { mergeAnyway: true, instruction: 'Merge anyway' }), [
+      'plan',
+    ]),
+  ).toEqual({ ready: [], blocked: ['plan'] })
+  expect(
+    releasableHeld(withMerge('queued', { instruction: 'Merge when clean' }), ['plan']),
+  ).toEqual({ ready: [], blocked: ['plan'] })
 })

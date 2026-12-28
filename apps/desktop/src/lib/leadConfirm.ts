@@ -28,3 +28,16 @@ export const useLeadConfirm = create<{ entries: Record<string, MergeConfirmation
 export function saveConfirmation(key: string, entry: MergeConfirmation) {
   useLeadConfirm.setState(({ entries }) => ({ entries: { ...entries, [key]: entry } }))
 }
+
+export function dropTeamConfirmations(projectId: string, teamId: string) {
+  const prefix = `${JSON.stringify([projectId, teamId]).slice(0, -1)},`
+  useLeadConfirm.setState(({ entries }) => {
+    const next: Record<string, MergeConfirmation> = {}
+    let changed = false
+    for (const [key, value] of Object.entries(entries)) {
+      if (key.startsWith(prefix)) changed = true
+      else next[key] = value
+    }
+    return changed ? { entries: next } : { entries }
+  })
+}

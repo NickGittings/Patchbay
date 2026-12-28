@@ -32,7 +32,10 @@ vi.mock('./agentRoles', () => ({
   roleDevice: vi.fn(() => ({ id: 'planner', name: 'Planner', kind: 'agent', command: 'claude' })),
 }))
 vi.mock('./simpleActions', () => ({ logSimple: vi.fn() }))
-vi.mock('./chatHistory', () => ({ useChatHistory: { getState: () => ({ chats: {} }) } }))
+vi.mock('./chatHistory', () => ({
+  loadChats: vi.fn(async () => []),
+  useChatHistory: { getState: () => ({ chats: {} }) },
+}))
 vi.mock('./plan', () => ({
   agentDevices: vi.fn((devices: unknown[]) => devices),
   plannerDevice: vi.fn(() => undefined),
@@ -433,6 +436,106 @@ test('a merge the review holds back is refused unless the user asked to merge an
     'p',
     null,
     expect.objectContaining({ cited: 'Merge anyway' }),
+  )
+})
+
+test('preflightLeadMerge reports all read-only blockers together and rejects stale commitSource', async () => {
+  const { preflightLeadMerge } = await import('./leadStages')
+  vi.mocked(gitWorktrees).mockResolvedValueOnce([
+    { path: '/p', branch: 'feature' },
+    { path: '/main', branch: 'main' },
+  ] as Awaited<ReturnType<typeof gitWorktrees>>)
+  vi.mocked(mergeDestinationRunning).mockReturnValueOnce(true)
+  vi.mocked(requireMergeReadiness).mockRejectedValueOnce(
+    new MergeNotReady({
+      ready: false,
+      freshness: 'current',
+      verdict: 'issues',
+      reasons: ['2 issues.'],
+    }),
+  )
+  vi.mocked(mergeSourceChanges).mockResolvedValueOnce([' M a.ts'])
+  await expect(preflightLeadMerge(team, request('startMerge'))).rejects.toThrow(
+    /already running[\s\S]*only if they ask to merge regardless[\s\S]* M a\.ts/,
+  )
+  vi.mocked(mergeSourceChanges).mockResolvedValueOnce([' M b.ts'])
+  await expect(
+    preflightLeadMerge(
+      team,
+      request('startMerge', 'starting', null, {
+        commitSource: [' M a.ts'],
+        instruction: 'Commit a.ts',
+      }),
+    ),
+  ).rejects.toThrow(' M b.ts')
+  vi.mocked(mergeSourceChanges).mockResolvedValueOnce([])
+  await expect(
+    preflightLeadMerge(
+      team,
+      request('startMerge', 'starting', null, {
+        commitSource: [' M a.ts'],
+        instruction: 'Commit a.ts',
+      }),
+    ),
+  ).rejects.toThrow('without commitSource')
+})
+
+test('preflightLeadMerge leaves unknown destination worktrees as undefined for Auto checks', async () => {
+  const { taskOfWorktree } = await import('./launchStage')
+  const { preflightLeadMerge } = await import('./leadStages')
+  vi.mocked(gitWorktrees).mockResolvedValueOnce([
+    { path: '/p', branch: 'feature' },
+    { path: '/external', branch: 'main' },
+  ] as Awaited<ReturnType<typeof gitWorktrees>>)
+  vi.mocked(taskOfWorktree).mockReturnValueOnce(undefined)
+  vi.mocked(refuseWhileAutoRuns).mockImplementation((_projectId, task) => {
+    if (task === null) throw new Error('Auto is running in the project folder.')
+  })
+  try {
+    await expect(preflightLeadMerge(team, request('startMerge'))).resolves.toMatchObject({
+      destination: 'main',
+    })
+    expect(refuseWhileAutoRuns).toHaveBeenCalledWith('p', 't1')
+    expect(refuseWhileAutoRuns).toHaveBeenCalledWith('p', undefined)
+  } finally {
+    vi.mocked(refuseWhileAutoRuns).mockReset()
+  }
+})
+
+test('preflightLeadMerge bounds oversized uncommitted file lists', async () => {
+  const { preflightLeadMerge } = await import('./leadStages')
+  const many = Array.from({ length: 2000 }, (_, i) => ` M src/deeply/nested/path/file-${i}.ts`)
+  vi.mocked(mergeSourceChanges).mockResolvedValueOnce(many)
+  let caught = ''
+  try {
+    await preflightLeadMerge(team, request('startMerge'))
+  } catch (error) {
+    caught = String(error)
+  }
+  expect(caught).toContain('2000 uncommitted changes')
+  expect(caught).toContain('too many to list')
+  expect(new TextEncoder().encode(caught).length).toBeLessThan(64 * 1024)
+})
+
+test('confirmed merge reuses its saved citation even after the prompt leaves the open chat', async () => {
+  saveConfirmation(confirmationKey(team, request('startMerge')), {
+    source: 'feature',
+    destination: 'main',
+    confirmed: true,
+    cited: 'Earlier chat approval',
+  })
+  await startLeadStage(
+    team,
+    request('startMerge', 'starting', null, {
+      mergeAnyway: true,
+      instruction: 'Earlier chat approval',
+    }),
+  )
+  expect(startMerge).toHaveBeenCalledOnce()
+  expect(logSimple).toHaveBeenCalledWith(
+    'p',
+    null,
+    expect.objectContaining({ cited: 'Earlier chat approval' }),
   )
 })
 

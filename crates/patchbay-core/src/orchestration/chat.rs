@@ -2121,6 +2121,14 @@ fn command_inner(
                                 .map(String::from)
                         })
                         .flatten();
+                    if action.is_stage() {
+                        let worktree = request_worktree(&t, &settings).map(str::to_owned);
+                        supersede_pending_merges(
+                            &mut t,
+                            worktree.as_deref(),
+                            &format!("Superseded by newer stage request {id}."),
+                        )?;
+                    }
                     t.requests.push(WorkflowRequest {
                         id,
                         council_run: None,
@@ -2972,10 +2980,52 @@ fn request_worktree<'a>(team: &'a Team, settings: &'a serde_json::Value) -> Opti
         .or(team.task.as_deref())
 }
 
+/// Whether a `startMerge` request is still awaiting the user's in-Chat confirmation.
+pub(super) fn awaits_merge_confirmation(request: &WorkflowRequest) -> bool {
+    request.action == WorkflowAction::StartMerge
+        && matches!(
+            request.state,
+            WorkflowState::Queued | WorkflowState::Waiting
+        )
+        && (request
+            .settings
+            .get("mergeAnyway")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+            || request
+                .settings
+                .get("commitSource")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|items| !items.is_empty()))
+}
+
+fn supersede_pending_merges(team: &mut Team, worktree: Option<&str>, reason: &str) -> Result<()> {
+    let ids: Vec<String> = team
+        .requests
+        .iter()
+        .filter(|r| awaits_merge_confirmation(r) && request_worktree(team, &r.settings) == worktree)
+        .map(|r| r.id.clone())
+        .collect();
+    for id in ids {
+        if let Some(req) = team.requests.iter_mut().find(|r| r.id == id) {
+            req.state = WorkflowState::Failed;
+            req.result = Some(reason.to_owned());
+        }
+        append_passive(
+            team,
+            format!("workflow-{id}"),
+            format!("Workflow {id}: failed. {reason}"),
+        )?;
+    }
+    Ok(())
+}
+
 /// One stage at a time in each worktree; the project's lead can run stages in several at once.
+/// An unanswered merge confirmation does not block newer stage requests, which supersede it.
 pub(super) fn stage_active(team: &Team, worktree: Option<&str>) -> bool {
     team.requests.iter().any(|r| {
         r.action.is_stage()
+            && !awaits_merge_confirmation(r)
             && request_worktree(team, &r.settings) == worktree
             && matches!(
                 r.state,
@@ -3097,13 +3147,17 @@ pub fn control(
                     })
                     .ok_or_else(|| anyhow!("No failed council to retry"))?;
                 let settings = previous.settings.clone();
-                ensure!(
-                    !stage_active(&t, request_worktree(&t, &settings)),
-                    STAGE_ACTIVE
-                );
+                let worktree = request_worktree(&t, &settings).map(str::to_owned);
+                ensure!(!stage_active(&t, worktree.as_deref()), STAGE_ACTIVE);
                 t.council.validate(&t.presets)?;
+                let id = new_id();
+                supersede_pending_merges(
+                    &mut t,
+                    worktree.as_deref(),
+                    &format!("Superseded by newer stage request {id}."),
+                )?;
                 t.requests.push(WorkflowRequest {
-                    id: new_id(),
+                    id,
                     action: WorkflowAction::StartCouncilReview,
                     settings,
                     state: WorkflowState::Queued,
@@ -3300,6 +3354,18 @@ pub fn control(
                             || !stage_active(&t, request_worktree(&t, &request.settings)),
                         "Another stage is under way in that worktree. Discard this one or wait for it."
                     );
+                    let worktree = request
+                        .action
+                        .is_stage()
+                        .then(|| request_worktree(&t, &request.settings).map(str::to_owned));
+                    // Supersede before queueing so a released confirmable merge does not match itself.
+                    if let Some(worktree) = worktree {
+                        supersede_pending_merges(
+                            &mut t,
+                            worktree.as_deref(),
+                            &format!("Superseded by released stage request {id}."),
+                        )?;
+                    }
                     let request = t.requests.iter_mut().find(|r| &r.id == id).unwrap();
                     request.state = WorkflowState::Queued;
                     request.result = None;
@@ -3870,7 +3936,7 @@ Run each command below as {cli}.
   - `startBuild` settings: `{agent: optional-preset-id, model: optional-model-id}`. Starts one implementation agent for this worktree's saved plan. Pass `agent` or `model` only when the user names one. Wait for its durable result, then inspect the work.
   - `startReview` settings: `{base: optional-branch-name, focus: optional-review-focus, reviewers: optional-[preset-id | {agent, model?}]}`. Starts the configured reviewers (or the named `reviewers` only when the user names them) against `base`, else the branch's last review base, else its merge destination. The result names the base and reviewers used. Wait for it, then report the verdict and each finding by its 1-based number matching Patchbay's Review view (`#1`, `#2`, …; one line per finding with severity, file, problem), and mention any saved diff comments or skipped findings. Chat does not show the report, so your summary is all the user sees there. It does not authorize fixes or merges.
   - `startFix` settings: `{findings?: number[], skip?: number[], notes?: Record<string, string>, worktree?: string, agent?: preset-id, model?: model-id}`. Starts a fix agent on the newest review of this worktree's branch made in this worktree. Passing `findings` fixes only those numbers and skips the rest; `skip` skips specific numbers; `notes` maps a finding number (as a string) to an optional note for Fix. Omitting `findings`/`skip` uses the saved selection and diff line comments from Review. A clean review with no diff comments has nothing to fix. Pass `agent` or `model` only when the user names one. Wait for its durable result, then inspect the work.
-  - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list, mergeAnyway: optional-true, instruction: required-user-message, agent: optional-preset-id, model: optional-model-id}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. Every merge requires `instruction`. Quote standing permission such as "merge when both are clean" from the message that gave it only when its conditions hold. For uncommitted changes pass exactly the reported entries as `commitSource`. For a review blocker prefer `startReview`, or use `mergeAnyway: true` if requested. Patchbay asks the user to confirm either exception. Do not ask twice or retry after a decline unless the user asks. Pass `agent` or `model` only when the user names one. A confirmed merge arrives as a note with the next message rather than waking you: mention it in your next reply.
+  - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list, mergeAnyway: optional-true, instruction: required-user-message, agent: optional-preset-id, model: optional-model-id}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. Every merge requires `instruction`. Quote standing permission such as "merge when both are clean" from the message that gave it only when its conditions hold. For uncommitted changes pass exactly the reported entries as `commitSource`. For a review blocker prefer `startReview`, or use `mergeAnyway: true` if requested. Patchbay asks the user to confirm either exception; a newer stage request in that worktree supersedes an unanswered confirmation. Do not ask twice or retry after a decline unless the user asks. Pass `agent` or `model` only when the user names one. A confirmed merge arrives as a note with the next message rather than waking you: mention it in your next reply.
   - `startPlan`, `startBuild`, `startReview`, `startFix`, `startMerge`, `startCouncilReview` and `startAuto` also take `worktree` (a worktree id from `agent team`) to run in that worktree. Without it they run in the project folder.
   - Only one `startPlan`, `startBuild`, `startFix`, `startReview`, `startCouncilReview` or `startMerge` can be active at a time in each worktree.
   - `startAuto` requires `instruction` quoting a user message from this conversation for `merge.cleanup: "delete"`. It accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode: ask, destinationBranch, cleanup}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge. Name it only when the user asks: keep and delete always win, while `autoWorktreeCleanup` decides for ask or none), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background, except for a story imported from a tracker (`importedFrom` in `agent stories`), whose run is never autonomous and asks the user its questions); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Never automatically enable merge approval bypass. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or `needs user` (a paused run waits for the user; it is not a failure). Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
@@ -4379,17 +4445,17 @@ fn hold_requests(t: &mut Team) {
     }
 }
 const TASK_HELD_DROPPED: &str = "Dropped: work paused or stopped before it started. Request it again only if the user still wants it.";
-/// Held requests left from a conversation the user cleared or a task that finished: they fail
-/// quietly, so Leftover work never offers them in the new conversation.
+/// Held requests and unanswered merge confirmations left from a conversation the user cleared or
+/// a task that finished: they fail quietly, so Leftover work and the new chat never surface them.
 fn drop_held(t: &mut Team) {
     for r in &mut t.requests {
-        if r.state == WorkflowState::Held {
+        if r.state == WorkflowState::Held || awaits_merge_confirmation(r) {
             r.state = WorkflowState::Failed;
             r.result = Some(HELD_DROPPED.into());
         }
     }
 }
-const HELD_DROPPED: &str = "Dropped: it was held when the user cleared the conversation, finished the task or its lead retired.";
+const HELD_DROPPED: &str = "Dropped: it was held or awaiting confirmation when the user cleared the conversation, finished the task or its lead retired.";
 /// The agent ended a turn since `started_ms` and waits at its prompt, so its stage is done and
 /// stopping it would only lose its result. Mirrors the desktop's `agentTurnEnded`: only `review`
 /// counts, since a fresh agent can report `idle` before its first turn, and a self-reported end
@@ -15332,5 +15398,338 @@ mod tests {
             err.contains("legacyExtra") && err.contains("agent"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn compact_summary_shows_problem_sessions_for_unfinished_auto_runs() {
+        let f = Fixture::new();
+        let mut active_failed = f.lead.clone();
+        active_failed.id = "auto-crashed".into();
+        let snap = active_failed.snapshot.as_mut().unwrap();
+        snap.running = false;
+        snap.exit_code = Some(1);
+        let mut done_failed = active_failed.clone();
+        done_failed.id = "auto-done-crashed".into();
+
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.auto_catalog = serde_json::json!({
+                "allowAutonomous": false,
+                "runs": [
+                    {
+                        "runId": "r1",
+                        "ownershipId": "o1",
+                        "status": "paused",
+                        "sessions": ["auto-crashed"]
+                    },
+                    {
+                        "runId": "r2",
+                        "ownershipId": "o2",
+                        "status": "done",
+                        "sessions": ["auto-done-crashed"]
+                    }
+                ]
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        let summary = command_response(
+            &f.dir,
+            &f.project,
+            &f.auth(),
+            &[f.lead.clone(), active_failed, done_failed],
+            Command::Inspect {
+                full: false,
+                item: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(summary["problemSessionsNotShown"], 1);
+        let ids: Vec<_> = summary["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"auto-crashed"), "{ids:?}");
+        assert!(!ids.contains(&"auto-done-crashed"), "{ids:?}");
+    }
+
+    #[test]
+    fn newer_stage_supersedes_unanswered_merge_confirmation() {
+        let f = Fixture::new();
+        let load = || modify(&f.dir, |s| Ok(team(s, "p", &f.team.id)?.clone())).unwrap();
+        f.cmd(Command::Request {
+            id: "merge-1".into(),
+            action: "startMerge".into(),
+            settings: serde_json::json!({
+                "mergeAnyway": true,
+                "instruction": "Merge anyway"
+            }),
+        })
+        .unwrap();
+        assert!(!stage_active(&load(), None));
+
+        // An invalid stage request leaves the pending merge confirmation untouched.
+        assert!(
+            f.cmd(Command::Request {
+                id: "bad-plan".into(),
+                action: "startPlan".into(),
+                settings: serde_json::json!({ "goal": "   " }),
+            })
+            .is_err()
+        );
+        assert_eq!(load().requests[0].state, WorkflowState::Queued);
+
+        // A valid stage request supersedes the unanswered merge confirmation.
+        f.cmd(Command::Request {
+            id: "review-1".into(),
+            action: "startReview".into(),
+            settings: serde_json::json!({}),
+        })
+        .unwrap();
+        let saved = load();
+        let merge = saved.requests.iter().find(|r| r.id == "merge-1").unwrap();
+        assert_eq!(merge.state, WorkflowState::Failed);
+        assert!(
+            merge
+                .result
+                .as_deref()
+                .is_some_and(|r| r.contains("Superseded by newer stage request review-1"))
+        );
+        assert!(
+            saved
+                .messages
+                .iter()
+                .any(|m| m.id == "workflow-merge-1" && m.passive)
+        );
+        // A non-confirmation stage now blocks subsequent stages.
+        assert!(stage_active(&saved, None));
+        assert!(
+            f.cmd(Command::Request {
+                id: "plan-2".into(),
+                action: "startPlan".into(),
+                settings: serde_json::json!({ "goal": "Plan next" }),
+            })
+            .is_err()
+        );
+
+        // Releasing a held stage also supersedes an unanswered commitSource merge confirmation.
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.requests
+                .iter_mut()
+                .find(|r| r.id == "review-1")
+                .unwrap()
+                .state = WorkflowState::Completed;
+            t.requests.push(WorkflowRequest {
+                id: "held-plan".into(),
+                action: WorkflowAction::StartPlan,
+                settings: serde_json::json!({ "goal": "Later" }),
+                state: WorkflowState::Held,
+                result: None,
+                council: None,
+                council_run: None,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+                created_ms: Some(1),
+            });
+            Ok(())
+        })
+        .unwrap();
+        f.cmd(Command::Request {
+            id: "merge-2".into(),
+            action: "startMerge".into(),
+            settings: serde_json::json!({
+                "commitSource": [" M a.ts"],
+                "instruction": "Commit and merge"
+            }),
+        })
+        .unwrap();
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::ReleaseHeld {
+                ids: vec!["held-plan".into()],
+            },
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+        let saved = load();
+        assert_eq!(
+            saved
+                .requests
+                .iter()
+                .find(|r| r.id == "merge-2")
+                .unwrap()
+                .state,
+            WorkflowState::Failed
+        );
+        assert_eq!(
+            saved
+                .requests
+                .iter()
+                .find(|r| r.id == "held-plan")
+                .unwrap()
+                .state,
+            WorkflowState::Queued
+        );
+    }
+
+    #[test]
+    fn releasing_held_merge_confirmation_keeps_it_queued() {
+        let f = Fixture::new();
+        let load = || modify(&f.dir, |s| Ok(team(s, "p", &f.team.id)?.clone())).unwrap();
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.requests.push(WorkflowRequest {
+                id: "old-confirm".into(),
+                action: WorkflowAction::StartMerge,
+                settings: serde_json::json!({
+                    "mergeAnyway": true,
+                    "instruction": "Merge anyway"
+                }),
+                state: WorkflowState::Waiting,
+                result: None,
+                council: None,
+                council_run: None,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+                created_ms: Some(1),
+            });
+            t.requests.push(WorkflowRequest {
+                id: "held-merge".into(),
+                action: WorkflowAction::StartMerge,
+                settings: serde_json::json!({
+                    "commitSource": [" M a.ts"],
+                    "instruction": "Commit and merge"
+                }),
+                state: WorkflowState::Held,
+                result: None,
+                council: None,
+                council_run: None,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+                created_ms: Some(2),
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        control(
+            &f.dir,
+            "p",
+            &f.team.id,
+            Control::ReleaseHeld {
+                ids: vec!["held-merge".into()],
+            },
+            std::slice::from_ref(&f.lead),
+        )
+        .unwrap();
+
+        let saved = load();
+        let old = saved
+            .requests
+            .iter()
+            .find(|r| r.id == "old-confirm")
+            .unwrap();
+        assert_eq!(old.state, WorkflowState::Failed);
+        assert!(
+            old.result
+                .as_deref()
+                .is_some_and(|r| r.contains("Superseded by released stage request held-merge"))
+        );
+        let released = saved
+            .requests
+            .iter()
+            .find(|r| r.id == "held-merge")
+            .unwrap();
+        assert_eq!(released.state, WorkflowState::Queued);
+        assert!(released.result.is_none());
+    }
+
+    #[test]
+    fn drop_held_clears_pending_merge_confirmations_quietly() {
+        let f = Fixture::new();
+        let load = || modify(&f.dir, |s| Ok(team(s, "p", &f.team.id)?.clone())).unwrap();
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.requests.push(WorkflowRequest {
+                id: "confirm-merge".into(),
+                action: WorkflowAction::StartMerge,
+                settings: serde_json::json!({
+                    "mergeAnyway": true,
+                    "instruction": "Merge anyway"
+                }),
+                state: WorkflowState::Queued,
+                result: None,
+                council: None,
+                council_run: None,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+                created_ms: Some(1),
+            });
+            t.requests.push(WorkflowRequest {
+                id: "clean-merge".into(),
+                action: WorkflowAction::StartMerge,
+                settings: serde_json::json!({ "instruction": "Merge when clean" }),
+                state: WorkflowState::Queued,
+                result: None,
+                council: None,
+                council_run: None,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+                created_ms: Some(2),
+            });
+            t.requests.push(WorkflowRequest {
+                id: "running-confirm".into(),
+                action: WorkflowAction::StartMerge,
+                settings: serde_json::json!({
+                    "mergeAnyway": true,
+                    "instruction": "Merge anyway"
+                }),
+                state: WorkflowState::Running,
+                result: None,
+                council: None,
+                council_run: None,
+                follow: None,
+                chat_id: None,
+                chat_title: None,
+                created_ms: Some(3),
+            });
+            let before = t.messages.len();
+            drop_held(t);
+            assert_eq!(t.messages.len(), before);
+            Ok(())
+        })
+        .unwrap();
+
+        let saved = load();
+        let pending = saved
+            .requests
+            .iter()
+            .find(|r| r.id == "confirm-merge")
+            .unwrap();
+        assert_eq!(pending.state, WorkflowState::Failed);
+        assert_eq!(pending.result.as_deref(), Some(HELD_DROPPED));
+        let clean = saved
+            .requests
+            .iter()
+            .find(|r| r.id == "clean-merge")
+            .unwrap();
+        assert_eq!(clean.state, WorkflowState::Queued);
+        let running = saved
+            .requests
+            .iter()
+            .find(|r| r.id == "running-confirm")
+            .unwrap();
+        assert_eq!(running.state, WorkflowState::Running);
     }
 }

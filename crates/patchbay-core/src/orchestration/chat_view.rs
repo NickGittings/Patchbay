@@ -26,13 +26,17 @@ fn auto_runs(team: &Team) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
+fn is_unfinished_auto_run(run: &Value) -> bool {
+    let status = run.get("status").and_then(Value::as_str).unwrap_or("");
+    !matches!(status, "" | "done" | "stopped" | "failed")
+}
+
 fn auto_run_unfinished(runs: &[Value], ownership_or_run: &str) -> bool {
     runs.iter().any(|run| {
         let id = run.get("runId").and_then(Value::as_str);
         let owner = run.get("ownershipId").and_then(Value::as_str);
-        let status = run.get("status").and_then(Value::as_str).unwrap_or("");
         (id == Some(ownership_or_run) || owner == Some(ownership_or_run))
-            && !matches!(status, "" | "done" | "stopped" | "failed")
+            && is_unfinished_auto_run(run)
     })
 }
 
@@ -453,6 +457,12 @@ pub(crate) fn inspect_payload(
         .iter()
         .filter(|m| m.state == DeliveryState::Pending)
         .count();
+
+    for run in runs.iter().filter(|run| is_unfinished_auto_run(run)) {
+        if let Some(ids) = run.get("sessions").and_then(Value::as_array) {
+            active_ids.extend(ids.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+    }
 
     let mut hidden = 0usize;
     let compact_sessions: Vec<_> = sessions

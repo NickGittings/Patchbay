@@ -4,12 +4,14 @@ import { autoRun, pauseAuto, PAUSED_BY_LEAD, resumeAuto, stopAuto } from './auto
 import { canContinueAuto, STATUS_LABELS } from './autoSettings'
 import {
   controlTeam,
+  PENDING_REQUESTS,
   readChatTeams,
   teamFor,
   UNSETTLED_REQUESTS,
   useChatTeams,
   type ChatTeam,
 } from './chatTeams'
+import { needsConfirmation } from './leadConfirm'
 import { LEAD_STAGE_ACTIONS } from './leadStageRun'
 import type { ProviderRun } from './orchestration'
 import { recordAutoControl, type AutoControl } from './stageRecord'
@@ -180,7 +182,12 @@ export function releasableHeld(team: ChatTeam, ids: string[]) {
     typeof settings.worktree === 'string' ? settings.worktree : team.task
   const busy = new Set(
     (team.requests ?? [])
-      .filter((r) => STAGE_ACTIONS.includes(r.action) && UNSETTLED_REQUESTS.includes(r.state))
+      .filter(
+        (r) =>
+          STAGE_ACTIONS.includes(r.action) &&
+          UNSETTLED_REQUESTS.includes(r.state) &&
+          !(needsConfirmation(r) && PENDING_REQUESTS.includes(r.state)),
+      )
       .map((r) => where(r.settings)),
   )
   const ready: string[] = []
