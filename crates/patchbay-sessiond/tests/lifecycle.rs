@@ -78,7 +78,24 @@ fn independent_service_survives_clients_and_serializes_startup() {
     while dir.join("endpoint.json").exists() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(25));
     }
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("sessions.json")).unwrap()).unwrap();
+    assert_eq!(saved[&id]["snapshot"]["data"], "");
+    assert!(
+        dir.join("session-output")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_some()
+    );
     let mut restarted = Client::ensure(&dir, helper).unwrap();
+    let flushed: Option<Snapshot> = restarted
+        .call(Request::Snapshot {
+            id: id.clone(),
+            output_limit: None,
+        })
+        .unwrap();
+    assert!(flushed.unwrap().data.starts_with(&after.data));
     assert_ne!(restarted.instance, instance);
     let records: Vec<Record> = restarted.call(Request::List).unwrap();
     assert_eq!(records.len(), 1);
@@ -603,5 +620,10 @@ fn damaged_history_reports_startup_failure_before_timeout_and_reconnects() {
         .unwrap()
         .call::<()>(Request::Shutdown { stop_running: true })
         .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while dir.join("endpoint.json").exists() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

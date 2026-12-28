@@ -1,5 +1,5 @@
 //! Session transport for chat coordination. All durable scheduling decisions live in core.
-use crate::orchestration::{RESTORED, drive};
+use crate::orchestration::{drive, restored};
 use crate::{AppState, CmdResult, blocking, err, task_repo};
 use patchbay_core::{
     orchestration::{
@@ -24,12 +24,19 @@ fn target(root: &Path, task: Option<&str>) -> CmdResult<PathBuf> {
         "Chat teams need a supported Git repository; continue locally in the lead terminal".into()
     })
 }
+#[derive(serde::Serialize)]
+pub struct ChatPoll {
+    revision: String,
+    teams: Option<Vec<Team>>,
+    runs: Option<Vec<orchestration::Run>>,
+}
 #[tauri::command]
 pub async fn chat_teams(
+    known: Option<String>,
     window: WebviewWindow,
     project_id: String,
     state: State<'_, AppState>,
-) -> CmdResult<Vec<Team>> {
+) -> CmdResult<ChatPoll> {
     crate::main_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
@@ -38,12 +45,32 @@ pub async fn chat_teams(
         let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
-        let (teams, first) =
-            RESTORED
-                .lock()
-                .unwrap()
-                .reconcile_chat(&root, &project_id, &records, sampled_ms)?;
-        if !first {
+        use orchestration::poll;
+        let slot = restored(&project_id);
+        let before = poll::revision(&root).map_err(err)?;
+        let key = poll::records_key(&records, &project_id).map_err(err)?;
+        let pass = {
+            let mut state = slot.lock().unwrap();
+            if state
+                .idle
+                .as_ref()
+                .is_some_and(|(rev, k)| *rev == before && *k == key)
+            {
+                if known.as_ref() == Some(&before) {
+                    return Ok(ChatPoll {
+                        revision: before,
+                        teams: None,
+                        runs: None,
+                    });
+                }
+                None
+            } else {
+                state.idle = None;
+                Some(state.reconcile_chat(&root, &project_id, &records, sampled_ms)?)
+            }
+        };
+        let first = pass.as_ref().is_some_and(|(_, first)| *first);
+        if let Some((teams, false)) = pass {
             for team in &teams {
                 let mut call = |mut request: Request| {
                     if let Request::NewConversation { spec, metadata, .. } = &mut request {
@@ -93,7 +120,22 @@ pub async fn chat_teams(
                 chat::deliver(&root, &project_id, &team.id, &fresh, &mut call).map_err(err)?;
             }
         }
-        chat::list(&root, &project_id).map_err(err)
+        let (revision, teams, runs) = poll::snapshot(&root, &project_id).map_err(err)?;
+        if !first
+            && revision == before
+            && poll::settled_for_polling(&teams, &runs, &records, sampled_ms)
+        {
+            let mut state = slot.lock().unwrap();
+            if state.is_paused() {
+                state.idle = Some((revision.clone(), key));
+            }
+        }
+        let changed = known.as_ref() != Some(&revision);
+        Ok(ChatPoll {
+            revision,
+            teams: changed.then_some(teams),
+            runs: changed.then_some(runs),
+        })
     })
     .await
 }
@@ -111,8 +153,9 @@ pub async fn chat_team_initialize(
         let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
-        let mut restored = RESTORED.lock().unwrap();
-        if !restored.is_paused(&project_id) {
+        let slot = restored(&project_id);
+        let mut restored = slot.lock().unwrap();
+        if !restored.is_paused() {
             restored.reconcile(&root, &project_id, &records, sampled_ms)?;
         }
         drop(restored);
@@ -759,7 +802,7 @@ mod tests {
         restored
             .reconcile(&repo.0, "p", &records, orchestration::now_ms())
             .unwrap();
-        assert!(restored.is_paused("p"));
+        assert!(restored.is_paused());
         let teams = chat::list(&repo.0, "p").unwrap();
         assert_eq!(teams[0].requests[0].state, chat::WorkflowState::Uncertain);
 
@@ -801,7 +844,7 @@ mod tests {
                 .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
                 .is_err()
         );
-        assert!(restored.is_paused("p"));
+        assert!(restored.is_paused());
         let paused = chat::list(&repo.0, "p").unwrap();
         assert_eq!(paused[0].state, orchestration::State::Paused);
         assert_eq!(
@@ -832,10 +875,10 @@ mod tests {
             .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
             .unwrap();
         assert!(first);
-        assert!(restored.is_paused("p"));
+        assert!(restored.is_paused());
 
-        restored.forget("p");
-        assert!(!restored.is_paused("p"));
+        restored.forget();
+        assert!(!restored.is_paused());
         let (_, again) = restored
             .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
             .unwrap();
@@ -847,12 +890,12 @@ mod tests {
         let (repo, _, _) = team_with_failed_job(JobState::Failed);
         let mut restored = crate::orchestration::Restored::default();
         let running = restored.drive(&repo.0, "p").unwrap();
-        restored.release("p");
+        restored.release();
         let reopened = restored.drive(&repo.0, "p").unwrap();
         assert!(std::sync::Arc::ptr_eq(&running, &reopened));
 
         // Closed for good, the last command gives the lock up.
-        restored.release("p");
+        restored.release();
         drop((running, reopened));
         assert!(
             orchestration::drive_as(&repo.0, "p", "other-process")
@@ -869,7 +912,7 @@ mod tests {
         scoped
             .closed
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        RESTORED.lock().unwrap().release("closing");
+        restored("closing").lock().unwrap().release();
         assert!(drive(&scoped, &repo.0, "closing").is_err());
         assert!(
             orchestration::drive_as(&repo.0, "closing", "other-process")
@@ -888,7 +931,7 @@ mod tests {
             .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
             .unwrap();
         assert!(first);
-        assert!(restored.is_paused("p"));
+        assert!(restored.is_paused());
         let (_, second) = restored
             .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
             .unwrap();
@@ -896,10 +939,10 @@ mod tests {
 
         // Releasing and re-acquiring in the same process preserves restore state.
         drop(d1);
-        restored.release("p");
+        restored.release();
         let d2 = restored.drive(&repo.0, "p").unwrap();
         assert!(!d2.taken_over());
-        assert!(restored.is_paused("p"));
+        assert!(restored.is_paused());
         let (_, after_reopen) = restored
             .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
             .unwrap();
@@ -907,7 +950,7 @@ mod tests {
 
         // Another process taking over while released causes the next drive here to forget state.
         drop(d2);
-        restored.release("p");
+        restored.release();
         let other = orchestration::drive_as(&repo.0, "p", "other-process")
             .unwrap()
             .unwrap();
@@ -919,7 +962,7 @@ mod tests {
 
         let d3 = restored.drive(&repo.0, "p").unwrap();
         assert!(d3.taken_over());
-        assert!(!restored.is_paused("p"));
+        assert!(!restored.is_paused());
         let (_, after_takeover) = restored
             .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
             .unwrap();

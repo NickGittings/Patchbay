@@ -554,6 +554,8 @@ settings in session summaries. Retried reset identities launch only once, and st
 cannot replace a newer process. A paused team can resume a queued replacement even if its old lead
 session has been removed, provided the replacement has a saved launch template or retained session.
 
+Coordination is polled once per project, and settled messages and rounds move to an archive; see [Provider runs](provider-runs.md).
+
 `npm run check` covers team handoffs, history boundaries, background worktree routing and existing
 chat behavior. `node scripts/smoke-all.mjs chat-team chat-controls` exercises real session transport
 with disposable fake providers, authenticated report/code results, existing-agent information requests,

@@ -18,8 +18,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod briefing;
+pub(crate) mod operations;
+mod output;
 pub(crate) use briefing::PendingBriefing;
 pub use briefing::with_pending_briefing;
+use operations::{Reservation, project as project_key, repos, task as task_key};
 
 // Snapshots and live events retain final assistant replies as well as tool activity.
 // Protocol 10 added activity and generation-bound prompt delivery; 12 names each live reply's
@@ -66,7 +69,7 @@ const EVENT_CAP: usize = 8 * 1024 * 1024;
 pub const POLL_LIMIT: usize = 512;
 /// Earlier incarnations kept per session, oldest dropped first.
 const MAX_HISTORY: usize = 3;
-/// Output kept for earlier incarnations and in `sessions.json`. Live backlogs hold more for
+/// Output kept for earlier incarnations and on disk. Live backlogs hold more for
 /// replay, but persisting them in full would rewrite several MiB per session on every save.
 const PERSISTED_OUTPUT: usize = 512 * 1024;
 /// How much of a finished run's output is searched for a provider's resume hint.
@@ -1365,7 +1368,8 @@ pub struct Service {
     /// since a launch holds `operation` throughout. Summaries list that request only once
     /// its spawn succeeded, so a lookup by request id never reports a launch that may
     /// still fail and be rolled back.
-    spawning: Mutex<Option<(String, String)>>,
+    spawning: Mutex<HashMap<String, Reservation>>,
+    spawned: std::sync::Condvar,
     builds: crate::build::Reservations,
     events: Mutex<Events>,
     viewers: Mutex<BTreeMap<String, Vec<Viewer>>>,
@@ -1375,10 +1379,12 @@ pub struct Service {
     exited: Mutex<Vec<String>>,
     confirmed: Mutex<Vec<(String, u64, Adapter, String)>>,
     maintenance: Mutex<HashMap<String, MaintenanceLease>>,
-    operation: Mutex<()>,
+    operation: operations::Keys,
+    inputs: operations::Keys,
+    admission: Mutex<()>,
     submissions: Mutex<HashMap<String, (u64, u64)>>,
     bulk_stop: Mutex<()>,
-    persistence: Mutex<()>,
+    persistence: Mutex<output::Files>,
     instance: String,
     dir: PathBuf,
     /// Records, lifecycle or replies changed: persisted within `SAVE_DIRTY`.
@@ -1496,6 +1502,7 @@ fn damaged_floor(dir: &Path) -> Result<u64> {
 impl Service {
     fn load(dir: &Path) -> Result<Arc<Self>> {
         let mut records = read_records(&dir.join("sessions.json"))?;
+        let files = output::Files::load(dir, &mut records)?;
         for record in records.values_mut() {
             if record.briefing_backup.is_none() {
                 record.briefing_backup = crate::context::briefing_backup(&record.spec);
@@ -1537,6 +1544,7 @@ impl Service {
             actions: Mutex::default(),
             records: Mutex::new(records),
             spawning: Mutex::default(),
+            spawned: Default::default(),
             builds: crate::build::Reservations::load(dir),
             events: Mutex::default(),
             viewers: Mutex::default(),
@@ -1544,10 +1552,12 @@ impl Service {
             exited: Mutex::default(),
             confirmed: Mutex::default(),
             maintenance: Mutex::default(),
-            operation: Mutex::new(()),
+            operation: Default::default(),
+            inputs: Default::default(),
+            admission: Mutex::new(()),
             submissions: Mutex::default(),
             bulk_stop: Mutex::new(()),
-            persistence: Mutex::new(()),
+            persistence: Mutex::new(files),
             instance: uuid::Uuid::new_v4().to_string(),
             dir: dir.into(),
             dirty: AtomicBool::new(true),
@@ -1624,10 +1634,15 @@ impl Service {
             self.builds.cancel(None)?;
         }
         {
-            let _operation = self.operation.lock().unwrap();
-            anyhow::ensure!(stop_running || !self.pty.has_running(), SHUTDOWN_REFUSED);
+            let _operation = self.admission.lock().unwrap();
+            anyhow::ensure!(
+                stop_running
+                    || (!self.pty.has_running() && self.spawning.lock().unwrap().is_empty()),
+                SHUTDOWN_REFUSED
+            );
             self.stopping.store(true, Ordering::Release);
         }
+        self.operation.drain();
         // Launches now fail under the operation lock. Never hold that lock (or
         // the registry lock) while acquiring a project's graph lock.
         let actions: Vec<_> = self.actions.lock().unwrap().values().cloned().collect();
@@ -1645,7 +1660,7 @@ impl Service {
             }
             Ok(())
         })();
-        let _operation = self.operation.lock().unwrap();
+        let _operation = self.admission.lock().unwrap();
         self.stopping.store(false, Ordering::Release);
         result
     }
@@ -1687,6 +1702,7 @@ impl Service {
         })
     }
     /// Every record with its live snapshot, output included, for persistence.
+    #[cfg(test)]
     fn list(&self) -> Vec<Record> {
         self.records
             .lock()
@@ -1741,8 +1757,8 @@ impl Service {
             .map(|r| {
                 let mut request_ids = r.request_ids.clone();
                 if spawning
-                    .as_ref()
-                    .is_some_and(|(id, request)| *id == r.id && request_ids.last() == Some(request))
+                    .get(&r.id)
+                    .is_some_and(|pending| request_ids.last() == Some(&pending.request))
                 {
                     request_ids.pop();
                 }
@@ -1777,21 +1793,7 @@ impl Service {
             .collect()
     }
     fn persist(&self) -> Result<()> {
-        let _persistence = self.persistence.lock().unwrap();
-        let records: BTreeMap<_, _> = self
-            .list()
-            .into_iter()
-            .map(|mut r| {
-                if let Some(snapshot) = &mut r.snapshot {
-                    snapshot.keep_tail(PERSISTED_OUTPUT);
-                }
-                (r.id.clone(), r)
-            })
-            .collect();
-        let path = self.dir.join("sessions.json");
-        let bytes = serde_json::to_vec(&records)?;
-        let _ = recovery::keep_previous(&path);
-        atomic_write(&path, &bytes)
+        self.persistence.lock().unwrap().persist(self)
     }
     /// Consume dirty flags before writing so concurrent updates survive the save.
     fn save_if_due(
@@ -2015,7 +2017,16 @@ impl Service {
         self.pty
             .prepare_stop_until(&self.pty.current_runs(&ids, true), deadline);
         // Launches take the operation lock, so none of the task's can start meanwhile.
-        let _operation = self.operation.lock().unwrap();
+        let mut keys: Vec<_> = self
+            .records
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|r| r.metadata.task.as_deref() == Some(task))
+            .map(|r| project_key(&r.metadata.project_id))
+            .collect();
+        keys.push(task_key(task));
+        let _operation = self.operation(keys);
         let ids = task_ids();
         let runs = self.pty.begin_stop(|id| ids.iter().any(|i| i == id));
         self.pty.finish_stop_all(&runs)?;
@@ -2066,7 +2077,13 @@ impl Service {
         // works for resumed conversations, including native review follow-ups.
         let runtime_command =
             crate::context::runtime_command(metadata.kind, &spec.command, &spec.env)?;
-        let _operation = self.operation.lock().unwrap();
+        let mut keys = repos(&spec.cwd);
+        keys.push(project_key(&metadata.project_id));
+        if let Some(task) = &metadata.task {
+            keys.push(task_key(task));
+        }
+        let _operation = self.operation(keys);
+        let admission = self.admission.lock().unwrap();
         anyhow::ensure!(
             !self.stopping.load(Ordering::Acquire),
             "Sessions are stopping; retry after they finish"
@@ -2136,6 +2153,19 @@ impl Service {
                 .max_by_key(|r| r.spec.exclusive_cwd)
                 .map(|r| (r.metadata.name.clone(), r.spec.exclusive_cwd))
         };
+        let blocker = blocker.or_else(|| {
+            self.spawning
+                .lock()
+                .unwrap()
+                .values()
+                .find(|r| {
+                    (r.exclusive || spec.exclusive_cwd)
+                        && (!spec.manual || spec.exclusive_cwd)
+                        && (r.exclusive || r.purpose != crate::pty::LaunchPurpose::Chat)
+                        && folders_overlap(&cwd, &r.cwd)
+                })
+                .map(|r| (r.name.clone(), r.exclusive))
+        });
         if let Some((name, exclusive)) = blocker {
             if exclusive {
                 bail!("{WORKTREE_BUSY} by “{name}”; stop it there first");
@@ -2154,10 +2184,23 @@ impl Service {
                     && self.pty.is_running(&r.id)
             });
             anyhow::ensure!(
-                !running,
+                !running
+                    && !self
+                        .spawning
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .any(|r| r.adapter == Some(adapter)
+                            && r.conversation.as_ref() == Some(conversation)),
                 "Conversation is already running; reconnect instead"
             );
         }
+        self.spawning
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Reservation::new(&request, &metadata, &spec));
+        let ticket = operations::Ticket(self, id.clone());
+        drop(admission);
         // All validation and briefing preparation precedes stopping. Hold the operation
         // lock through stop/spawn so another window cannot replace the same slot between them.
         if mode.new_conversation()
@@ -2169,6 +2212,7 @@ impl Service {
             // made while it ran applies to it.
             self.pty.refresh_stop_command(&spec);
             if self.pty.stop_command_pending(&id, snapshot.generation) {
+                drop(ticket);
                 drop(_operation);
                 self.pty.prepare_stop(&[(id.clone(), snapshot.generation)]);
                 let result = self.start_with_command(
@@ -2254,7 +2298,7 @@ impl Service {
             .as_ref()
             .map_or_else(Vec::new, |r| r.request_ids.clone());
         // Under the records lock, so no summary sees the request before it is marked spawning.
-        *self.spawning.lock().unwrap() = Some((id.clone(), request.clone()));
+
         requests.push(request);
         // Only recent launches can be retried; older request ids are useless.
         requests.drain(..requests.len().saturating_sub(16));
@@ -2316,7 +2360,7 @@ impl Service {
         if let Err(e) = spawned {
             let mut records = self.records.lock().unwrap();
             let failed = records.remove(&id).unwrap();
-            *self.spawning.lock().unwrap() = None;
+
             if let Some(mut r) = previous {
                 r.history = failed.history;
                 r.history.truncate(previous_history_len);
@@ -2332,7 +2376,7 @@ impl Service {
             }
             return Err(e);
         }
-        *self.spawning.lock().unwrap() = None;
+        drop(ticket);
         // Trim only after success so a rejected launch preserves all of the old history.
         if let Some(r) = self.records.lock().unwrap().get_mut(&id) {
             trim_history(&mut r.history);
@@ -2842,7 +2886,7 @@ impl Service {
         text: String,
         force: bool,
     ) -> Result<()> {
-        let _operation = self.operation.lock().unwrap();
+        let _operation = self.input(&id)?;
         // Force accepts a confirmed working turn as well as a ready prompt; authority,
         // generation and the absence of a pending approval gate both writes.
         let check = |reserved: bool| -> Result<()> {
@@ -2921,7 +2965,7 @@ impl Service {
                 expected_branch,
                 action,
             } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation(repos(Path::new(&root)));
                 serde_json::to_value(crate::branches::apply_if_idle(
                     &root,
                     &expected_head,
@@ -2931,7 +2975,7 @@ impl Service {
                 )?)?
             }
             Request::MergeCleanup { project, request } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation(repos(Path::new(&project.root)));
                 crate::merges::cleanup_if_idle(&project, &request, &self.summaries())?;
                 serde_json::Value::Null
             }
@@ -2959,22 +3003,40 @@ impl Service {
             Request::AgentSession { token } => {
                 // Bind token and generation under the launch lock. A lookup cannot straddle
                 // replacement of a process in the same session slot.
-                let _operation = self.operation.lock().unwrap();
-                let records = self.records.lock().unwrap();
-                let found = records
-                    .values()
-                    .find(|r| {
+                let start = Instant::now();
+                let found = loop {
+                    let records = self.records.lock().unwrap();
+                    let Some(r) = records.values().find(|r| {
                         !token.is_empty()
                             && r.spec.env.get(crate::agent_bridge::TOKEN_ENV) == Some(&token)
-                    })
-                    .and_then(|r| {
-                        let snapshot = self.pty.snapshot_with(&r.id, 0)?;
-                        snapshot.running.then(|| AgentSession {
+                    }) else {
+                        break None;
+                    };
+                    let pending = self.spawning.lock().unwrap();
+                    if pending.contains_key(&r.id) {
+                        drop(records);
+                        drop(
+                            self.spawned
+                                .wait_timeout(
+                                    pending,
+                                    TIMEOUT
+                                        .checked_sub(start.elapsed())
+                                        .context("Agent launch timed out")?,
+                                )
+                                .unwrap(),
+                        );
+                        continue;
+                    }
+                    break self
+                        .pty
+                        .snapshot_with(&r.id, 0)
+                        .filter(|s| s.running)
+                        .map(|s| AgentSession {
                             id: r.id.clone(),
                             metadata: r.metadata.clone(),
-                            generation: snapshot.generation,
-                        })
-                    });
+                            generation: s.generation,
+                        });
+                };
                 serde_json::to_value(found)?
             }
             Request::History { id, incarnation } => {
@@ -2994,7 +3056,7 @@ impl Service {
             } => {
                 control.invalidate(&self.dir, &project_id, task.as_deref())?;
                 let cancel = matches!(*control, crate::build::Control::Cancel { .. });
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation(vec![project_key(&project_id)]);
                 let status =
                     control.apply(&self.dir, &project_id, task.as_deref(), &self.summaries())?;
                 if let Some(status) = &status {
@@ -3013,7 +3075,11 @@ impl Service {
                 root,
                 transition,
             } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation({
+                    let mut keys = repos(Path::new(&root));
+                    keys.push(project_key(&project_id));
+                    keys
+                });
                 crate::build::check_idle(&self.dir, &self.summaries(), |r| {
                     r.metadata.project_id == project_id && r.metadata.task == task
                 })?;
@@ -3140,7 +3206,7 @@ impl Service {
                 viewer,
                 generation,
             } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.input(&id)?;
                 anyhow::ensure!(
                     self.owns(client, &id, &viewer),
                     "Viewer does not have terminal authority"
@@ -3212,20 +3278,21 @@ impl Service {
                 let stop = || {
                     // A stop command can take a while; launches elsewhere needn't wait for it.
                     self.pty.prepare_stop(&runs);
-                    let _operation = self.operation.lock().unwrap();
+                    let _operation = self.operation(vec![self.session_key(&id)]);
                     self.pty.stop(&id);
+                    Ok::<_, anyhow::Error>(())
                 };
                 let actions =
                     project.and_then(|project| self.actions.lock().unwrap().get(&project).cloned());
                 if let Some(actions) = actions {
-                    actions.with_session_stop_guard(&id, stop);
+                    actions.with_session_stop_guard(&id, stop)?;
                     // Its stop command ran, so the stack no longer holds it (or, once empty,
                     // its components' scope).
                     if !self.pty.is_running(&id) {
                         actions.release_stopped(&runs);
                     }
                 } else {
-                    stop();
+                    stop()?;
                 }
                 serde_json::Value::Null
             }
@@ -3311,7 +3378,7 @@ impl Service {
                 self.resume_with_purpose(&id, request_id, None, manual, None)?,
             )?,
             Request::Forget { id } => {
-                let _operation = self.operation.lock().unwrap();
+                let _operation = self.operation(vec![self.session_key(&id)]);
                 anyhow::ensure!(
                     !self.pty.is_running(&id),
                     "Stop running work before forgetting it"
@@ -3341,7 +3408,7 @@ impl Service {
                 // Match graph launch's lock order: action state before service operation.
                 // Keep graph state held until the lease blocks every affected launch.
                 self.actions_for(&project_id).with_maintenance_guard(&ids, &component_ids, || {
-                    let _operation = self.operation.lock().unwrap();
+                    let _operation = self.operation(vec![project_key(&project_id)]);
                     self.check_maintenance_block(&project_id, &component_ids)?;
                     anyhow::ensure!(!self.records.lock().unwrap().values().any(|r| r.metadata.project_id == project_id && component_ids.contains(&r.metadata.component_id) && self.pty.is_running(&r.id)), "Stop this component's live sessions in every task before changing its folder or removing it");
                     let token = uuid::Uuid::new_v4().to_string();
@@ -3383,7 +3450,7 @@ impl Service {
                     .collect();
                 self.pty.run_stop_commands_together(&prepared);
                 let result = actions.with_maintenance_guard(&ids, &component_ids, || {
-                    let _operation = self.operation.lock().unwrap();
+                    let _operation = self.operation(vec![project_key(&project_id)]);
                     self.check_maintenance_block(&project_id, &component_ids)?;
                     let token = uuid::Uuid::new_v4().to_string();
                     self.maintenance.lock().unwrap().insert(
@@ -4294,8 +4361,35 @@ fn serve_with(
     })?;
     let token = Arc::new(endpoint.token);
     let mut idle = Instant::now();
-    let mut saved = Instant::now();
-    let mut saved_deferred = Instant::now();
+    let (finish, rx) = std::sync::mpsc::channel::<()>();
+    let saver = {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            let mut saved = Instant::now();
+            let mut saved_deferred = Instant::now();
+            while matches!(
+                rx.recv_timeout(Duration::from_millis(25)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                match service.save_if_due(
+                    saved.elapsed() >= SAVE_DIRTY,
+                    saved_deferred.elapsed() >= SAVE_DEFERRED,
+                    || service.persist(),
+                ) {
+                    Ok(true) => {
+                        saved = Instant::now();
+                        saved_deferred = Instant::now();
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("Session persistence failed: {e}");
+                        saved = Instant::now();
+                        saved_deferred = saved;
+                    }
+                }
+            }
+        })
+    };
     let mut owner_checked = Instant::now();
     let next = AtomicUsize::new(1);
     let mut accept_failures = 0_u32;
@@ -4335,22 +4429,6 @@ fn serve_with(
             }
         }
         service.capture_conversations();
-        match service.save_if_due(
-            saved.elapsed() >= SAVE_DIRTY,
-            saved_deferred.elapsed() >= SAVE_DEFERRED,
-            || service.persist(),
-        ) {
-            Ok(true) => {
-                saved = Instant::now();
-                saved_deferred = Instant::now();
-            }
-            Ok(false) => {}
-            Err(e) => {
-                eprintln!("Session persistence failed: {e}");
-                saved = Instant::now();
-                saved_deferred = saved;
-            }
-        }
         if owner_checked.elapsed() >= OWNER_CHECK {
             owner_checked = Instant::now();
             drop(service.watch_owner());
@@ -4385,6 +4463,8 @@ fn serve_with(
             std::thread::sleep(Duration::from_millis(25));
         }
     }
+    drop(finish);
+    saver.join().expect("session saver");
     service.capture_conversations();
     service.persist()?;
     match std::fs::remove_file(dir.join("endpoint.json")) {
@@ -4436,6 +4516,27 @@ fn serve_connection(
     service.disconnected(&client);
 }
 
+impl Record {
+    fn metadata_only(&self) -> Self {
+        let r = self;
+        Record {
+            id: r.id.clone(),
+            metadata: r.metadata.clone(),
+            spec: r.spec.clone(),
+            snapshot: r.snapshot.as_ref().map(Snapshot::without_data),
+            history: r.history.iter().map(Snapshot::without_data).collect(),
+            launch_command: r.launch_command.clone(),
+            restart_context: r.restart_context.clone(),
+            briefing_backup: r.briefing_backup.clone(),
+            role_briefed: false,
+            conversation_briefing: r.conversation_briefing.clone(),
+            interrupted: r.interrupted,
+            request_ids: r.request_ids.clone(),
+            handed_to: r.handed_to.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4461,6 +4562,154 @@ mod tests {
             event_size(&progress(Some(vec![step; 30]))),
             30 * 400 * 4 + 1024
         );
+    }
+    #[test]
+    fn output_migration_retries_and_preserves_unchanged_incarnations() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        seed_history(&service, &dir, 2);
+        let path = dir.join("sessions.json");
+        let folder = dir.join("session-output");
+        let mut records = service.records.lock().unwrap().clone();
+        for r in records.values_mut() {
+            r.snapshot.as_mut().unwrap().generation = 4;
+            for (i, h) in r.history.iter_mut().enumerate() {
+                h.generation = u64::try_from(i).unwrap() + 1;
+                h.data[0] = u8::try_from(i).unwrap();
+            }
+        }
+        let legacy = serde_json::to_vec(&records).unwrap();
+        atomic_write(&path, &legacy).unwrap();
+        std::fs::write(&folder, b"blocked").unwrap();
+        let migration = Service::load(&dir).unwrap();
+        assert!(migration.persist().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), legacy);
+        std::fs::remove_file(&folder).unwrap();
+        migration.persist().unwrap();
+        let mut old = read_records(&path).unwrap();
+        assert!(old["0"].history[0].data.is_empty());
+        let file = folder.join(format!(
+            "{}-4.out",
+            crate::workspace::session_id("output", "0", "")
+        ));
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        old.get_mut("1").unwrap().snapshot = records["1"].snapshot.clone();
+        old.get_mut("1")
+            .unwrap()
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .generation = 5;
+        atomic_write(&path, &serde_json::to_vec(&old).unwrap()).unwrap();
+        let upgraded = Service::load(&dir).unwrap();
+        for r in upgraded.list() {
+            assert_eq!(r.snapshot.unwrap().data, vec![b'x'; PERSISTED_OUTPUT]);
+            for h in r.history {
+                assert_eq!(u64::from(h.data[0]) + 1, h.generation);
+            }
+        }
+        upgraded.persist().unwrap();
+        upgraded.persist().unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            modified
+        );
+        std::fs::write(&file, b"bad").unwrap();
+        let damaged = Service::load(&dir).unwrap();
+        assert!(damaged.list()[0].snapshot.as_ref().unwrap().truncated);
+        damaged.persist().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"bad");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn output_persist_skips_empty_recreates_folder_and_isolates_unreadable_file() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        seed_history(&service, &dir, 2);
+        let folder = dir.join("session-output");
+        std::fs::create_dir_all(&folder).unwrap();
+        let empty_file = folder.join(format!(
+            "{}-1.out",
+            crate::workspace::session_id("output", "0", "")
+        ));
+        let bad_file = folder.join(format!(
+            "{}-1.out",
+            crate::workspace::session_id("output", "1", "")
+        ));
+        std::fs::write(
+            &empty_file,
+            b"{\"version\":99,\"startedMs\":1,\"end\":0,\"truncated\":false}\n",
+        )
+        .unwrap();
+        std::fs::write(&bad_file, b"future-or-corrupt").unwrap();
+        {
+            let mut records = service.records.lock().unwrap();
+            let zero = records.get_mut("0").unwrap().snapshot.as_mut().unwrap();
+            zero.data.clear();
+            zero.end = 0;
+            records.get_mut("0").unwrap().history.clear();
+            let non_empty = records.get_mut("1").unwrap();
+            non_empty.history.clear();
+            non_empty.snapshot.as_mut().unwrap().data = b"keep-me".to_vec();
+            non_empty.snapshot.as_mut().unwrap().end = 7;
+        }
+        service.persist().unwrap();
+        assert!(
+            std::fs::read(&empty_file)
+                .unwrap()
+                .starts_with(b"{\"version\":99")
+        );
+        assert_eq!(std::fs::read(&bad_file).unwrap(), b"future-or-corrupt");
+        let saved = read_records(&dir.join("sessions.json")).unwrap();
+        assert_eq!(saved["1"].snapshot.as_ref().unwrap().data, b"keep-me");
+        assert!(saved["0"].snapshot.as_ref().unwrap().data.is_empty());
+        // Deleting session-output while running recreates it on the next persist.
+        std::fs::remove_dir_all(&folder).unwrap();
+        {
+            let mut records = service.records.lock().unwrap();
+            let s = records.get_mut("0").unwrap().snapshot.as_mut().unwrap();
+            s.data = b"fresh".to_vec();
+            s.end = 5;
+        }
+        service.persist().unwrap();
+        assert!(folder.is_dir());
+        assert!(empty_file.is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn deleted_output_folder_rewrites_unchanged_output() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let service = Service::load(&dir).unwrap();
+        seed_history(&service, &dir, 1);
+        let folder = dir.join("session-output");
+        let file = folder.join(format!(
+            "{}-1.out",
+            crate::workspace::session_id("output", "0", "")
+        ));
+        {
+            let mut records = service.records.lock().unwrap();
+            let rec = records.get_mut("0").unwrap();
+            rec.history.clear();
+            let s = rec.snapshot.as_mut().unwrap();
+            s.data = b"saved-once".to_vec();
+            s.end = 10;
+        }
+        service.persist().unwrap();
+        assert!(file.is_file());
+        // Delete folder while running: unchanged output must be rewritten on the next persist.
+        std::fs::remove_dir_all(&folder).unwrap();
+        service.persist().unwrap();
+        assert!(file.is_file());
+        let reloaded = Service::load(&dir).unwrap();
+        assert_eq!(
+            reloaded.records.lock().unwrap()["0"]
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .data,
+            b"saved-once"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
     fn seed_history(service: &Service, dir: &Path, count: usize) {
         let snapshot = serde_json::json!({
@@ -6079,7 +6328,7 @@ mod tests {
                 )
                 .unwrap();
             assert!(started.elapsed() < Duration::from_millis(500));
-            assert!(f.service.operation.try_lock().is_ok());
+            assert!(f.service.admission.try_lock().is_ok());
             assert!(f.service.actions.try_lock().is_ok());
             let metadata = f
                 .service
@@ -7152,6 +7401,15 @@ mod tests {
         });
         waiting.recv_timeout(Duration::from_secs(5)).unwrap();
         let premature = result.recv_timeout(Duration::from_millis(100));
+        // Another project keeps launching and stopping while Git is held here.
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let other = overlapping(&service, move |service| {
+            let (mut metadata, spec) = restart_fixture(&elsewhere, "cat");
+            metadata.project_id = "other".into();
+            let id = service.start("other".into(), metadata, spec)?;
+            service.handle("1", Request::Stop { id })
+        });
         // Always release the hook before assertions, so a regression cannot leave Git hanging.
         std::fs::write(repo.join(".git/hooks/release"), "").unwrap();
         let checkout_result = checkout.join().unwrap().unwrap();
@@ -7179,6 +7437,160 @@ mod tests {
             matches!(premature, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
             "launch completed during checkout"
         );
+        other.expect("another project waited for Git").unwrap();
+    }
+
+    /// Run `work` on its own thread; `None` if something held elsewhere keeps it waiting.
+    fn overlapping<T: Send + 'static>(
+        service: &Arc<Service>,
+        work: impl FnOnce(&Arc<Service>) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let service = service.clone();
+        std::thread::spawn(move || tx.send(work(&service)));
+        rx.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_lookups_wait_only_for_their_own_launch() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let mut ids = Vec::new();
+        for project in ["a", "b"] {
+            let (mut metadata, mut spec) = restart_fixture(&dir, "cat");
+            metadata.project_id = project.into();
+            metadata.conversation_id = None;
+            spec.env
+                .insert(crate::agent_bridge::TOKEN_ENV.into(), project.into());
+            ids.push(service.start(project.into(), metadata, spec).unwrap());
+        }
+        let lookup = |token: &'static str| {
+            move |service: &Arc<Service>| -> Option<AgentSession> {
+                let token = token.into();
+                let found = service.handle("1", Request::AgentSession { token });
+                serde_json::from_value(found.unwrap()).unwrap()
+            }
+        };
+        // Everything a launch, a prompt and an interrupt of `a` hold, held at once.
+        let operation = service.operation(vec![project_key("a")]);
+        let input = service.input(&ids[0]).unwrap();
+        let (metadata, spec) = restart_fixture(&dir, "cat");
+        service
+            .spawning
+            .lock()
+            .unwrap()
+            .insert(ids[0].clone(), Reservation::new("next", &metadata, &spec));
+        let ticket = operations::Ticket(&service, ids[0].clone());
+        let other = overlapping(&service, lookup("b"));
+        let (tx, own) = std::sync::mpsc::channel();
+        let waiting = service.clone();
+        std::thread::spawn(move || tx.send(lookup("a")(&waiting)).unwrap());
+        let early = own.recv_timeout(Duration::from_millis(100));
+        drop(ticket);
+        let found = own.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop((operation, input));
+        for id in &ids {
+            service.pty.stop(id);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            other.expect("lookup waited for another agent").unwrap().id,
+            ids[1]
+        );
+        assert!(early.is_err(), "lookup answered during its own launch");
+        assert_eq!(found.unwrap().id, ids[0]);
+    }
+
+    #[test]
+    fn end_task_waits_for_in_flight_first_launch_and_stops_it() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let (mut metadata, spec) = restart_fixture(&dir, "cat");
+        metadata.task = Some("t".into());
+        // Hold the task key as `start_with_command` does before inserting into `records`.
+        let guard = service.operation(vec![task_key("t")]);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let ending = service.clone();
+        let waiter = std::thread::spawn(move || done_tx.send(ending.end_task("t", true)).unwrap());
+        assert!(done_rx.recv_timeout(Duration::from_millis(100)).is_err());
+        let id = "first-task-session".to_string();
+        service.records.lock().unwrap().insert(
+            id.clone(),
+            Record {
+                id: id.clone(),
+                metadata,
+                spec,
+                snapshot: None,
+                history: vec![],
+                launch_command: String::new(),
+                restart_context: None,
+                interrupted: false,
+                request_ids: vec!["r1".into()],
+                role_briefed: false,
+                conversation_briefing: None,
+                handed_to: None,
+                briefing_backup: None,
+            },
+        );
+        drop(guard);
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        waiter.join().unwrap();
+        assert!(!service.records.lock().unwrap().contains_key(&id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_exclusive_launches_admit_exactly_one() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        private_dir(&dir).unwrap();
+        let service = Service::load(&dir).unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let launches: Vec<_> = [("a", dir.clone()), ("b", nested)]
+            .into_iter()
+            .map(|(project, cwd)| {
+                let (service, barrier) = (service.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    let (mut metadata, mut spec) = restart_fixture(&cwd, "cat");
+                    metadata.project_id = project.into();
+                    metadata.conversation_id = None;
+                    spec.exclusive_cwd = true;
+                    barrier.wait();
+                    service.start(project.into(), metadata, spec)
+                })
+            })
+            .collect();
+        let results: Vec<_> = launches.into_iter().map(|l| l.join().unwrap()).collect();
+        for id in results.iter().flatten() {
+            service.pty.stop(id);
+        }
+        let reserved = service.spawning.lock().unwrap().len();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(results.iter().flatten().count(), 1, "{results:?}");
+        let error = results.into_iter().find_map(Result::err).unwrap();
+        assert!(error.to_string().contains(WORKTREE_BUSY), "{error}");
+        assert_eq!(reserved, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_a_broken_repository_still_opens_a_terminal() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        private_dir(&dir).unwrap();
+        std::fs::write(dir.join(".git"), "gitdir: /nonexistent/pruned").unwrap();
+        let service = Service::load(&dir).unwrap();
+        let (metadata, spec) = restart_fixture(&dir, "cat");
+        let id = service.start("shell".into(), metadata, spec).unwrap();
+        service.pty.stop(&id);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -9287,19 +9699,19 @@ mod tests {
             .unwrap();
         wait_for_exit(&service, &id);
         assert_eq!(listed(&service), ["launch"]);
-        assert!(service.spawning.lock().unwrap().is_none());
+        assert!(service.spawning.lock().unwrap().is_empty());
         // A launch still spawning isn't listed: it may yet fail and be rolled back.
         service
             .spawning
             .lock()
             .unwrap()
-            .replace((id.clone(), "launch".into()));
+            .insert(id.clone(), Reservation::new("launch", &metadata, &spec));
         assert!(listed(&service).is_empty());
-        service.spawning.lock().unwrap().take();
+        service.spawning.lock().unwrap().clear();
         // A launch that spawned is listed last, and nothing stays marked as spawning.
         service.start("next".into(), metadata, spec).unwrap();
         assert_eq!(listed(&service), ["launch", "next"]);
-        assert!(service.spawning.lock().unwrap().is_none());
+        assert!(service.spawning.lock().unwrap().is_empty());
         service.pty.reset();
         std::fs::remove_dir_all(dir).unwrap();
     }

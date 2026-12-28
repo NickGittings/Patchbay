@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
+#[cfg(test)]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,7 +34,6 @@ pub const PROJECT_ROOT_ENV: &str = "PATCHBAY_PROJECT_ROOT";
 pub const WORKTREE_ROOT_ENV: &str = "PATCHBAY_WORKTREE_ROOT";
 
 /// Serializes read-modify-write cycles of the store within this process.
-static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,11 +112,6 @@ pub struct TaskPatch {
     pub components: Option<Vec<String>>,
 }
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 fn repo_of(root: &Path) -> Result<PathBuf> {
     nearest_repo(root).ok_or_else(|| anyhow!("Tasks need the project to be in a git repo"))
 }
@@ -136,7 +131,7 @@ fn store_file(root: &Path) -> Result<PathBuf> {
 }
 
 fn store_lock(root: &Path) -> Result<crate::workspace::StoreGuard> {
-    crate::workspace::store_lock(&LOCK, &store_dir(root)?.join("tasks.lock"))
+    crate::workspace::store_lock(&store_dir(root)?.join("tasks.lock"))
 }
 
 fn load(file: &Path) -> Result<Store> {
@@ -259,7 +254,7 @@ pub(crate) fn launch_root(root: &str) -> String {
 pub fn list(root: &Path) -> Result<Vec<Task>> {
     let file = store_file(root)?;
     let mut tasks = {
-        let _guard = lock();
+        let _guard = crate::workspace::path_lock(&file.with_file_name("tasks.lock"));
         load(&file)?.tasks
     };
     reconcile(root, &mut tasks)?;
@@ -295,7 +290,7 @@ pub fn prune_components(root: &Path, removed: &[String]) -> Result<()> {
 /// Fails if the store can't be read or there is no such task.
 pub fn stored(root: &Path, id: &str) -> Result<Task> {
     let file = store_file(root)?;
-    let _guard = lock();
+    let _guard = crate::workspace::path_lock(&file.with_file_name("tasks.lock"));
     load(&file)?
         .tasks
         .into_iter()
@@ -310,7 +305,7 @@ pub fn stored(root: &Path, id: &str) -> Result<Task> {
 /// Fails if the store can't be read.
 pub fn stored_at(root: &Path, worktree: &Path) -> Result<Option<Task>> {
     let file = store_file(root)?;
-    let _guard = lock();
+    let _guard = crate::workspace::path_lock(&file.with_file_name("tasks.lock"));
     Ok(load(&file)?
         .tasks
         .into_iter()
@@ -864,6 +859,57 @@ mod tests {
             "links": [{ "id": "l", "source": "web", "target": "billing" }]
         }))
         .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_worktree_creation_does_not_block_another_repository() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+        let (slow, fast) = (Fixture::new(), Fixture::new());
+        let (Some(slow_root), Some(fast_root)) = (slow.repo(), fast.repo()) else {
+            return;
+        };
+        let gate = |name: &str| slow.0.join(name);
+        let hook = slow_root.join(".git/hooks/post-checkout");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let script = format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.01; done\n",
+            gate("entered").display(),
+            gate("release").display()
+        );
+        fs::write(&hook, script).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let start = |root: PathBuf| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let draft = TaskDraft {
+                    title: "work".into(),
+                    branch: "work".into(),
+                    base: None,
+                    components: vec![],
+                };
+                tx.send(create(&root, draft).map(|t| t.branch))
+            });
+            rx
+        };
+        let held = start(slow_root);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !gate("entered").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let entered = gate("entered").exists();
+        let other = start(fast_root).recv_timeout(Duration::from_secs(10));
+        let early = held.try_recv();
+        // Release the hook before any assertion, so a failure can't leave Git hanging.
+        fs::write(gate("release"), "").unwrap();
+        let finished = held.recv_timeout(Duration::from_secs(10));
+        assert!(entered && early.is_err());
+        assert_eq!(
+            other.expect("creation waited").unwrap().as_deref(),
+            Some("work")
+        );
+        assert_eq!(finished.unwrap().unwrap().as_deref(), Some("work"));
     }
 
     #[test]

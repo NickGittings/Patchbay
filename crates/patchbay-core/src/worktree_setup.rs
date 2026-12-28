@@ -9,12 +9,10 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Mutex};
-
-static LOCK: Mutex<()> = Mutex::new(());
+use std::path::Path;
 
 fn store_lock(root: &Path) -> Result<crate::workspace::StoreGuard> {
-    crate::workspace::store_lock(&LOCK, &tasks::store_dir(root)?.join("setup.lock"))
+    crate::workspace::store_lock(&tasks::store_dir(root)?.join("setup.lock"))
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

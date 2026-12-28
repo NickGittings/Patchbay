@@ -1,3 +1,4 @@
+import { forgetCoordination } from './chatRevisions'
 import { projectStateOf, useStore } from '../store'
 import type { Choice } from '../types'
 import { pauseAuto } from './auto'
@@ -33,6 +34,7 @@ export async function recoverState(choice: Choice, projectId?: string) {
   await Promise.all(pauses)
   if (!projectId) return sessionHistoryRecover(choice)
   await orchestrationRecover(projectId, choice)
+  forgetCoordination()
   if (choice === 'setAside') affected.forEach(forgetBuilds)
 }
 

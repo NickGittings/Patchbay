@@ -292,7 +292,7 @@ pub(crate) fn inspect_payload(
     full: bool,
     item: Option<InspectItem>,
 ) -> Result<Value> {
-    let rounds: Vec<_> = list(root, &team.project_id)?
+    let mut rounds: Vec<_> = list(root, &team.project_id)?
         .into_iter()
         .filter(|r| r.chat_team.as_deref() == Some(&team.id))
         .collect();
@@ -302,6 +302,13 @@ pub(crate) fn inspect_payload(
             "Workers may only inspect their own assignment and messages (omit --full and item flags)"
         );
         return Ok(worker_view(team, &rounds, who, agent_session));
+    }
+    if let Some(InspectItem::Round(id)) = &item
+        && !rounds.iter().any(|r| r.id == *id)
+        && let Some(run) = super::find(root, &team.project_id, id)?
+        && run.chat_team.as_ref() == Some(&team.id)
+    {
+        rounds.push(run);
     }
     let sessions: Vec<_> = records
         .iter()
@@ -392,7 +399,12 @@ pub(crate) fn inspect_payload(
     }
 
     let mut open_rounds = Vec::new();
-    let mut finished_rounds = 0usize;
+    let mut finished_rounds = team
+        .finished
+        .rounds
+        .iter()
+        .filter(|id| !rounds.iter().any(|r| r.id == **id))
+        .count();
     for r in &rounds {
         if team.finished.rounds.contains(&r.id)
             || matches!(r.state, State::Complete | State::Stopped)
@@ -462,7 +474,7 @@ pub(crate) fn inspect_payload(
             "finishedRounds": finished_rounds,
             "informationRequests": unanswered,
             "pendingMessages": pending_messages,
-            "totalMessages": team.messages.len(),
+            "totalMessages": team.messages.len()+team.archived.len(),
         },
         "sessions": compact_sessions,
         "totalSessions": sessions.len(),

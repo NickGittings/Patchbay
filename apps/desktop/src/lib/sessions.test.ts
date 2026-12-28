@@ -34,6 +34,7 @@ vi.mock('./ipc', () => ({
   terminalSnapshot: vi.fn(async () => null),
   terminalCloseGuard: vi.fn(async () => 'lease'),
   releaseMapEdit: vi.fn(async () => {}),
+  onInputFailure: vi.fn(async () => () => {}),
   onTerminalEvent: vi.fn(async () => () => {}),
   planStart: vi.fn(),
   mapAgentStart: vi.fn(async () => ''),
@@ -47,6 +48,7 @@ vi.mock('./planDrafts', () => ({ savePlanDraft: vi.fn(async () => {}) }))
 vi.mock('./windows', () => ({ showsSession: vi.fn() }))
 vi.mock('./git', () => ({ requestGitRefresh: vi.fn() }))
 vi.mock('./terminals', () => ({
+  inputFailure: vi.fn(),
   disposeAll: vi.fn(),
   disposeTerminal: vi.fn(),
   hasTerminal: vi.fn(() => false),

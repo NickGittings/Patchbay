@@ -33,6 +33,8 @@
       throw new Error('Sessions error outside its panel')
     single()
     const teams = smoke.chatTeams.getState().teams
+    // An idle poll resends nothing, so drop the cached revision to make the next tick visible.
+    smoke.forgetCoordination()
     await until('provider tick during ' + name, () => smoke.chatTeams.getState().teams !== teams)
     single()
     if (!card.querySelector('[aria-label="Copy details"]')) throw new Error('Missing Copy details')

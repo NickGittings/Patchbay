@@ -40,6 +40,14 @@ vi.mock('./launchStage', () => ({
 vi.mock('./orchestration', async (original) => ({
   hasFailedJob: (await original<typeof import('./orchestration')>()).hasFailedJob,
   controlProviderRun: vi.fn(async () => {}),
+  findProviderRun: async (
+    project: string,
+    id: string,
+    live?: import('./orchestration').ProviderRun[],
+  ) =>
+    (live ?? (await (await import('./orchestration')).providerRuns(project)))?.find(
+      (r) => r.id === id,
+    ),
   providerRuns: vi.fn(async () => []),
 }))
 vi.mock('./planHandoff', () => ({

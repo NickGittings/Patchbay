@@ -40,6 +40,12 @@ vi.mock('./orchestration', async (original) => ({
   createProviderRun: vi.fn(),
   controlProviderRun: vi.fn(),
   driveProviderRuns: vi.fn(),
+  findProviderRun: vi.fn(
+    async (project: string, id: string, live?: import('./orchestration').ProviderRun[]) =>
+      (live ?? (await (await import('./orchestration')).providerRuns(project)))?.find(
+        (r) => r.id === id,
+      ),
+  ),
   providerRuns: vi.fn(),
 }))
 vi.mock('./ipc', () => ({
@@ -8844,4 +8850,105 @@ test.each([
   expect(autoRun('p', 't')).toMatchObject({ status: 'running', stage: 'implement' })
   const { backup } = autoRun('p', 't')!
   expect(Object.values(backup!.agents)).toEqual([{ device: next, continuation }])
+})
+
+test('resumeAutoWithAgent resolves an archived provider run through findProviderRun', async () => {
+  const orch = await import('./orchestration')
+  const archived = {
+    id: 'archived-scan',
+    projectId: 'p',
+    task: 't',
+    kind: 'scan' as const,
+    state: 'paused' as const,
+    goal: 'g',
+    components: [],
+    target: '/p',
+    branch: 'b',
+    sourceRevision: '1',
+    integratedHead: '1',
+    coordinator: null,
+    workers: [],
+    sealed: false,
+    acceptedPartial: false,
+    error: null,
+    jobs: [
+      {
+        id: 'j1',
+        preset: 'codex',
+        terminal: { id: 'codex', name: 'Codex', kind: 'agent' as const, command: 'codex' },
+        instructions: '',
+        dependencies: [],
+        components: [],
+        task: 't',
+        state: 'failed' as const,
+        sessionId: 'scan-s',
+        requestId: 'r1',
+        worktree: null,
+        branch: null,
+        base: '1',
+        commit: null,
+        integratedHead: null,
+        summary: null,
+        report: null,
+        error: 'limit',
+        attempts: 1,
+      },
+    ],
+  }
+  useStore.setState((s) => ({
+    sessionRecords: [
+      ...s.sessionRecords,
+      {
+        id: 'scan-s',
+        metadata: {
+          projectId: 'p',
+          projectName: 'P',
+          projectRoot: '/p',
+          componentId: 'a',
+          terminalId: 'codex',
+          name: 'Codex',
+          kind: 'agent',
+          device: 'codex',
+        },
+        spec: {
+          id: 'scan-s',
+          command: 'codex',
+          cwd: '/p',
+          env: {},
+          readyWhen: '',
+          service: false,
+          notice: null,
+          dirs: [],
+        },
+        snapshot: {
+          generation: 1,
+          data: [],
+          end: 0,
+          running: false,
+          exitCode: 1,
+          startedMs: 100,
+          exitedMs: 200,
+          truncated: false,
+          notice: null,
+          status: { agent: { limitStoppedMs: 200 } },
+        },
+        history: [],
+        interrupted: false,
+        requestIds: ['r1'],
+      } as unknown as SessionRecord,
+    ],
+  }))
+  backupRun({
+    stage: 'scan',
+    scanRound: 'archived-scan',
+    scanners: ['codex'],
+    status: 'paused',
+    pauseKind: 'usage',
+    limitedProviders: ['codex'],
+  })
+  vi.mocked(orch.providerRuns).mockResolvedValueOnce([])
+  vi.mocked(orch.findProviderRun).mockResolvedValueOnce(archived)
+  await resumeAutoWithAgent('p', 't', 'claude')
+  expect(orch.findProviderRun).toHaveBeenCalledWith('p', 'archived-scan', [])
+  expect(autoRun('p', 't')).toMatchObject({ status: 'running', scanners: ['claude'] })
 })

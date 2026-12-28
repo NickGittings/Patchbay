@@ -63,6 +63,24 @@ and verdicts. The desktop exposes typed run creation, inspection, control and la
 bridge fixes project, run membership and role from the authenticated session; agents cannot select
 another run in command arguments.
 
+One timer per project (`watchProviderRuns`) polls `chat_teams(known)`, which returns
+`{ revision, teams, runs }` from one locked read; `teams` and `runs` are null while `known` is
+current, so nothing re-renders. `poll::revision` stamps `orchestration.json` (inode, or a content
+hash where there are none, with modified time and length). A pass that changed nothing is remembered
+in `Restored.idle` with `poll::records_key`, and matching polls skip reconciliation and delivery.
+`poll::settled_for_polling` refuses that whenever repeating the pass could still change something,
+such as a launch newer than the session sample. The frontend forgets revisions and released Auto
+ownership (`forgetCoordination`) when a project closes, state is recovered or the service reconnects.
+
+`archive::compact` moves settled history to `orchestration-archive.jsonl` beside the store: past 25
+settled runs per team (or per project for regular runs) down to 20, and past 250 messages per team
+down to 200. Undelivered or uncertain messages, and runs with live sessions or open questions, stay.
+It appends and syncs the archive before saving the store, so a crash leaves duplicates, never a loss,
+and the hot copy wins. `Store.ledger` keeps archived message digests, run IDs and job IDs for duplicate
+checks; it is rebuilt from the archive when missing, as after an older build rewrote the store.
+`provider_runs` lists hot runs only; `provider_run_read` (`findProviderRun`) also reads the archive.
+Older builds don't show archived items but leave the file alone.
+
 Slow orchestration operations (merges, job launches, lead continuation, lead replacement, delivery,
 destructive controls such as Stop/Cancel/Discard/Retry, and retiring a deleted task's team) serialize per
 project under a cross-process work lock (`work-<key>.lock`) while releasing `orchestration.lock` around
@@ -107,7 +125,8 @@ queued lead replacements wait for the user to resume. Chat and the Agents canvas
 notice with Continue and Stop.
 Pending active messages become uncertain. Before either recovery action the desktop
 pauses affected Auto runs, including scheduled resumes, in every open project that shares the
-file. Setting the file aside also drops the builds those runs tracked, as they no longer exist. Reconciliation adopts sessions
+file. Setting the file aside also sets its archive aside, so old round and message IDs don't carry
+into the fresh store, and drops the builds those runs tracked, as they no longer exist. Reconciliation adopts sessions
 by request ID even for pending jobs. Integration can adopt commits already on the target.
 
 A pending integration journal can supply a missing submission after restore. An invalid

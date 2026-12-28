@@ -36,3 +36,5 @@ Link activation checks the selection at mouse-down and the drag distance through
 Views that need session state without live activity or progress select `settledSessions`. It
 preserves the map and individual session references through tool events. Plan selects the latest
 plan separately and waits for a second of quiet before rereading planner output.
+
+Each session queues up to 256 pending requests or 1 MiB. Consecutive resizes coalesce. Failed input drops subsequent keys and shows a dismissible warning in the originating window. Check uncertain delivery before typing again. Disconnect clears queues.

@@ -6,12 +6,10 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
     path::Path,
-    sync::Mutex,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-static LOCK: Mutex<()> = Mutex::new(());
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -203,7 +201,7 @@ fn read(root: &Path) -> Result<Vec<Story>> {
 
 fn modify<T>(root: &Path, change: impl FnOnce(&mut Vec<Story>) -> Result<T>) -> Result<T> {
     let dir = tasks::store_dir(root)?;
-    let _guard = workspace::store_lock(&LOCK, &dir.join("stories.lock"))?;
+    let _guard = workspace::store_lock(&dir.join("stories.lock"))?;
     let mut stories = read(root)?;
     let previous = stories.clone();
     let out = change(&mut stories)?;
@@ -224,9 +222,7 @@ fn modify<T>(root: &Path, change: impl FnOnce(&mut Vec<Story>) -> Result<T>) -> 
 /// # Errors
 /// Fails when the repository or store is unreadable.
 pub fn load(root: &Path) -> Result<Vec<Story>> {
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = crate::workspace::path_lock(&tasks::store_dir(root)?.join("stories.lock"));
     read(root)
 }
 

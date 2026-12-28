@@ -336,6 +336,7 @@ impl Backlog {
     }
 }
 
+pub(crate) const INPUT_STALLED: &str = "Terminal input stalled. Nothing was sent.";
 impl Snapshot {
     /// Keep only the newest `limit` bytes of output; `end` still marks the last byte.
     pub(crate) fn keep_tail(&mut self, limit: usize) {
@@ -389,6 +390,28 @@ pub struct Snapshot {
     pub notice: Option<String>,
 }
 
+impl Snapshot {
+    pub(crate) fn without_data(&self) -> Self {
+        Self {
+            data: Vec::new(),
+            chat_startup: self.chat_startup,
+            launch_directory: self.launch_directory.clone(),
+            truncated: self.truncated,
+            end: self.end,
+            generation: self.generation,
+            running: self.running,
+            exit_code: self.exit_code,
+            started_ms: self.started_ms,
+            exited_ms: self.exited_ms,
+            status: self.status.clone(),
+            activity: self.activity.clone(),
+            progress: self.progress.clone(),
+            replies: self.replies.clone(),
+            last_reply: self.last_reply,
+            notice: self.notice.clone(),
+        }
+    }
+}
 /// The last non-empty line of terminal output, without escape sequences.
 /// Skips the `logout` bash prints when a login shell's command calls `exit`.
 pub(crate) fn last_line(data: &[u8]) -> Option<String> {
@@ -1715,7 +1738,17 @@ impl PtyManager {
             (session.generation, Arc::clone(&session.writer))
         };
         // Serialize this terminal's writes without blocking typing or lifecycle work in others.
-        let mut writer = writer.lock().unwrap();
+        let start = std::time::Instant::now();
+        let mut writer = loop {
+            if let Ok(w) = writer.try_lock() {
+                break w;
+            }
+            anyhow::ensure!(
+                start.elapsed() < std::time::Duration::from_secs(2),
+                INPUT_STALLED
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
         anyhow::ensure!(
             self.sessions
                 .lock()
@@ -2380,6 +2413,10 @@ mod tests {
             std::thread::spawn(move || done_tx.send(pty.write("fast", b"typing\n")).unwrap())
         };
         let result = done_rx.recv_timeout(Duration::from_secs(2));
+        assert_eq!(
+            pty.write("slow", b"again").unwrap_err().to_string(),
+            INPUT_STALLED
+        );
         release_tx.send(()).unwrap();
         slow.join().unwrap().unwrap();
         fast.join().unwrap();

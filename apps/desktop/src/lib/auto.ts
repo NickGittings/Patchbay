@@ -8,6 +8,7 @@ import {
   controlProviderRun,
   driveProviderRuns,
   hasFailedJob,
+  findProviderRun,
   providerRuns,
   type ProviderRun,
 } from './orchestration'
@@ -1518,7 +1519,7 @@ async function applyBackups(
       throw e
     }
     if (!live()) return true
-    const current = (await providerRuns(projectId)).find((r) => r.id === moves[0].agent.job!.run.id)
+    const current = await findProviderRun(projectId, moves[0].agent.job!.run.id)
     if (!live()) return true
     // Core refuses to resume while another job failed for its own reason; Auto pauses on that one.
     if (current?.state === 'paused' && !hasFailedJob(current))
@@ -1929,7 +1930,13 @@ export async function resumeAutoWithAgent(
   await requireDeviceAuth(device, projectId, task)
   await checkAutoHooks(deviceId)
   if (autoRun(projectId, task) !== run) return
-  const jobs = run.implementationRun || run.scanRound ? await providerRuns(projectId) : []
+  const ids = [
+    ...new Set([run.implementationRun, run.scanRound].filter((id): id is string => !!id)),
+  ]
+  const live = ids.length ? await providerRuns(projectId) : []
+  const jobs = (await Promise.all(ids.map((id) => findProviderRun(projectId, id, live)))).filter(
+    (r): r is ProviderRun => !!r,
+  )
   await loadBackupModels([device])
   if (autoRun(projectId, task) !== run) return
   const { own, preset, role, record, model, onLimited } = stoppedPreset(run, jobs)
@@ -2034,9 +2041,9 @@ async function resume(
   if (run.sessionId && !useStore.getState().serviceConnected)
     throw new Error('Wait for the session service to reconnect, then Resume')
   if (run.stage === 'implement' && run.implementationLaunch && !run.implementationRun) {
-    const build = (await providerRuns(projectId)).find(
+    const build = [await findProviderRun(projectId, run.implementationLaunch)].find(
       (r) =>
-        r.kind === 'implementation' &&
+        r?.kind === 'implementation' &&
         r.id === run.implementationLaunch &&
         r.task === task &&
         r.goal === agentGoal(run) &&
@@ -2050,7 +2057,7 @@ async function resume(
   if (run.stage === 'scan' || (run.stage === 'implement' && run.implementationRun)) {
     const id = run.stage === 'scan' ? run.scanRound : run.implementationRun
     if (id) {
-      const existing = (await providerRuns(projectId)).find((r) => r.id === id)
+      const existing = await findProviderRun(projectId, id)
       // A scan ID is saved before creation; a failed write must be retried with that same ID.
       if (!existing && run.stage !== 'scan') throw new Error('The provider run is missing')
       if (autoRun(projectId, task) !== run) return
@@ -2697,7 +2704,7 @@ async function checkRedirect(
     throw new Error('Switch to this worktree or enable background work first')
   const build = run.implementationRun ?? run.implementationLaunch
   if (build) {
-    const existing = (await providerRuns(projectId)).find((r) => r.id === build)
+    const existing = await findProviderRun(projectId, build)
     if (existing ? existing.state !== 'complete' : run.stage === 'implement')
       throw new Error('Every assignment must be integrated before changing stages')
   }
@@ -2875,7 +2882,7 @@ async function stopConfirmedAuto(
     const stopProviders = async () => {
       const runs = await providerRuns(projectId)
       for (const id of providerIds) {
-        const existing = runs.find((provider) => provider.id === id)
+        const existing = await findProviderRun(projectId, id, runs)
         if (!existing || (redirect && existing.state === 'complete')) continue
         current()
         const provider = await controlProviderRun(projectId, id, { kind: 'stop' })
@@ -3025,7 +3032,7 @@ async function skip(projectId: string, task: string | null, by: AutoActor, cited
   }
   const buildId = run.implementationRun ?? run.implementationLaunch
   if (run.stage === 'implement' && buildId) {
-    const build = (await providerRuns(projectId)).find((r) => r.id === buildId)
+    const build = await findProviderRun(projectId, buildId)
     checkSkipTarget(projectId, task, run)
     if (!build || build.state !== 'complete')
       throw new Error('Every assignment must be integrated before validation or review')
@@ -3391,7 +3398,7 @@ async function recoverProviderRun(projectId: string, task: string | null, provid
     useStore.getState().serviceConnected &&
     driveable(projectId, task)
   await reconcileFreshSessions()
-  const fresh = (await providerRuns(projectId)).find((r) => r.id === provider.id)
+  const fresh = await findProviderRun(projectId, provider.id)
   if (!live()) return true
   if (!fresh || fresh.state !== 'paused') return false
   // Also checks the Auto run's branch before changing any provider job.
@@ -3660,9 +3667,7 @@ async function drive(projectId: string, task: string | null) {
       if (run.status !== 'running' || !driveable(projectId, task, run)) return
       if (run.stage === 'scan' && !plannerAvailable(projectId, task)) return
       const scanExists =
-        run.stage === 'scan' &&
-        run.scanRound &&
-        (await providerRuns(projectId)).some((r) => r.id === run.scanRound)
+        run.stage === 'scan' && run.scanRound && (await findProviderRun(projectId, run.scanRound))
       if (!live() || !driveable(projectId, task)) return
       if (run.stage === 'scan' && !scanExists) {
         const scanRound = run.scanRound ?? crypto.randomUUID()
@@ -3696,7 +3701,8 @@ async function drive(projectId: string, task: string | null) {
         }
       }
       const id = run.stage === 'scan' ? run.scanRound : run.implementationRun
-      const providerRun = (await driveProviderRuns(projectId)).find((r) => r.id === id)
+      const runs = await driveProviderRuns(projectId)
+      const providerRun = id ? await findProviderRun(projectId, id, runs) : undefined
       if (!live()) return
       if (!providerRun) throw new Error('The provider run is missing')
       const limitedWork = limitedJobs(providerRun)

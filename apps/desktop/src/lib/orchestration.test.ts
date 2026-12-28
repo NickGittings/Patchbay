@@ -312,7 +312,8 @@ test('the watcher checks for damage only on failure and clears it after recovery
   const damage = { file: 'orchestration.json', reason: 'bad json', previousMs: null }
   let broken = true
   vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === 'provider_runs' && broken) throw Error('parse')
+    if (command === 'chat_teams' && broken) throw Error('parse')
+    if (command === 'chat_teams') return { revision: 'stable', teams: [], runs: [] } as never
     return (command === 'orchestration_damage' ? damage : []) as never
   })
   vi.useFakeTimers()
@@ -344,6 +345,7 @@ test('the watcher reports a project another Patchbay coordinates until it can dr
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (elsewhere && (command === 'provider_runs' || command === 'chat_teams'))
       throw DRIVEN_ELSEWHERE
+    if (command === 'chat_teams') return { revision: 'stable', teams: [], runs: [] } as never
     return [] as never
   })
   vi.useFakeTimers()
@@ -355,6 +357,55 @@ test('the watcher reports a project another Patchbay coordinates until it can dr
     elsewhere = false
     await vi.advanceTimersByTimeAsync(1500)
     expect(useStore.getState().drivenElsewhere.p).toBeUndefined()
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
+})
+
+test('an unresolved project does not delay other projects or overlap itself', async () => {
+  const { watchProviderRuns } = await import('./orchestration')
+  setup()
+  useStore.setState({ serviceConnected: true, projectOrder: ['a', 'b'] })
+  const polls: string[] = []
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === 'chat_teams') {
+      const { projectId } = args as { projectId: string }
+      polls.push(projectId)
+      if (projectId === 'a') return new Promise<never>(() => {})
+    }
+    if (command === 'chat_teams') return { revision: 'stable', teams: [], runs: [] } as never
+    return [] as never
+  })
+  vi.useFakeTimers()
+  const stop = watchProviderRuns()
+  try {
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(polls).toEqual(['a', 'b', 'b'])
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'provider_runs')).toBe(false)
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
+})
+
+test('a Chat refresh error still drives provider runs', async () => {
+  const { watchProviderRuns } = await import('./orchestration')
+  setup()
+  useStore.setState({ serviceConnected: true, projectOrder: ['p'] })
+  const calls: string[] = []
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    calls.push(command)
+    if (command === 'chat_teams') throw new Error('lead replacement failed')
+    if (command === 'provider_runs') return [] as never
+    return null as never
+  })
+  vi.useFakeTimers()
+  const stop = watchProviderRuns()
+  try {
+    await vi.advanceTimersByTimeAsync(1)
+    expect(calls).toContain('chat_teams')
+    expect(calls).toContain('provider_runs')
   } finally {
     stop()
     vi.useRealTimers()

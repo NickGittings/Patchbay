@@ -64,14 +64,13 @@ impl From<bool> for Restoring {
 }
 use std::sync::Mutex;
 
+mod archive;
 pub mod chat;
 pub(crate) mod chat_settings;
 pub(crate) mod chat_stages;
 pub(crate) mod chat_view;
+pub mod poll;
 
-static LOCK: Mutex<()> = Mutex::new(());
-static WORK_FALLBACK: Mutex<()> = Mutex::new(());
-static MERGE_FALLBACK: Mutex<()> = Mutex::new(());
 static PROCESS_DRIVER_TOKEN: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
@@ -79,12 +78,12 @@ static PROCESS_DRIVER_TOKEN: std::sync::LazyLock<String> =
 pub const DRIVEN_ELSEWHERE: &str = "Another Patchbay is coordinating this project. Continue there, or close the project there first.";
 
 fn store_lock(root: &Path) -> Result<crate::workspace::StoreGuard> {
-    crate::workspace::store_lock(&LOCK, &tasks::store_dir(root)?.join("orchestration.lock"))
+    crate::workspace::store_lock(&tasks::store_dir(root)?.join("orchestration.lock"))
 }
 
 struct WorkGuard {
     file: Option<fs::File>,
-    _fallback: Option<std::sync::MutexGuard<'static, ()>>,
+    _fallback: Option<crate::session::operations::Guard<'static>>,
 }
 
 impl Drop for WorkGuard {
@@ -100,7 +99,7 @@ fn project_lock_path(root: &Path, project_id: &str, name: &str) -> Result<PathBu
     Ok(tasks::store_dir(root)?.join(format!("{name}-{key}.lock")))
 }
 
-fn project_lock(path: &Path, fallback: &'static Mutex<()>) -> Result<WorkGuard> {
+fn project_lock(path: &Path) -> Result<WorkGuard> {
     let file = crate::workspace::private_lock(path)?;
     match file.lock() {
         Ok(()) => Ok(WorkGuard {
@@ -109,18 +108,14 @@ fn project_lock(path: &Path, fallback: &'static Mutex<()>) -> Result<WorkGuard> 
         }),
         Err(error) if crate::workspace::locks_unsupported(&error) => Ok(WorkGuard {
             file: None,
-            _fallback: Some(
-                fallback
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            ),
+            _fallback: Some(crate::workspace::path_lock(path)),
         }),
         Err(error) => Err(error.into()),
     }
 }
 
 /// Whether someone, this process included, holds the lock at `path`.
-fn project_lock_held(path: Result<PathBuf>, fallback: &'static Mutex<()>) -> bool {
+fn project_lock_held(path: Result<PathBuf>) -> bool {
     let Ok(path) = path else {
         return false;
     };
@@ -134,7 +129,9 @@ fn project_lock_held(path: Result<PathBuf>, fallback: &'static Mutex<()>) -> boo
         }
         Err(fs::TryLockError::WouldBlock) => true,
         Err(fs::TryLockError::Error(error)) if crate::workspace::locks_unsupported(&error) => {
-            fallback.try_lock().is_err()
+            crate::workspace::PATHS
+                .acquire(vec![path], Some(std::time::Duration::ZERO))
+                .is_none()
         }
         Err(fs::TryLockError::Error(_)) => false,
     }
@@ -145,7 +142,7 @@ fn work_lock_path(root: &Path, project_id: &str) -> Result<PathBuf> {
 }
 
 fn work_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
-    project_lock(&work_lock_path(root, project_id)?, &WORK_FALLBACK)
+    project_lock(&work_lock_path(root, project_id)?)
 }
 
 fn try_work_lock(root: &Path, project_id: &str) -> Result<Option<WorkGuard>> {
@@ -158,33 +155,29 @@ fn try_work_lock(root: &Path, project_id: &str) -> Result<Option<WorkGuard>> {
         })),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(error)) if crate::workspace::locks_unsupported(&error) => {
-            Ok(WORK_FALLBACK.try_lock().ok().map(|guard| WorkGuard {
-                file: None,
-                _fallback: Some(guard),
-            }))
+            Ok(crate::workspace::PATHS
+                .acquire(vec![path], Some(std::time::Duration::ZERO))
+                .map(|guard| WorkGuard {
+                    file: None,
+                    _fallback: Some(guard),
+                }))
         }
         Err(fs::TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
 fn work_busy(root: &Path, project_id: &str) -> bool {
-    project_lock_held(work_lock_path(root, project_id), &WORK_FALLBACK)
+    project_lock_held(work_lock_path(root, project_id))
 }
 
 /// Held, under the work lock, from before an integration is saved until it settles. Other work
 /// also takes the work lock, so only this one tells a running merge from one a crash cut off.
 fn merge_lock(root: &Path, project_id: &str) -> Result<WorkGuard> {
-    project_lock(
-        &project_lock_path(root, project_id, "merge")?,
-        &MERGE_FALLBACK,
-    )
+    project_lock(&project_lock_path(root, project_id, "merge")?)
 }
 
 fn merging(root: &Path, project_id: &str) -> bool {
-    project_lock_held(
-        project_lock_path(root, project_id, "merge"),
-        &MERGE_FALLBACK,
-    )
+    project_lock_held(project_lock_path(root, project_id, "merge"))
 }
 
 /// Exclusive process-level ownership of driving a project's orchestration.
@@ -501,6 +494,8 @@ pub enum Control {
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
+    ledger: Option<archive::Ledger>,
+    #[serde(default)]
     teams: Vec<chat::Team>,
     #[serde(default)]
     owners: Vec<chat::Owner>,
@@ -534,11 +529,18 @@ fn load_adopting(root: &Path) -> Result<(Store, bool)> {
             if e.downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
         {
-            return Ok((Store::default(), false));
+            Store::default()
         }
         Err(e) => return Err(e),
     };
-    let mut adopted = false;
+    let rebuild = (store.ledger.is_none()
+        || store
+            .ledger
+            .as_ref()
+            .is_some_and(archive::Ledger::needs_outputs_rebuild))
+        && path.with_file_name(archive::ARCHIVE).try_exists()?;
+    archive::attach(&path, &mut store)?;
+    let mut adopted = rebuild;
     let mut damaged = Vec::new();
     for r in &mut store.runs {
         for j in &mut r.jobs {
@@ -643,7 +645,7 @@ fn sweep(root: &Path, store: &Store) {
 
 fn save(root: &Path, store: &Store) -> Result<()> {
     let path = file(root)?;
-    let bytes = serde_json::to_vec_pretty(store)?;
+    let bytes = serde_json::to_vec(store)?;
     let _ = recovery::keep_previous(&path);
     crate::workspace::atomic_write(&path, &bytes)
 }
@@ -674,9 +676,23 @@ pub fn recover(root: &Path, choice: Choice) -> Result<()> {
     }
     let path = file(root)?;
     if matches!(choice, Choice::SetAside) {
-        return recovery::set_aside(&path);
+        // A fresh store must not adopt the old one's archived rounds and messages.
+        let archive = path.with_file_name(archive::ARCHIVE);
+        let kept = recovery::damaged_path(&archive)?;
+        let moved = match fs::rename(&archive, &kept) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+        return recovery::set_aside(&path).inspect_err(|_| {
+            if moved {
+                let _ = fs::rename(&kept, &archive);
+            }
+        });
     }
     let mut store = read_store(&recovery::previous(&path))?;
+    store.ledger = None;
+    archive::attach(&path, &mut store)?;
     for project in store
         .teams
         .iter()
@@ -720,7 +736,7 @@ pub fn recover(root: &Path, choice: Choice) -> Result<()> {
             }
         }
     }
-    recovery::replace_damaged(&path, &serde_json::to_vec_pretty(&store)?)
+    recovery::replace_damaged(&path, &serde_json::to_vec(&store)?)
 }
 fn modify<T>(root: &Path, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
     let _guard = store_lock(root)?;
@@ -920,7 +936,7 @@ pub fn create(project: &Project, project_id: &str, draft: Draft) -> Result<Run> 
         revision_of_roots(&root, &source_roots)
     });
     modify(Path::new(&project.root), |store| {
-        if let Some(existing) = store.runs.iter().find(|r| r.id == draft.id) {
+        if let Some(existing) = archive::lookup(Path::new(&project.root), store, &draft.id)? {
             ensure!(
                 existing.project_id == project_id
                     && existing.task == draft.task
@@ -983,11 +999,31 @@ pub fn list(root: &Path, project_id: &str) -> Result<Vec<Run>> {
         .filter(|r| r.project_id == project_id)
         .collect())
 }
+/// Read a hot or archived provider run.
+/// # Errors
+/// Fails if history cannot be read.
+pub fn find(root: &Path, project_id: &str, id: &str) -> Result<Option<Run>> {
+    let path = file(root)?;
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(None);
+    }
+    let _guard = store_lock(root)?;
+    Ok(archive::lookup(root, &load(root)?, id)?.filter(|r| r.project_id == project_id))
+}
 pub fn read(root: &Path, project_id: &str, id: &str) -> Result<Run> {
-    list(root, project_id)?
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| anyhow!("Unknown provider run"))
+    find(root, project_id, id)?.ok_or_else(|| anyhow!("Unknown provider run"))
+}
+/// Recorded job outputs across hot and archived provider runs for `project_id`.
+///
+/// # Errors
+/// Fails if the orchestration store or archive cannot be read.
+pub fn recorded_outputs(root: &Path, project_id: &str) -> Result<Vec<String>> {
+    let path = file(root)?;
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(vec![]);
+    }
+    let _guard = store_lock(root)?;
+    archive::recorded_outputs(root, project_id, &load(root)?)
 }
 /// Validation and review of a target wait for its complete implementation assignment list.
 /// A paused run still holds them back, and the refusal says how to release it.
@@ -1227,9 +1263,9 @@ pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Res
     let scan_rev = if matches!(control, Control::ContinueScan | Control::Retry { .. }) {
         let snap = {
             let _guard = store_lock(root)?;
-            load(root)?.runs.into_iter().find(|r| {
-                r.id == id
-                    && r.project_id == project_id
+            let store = load(root)?;
+            archive::lookup(root, &store, id)?.filter(|r| {
+                r.project_id == project_id
                     && r.kind == Kind::Scan
                     && r.chat_team.is_none()
                     && match control {
@@ -1248,6 +1284,51 @@ pub fn control(root: &Path, project_id: &str, id: &str, control: Control) -> Res
         None
     };
     modify(root, |store| {
+        if !store.runs.iter().any(|r| r.id == id)
+            && let Some(archived) = archive::lookup(root, store, id)?
+        {
+            ensure!(
+                archived.project_id == project_id,
+                "Run belongs to another project"
+            );
+            ensure!(
+                archived.chat_team.is_none(),
+                "Use Chat Sub-builder controls for chat-owned rounds"
+            );
+            if matches!(control, Control::Stop) {
+                return Ok(archived);
+            }
+            ensure!(archived.state != State::Stopped, "This run was stopped");
+            if archived.state == State::Complete {
+                match control {
+                    Control::Pause | Control::Resume => return Ok(archived),
+                    Control::ContinueScan => {
+                        ensure!(
+                            archived.kind == Kind::Scan
+                                && archived.jobs.iter().any(|j| j.report.is_some()),
+                            "No completed scan reports are available"
+                        );
+                        let current_rev = match scan_rev {
+                            Some((target, branch_name, source_roots, rev))
+                                if archived.target == target
+                                    && archived.branch == branch_name
+                                    && archived.source_roots == source_roots =>
+                            {
+                                rev?
+                            }
+                            _ => anyhow::bail!("Run target changed while checking scan reports"),
+                        };
+                        ensure!(
+                            current_rev == archived.source_revision,
+                            "Scan reports are stale; start a new round"
+                        );
+                        return Ok(archived);
+                    }
+                    _ => {}
+                }
+            }
+            anyhow::bail!("Unknown provider run");
+        }
         let r = get(store, id)?;
         ensure!(r.project_id == project_id, "Run belongs to another project");
         ensure!(

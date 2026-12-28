@@ -1,5 +1,7 @@
+import { chatRevisions } from '../lib/chatRevisions'
+import { useChatTeams } from '../lib/chatTeams'
 import './provider-runs.css'
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { projectOf, useStore } from '../store'
 import { PLAN_SCOPE, plannerSessionId } from '../types'
 import { roleDevice, roleDevices } from '../lib/agentRoles'
@@ -41,31 +43,16 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
   const highlighted = useStore((s) => s.highlighted)
   const auto = useStore((s) => s.auto)
   const records = useStore((s) => s.sessionRecords)
-  const [runs, setRuns] = useState<ProviderRun[]>([])
+  const all = useChatTeams((s) => s.runs[projectId ?? ''])
+  const runs = useMemo(
+    () => all?.filter((r) => !r.chatTeam && r.task === task && r.kind === kind) ?? [],
+    [all, task, kind],
+  )
   const [goal, setGoal] = useState('')
   const [editedGoal, setEditedGoal] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [selected, setSelected] = useState<string>()
-  useEffect(() => {
-    if (!projectId) return
-    let disposed = false
-    const load = () =>
-      void providerRuns(projectId)
-        .then((runs) => {
-          if (!disposed)
-            setRuns(runs.filter((r) => !r.chatTeam && r.task === task && r.kind === kind))
-        })
-        .catch((e) => {
-          if (!disposed) setError(String(e))
-        })
-    load()
-    const timer = setInterval(load, 1500)
-    return () => {
-      disposed = true
-      clearInterval(timer)
-    }
-  }, [projectId, task, kind])
   const run = runs.at(-1)
   const shownGoal = editedGoal ? goal : (run?.goal ?? goal)
   const autoActive = unfinished(auto?.status)
@@ -86,6 +73,13 @@ export default function ProviderRunsPanel({ kind }: { kind: ProviderRun['kind'] 
     setError('')
     try {
       await work()
+      if (projectId) {
+        const runs = await providerRuns(projectId).catch(() => undefined)
+        if (runs) {
+          chatRevisions.delete(projectId)
+          useChatTeams.setState((s) => ({ runs: { ...s.runs, [projectId]: runs } }))
+        }
+      }
     } catch (e) {
       setError(String(e))
     } finally {

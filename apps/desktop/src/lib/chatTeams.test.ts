@@ -182,7 +182,10 @@ beforeEach(() => {
 test('migration keeps the selected lead and visible history and initializes paused', async () => {
   useStore.setState({ sessionRecords: [record] })
   vi.mocked(invoke).mockImplementation(
-    async (cmd) => (cmd === 'chat_teams' ? [] : team({ state: 'paused' })) as never,
+    async (cmd) =>
+      (cmd === 'chat_teams'
+        ? { revision: '1', teams: [], runs: [] }
+        : team({ state: 'paused' })) as never,
   )
   await refreshChatTeams('p')
   const initialize = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'chat_team_initialize')
@@ -212,7 +215,9 @@ test('fresh conversation queues a durable reset and keeps history until confirma
 const answerTeams = (teams: ChatTeam[]) =>
   vi
     .mocked(invoke)
-    .mockImplementation(async (command) => (command === 'chat_teams' ? teams : teams[0]))
+    .mockImplementation(async (command) =>
+      command === 'chat_teams' ? { revision: '1', teams: teams, runs: [] } : teams[0],
+    )
 test('a completed task reads durable teams, so an unloaded cache cannot skip it', async () => {
   useChatTeams.setState({ teams: {}, runs: {} })
   vi.mocked(invoke).mockClear()
@@ -717,7 +722,7 @@ function mockRequestDriver(action: WorkflowAction, settings = {}) {
     requests: [{ id: 'request', action, settings, state: 'queued', result: null }],
   })
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
-    if (cmd === 'chat_teams') return [saved] as never
+    if (cmd === 'chat_teams') return { revision: '1', teams: [saved], runs: [] } as never
     if (cmd === 'chat_team_control') {
       const { control } = args as { control: TeamControl }
       if (control.kind === 'requestState') {
@@ -1772,7 +1777,7 @@ test('startTask dispatches with resultKind task when Sub-builders is off and fal
     ],
   })
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
-    if (cmd === 'chat_teams') return [queued]
+    if (cmd === 'chat_teams') return { revision: '1', teams: [queued], runs: [] }
     if (cmd === 'provider_auth_check')
       return { provider: 'codex', status: 'authenticated', summary: 'ok', detail: null }
     if (cmd === 'agent_hooks_check')
@@ -2169,3 +2174,78 @@ test.each([{ effort: 'unknown' }, { goal: 42 }])(
     expect(startAuto).not.toHaveBeenCalled()
   },
 )
+
+test('unchanged coordination preserves store identity and releases each Auto owner once', async () => {
+  const { readChatTeams, autoOwnership, useChatTeams } = await import('./chatTeams')
+  const projectId = 'idle'
+  const call = vi.mocked((await import('@tauri-apps/api/core')).invoke)
+  call
+    .mockReset()
+    .mockResolvedValueOnce({ revision: 'stable', teams: [], runs: [] })
+    .mockResolvedValueOnce({ revision: 'stable', teams: null, runs: null })
+  const teams = await readChatTeams(projectId)
+  const state = useChatTeams.getState()
+  expect(await readChatTeams(projectId)).toBe(teams)
+  expect(useChatTeams.getState()).toBe(state)
+  expect(call).toHaveBeenLastCalledWith('chat_teams', { projectId, known: 'stable' })
+  call.mockResolvedValue(undefined)
+  await autoOwnership(projectId, null, false, 'owner')
+  await autoOwnership(projectId, null, false, 'owner')
+  expect(call).toHaveBeenCalledTimes(3)
+  await autoOwnership(projectId, null, true, 'owner')
+  await autoOwnership(projectId, null, false, 'owner')
+  expect(call).toHaveBeenCalledTimes(5)
+})
+
+test('a release overtaken by a resume, or saved before recovery, is sent again', async () => {
+  const { autoOwnership } = await import('./chatTeams')
+  const { forgetCoordination } = await import('./chatRevisions')
+  const call = vi.mocked((await import('@tauri-apps/api/core')).invoke)
+  let settle!: () => void
+  call
+    .mockReset()
+    .mockReturnValueOnce(new Promise<void>((resolve) => (settle = resolve)))
+    .mockResolvedValue(undefined)
+  const early = autoOwnership('race', null, false, 'owner')
+  await autoOwnership('race', null, true, 'owner')
+  settle()
+  await early
+  await autoOwnership('race', null, false, 'owner')
+  expect(call).toHaveBeenCalledTimes(3)
+  forgetCoordination('race')
+  await autoOwnership('race', null, false, 'owner')
+  expect(call).toHaveBeenCalledTimes(4)
+})
+
+test('cacheTeam clears the revision and readChatTeams returns fresh responses even across races', async () => {
+  const { cacheTeam, readChatTeams } = await import('./chatTeams')
+  const { chatRevisions } = await import('./chatRevisions')
+  const call = vi.mocked((await import('@tauri-apps/api/core')).invoke)
+  const first = team({ id: 't1', projectId: 'fresh', state: 'running' })
+  const newer = team({ id: 't1', projectId: 'fresh', state: 'paused' })
+  chatRevisions.clear()
+  call.mockReset().mockResolvedValueOnce({ revision: 'r1', teams: [first], runs: [] })
+  expect(await readChatTeams('fresh')).toEqual([first])
+  expect(chatRevisions.get('fresh')).toBe('r1')
+  // External team writes drop the revision so the next poll refreshes instead of receiving null.
+  cacheTeam(first)
+  expect(chatRevisions.get('fresh')).toBeUndefined()
+  // A response returned after another write changed the revision still reaches its caller.
+  let resolvePoll!: (value: unknown) => void
+  call
+    .mockReturnValueOnce(new Promise((resolve) => (resolvePoll = resolve)))
+    .mockResolvedValueOnce({ revision: 'r3', teams: [newer], runs: [] })
+  const pending = readChatTeams('fresh')
+  chatRevisions.set('fresh', 'r2')
+  resolvePoll({ revision: 'r1', teams: [first], runs: [] })
+  expect(await pending).toEqual([first])
+  // A null response after the revision changed mid-flight retries and returns fresh teams.
+  call
+    .mockReset()
+    .mockImplementationOnce(async () => {
+      chatRevisions.delete('fresh')
+      return { revision: 'r2', teams: null, runs: null }
+    })
+    .mockResolvedValueOnce({ revision: 'r3', teams: [newer], runs: [] })
+  expect(await readChatTeams('fresh')).toEqual([newer])
+})

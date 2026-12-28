@@ -3,7 +3,7 @@ use crate::{AppState, CmdResult, Project, ProjectAccess, blocking, err, service,
 use patchbay_core::orchestration::{self, Control, Draft, Driver, Restoring, Run, chat};
 use patchbay_core::session::{Record, Request};
 use patchbay_core::tasks;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -12,51 +12,53 @@ use tauri::{State, WebviewWindow};
 /// What each project has done since this process began driving it.
 #[derive(Default)]
 pub(crate) struct Restored {
+    pub(crate) idle: Option<(String, u64)>,
     /// Interrupted work was paused, by whichever command came first.
-    paused: HashSet<String>,
+    paused: bool,
     /// The first Chat pass finished; that pass launches and delivers nothing.
-    chats: HashSet<String>,
+    chats: bool,
     /// Exclusive project drivers held by this process.
-    drivers: HashMap<String, Arc<Driver>>,
+    driver: Option<Arc<Driver>>,
     /// Drivers of closed projects, which a running command may still hold.
-    released: HashMap<String, Weak<Driver>>,
+    released: Weak<Driver>,
 }
 
 impl Restored {
     pub(crate) fn drive(&mut self, root: &Path, id: &str) -> CmdResult<Arc<Driver>> {
         let expected = orchestration::driver_path(root, id).map_err(err)?;
-        if let Some(existing) = self.drivers.get(id)
+        if let Some(existing) = self.driver.as_ref()
             && existing.path() == expected
         {
             return Ok(Arc::clone(existing));
         }
-        self.drivers.remove(id);
+        self.driver = None;
         // A command from before the project was closed and reopened may still hold the lock.
-        let released = self.released.remove(id).and_then(|d| d.upgrade());
+        let released = self.released.upgrade();
         if let Some(existing) = released.filter(|d| d.path() == expected) {
-            self.drivers.insert(id.to_owned(), Arc::clone(&existing));
+            self.driver = Some(Arc::clone(&existing));
             return Ok(existing);
         }
         let driver = orchestration::drive(root, id)
             .map_err(err)?
             .ok_or_else(|| orchestration::DRIVEN_ELSEWHERE.to_string())?;
         if driver.taken_over() {
-            self.forget(id);
+            self.forget();
         }
         let driver = Arc::new(driver);
-        self.drivers.insert(id.to_owned(), Arc::clone(&driver));
+        self.driver = Some(Arc::clone(&driver));
         Ok(driver)
     }
 
     /// Give up the project's driver once the commands still using it finish.
-    pub(crate) fn release(&mut self, id: &str) {
-        if let Some(driver) = self.drivers.remove(id) {
-            self.released.insert(id.to_owned(), Arc::downgrade(&driver));
+    pub(crate) fn release(&mut self) {
+        self.idle = None;
+        if let Some(driver) = self.driver.take() {
+            self.released = Arc::downgrade(&driver);
         }
     }
 
-    pub(crate) fn is_paused(&self, id: &str) -> bool {
-        self.paused.contains(id)
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused
     }
 
     pub(crate) fn reconcile(
@@ -66,9 +68,9 @@ impl Restored {
         records: &[Record],
         sampled_ms: u64,
     ) -> CmdResult<Vec<Run>> {
-        let mode = Restoring::from(!self.is_paused(id));
+        let mode = Restoring::from(!self.is_paused());
         let runs = orchestration::reconcile_at(root, id, records, mode, sampled_ms).map_err(err)?;
-        self.paused.insert(id.to_owned());
+        self.paused = true;
         Ok(runs)
     }
 
@@ -80,29 +82,50 @@ impl Restored {
         sampled_ms: u64,
     ) -> CmdResult<(Vec<chat::Team>, bool)> {
         self.reconcile(root, id, records, sampled_ms)?;
-        let teams = chat::reconcile(root, id, records, false).map_err(err)?;
-        let first = self.chats.insert(id.to_owned());
+        let teams = chat::reconcile_poll(root, id, records, !self.chats).map_err(err)?;
+        let first = !self.chats;
+        self.chats = true;
         Ok((teams, first))
     }
 
-    pub(crate) fn forget(&mut self, id: &str) {
-        self.paused.remove(id);
-        self.chats.remove(id);
+    pub(crate) fn forget(&mut self) {
+        self.idle = None;
+        self.paused = false;
+        self.chats = false;
     }
 }
 
-pub(crate) static RESTORED: LazyLock<Mutex<Restored>> = LazyLock::new(Mutex::default);
+type Projects = HashMap<String, Arc<Mutex<Restored>>>;
+static RESTORED: LazyLock<Mutex<Projects>> = LazyLock::new(Mutex::default);
+pub(crate) fn restored(id: &str) -> Arc<Mutex<Restored>> {
+    RESTORED
+        .lock()
+        .unwrap()
+        .entry(id.into())
+        .or_default()
+        .clone()
+}
 
 /// Drive the project for a command that resolved `scoped`, unless it was closed since: nothing
 /// would release its driver again. `project_close` marks it closed before releasing.
 pub(crate) fn drive(scoped: &ProjectAccess, root: &Path, id: &str) -> CmdResult<Arc<Driver>> {
-    let mut restored = RESTORED.lock().unwrap();
+    let slot = restored(id);
+    let mut restored = slot.lock().unwrap();
     if scoped.closed.load(Ordering::SeqCst) {
         return Err("This project was closed".into());
     }
     restored.drive(root, id)
 }
 
+#[tauri::command]
+pub async fn provider_run_read(
+    project_id: String,
+    id: String,
+    state: State<'_, AppState>,
+) -> CmdResult<Option<Run>> {
+    let (root, _) = task_repo(&state, &project_id)?;
+    blocking(move || orchestration::find(&root, &project_id, &id).map_err(err)).await
+}
 #[tauri::command]
 pub async fn provider_runs(project_id: String, state: State<'_, AppState>) -> CmdResult<Vec<Run>> {
     let (root, scoped) = task_repo(&state, &project_id)?;
@@ -111,7 +134,7 @@ pub async fn provider_runs(project_id: String, state: State<'_, AppState>) -> Cm
         let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
-        RESTORED
+        restored(&project_id)
             .lock()
             .unwrap()
             .reconcile(&root, &project_id, &records, sampled_ms)
@@ -135,8 +158,9 @@ pub async fn provider_run_create(
         access.trust(&mut project).map_err(err)?;
         let project = access.restrict(project, &draft.components).map_err(err)?;
         // Existing runs restore paused even when creation is the first operation after restart.
-        let mut restored = RESTORED.lock().unwrap();
-        if !restored.is_paused(&project_id) {
+        let slot = restored(&project_id);
+        let mut restored = slot.lock().unwrap();
+        if !restored.is_paused() {
             let sampled_ms = orchestration::now_ms();
             restored.reconcile(&root, &project_id, &bridge.list()?, sampled_ms)?;
         }
@@ -333,11 +357,13 @@ pub async fn orchestration_recover(
             .filter(|(_, root)| tasks::store_dir(root).is_ok_and(|dir| dir == store))
             .map(|(id, _)| id)
             .collect();
-        let mut restored = RESTORED.lock().unwrap();
+        let mut ids = sharing;
+        ids.push(project_id);
+        ids.sort();
+        ids.dedup();
         orchestration::recover(&root, choice).map_err(err)?;
-        restored.forget(&project_id);
-        for id in &sharing {
-            restored.forget(id);
+        for id in ids {
+            restored(&id).lock().unwrap().forget();
         }
         Ok(())
     })
