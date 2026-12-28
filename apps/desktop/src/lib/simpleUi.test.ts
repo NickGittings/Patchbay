@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { StorageValue } from 'zustand/middleware'
 import type { SessionRecord, SessionState } from '../types'
 import {
@@ -190,4 +190,116 @@ test('openChatHistory closes a user terminal drawer but preserves an active inpu
     terminal: 'input',
     terminalSession: { id: 'worker', generation: 2 },
   })
+})
+
+test('writing a local draft preserves another window’s newer draft', () => {
+  const other = simpleKey('other', null)
+  let value = JSON.stringify({ state: { worktrees: { [other]: { draft: 'new' } } } })
+  vi.stubGlobal('window', {
+    localStorage: {
+      getItem: () => value,
+      setItem: (_key: string, data: string) => {
+        value = data
+      },
+    },
+  })
+  try {
+    const own = simpleKey('own', null)
+    useSimpleUi.getState().patch(own, { draft: 'mine' })
+    expect(JSON.parse(value).state.worktrees).toMatchObject({
+      [own]: { draft: 'mine' },
+      [other]: { draft: 'new' },
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('refreshProjectDrafts keeps other windows’ newer drafts intact across subsequent writes', async () => {
+  const { refreshProjectDrafts } = await import('./simpleUi')
+  const other = simpleKey('other-proj', null)
+  const incoming = simpleKey('incoming-proj', null)
+  let value = JSON.stringify({ state: { worktrees: {} } })
+  vi.stubGlobal('window', {
+    localStorage: {
+      getItem: () => value,
+      setItem: (_key: string, data: string) => {
+        value = data
+      },
+    },
+  })
+  try {
+    // Window A previously held `other` with transient/un-partialized fields in memory.
+    useSimpleUi.setState({ worktrees: {} })
+    useSimpleUi.getState().patch(other, {
+      draft: 'old',
+      queued: {
+        sessionId: 's1',
+        generation: 1,
+        text: 'queued',
+        draft: 'queued',
+        mentions: [],
+        stage: 'plan',
+        atMs: 1,
+      },
+      diff: { componentId: 'c1', path: 'a.ts' },
+      terminalSession: { id: 's1', generation: 1 },
+    })
+    // Window B writes a newer draft for `other` and a draft for `incoming`.
+    value = JSON.stringify({
+      state: {
+        worktrees: {
+          [other]: { ...emptySimpleUi(), draft: 'newer from window B' },
+          [incoming]: { ...emptySimpleUi(), draft: 'incoming draft' },
+        },
+      },
+    })
+    // Project `incoming` transfers into Window A, then Window A edits it.
+    refreshProjectDrafts('incoming-proj')
+    useSimpleUi.getState().patch(incoming, { draft: 'edited here' })
+    expect(JSON.parse(value).state.worktrees).toMatchObject({
+      [other]: { draft: 'newer from window B' },
+      [incoming]: { draft: 'edited here' },
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('folding a legacy worktree draft clears the old key on the next save and dropProjectSimpleUi preserves storage', async () => {
+  const { refreshProjectDrafts, dropProjectSimpleUi } = await import('./simpleUi')
+  const home = simpleKey('fold-proj', null)
+  const old = simpleKey('fold-proj', 'old-wt')
+  let value = JSON.stringify({
+    state: {
+      worktrees: {
+        [old]: { ...emptySimpleUi(), draft: 'legacy text' },
+      },
+    },
+  })
+  vi.stubGlobal('window', {
+    localStorage: {
+      getItem: () => value,
+      setItem: (_key: string, data: string) => {
+        value = data
+      },
+    },
+  })
+  try {
+    refreshProjectDrafts('fold-proj')
+    expect(useSimpleUi.getState().worktrees[home].draft).toBe('legacy text')
+    // Sending/clearing the folded draft must also clear the legacy worktree key in storage.
+    useSimpleUi.getState().patch(home, { draft: '' })
+    const saved = JSON.parse(value).state.worktrees
+    expect(saved[home].draft).toBe('')
+    expect(saved[old].draft).toBe('')
+
+    // dropProjectSimpleUi removes in-memory entries without erasing localStorage.
+    useSimpleUi.getState().patch(home, { draft: 'keep me' })
+    dropProjectSimpleUi('fold-proj')
+    expect(useSimpleUi.getState().worktrees[home]).toBeUndefined()
+    expect(JSON.parse(value).state.worktrees[home].draft).toBe('keep me')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

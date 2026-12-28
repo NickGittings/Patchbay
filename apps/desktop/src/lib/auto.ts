@@ -1,4 +1,5 @@
 import { wakeChoice } from './usageResume'
+import { continuingRun, transferring } from './mainWindow'
 import { LEAD_BUSY_ELSEWHERE, autoOwnership, completeAutoTask } from './chatTeams'
 import { requireDeviceAuth, ProviderSetupRequired } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
@@ -662,7 +663,9 @@ export function driveable(projectId: string, task: string | null, run = autoRun(
   const s = useStore.getState()
   return (
     (s.project?.id === projectId && s.activeTask === task) ||
-    ((run?.background === true || run?.autonomous === true) &&
+    ((run?.background === true ||
+      run?.autonomous === true ||
+      continuingRun(projectId, run?.runId)) &&
       s.projectOrder.includes(projectId) &&
       !!projectStateOf(projectId))
   )
@@ -1113,6 +1116,13 @@ interface AutoController {
   gatePoll?: { runId: string; atMs: number }
   completionPoll?: { turn: string; atMs: number }
   gateRequest?: { key: string; request: MergeRequest }
+}
+export function drivingProject(id: string) {
+  return [...controllers].some(
+    ([key, c]) =>
+      JSON.parse(key)[0] === id &&
+      (c.phase !== 'idle' || c.starting || c.stopping || c.validating || c.controls),
+  )
 }
 const controllers = new Map<string, AutoController>()
 /** The worktree's controller, if it has one; checks never create one. */
@@ -4550,7 +4560,12 @@ async function drive(projectId: string, task: string | null) {
     if (!live() || !useStore.getState().serviceConnected || !driveable(projectId, task)) return
     controller.phase = 'launching'
     const presentation =
-      run.autonomous || run.background || projectStateOf(projectId)?.chatMode ? 'stay' : 'follow'
+      run.autonomous ||
+      run.background ||
+      continuingRun(projectId, run.runId) ||
+      projectStateOf(projectId)?.chatMode
+        ? 'stay'
+        : 'follow'
     switch (run.stage) {
       case 'plan':
         sid = plannerSessionId(deviceId, projectId, task)
@@ -5103,14 +5118,14 @@ async function resumeAfterRestart(projectId: string, task: string | null) {
   }
 }
 
-/** The main window owns a single driver; the timer also polls findings every five seconds. */
+/** Each workspace window owns a single driver; the timer also polls findings every five seconds. */
 export function followAuto() {
   let queued = false
   let disposed = false
   let pollAll = false
   const dirty = new Set<string>()
   const schedule = (projectId: string, task: string | null) => {
-    if (disposed) return
+    if (disposed || transferring.has(projectId)) return
     const controller = controllerFor(projectId, task)
     controller.wake = () => schedule(projectId, task)
     if (controller.phase !== 'idle' || controller.starting || controller.stopping) {

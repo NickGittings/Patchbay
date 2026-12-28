@@ -18,7 +18,13 @@ pub fn configure<'a, R: Runtime, M: Manager<R>>(
 /// that still requires a desktop check.
 pub fn verify<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
     let before = settings(window)?;
-    let expected = [window.label() != "main", true, true, true, true];
+    let expected = [
+        !crate::is_workspace_window(window.label()),
+        true,
+        true,
+        true,
+        true,
+    ];
     eprintln!(
         "Windows controls ({}): decorations={}, resizable={}, minimizable={}, maximizable={}, closable={}",
         window.label(),

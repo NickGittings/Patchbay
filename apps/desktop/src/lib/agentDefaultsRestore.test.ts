@@ -10,6 +10,9 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ onCloseRequested: vi.fn(async () => () => {}) }),
 }))
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({ listen: vi.fn(async () => () => {}) }),
+}))
 vi.mock('./mapSave', () => ({ initializeMapAutosave: vi.fn(), flushMapSaves: vi.fn() }))
 vi.mock('./sessions', () => ({ reconcileSessions: vi.fn() }))
 vi.mock('./windows', () => ({ openComponentWindow: vi.fn() }))
@@ -79,7 +82,7 @@ test.each([false, true])(
     const saved = vi.mocked(ipc.workspaceSave).mock.calls.at(-1)![0]
     expect(saved.settings).toMatchObject({
       agentRoles: roles,
-      chatAgent: edit ? 'claude' : 'codex',
+      ...(edit ? { chatAgent: 'claude' } : {}),
     })
     expect(saved.settings).not.toHaveProperty('implementSubagents')
     expect(saved.projects.find((p) => p.id === 'missing')?.layout).toEqual({ view: 'plan' })

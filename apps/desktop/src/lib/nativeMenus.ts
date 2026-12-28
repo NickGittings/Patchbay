@@ -1,7 +1,7 @@
 import { isMac } from './platform'
 import { useEffect, useRef } from 'react'
 import { updateNativeMenu } from './ipc'
-import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { useStore } from '../store'
 import { useExtensionCommands } from '../extensions/commands'
 import { runWorkspaceAction, type WorkspaceAction } from './workspaceActions'
@@ -32,9 +32,13 @@ export function useNativeMenus(actions: WorkspaceAction[]) {
   ])
   useEffect(() => {
     if (!isMac) return
-    void updateNativeMenu(JSON.parse(entries)).catch((e) =>
-      useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
-    )
+    const push = () =>
+      void updateNativeMenu(JSON.parse(entries)).catch((e) =>
+        useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+      )
+    if (document.hasFocus() || (import.meta.env.DEV && window.__patchbaySmokeRun)) push()
+    window.addEventListener('focus', push)
+    return () => window.removeEventListener('focus', push)
   }, [entries])
   useEffect(() => {
     // macOS owns Cmd+S in its native menu. Other platforms use this handler.
@@ -54,7 +58,7 @@ export function useNativeMenus(actions: WorkspaceAction[]) {
   }, [])
   useEffect(() => {
     if (!isMac) return
-    const unlisten = listen<string>(MENU_ACTION_EVENT, ({ payload }) => {
+    const unlisten = getCurrentWebviewWindow().listen<string>(MENU_ACTION_EVENT, ({ payload }) => {
       if (payload === 'commands') useStore.getState().setPaletteOpen(true)
       else if (payload.startsWith('action:'))
         runWorkspaceAction(latest.current.actions.find((a) => a.id === payload.slice(7)))

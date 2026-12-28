@@ -1,3 +1,4 @@
+import { sharedChanged } from './sharedChanged'
 import { inProjectFolder, recordProjectWrite } from './projectWrites'
 import { planningScope, planningTask } from '../types'
 import { authenticateInvocation, type AuthRequest, type AuthStatus } from './providerAuth'
@@ -544,15 +545,18 @@ export const editorResolveTarget = (
   })
 
 export const listExtensions = () => invoke<ExtensionRegistry>('list_extensions')
-export const reloadExtensions = () => invoke<ExtensionRegistry>('reload_extensions')
+export const reloadExtensions = () =>
+  invoke<ExtensionRegistry>('reload_extensions').then(sharedChanged)
 export const setExtensionEnabled = (id: string, enabled: boolean) =>
-  invoke<ExtensionRegistry>('set_extension_enabled', { id, enabled })
+  invoke<ExtensionRegistry>('set_extension_enabled', { id, enabled }).then(sharedChanged)
 /** The new extension waits, disabled, until the person approves it. */
 export const installExtension = () =>
-  invoke<{ registry: ExtensionRegistry; id: string } | null>('install_extension')
+  invoke<{ registry: ExtensionRegistry; id: string } | null>('install_extension').then(
+    sharedChanged,
+  )
 /** Only Patchbay's own approval dialog calls this, with the digest it displayed. */
 export const approveExtension = (id: string, expected: string) =>
-  invoke<ExtensionRegistry>('approve_extension', { id, expected })
+  invoke<ExtensionRegistry>('approve_extension', { id, expected }).then(sharedChanged)
 export const revealExtensionsDir = () => invoke<void>('reveal_extensions_dir')
 export const commandRun = (
   project: Project,
@@ -641,6 +645,13 @@ export const extensionStorageGet = (extensionId: string) =>
   invoke<Record<string, unknown>>('extension_storage_get', { extensionId })
 export const extensionStorageSet = (extensionId: string, data: Record<string, unknown>) =>
   invoke<void>('extension_storage_set', { extensionId, data })
+export const extensionStorageSetKey = (extensionId: string, key: string, value: unknown) =>
+  invoke<void>('extension_storage_set_key', {
+    extensionId,
+    key,
+    value: value === undefined ? null : value,
+    remove: value === undefined,
+  })
 export const extensionFileRead = (
   extensionId: string,
   path: string,
@@ -674,11 +685,14 @@ export const quitPatchbay = (stopSessions?: boolean) =>
 export const setStopSessionsOnQuitSetting = (enabled: boolean) =>
   invoke<void>('set_stop_sessions_on_quit', { enabled })
 export const workspaceLoad = () =>
-  invoke<{ document: WorkspaceDocument; opened: OpenedProject[]; errors: Record<string, string> }>(
-    'workspace_load',
-  )
+  invoke<{
+    live?: string[]
+    document: WorkspaceDocument
+    opened: OpenedProject[]
+    errors: Record<string, string>
+  }>('workspace_load')
 export const workspaceSave = (document: WorkspaceDocument) =>
-  invoke<void>('workspace_save', { document })
+  invoke<void>('workspace_save', { incoming: document })
 export const projectRelink = (projectId: string) =>
   invoke<OpenedProject | null>('project_relink', { projectId })
 
@@ -775,7 +789,7 @@ export const extensionSecretHas = (extensionId: string, name: string) =>
 export const extensionSecretDelete = (extensionId: string, name: string) =>
   invoke<void>('extension_secret_delete', { extensionId, name })
 export const setExtensionHosts = (id: string, hosts: string[]) =>
-  invoke<ExtensionRegistry>('set_extension_hosts', { id, hosts })
+  invoke<ExtensionRegistry>('set_extension_hosts', { id, hosts }).then(sharedChanged)
 
 /** The task a fix for review session `sessionId` runs in; `null` for the project folder. */
 /** Refuses a clean review unless `cleanOk`: Auto fixing validation failures beside it. */
@@ -1299,3 +1313,19 @@ export const orchestrationRecover = (projectId: string, choice: Choice) =>
   invoke<void>('orchestration_recover', { projectId, choice })
 export const sessionHistoryRecover = (choice: Choice) =>
   invoke<void>('session_history_recover', { choice })
+
+export const projectWindowOpen = (projectId: string) =>
+  invoke<void>('project_window_open', { projectId })
+export const projectTake = (projectId: string) =>
+  invoke<Awaited<ReturnType<typeof workspaceLoad>>>('project_take', { projectId })
+export const workspaceWindowShow = (label: string) =>
+  invoke<void>('workspace_window_show', { label })
+export type WindowProject = {
+  id: string
+  root: string
+  name: string
+  owner: string
+  active: boolean
+  unavailable?: boolean
+}
+export const windowsProjects = () => invoke<WindowProject[]>('windows_projects')

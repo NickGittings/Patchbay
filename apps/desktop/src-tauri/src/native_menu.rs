@@ -31,7 +31,7 @@ pub(crate) fn update_native_menu(
     app: AppHandle,
     entries: Vec<Entry>,
 ) -> Result<(), String> {
-    super::main_only(&window)?;
+    super::workspace_window_only(&window)?;
     #[cfg(target_os = "macos")]
     {
         use tauri::menu::MenuItem;
@@ -91,7 +91,7 @@ pub(crate) fn inspect_native_menu(
     window: WebviewWindow,
     app: AppHandle,
 ) -> Result<Vec<(String, String, bool)>, String> {
-    super::main_only(&window)?;
+    super::workspace_window_only(&window)?;
     #[cfg(target_os = "macos")]
     {
         let menu = app.menu().ok_or("Native menu is unavailable")?;

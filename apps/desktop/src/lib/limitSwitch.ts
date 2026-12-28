@@ -9,6 +9,7 @@ import {
   isQuitting,
   type UsageOffer,
 } from './usageResume'
+import { ownProjectId } from './mainWindow'
 
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import {
@@ -1167,7 +1168,10 @@ export function followLimits() {
     const preference = wakePreference()
     const offers: UsageOffer[] = []
     const saved = usageResumes()
+    const own = ownProjectId()
     for (const [key, r] of Object.entries(saved)) {
+      // Its own window schedules and clears it; this one may not list its sessions.
+      if (own ? r.projectId !== own : state.remoteProjects?.includes(r.projectId)) continue
       if (preference === 'never' && typeof r.choice === 'object') cancelLimitWake(r.choice.wakeId)
       if (useLimits.getState().busy[key]) continue
       const session = state.sessions[r.sid]

@@ -23,3 +23,7 @@ startup and lifetime locks. The bridge retries normally. Recovered sessions star
 interrupted and new generations exceed all retained damage timestamps.
 
 Service operations acquire project and Git common directory keys together after graph action state. Launch admission reserves overlapping folders and conversations before spawn. Shutdown drains operations. Prompt and interrupt serialize per session.
+
+### Workspace saves
+
+Each webview sends its own projects and changed top-level settings. The desktop serializes saves and applies `Workspace::merge_window`, partitioning cleanup jobs and usage resumes by project; each window prunes only its own resumes. `quit_patchbay` emits `patchbay://quitting` before stopping sessions so no window treats that as a closure. Main owns the active tab. Window geometry stays backend-owned. Transfers reuse the existing ProjectAccess, preserving the trusted roots, watcher and task checkout. Each Chat draft write merges changed worktree keys into the latest local storage value.

@@ -50,6 +50,12 @@ mod dev_server;
 mod smoke;
 
 /// Emitted with a window's label when it closes, so the others can pick a new active window.
+const PROJECTS_CHANGED_EVENT: &str = "patchbay://projects-changed";
+pub(crate) const PROJECT_RETURNED_EVENT: &str = "patchbay://project-returned";
+const SETTINGS_EVENT: &str = "patchbay://settings";
+/// Sent to every window before quitting stops the sessions.
+const QUITTING_EVENT: &str = "patchbay://quitting";
+pub(crate) const WAKE_REPORT_EVENT: &str = "patchbay://wake-report";
 const WINDOW_CLOSED_EVENT: &str = "patchbay://window-closed";
 const FILE_ACCESS_EVENT: &str = "patchbay://file-access";
 const GIT_DIRTY_EVENT: &str = "patchbay://git-dirty";
@@ -86,6 +92,9 @@ struct AppState {
     questions: Arc<patchbay_core::agent_questions::Questions>,
     projects: RwLock<HashMap<String, Arc<ProjectAccess>>>,
     workspace: Mutex<Workspace>,
+    returning: Mutex<std::collections::HashSet<String>>,
+    moving: Mutex<std::collections::HashSet<String>>,
+    focused: Mutex<String>,
     workspace_ready: std::sync::atomic::AtomicBool,
     extensions: Arc<Extensions>,
     /// Canonical paths returned by `chat_output_files`, allowed for Quick Look, Open and Reveal.
@@ -315,9 +324,27 @@ mod navigation_guard_tests {
     }
 }
 
+fn is_workspace_window(label: &str) -> bool {
+    label == "main" || label.starts_with("project-")
+}
+fn workspace_window_only(window: &WebviewWindow) -> CmdResult<()> {
+    if !is_workspace_window(window.label()) {
+        return Err("Requires a workspace window".into());
+    }
+    Ok(())
+}
+fn emit_to_owner(app: &AppHandle, event: &str, id: &str) {
+    let label = workspace::window_label(id);
+    let target = if app.get_webview_window(&label).is_some() {
+        label.as_str()
+    } else {
+        "main"
+    };
+    let _ = app.emit_to(target, event, id);
+}
 fn main_only(window: &WebviewWindow) -> CmdResult<()> {
     if window.label() != "main" {
-        return Err("extensions are owned by the main window".into());
+        return Err("Requires main window".into());
     }
     Ok(())
 }
@@ -344,9 +371,9 @@ fn rewatch(app: &AppHandle, id: &str) {
             roots
         },
         move |change: patchbay_core::watch::Change| {
-            let _ = handle.emit_to("main", GIT_DIRTY_EVENT, &id);
+            emit_to_owner(&handle, GIT_DIRTY_EVENT, &id);
             if change.branches {
-                let _ = handle.emit_to("main", BRANCHES_CHANGED_EVENT, &id);
+                emit_to_owner(&handle, BRANCHES_CHANGED_EVENT, &id);
             }
         },
     );
@@ -426,7 +453,7 @@ async fn agent_hooks_check(
     provider: patchbay_core::adapters::Adapter,
     source_override: Option<PathBuf>,
 ) -> CmdResult<patchbay_core::agent_hooks::Integration> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let bridge = state.service.clone();
     blocking(move || {
         let mut result = patchbay_core::agent_hooks::inspect(provider, source_override.as_deref())
@@ -457,7 +484,7 @@ async fn agent_hooks_configure(
     source_override: Option<PathBuf>,
     install: bool,
 ) -> CmdResult<patchbay_core::agent_hooks::Integration> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || {
         patchbay_core::agent_hooks::configure(
             provider,
@@ -476,7 +503,7 @@ async fn agent_models(
     window: WebviewWindow,
     provider: patchbay_core::adapters::Adapter,
 ) -> CmdResult<Vec<patchbay_core::agent_models::AgentModel>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || patchbay_core::agent_models::list(provider).map_err(err)).await
 }
 
@@ -485,7 +512,7 @@ async fn usage_read(
     window: WebviewWindow,
     force: Option<bool>,
 ) -> CmdResult<patchbay_core::usage::Usage> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || {
         let now_ms = patchbay_core::pty::now_ms();
         Ok(if force == Some(true) {
@@ -502,7 +529,7 @@ async fn usage_status_line_check(
     window: WebviewWindow,
     source_override: Option<PathBuf>,
 ) -> CmdResult<patchbay_core::usage::StatusLine> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || {
         patchbay_core::usage::inspect_status_line(source_override.as_deref()).map_err(err)
     })
@@ -515,7 +542,7 @@ async fn usage_status_line_configure(
     source_override: Option<PathBuf>,
     install: bool,
 ) -> CmdResult<patchbay_core::usage::StatusLine> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || {
         patchbay_core::usage::configure_status_line(
             source_override.as_deref(),
@@ -1622,7 +1649,7 @@ async fn git_sync(
     repo: String,
     action: patchbay_core::remote::SyncAction,
 ) -> CmdResult<patchbay_core::remote::SyncStatus> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let access = scoped.access.snapshot();
     let status = blocking(move || {
@@ -1632,8 +1659,8 @@ async fn git_sync(
     .await?;
     // The watcher sees these changes too; telling the window now saves its debounce.
     let app = window.app_handle();
-    let _ = app.emit_to("main", GIT_DIRTY_EVENT, &project_id);
-    let _ = app.emit_to("main", BRANCHES_CHANGED_EVENT, &project_id);
+    emit_to_owner(app, GIT_DIRTY_EVENT, &project_id);
+    emit_to_owner(app, BRANCHES_CHANGED_EVENT, &project_id);
     Ok(status)
 }
 
@@ -1713,7 +1740,7 @@ async fn git_branch_action(
     worktree: Option<String>,
     stop_sessions: Option<bool>,
 ) -> CmdResult<patchbay_core::branches::BranchResult> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
@@ -1785,7 +1812,7 @@ async fn git_discard_change(
     file: git::ChangedFile,
     confirmed: Option<String>,
 ) -> CmdResult<String> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let access = state.project(&project_id)?.access.snapshot();
     blocking(move || {
         let root = access.trust(&mut project).map_err(err)?;
@@ -2167,7 +2194,7 @@ async fn settings_export(
     settings: serde_json::Map<String, serde_json::Value>,
 ) -> CmdResult<Option<String>> {
     use patchbay_core::settings_bundle;
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || {
         let mut bundle = settings_bundle::export(settings).map_err(err)?;
         if settings_bundle::has_environments(&bundle) {
@@ -2221,7 +2248,7 @@ async fn settings_import(
     window: WebviewWindow,
 ) -> CmdResult<Option<patchbay_core::settings_bundle::Imported>> {
     use patchbay_core::settings_bundle;
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || {
         let Some(path) = window
             .dialog()
@@ -2262,13 +2289,13 @@ async fn settings_import(
 
 #[tauri::command]
 async fn save_device(window: WebviewWindow, device: DeviceManifest) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || devices::save_device(&device).map_err(err)).await
 }
 
 #[tauri::command]
 async fn device_remove(window: WebviewWindow, id: String) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || devices::remove_device(&id).map_err(err)).await
 }
 
@@ -2285,7 +2312,7 @@ async fn local_models_list() -> CmdResult<Vec<LocalModel>> {
 /// Add a local model, or replace the one with the same id.
 #[tauri::command]
 async fn local_model_save(window: WebviewWindow, model: LocalModel) -> CmdResult<Vec<LocalModel>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || {
         config::update(|config| {
             match config.local_models.iter_mut().find(|m| m.id == model.id) {
@@ -2302,7 +2329,7 @@ async fn local_model_save(window: WebviewWindow, model: LocalModel) -> CmdResult
 /// Remove a local model. Terminals linked to it keep their stored command.
 #[tauri::command]
 async fn local_model_remove(window: WebviewWindow, id: String) -> CmdResult<Vec<LocalModel>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(move || {
         config::update(|config| {
             let before = config.local_models.len();
@@ -2318,7 +2345,7 @@ async fn local_model_remove(window: WebviewWindow, id: String) -> CmdResult<Vec<
 /// Show `config.json` in the file manager, creating it first if needed.
 #[tauri::command]
 async fn config_reveal(window: WebviewWindow) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(|| {
         let path = config::path().map_err(err)?;
         // Built only when missing: a file that doesn't parse is still shown, to be fixed.
@@ -2853,7 +2880,7 @@ async fn merge_destination_resolve(
     destination_branch: String,
     commit_source: Option<Vec<String>>,
 ) -> CmdResult<patchbay_core::merges::MergeRequest> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let access = scoped.access.snapshot();
     blocking(move || {
@@ -2880,7 +2907,7 @@ async fn merge_source_changes(
     source: String,
     source_branch: String,
 ) -> CmdResult<Vec<String>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let access = scoped.access.snapshot();
     blocking(move || {
@@ -2904,7 +2931,7 @@ async fn merge_agent_start(
     request_id: String,
     auto: Option<context::AutoBrief>,
 ) -> CmdResult<String> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
@@ -2933,7 +2960,7 @@ async fn map_agent_start(
     resume: Option<bool>,
     manual: Option<bool>,
 ) -> CmdResult<String> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
@@ -2971,7 +2998,7 @@ async fn stack_agent_start(
     auto: Option<bool>,
     manual: Option<bool>,
 ) -> CmdResult<String> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
@@ -3022,7 +3049,7 @@ async fn merge_conflicts(
     source: String,
     destination: String,
 ) -> CmdResult<Vec<String>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     blocking(move || patchbay_core::merges::conflicts(&root, &source, &destination).map_err(err))
         .await
@@ -3037,7 +3064,7 @@ async fn merge_branch_outcome(
     source_branch: String,
     destination_branch: String,
 ) -> CmdResult<patchbay_core::merges::MergeOutcome> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     blocking(move || {
         let outcome = patchbay_core::merges::branch_outcome(
@@ -3060,7 +3087,7 @@ async fn merge_outcome(
     mut project: Project,
     request: patchbay_core::merges::MergeRequest,
 ) -> CmdResult<patchbay_core::merges::MergeOutcome> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let access = state.project(&project_id)?.access.snapshot();
     blocking(move || {
         access.trust(&mut project).map_err(err)?;
@@ -3093,7 +3120,7 @@ async fn merge_cleanup_preview(
     mut project: Project,
     request: patchbay_core::merges::MergeRequest,
 ) -> CmdResult<patchbay_core::merges::CleanupPreview> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let access = state.project(&project_id)?.access.snapshot();
     blocking(move || {
         access.trust(&mut project).map_err(err)?;
@@ -3124,7 +3151,7 @@ async fn merge_cleanup(
     request: patchbay_core::merges::MergeRequest,
     only_if_unused: Option<OnlyIfUnused>,
 ) -> CmdResult<bool> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
     let open_roots: Vec<_> = state
@@ -3297,7 +3324,7 @@ async fn review_agent_start(
     request_id: String,
     auto: Option<context::AutoBrief>,
 ) -> CmdResult<String> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
@@ -3473,7 +3500,7 @@ async fn review_read(
 async fn check_for_updates(
     window: WebviewWindow,
 ) -> CmdResult<patchbay_core::updates::UpdateCheck> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let current = env!("CARGO_PKG_VERSION");
     let now_ms = patchbay_core::pty::now_ms();
     blocking(move || patchbay_core::updates::check_latest_release(current, now_ms).map_err(err))
@@ -3523,7 +3550,7 @@ async fn graph_action_run(
     request: ActionRequest,
     task: Option<String>,
 ) -> CmdResult<ActionReport> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     state.project(&project_id)?;
     blocking(move || {
         agent_commands::run_action(&app, &project_id, project, request, task.as_deref(), "User")
@@ -3541,7 +3568,7 @@ async fn graph_group_stop(
     group_id: String,
     task: Option<String>,
 ) -> CmdResult<patchbay_core::actions::GroupStop> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     blocking(move || {
         agent_commands::stop_group(&app, &project_id, &root, &group_id, task.as_deref(), "User")
@@ -3557,7 +3584,7 @@ async fn graph_validation_cancel(
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> CmdResult<bool> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     service(
         &state,
         Request::ActionCancel {
@@ -3685,7 +3712,7 @@ async fn terminal_close_guard(
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> CmdResult<String> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     state.project(&project_id)?;
     service(
         &state,
@@ -3870,7 +3897,7 @@ fn set_stop_sessions_on_quit(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     state.service.set_stop_on_exit(enabled);
     Ok(())
 }
@@ -3886,6 +3913,7 @@ async fn quit_patchbay(
         .quitting
         .store(true, std::sync::atomic::Ordering::Release);
     layout::save(&app);
+    let _ = app.emit(QUITTING_EVENT, ());
     let handle = app.clone();
     let stopped = blocking(move || {
         handle.state::<wake::WakeManager>().close();
@@ -4169,7 +4197,7 @@ async fn chat_output_files(
     paths: Vec<String>,
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<ChatOutputFile>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let mut allowed_roots = scoped.roots();
     let Some(root) = allowed_roots.first().cloned() else {
@@ -4259,7 +4287,7 @@ async fn quick_look(
     path: String,
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let allowed = state.chat_outputs.clone();
     #[cfg(target_os = "macos")]
     {
@@ -4296,7 +4324,7 @@ async fn chat_output_open(
     path: String,
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let allowed = state.chat_outputs.clone();
     blocking(move || {
         let canon = allowed_chat_output(&allowed, &path)?;
@@ -4312,7 +4340,7 @@ async fn chat_output_reveal(
     path: String,
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let allowed = state.chat_outputs.clone();
     blocking(move || {
         let canon = allowed_chat_output(&allowed, &path)?;
@@ -4528,13 +4556,35 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .on_window_event(|window, event| {
+            let fallback = if matches!(event, WindowEvent::Destroyed) {
+                let state = window.state::<AppState>();
+                let doc = state.workspace.lock().unwrap();
+                doc.windows[window.label()]["projectId"]
+                    .as_str()
+                    .filter(|_| !is_workspace_window(window.label()))
+                    .map_or("main", |id| doc.owner(id))
+                    .to_owned()
+            } else {
+                String::new()
+            };
             layout::event(window, event);
             if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
                 window.state::<power::PowerManager>().close();
             }
             match event {
                 WindowEvent::Focused(true) => {
-                    let _ = window.app_handle().emit_to("main", GIT_DIRTY_EVENT, ());
+                    let state = window.state::<AppState>();
+                    let target = if is_workspace_window(window.label()) {
+                        window.label().to_owned()
+                    } else {
+                        let doc = state.workspace.lock().unwrap();
+                        doc.windows[window.label()]["projectId"]
+                            .as_str()
+                            .map_or("main", |id| doc.owner(id))
+                            .to_owned()
+                    };
+                    *state.focused.lock().unwrap() = target.clone();
+                    let _ = window.app_handle().emit_to(target, GIT_DIRTY_EVENT, ());
                 }
                 WindowEvent::Destroyed => {
                     if window.label() == "main" {
@@ -4544,8 +4594,9 @@ pub fn run() {
                             }
                         }
                     }
-                    window
-                        .state::<AppState>()
+                    let state = window.state::<AppState>();
+                    state.questions.watch(window.label(), Vec::new());
+                    state
                         .provider_auth
                         .cancel_prefix(&format!("{}/", window.label()));
                     let bridge = window.app_handle().state::<AppState>().service.clone();
@@ -4553,22 +4604,25 @@ pub fn run() {
                     std::thread::spawn(move || {
                         let _ = bridge.call::<()>(Request::DetachViewer { viewer });
                     });
-                    let _ = window
-                        .app_handle()
-                        .emit(WINDOW_CLOSED_EVENT, window.label());
+                    let _ = window.app_handle().emit(
+                        WINDOW_CLOSED_EVENT,
+                        serde_json::json!({"label":window.label(),"owner":fallback}),
+                    );
                 }
                 _ => {}
             }
         })
         .on_menu_event(|app, event| {
             if let Some(action) = event.id().as_ref().strip_prefix("patchbay:") {
-                // Project and Settings always operate on the main workspace, even from a pop-out.
-                // Saving needs none of main's UI, so Cmd+S in a pop-out keeps its focus.
-                if let Some(main) = app.get_webview_window("main") {
+                let label = app.state::<AppState>().focused.lock().unwrap().clone();
+                if let Some(main) = app
+                    .get_webview_window(&label)
+                    .or_else(|| app.get_webview_window("main"))
+                {
                     if action != native_menu::SAVE_MENU_ACTION {
                         let _ = main.set_focus();
                     }
-                    let _ = main.emit(MENU_ACTION_EVENT, action);
+                    let _ = main.emit_to(main.label(), MENU_ACTION_EVENT, action);
                 }
             }
         })
@@ -4620,7 +4674,7 @@ pub fn run() {
             app.state::<AppState>().service.run(app.handle().clone());
             let usage_app = app.handle().clone();
             patchbay_core::usage::set_change_notifier(move || {
-                let _ = usage_app.emit_to("main", USAGE_CHANGED_EVENT, ());
+                let _ = usage_app.emit(USAGE_CHANGED_EVENT, ());
             });
             #[cfg(target_os = "windows")]
             std::thread::spawn(|| {
@@ -4808,6 +4862,10 @@ pub fn run() {
                 worktree_reservations,
                 project_fingerprint,
                 project_close,
+                project_window_open,
+                project_take,
+                workspace_window_show,
+                windows_projects,
                 window_open,
                 window_layout,
                 window_tab,
@@ -4854,6 +4912,7 @@ pub fn run() {
                 extension_terminal_start,
                 extension_storage_get,
                 extension_storage_set,
+                extension_storage_set_key,
                 extension_file_read,
                 extension_file_preview,
                 extension_file_write,
@@ -4875,6 +4934,13 @@ pub fn run() {
         .build(context)
         .expect("error while building Patchbay")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, RunEvent::Reopen { .. })
+                && let Some(main) = app.get_webview_window("main")
+            {
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
             if let RunEvent::ExitRequested { api, code, .. } = &event {
                 let state = app.state::<AppState>();
                 if code.is_none()
@@ -4943,7 +5009,7 @@ pub fn run() {
 
 #[tauri::command]
 async fn list_extensions(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<Registry> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || Ok(extensions.get().as_ref().clone())).await
 }
@@ -4954,7 +5020,7 @@ async fn set_extension_enabled(
     id: String,
     enabled: bool,
 ) -> CmdResult<Registry> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || extensions.set_enabled(&id, enabled)).await
 }
@@ -4963,7 +5029,7 @@ async fn reload_extensions(
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> CmdResult<Registry> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || Ok(extensions.set(Registry::load()))).await
 }
@@ -4979,7 +5045,7 @@ async fn install_extension(
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> CmdResult<Option<InstalledExtension>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || {
         let Some(source) = pick_folder(&window, "Install extension from folder", None)? else {
@@ -5003,13 +5069,13 @@ async fn approve_extension(
     id: String,
     expected: String,
 ) -> CmdResult<Registry> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || extensions.approve(&id, &expected)).await
 }
 #[tauri::command]
 async fn reveal_extensions_dir(window: WebviewWindow) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     blocking(|| {
         let dir = extensions::user_extensions_dir().ok_or("no home directory")?;
         std::fs::create_dir_all(&dir).map_err(err)?;
@@ -5031,7 +5097,7 @@ async fn command_run(
     command_id: String,
     task: Option<String>,
 ) -> CmdResult<String> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     launch_extension_terminal(
         project_id,
         request_id,
@@ -5161,7 +5227,7 @@ async fn extension_terminal_run(
     task: Option<String>,
     manual: Option<bool>,
 ) -> CmdResult<String> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let ExtensionTerminalRequest {
         extension_id,
         component_id,
@@ -5231,7 +5297,7 @@ async fn extension_terminal_start(
     terminal_id: String,
     task: Option<String>,
 ) -> CmdResult<String> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let registry = state.extensions.clone();
     let check = {
         let (project, component_id, terminal_id) =
@@ -5275,7 +5341,7 @@ async fn extension_storage_get(
     state: State<'_, AppState>,
     extension_id: String,
 ) -> CmdResult<serde_json::Value> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || {
         extensions.get().allowed(&extension_id, None).map_err(err)?;
@@ -5291,11 +5357,34 @@ async fn extension_storage_set(
     extension_id: String,
     data: serde_json::Value,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || {
         extensions.get().allowed(&extension_id, None).map_err(err)?;
         extensions::storage_set(&extension_id, &data).map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn extension_storage_set_key(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    extension_id: String,
+    key: String,
+    value: Option<serde_json::Value>,
+    remove: Option<bool>,
+) -> CmdResult<()> {
+    workspace_window_only(&window)?;
+    let extensions = state.extensions.clone();
+    blocking(move || {
+        extensions.get().allowed(&extension_id, None).map_err(err)?;
+        let next = if remove.unwrap_or(false) {
+            None
+        } else {
+            Some(value.unwrap_or(serde_json::Value::Null))
+        };
+        extensions::storage_set_key(&extension_id, &key, next.as_ref()).map_err(err)
     })
     .await
 }
@@ -5351,7 +5440,7 @@ async fn extension_file_preview(
     path: String,
     task: Option<String>,
 ) -> CmdResult<ExtensionFilePreview> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let (root, default_roots) = extension_project_roots(&state, &project_id)?;
     let extensions = state.extensions.clone();
     blocking(move || {
@@ -5387,7 +5476,7 @@ async fn extension_file_write(
     expected: Option<String>,
     task: Option<String>,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let (root, default_roots) = extension_project_roots(&state, &project_id)?;
     let extensions = state.extensions.clone();
     blocking(move || {
@@ -5424,7 +5513,7 @@ async fn extension_map_preview(
     project: Project,
     changes: Vec<extensions::MapChange>,
 ) -> CmdResult<Vec<String>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || {
         extensions
@@ -5448,7 +5537,7 @@ async fn extension_map_apply(
     mut project: Project,
     changes: Vec<extensions::MapChange>,
 ) -> CmdResult<Project> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let extensions = state.extensions.clone();
     blocking(move || {
@@ -5474,7 +5563,7 @@ async fn extension_file_read(
     task: Option<String>,
 ) -> CmdResult<String> {
     let scoped = state.project(&project_id)?;
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     let mut roots = scoped.roots();
     let root = scoped
@@ -5503,7 +5592,7 @@ fn extension_protocol(
     request: tauri::http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
-    let main = ctx.webview_label() == "main";
+    let main = is_workspace_window(ctx.webview_label());
     let extensions = ctx.app_handle().state::<AppState>().extensions.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (status, body, mime) = match extension_asset(main, &extensions, &request) {
@@ -5561,6 +5650,7 @@ fn workspace_path() -> CmdResult<PathBuf> {
 #[serde(rename_all = "camelCase")]
 struct Restored {
     document: Workspace,
+    live: Vec<String>,
     opened: Vec<Opened>,
     errors: HashMap<String, String>,
 }
@@ -5570,16 +5660,85 @@ async fn workspace_load(
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> CmdResult<Restored> {
+    workspace_window_only(&window)?;
+    restore_window(app, window.label().into(), state.extensions.clone(), None).await
+}
+#[tauri::command]
+async fn project_take(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<Restored> {
     main_only(&window)?;
-    let extensions = state.extensions.clone();
+    restore_window(
+        app,
+        "main".into(),
+        state.extensions.clone(),
+        Some(project_id),
+    )
+    .await
+}
+async fn restore_window(
+    app: AppHandle,
+    label: String,
+    extensions: Arc<Extensions>,
+    only: Option<String>,
+) -> CmdResult<Restored> {
     blocking(move || {
-        let document = Workspace::load(&workspace_path()?).map_err(err)?;
+        let state = app.state::<AppState>();
+        if label == "main"
+            && !state
+                .workspace_ready
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            let mut doc = Workspace::load(&workspace_path()?).map_err(err)?;
+            if let Some(w) = doc.windows.as_object_mut() {
+                w.retain(|k, _| match k.strip_prefix("project-") {
+                    Some(id) => doc
+                        .projects
+                        .iter()
+                        .any(|p| p.id == id && Path::new(&p.root).is_dir()),
+                    None => true,
+                });
+            }
+            state
+                .service
+                .set_stop_on_exit(stop_sessions_enabled(&doc.settings));
+            *state.workspace.lock().unwrap() = doc;
+            state
+                .workspace_ready
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        let mut document = state.workspace.lock().unwrap().clone();
+        document.projects = std::mem::take(&mut document.projects)
+            .into_iter()
+            .filter(|p| {
+                document.owner(&p.id) == label && only.as_ref().is_none_or(|id| id == &p.id)
+            })
+            .collect();
+        let mut live = vec![];
+        for p in &document.projects {
+            if state.moving.lock().unwrap().remove(&p.id) {
+                live.push(p.id.clone());
+            }
+        }
+        if let Some(jobs) = document
+            .settings
+            .get_mut("mergeCleanupJobs")
+            .and_then(|v| v.as_array_mut())
+        {
+            jobs.retain(|j| document.projects.iter().any(|p| j["projectId"] == p.id));
+        }
         let mut opened = vec![];
         let mut errors = HashMap::new();
         for entry in &document.projects {
             let result = (|| -> CmdResult<Opened> {
                 let loaded = workspace::restore_project(entry, &extensions.get().detectors())
                     .map_err(err)?;
+                if let Ok(existing) = state.project(&entry.id) {
+                    return Ok(to_opened(loaded, &existing.access.snapshot()));
+                }
                 let scoped = Arc::new(ProjectAccess::default());
                 scoped.access.open(&loaded.project).map_err(err)?;
                 // External grants are revalidated by trusted pickers; restoration cannot
@@ -5602,14 +5761,8 @@ async fn workspace_load(
                 }
             }
         }
-        app.state::<AppState>()
-            .service
-            .set_stop_on_exit(stop_sessions_enabled(&document.settings));
-        *app.state::<AppState>().workspace.lock().unwrap() = document.clone();
-        app.state::<AppState>()
-            .workspace_ready
-            .store(true, std::sync::atomic::Ordering::Release);
         Ok(Restored {
+            live,
             document,
             opened,
             errors,
@@ -5621,17 +5774,78 @@ async fn workspace_load(
 async fn workspace_save(
     window: WebviewWindow,
     state: State<'_, AppState>,
-    mut document: Workspace,
+    incoming: Workspace,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let mut stored = state.workspace.lock().unwrap();
-    document.windows = stored.windows.clone();
+    incoming.validate().map_err(err)?;
+    let mut document = stored.clone();
+    let mut changes = incoming.settings.clone();
+    if let Some(obj) = changes.as_object_mut() {
+        obj.remove("mergeCleanupJobs");
+    }
+    let mut incoming = incoming;
+    // While project_take reads a map on a worker, an unrelated main autosave
+    // can still carry the tab list from before the native window closed.
+    if window.label() == "main" {
+        let mut returning = state.returning.lock().unwrap();
+        returning.retain(|id| !incoming.projects.iter().any(|p| p.id == *id));
+        for p in &stored.projects {
+            if returning.contains(&p.id) {
+                incoming.projects.push(p.clone());
+            }
+        }
+        if let Some(jobs) = incoming
+            .settings
+            .get_mut("mergeCleanupJobs")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            jobs.extend(
+                stored.settings["mergeCleanupJobs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|j| {
+                        j["projectId"]
+                            .as_str()
+                            .is_some_and(|id| returning.contains(id))
+                    })
+                    .cloned(),
+            );
+        }
+    }
+    document.merge_window(window.label(), incoming);
     document.validate().map_err(err)?;
     document.save(&workspace_path()?).map_err(err)?;
     state
         .service
         .set_stop_on_exit(stop_sessions_enabled(&document.settings));
+    let changed = stored
+        .projects
+        .iter()
+        .map(|p| &p.id)
+        .ne(document.projects.iter().map(|p| &p.id))
+        || stored.active_project != document.active_project;
+    let stored_resumes = document.settings[workspace::USAGE_RESUMES].clone();
     *stored = document;
+    drop(stored);
+    if changed {
+        let _ = window.emit(PROJECTS_CHANGED_EVENT, ());
+    }
+    // Other windows get the merged resumes, not this window's snapshot of theirs.
+    if let Some(value) = changes.get_mut(workspace::USAGE_RESUMES) {
+        value.clone_from(&stored_resumes);
+    }
+    if changes.as_object().is_some_and(|o| !o.is_empty()) {
+        for label in window
+            .app_handle()
+            .webview_windows()
+            .keys()
+            .filter(|l| is_workspace_window(l) && *l != window.label())
+        {
+            let _ = window.emit_to(label.as_str(), SETTINGS_EVENT, &changes);
+        }
+    }
     Ok(())
 }
 #[tauri::command]
@@ -5760,7 +5974,32 @@ fn project_fingerprint(state: State<AppState>, project_id: String) -> CmdResult<
     workspace::fingerprint(&root).map_err(err)
 }
 #[tauri::command]
-async fn project_close(state: State<'_, AppState>, project_id: String) -> CmdResult<()> {
+async fn project_close(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<()> {
+    workspace_window_only(&window)?;
+    {
+        let mut doc = state.workspace.lock().unwrap();
+        if doc.owner(&project_id) != window.label() {
+            return Err("Project belongs to another window".into());
+        }
+        let mut updated = doc.clone();
+        updated.projects.retain(|p| p.id != project_id);
+        if let Some(w) = updated.windows.as_object_mut() {
+            w.remove(&workspace::window_label(&project_id));
+        }
+        if state
+            .workspace_ready
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            updated.save(&workspace_path()?).map_err(err)?;
+        }
+        state.returning.lock().unwrap().remove(&project_id);
+        *doc = updated;
+    }
+    let _ = window.emit(PROJECTS_CHANGED_EVENT, ());
     if let Some(project) = state.projects.write().unwrap().remove(&project_id) {
         project.watcher.stop();
         // Before the release: a command still waiting to drive then finds it closed.
@@ -5777,6 +6016,86 @@ async fn project_close(state: State<'_, AppState>, project_id: String) -> CmdRes
     })
     .await
 }
+#[tauri::command]
+fn windows_projects(state: State<AppState>) -> serde_json::Value {
+    let open: std::collections::HashSet<String> =
+        state.projects.read().unwrap().keys().cloned().collect();
+    let doc = state.workspace.lock().unwrap();
+    serde_json::Value::Array(
+        doc.projects
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "root": p.root,
+                    "owner": doc.owner(&p.id),
+                    "active": doc.active_project.as_ref() == Some(&p.id),
+                    "unavailable": !open.contains(&p.id),
+                })
+            })
+            .collect(),
+    )
+}
+#[tauri::command]
+fn workspace_window_show(window: WebviewWindow, label: String) -> CmdResult<()> {
+    workspace_window_only(&window)?;
+    if !is_workspace_window(&label) {
+        return Err("Invalid window".into());
+    }
+    let target = window
+        .app_handle()
+        .get_webview_window(&label)
+        .ok_or("Window unavailable")?;
+    target.show().map_err(err)?;
+    target.unminimize().map_err(err)?;
+    target.set_focus().map_err(err)
+}
+#[tauri::command]
+async fn project_window_open(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<()> {
+    main_only(&window)?;
+    let label = workspace::window_label(&project_id);
+    if window.app_handle().get_webview_window(&label).is_some() {
+        return workspace_window_show(window, label);
+    }
+    let title = {
+        let mut doc = state.workspace.lock().unwrap();
+        let Some(project) = doc.projects.iter().find(|p| p.id == project_id) else {
+            if let Some(w) = doc.windows.as_object_mut()
+                && w.remove(&label).is_some()
+                && state
+                    .workspace_ready
+                    .load(std::sync::atomic::Ordering::Acquire)
+                && let Ok(path) = workspace_path()
+            {
+                let _ = doc.save(&path);
+            }
+            return Err("Project unavailable".into());
+        };
+        project.name.clone()
+    };
+    let geometry = window_register(&window, &state, &label, &project_id, "")?;
+    if state.project(&project_id).is_ok() {
+        state.moving.lock().unwrap().insert(project_id.clone());
+    }
+    let url = format!(
+        "index.html?projectWindow={}",
+        percent_encoding::utf8_percent_encode(&project_id, percent_encoding::NON_ALPHANUMERIC)
+    );
+    let result = build_window(window.clone(), label.clone(), title, geometry, url, true).await;
+    if result.is_err() {
+        if let Some(w) = state.workspace.lock().unwrap().windows.as_object_mut() {
+            w.remove(&label);
+        }
+        state.moving.lock().unwrap().remove(&project_id);
+    }
+    let _ = window.emit(PROJECTS_CHANGED_EVENT, ());
+    result
+}
 /// Opens a component pop-out. Built here rather than by the webview so macOS can switch
 /// Writing Tools off before WebKit creates it (`writing_tools.rs`).
 #[tauri::command]
@@ -5789,17 +6108,34 @@ async fn window_open(
 ) -> CmdResult<()> {
     let label = component_window_label(&project_id, &component_id);
     let geometry = window_register(&window, &state, &label, &project_id, &component_id)?;
+    build_window(
+        window,
+        label,
+        title,
+        geometry,
+        format!(
+            "index.html?component={}&project={}",
+            percent_encoding::utf8_percent_encode(
+                &component_id,
+                percent_encoding::NON_ALPHANUMERIC
+            ),
+            percent_encoding::utf8_percent_encode(&project_id, percent_encoding::NON_ALPHANUMERIC)
+        ),
+        false,
+    )
+    .await
+}
+async fn build_window(
+    window: WebviewWindow,
+    label: String,
+    title: String,
+    geometry: serde_json::Value,
+    url: String,
+    full: bool,
+) -> CmdResult<()> {
     let number = |key: &str| geometry[key].as_f64().unwrap_or_default();
     let (x, y, width, height) = (number("x"), number("y"), number("width"), number("height"));
     let maximized = geometry["maximized"].as_bool().unwrap_or(false);
-    let encode = |s: &str| {
-        percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
-    };
-    let url = format!(
-        "index.html?component={}&project={}",
-        encode(&component_id),
-        encode(&project_id)
-    );
     let app = window.app_handle().clone();
     let dev_url = if cfg!(debug_assertions) {
         app.config().build.dev_url.clone()
@@ -5811,10 +6147,21 @@ async fn window_open(
             tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(url.into()))
                 .title(title)
                 .inner_size(width, height)
-                .min_inner_size(600.0, 400.0)
+                .min_inner_size(
+                    if full { 900.0 } else { 600.0 },
+                    if full { 600.0 } else { 400.0 },
+                )
                 .position(x, y)
                 .maximized(maximized)
                 .on_navigation(move |url| allow_app_navigation(url, dev_url.as_ref()));
+        let builder = if full {
+            builder
+                .disable_drag_drop_handler()
+                .decorations(cfg!(target_os = "macos"))
+                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        } else {
+            builder
+        };
         #[cfg(target_os = "macos")]
         let builder = writing_tools::disable(builder)
             .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -5823,7 +6170,7 @@ async fn window_open(
         #[cfg(debug_assertions)]
         let builder = smoke::window(builder);
         #[cfg(target_os = "windows")]
-        let builder = window_controls::configure(builder, true);
+        let builder = window_controls::configure(builder, !full);
         let _popout = builder.build().map_err(err)?;
         #[cfg(debug_assertions)]
         smoke::conceal(&_popout);
@@ -5857,8 +6204,10 @@ fn window_register(
     project_id: &str,
     component_id: &str,
 ) -> CmdResult<serde_json::Value> {
-    main_only(window)?;
-    state.project(project_id)?;
+    workspace_window_only(window)?;
+    if !component_id.is_empty() {
+        state.project(project_id)?;
+    }
     // Monitor queries wait on the main thread, whose window events take workspace.
     let monitors = window.available_monitors().map_err(err)?;
     let mut document = state.workspace.lock().unwrap();
@@ -5872,8 +6221,10 @@ fn window_register(
         .entry(label.to_owned())
         .or_insert_with(|| serde_json::json!({}));
     entry["projectId"] = serde_json::json!(project_id);
-    entry["componentId"] = serde_json::json!(component_id);
-    let geometry = layout::clamp_to_monitors(&monitors, entry, false)?;
+    if !component_id.is_empty() {
+        entry["componentId"] = serde_json::json!(component_id);
+    }
+    let geometry = layout::clamp_to_monitors(&monitors, entry, component_id.is_empty())?;
     state
         .layout_dirty
         .store(true, std::sync::atomic::Ordering::Release);
@@ -6096,7 +6447,7 @@ async fn extension_sessions_list(
     component_id: String,
     task: Option<String>,
 ) -> CmdResult<Vec<extensions::ComponentSessionSummary>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     let access = scoped.access.snapshot();
     let roots = scoped.roots();
@@ -6147,7 +6498,7 @@ async fn extension_url_open(
     project_id: String,
     url: String,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     state.project(&project_id)?;
     let url = extensions::preview_url(&url).map_err(err)?;
     let extensions = state.extensions.clone();
@@ -6169,7 +6520,7 @@ async fn extension_stories_list(
     extension_id: String,
     project_id: String,
 ) -> CmdResult<Vec<stories::Story>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     let extensions = state.extensions.clone();
     blocking(move || {
@@ -6192,7 +6543,7 @@ async fn extension_stories_upsert(
     project_id: String,
     items: Vec<stories::ExternalItem>,
 ) -> CmdResult<stories::ImportReport> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     let extensions = state.extensions.clone();
     blocking(move || {
@@ -6224,7 +6575,7 @@ async fn extension_file_pick(
     title: Option<String>,
     extensions: Vec<String>,
 ) -> CmdResult<Option<PickedFile>> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let registry = state.extensions.clone();
     blocking(move || {
         let extension = registry
@@ -6291,7 +6642,7 @@ async fn extension_http_fetch(
     extension_id: String,
     request: patchbay_core::net::HttpRequest,
 ) -> CmdResult<patchbay_core::net::HttpResponse> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || {
         let registry = extensions.get();
@@ -6316,7 +6667,7 @@ async fn extension_secret_set(
     value: String,
     hosts: Vec<String>,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || {
         let registry = extensions.get();
@@ -6349,7 +6700,7 @@ async fn extension_secret_has(
     extension_id: String,
     name: String,
 ) -> CmdResult<bool> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || {
         let registry = extensions.get();
@@ -6369,7 +6720,7 @@ async fn extension_secret_delete(
     extension_id: String,
     name: String,
 ) -> CmdResult<()> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || {
         extensions
@@ -6389,13 +6740,20 @@ async fn set_extension_hosts(
     id: String,
     hosts: Vec<String>,
 ) -> CmdResult<Registry> {
-    main_only(&window)?;
+    workspace_window_only(&window)?;
     let extensions = state.extensions.clone();
     blocking(move || extensions.set_hosts(&id, hosts)).await
 }
 
 #[cfg(test)]
 mod window_label_tests {
+    #[test]
+    fn workspace_commands_exclude_component_windows() {
+        assert!(super::is_workspace_window("main"));
+        assert!(super::is_workspace_window("project-ab"));
+        assert!(!super::is_workspace_window("component-ab"));
+    }
+
     /// Pinned in `src/lib/windows.test.ts` too: pop-out events are routed by this label.
     #[test]
     fn component_window_labels_match_the_frontend() {

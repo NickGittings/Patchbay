@@ -2,7 +2,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
 import { LEAD_HOME_TASK, RESTART_NOTICE, useChatTeams, type ChatTeam } from './chatTeams'
 import { continueTeam, teamAutoResumeBlocker } from './chatWork'
-import { sendTeamNotification } from './notifications'
+import { notifyUser } from './notifications'
 import type { ProviderRun } from './orchestration'
 import {
   attemptTeamAutoResume,
@@ -18,7 +18,7 @@ vi.mock('./chatWork', () => ({
   teamAutoResumeBlocker: vi.fn(),
 }))
 vi.mock('./notifications', () => ({
-  sendTeamNotification: vi.fn(async () => {}),
+  notifyUser: vi.fn(async () => {}),
 }))
 
 const pausedTeam = (extra: Partial<ChatTeam> = {}): ChatTeam =>
@@ -74,11 +74,11 @@ test('attemptTeamAutoResume continues once per restart notice and notifies visib
   const notice = useTeamAutoResume.getState().notices.p
   expect(notice).toEqual({ teamId: 'team-1', kind: 'resumed', activeCount: 2 })
   expect(resumedSummary(2)).toBe('Agent team resumed after restart · 2 agents working')
-  expect(useStore.getState().message).toBe('Agent team resumed after restart · 2 agents working')
-  expect(sendTeamNotification).toHaveBeenCalledWith(
-    'Agent team resumed',
-    'Agent team resumed after restart · 2 agents working',
-  )
+  expect(notifyUser).toHaveBeenCalledWith('teamUpdates', {
+    heading: 'Agent team resumed',
+    kind: 'info',
+    message: resumedSummary(2),
+  })
 })
 
 test('attemptTeamAutoResume records refusal when continuation is blocked', async () => {
@@ -90,7 +90,7 @@ test('attemptTeamAutoResume records refusal when continuation is blocked', async
   )
 
   expect(await attemptTeamAutoResume(team)).toBe('refused')
-  expect(sendTeamNotification).not.toHaveBeenCalled()
+  expect(notifyUser).not.toHaveBeenCalled()
   expect(useTeamAutoResume.getState().notices.p).toEqual({
     teamId: 'team-1',
     kind: 'refused',

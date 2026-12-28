@@ -495,6 +495,8 @@ pub struct Team {
     pub observed_agents: BTreeMap<String, u64>,
     /// Sessions the user started independently. Their finish does not wake the lead.
     #[serde(default)]
+    pub auto_agents: std::collections::BTreeSet<String>,
+    #[serde(default)]
     pub noted_agents: std::collections::BTreeSet<String>,
     /// When each noted session's work was noted, in Unix milliseconds.
     #[serde(default)]
@@ -1073,6 +1075,7 @@ pub fn initialize(
             current_plan: String::new(),
             original_briefing: retained_briefing(briefing),
             observed_agents: BTreeMap::new(),
+            auto_agents: Default::default(),
             noted_agents: Default::default(),
             noted_since: BTreeMap::new(),
             status: None,
@@ -3127,6 +3130,8 @@ pub fn control(
                 t.agent_roles = roles;
                 t.agent_models = models;
                 t.auto_worktree_cleanup = auto_worktree_cleanup;
+                t.auto_agents
+                    .extend(active_auto_agents(&auto_catalog).map(str::to_owned));
                 t.auto_catalog = auto_catalog;
                 if let Some(read_only_lead) = read_only_lead {
                     t.read_only_lead = read_only_lead;
@@ -4827,6 +4832,7 @@ fn finish_task(t: &mut Team, runs: &[Run], records: &[Record]) {
         .collect();
     t.observed_agents
         .retain(|session, _| working.contains(session.as_str()));
+    t.auto_agents.retain(|id| working.contains(id.as_str()));
     t.noted_agents
         .retain(|session| working.contains(session.as_str()));
     t.noted_since
@@ -4926,6 +4932,16 @@ pub fn reconcile_poll(
 ) -> Result<Vec<Team>> {
     reconcile_inner(root, project, records, Restoring::No, true, !first)
 }
+fn active_auto_agents(catalog: &serde_json::Value) -> impl Iterator<Item = &str> {
+    catalog["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|run| super::chat_view::is_unfinished_auto_run(run))
+        .flat_map(|run| run["sessions"].as_array().into_iter().flatten())
+        .filter_map(serde_json::Value::as_str)
+}
+
 fn reconcile_inner(
     root: &Path,
     project: &str,
@@ -5043,6 +5059,15 @@ fn reconcile_inner(
                             })));
                 let waiting = awaits_background(record);
                 if !waiting && (unseen || (observed && (ready(record) || !snapshot.running))) {
+                    if t.auto_agents.contains(&record.id) {
+                        t.observed_agents.remove(&record.id);
+                        t.noted_agents.remove(&record.id);
+                        t.noted_since.remove(&record.id);
+                        if !active_auto_agents(&t.auto_catalog).any(|id| id == record.id) {
+                            t.auto_agents.remove(&record.id);
+                        }
+                        continue;
+                    }
                     let notice_id =
                         format!("external-finished-{}-{}", record.id, snapshot.generation);
                     let notice = format!(
@@ -5063,6 +5088,20 @@ fn reconcile_inner(
                     t.observed_agents
                         .insert(record.id.clone(), snapshot.generation);
                 }
+            }
+            if !t.auto_agents.is_empty() {
+                let active_auto: HashSet<&str> = active_auto_agents(&t.auto_catalog).collect();
+                let working: HashSet<&str> = records
+                    .iter()
+                    .filter(|r| {
+                        r.snapshot.as_ref().is_some_and(|s| s.running)
+                            && (!ready(r) || awaits_background(r))
+                    })
+                    .map(|r| r.id.as_str())
+                    .collect();
+                t.auto_agents.retain(|id| {
+                    active_auto.contains(id.as_str()) || working.contains(id.as_str())
+                });
             }
             if let Some(reset) = t.reset.clone() {
                 if !restoring
@@ -9913,6 +9952,27 @@ mod tests {
         assert!(settled.id.starts_with("external-finished-quick") && settled.passive);
         records.pop();
 
+        for runs in [
+            serde_json::json!([{"status":"running","sessions":["builder"]}]),
+            serde_json::json!([]),
+        ] {
+            ctl(
+                &f,
+                serde_json::from_value(
+                    serde_json::json!({"kind":"catalog","presets":[],"autoCatalog":{"runs":runs}}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        finish("builder", &mut records);
+        assert!(
+            !f.state()
+                .messages
+                .iter()
+                .any(|m| m.id.starts_with("external-finished-builder"))
+        );
+        records.pop();
         // An agent that was not announced to the lead still wakes it.
         finish("stranger", &mut records);
         let t = f.state();
@@ -16178,5 +16238,93 @@ mod tests {
             .find(|r| r.id == "running-confirm")
             .unwrap();
         assert_eq!(running.state, WorkflowState::Running);
+    }
+
+    #[test]
+    fn former_auto_terminal_reports_subsequent_user_work_after_run_ends() {
+        let f = Fixture::new();
+        let load = || modify(&f.dir, |s| Ok(team(s, "p", &f.team.id)?.clone())).unwrap();
+        let mut builder = f.lead.clone();
+        builder.id = "auto-builder".into();
+        builder.metadata.name = "Builder".into();
+        let snap = builder.snapshot.as_mut().unwrap();
+        snap.running = true;
+        snap.generation = 1;
+        snap.status.agent = Some(crate::status::AgentReport {
+            state: crate::status::AgentState::Review,
+            since_ms: 10,
+            message: None,
+            prompt: None,
+            provider: Some(crate::adapters::Adapter::Codex),
+            conversation_id: None,
+            turn_id: None,
+            authoritative: true,
+            approval_pending: false,
+            questions: None,
+            limit_stopped_ms: None,
+            background_work: false,
+        });
+
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.auto_agents.insert("auto-builder".into());
+            t.auto_catalog = serde_json::json!({
+                "runs": [{
+                    "runId": "r1",
+                    "status": "running",
+                    "sessions": ["auto-builder"],
+                }]
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        // Still active while the Auto run is unfinished.
+        reconcile_poll(&f.dir, "p", &[f.lead.clone(), builder.clone()], false).unwrap();
+        assert!(load().auto_agents.contains("auto-builder"));
+
+        // Run ends while the terminal is ready/idle: reconcile drops it from auto_agents.
+        modify(&f.dir, |s| {
+            let t = team(s, "p", &f.team.id)?;
+            t.auto_catalog = serde_json::json!({
+                "runs": [{
+                    "runId": "r1",
+                    "status": "stopped",
+                    "sessions": ["auto-builder"],
+                }]
+            });
+            Ok(())
+        })
+        .unwrap();
+        reconcile_poll(&f.dir, "p", &[f.lead.clone(), builder.clone()], false).unwrap();
+        assert!(!load().auto_agents.contains("auto-builder"));
+
+        // User starts a new task in that terminal and it finishes: the lead IS notified.
+        builder
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .state = crate::status::AgentState::Working;
+        reconcile_poll(&f.dir, "p", &[f.lead.clone(), builder.clone()], false).unwrap();
+        builder
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .status
+            .agent
+            .as_mut()
+            .unwrap()
+            .state = crate::status::AgentState::Review;
+        reconcile_poll(&f.dir, "p", &[f.lead.clone(), builder], false).unwrap();
+        assert!(
+            load()
+                .messages
+                .iter()
+                .any(|m| m.id.starts_with("external-finished-auto-builder-"))
+        );
     }
 }

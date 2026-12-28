@@ -112,7 +112,7 @@ function ToastCard({ card }: { card: Notice }) {
         <button
           className="toast-close"
           aria-label="Dismiss notification"
-          onClick={() => leave(() => useStore.getState().dismissToastCard(card.id))}
+          onClick={() => leave(() => useStore.getState().discardNotice(card))}
         >
           ×
         </button>
@@ -138,7 +138,7 @@ function ToastCard({ card }: { card: Notice }) {
       <button
         className="toast-close"
         aria-label={message ? 'Dismiss' : 'Dismiss notification'}
-        onClick={() => leave(() => hideCard(card))}
+        onClick={() => leave(() => useStore.getState().discardNotice(card))}
       >
         ×
       </button>

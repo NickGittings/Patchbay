@@ -336,6 +336,9 @@ const hooks = {
     const { getCurrentWindow } = await import('@tauri-apps/api/window')
     await getCurrentWindow().setFocus()
   },
+  showProject: async (id: string, separate = false) =>
+    (await import('./projectWindows')).showProject(id, separate),
+  closeWindow: async () => (await import('@tauri-apps/api/window')).getCurrentWindow().close(),
   windowLabels: () =>
     import('@tauri-apps/api/webviewWindow').then(async ({ getAllWebviewWindows }) =>
       (await getAllWebviewWindows()).map((w) => w.label),

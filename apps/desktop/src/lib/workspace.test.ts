@@ -10,9 +10,12 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ onCloseRequested: vi.fn() }),
 }))
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({ listen: vi.fn(async () => () => {}) }),
+}))
 vi.mock('./windows', () => ({ openComponentWindow: vi.fn() }))
 vi.mock('./sessions', () => ({ reconcileSessions: vi.fn() }))
-const { workspaceDocument, restoredLayout } = await import('./workspace')
+const { workspaceDocument, restoredLayout, applySettings } = await import('./workspace')
 const defaultAgentSettings = { agentRoles: {} }
 beforeEach(() => {
   useStore.setState(useStore.getInitialState())
@@ -129,6 +132,7 @@ test('Auto persists per worktree without dirtying the map and restores paused', 
 
 test('notification settings stay global, persist without projects and never dirty the map', () => {
   const settings = {
+    ...useStore.getState().notifications,
     enabled: false,
     finished: true,
     needsInput: false,
@@ -424,11 +428,9 @@ test('a concurrent flush during saveAutoSettings preserves the committed wake se
   expect(useStore.getState().workspaceSettings.autoWake).toBeUndefined()
   finishFirst()
   await Promise.all([saving, concurrent])
-  expect(workspaceSave).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      settings: expect.objectContaining({ autoWake: 'always', autoKeepAwake: true }),
-    }),
-  )
+  const saves = vi.mocked(workspaceSave).mock.calls.slice(-2)
+  expect(saves[0][0].settings).toMatchObject({ autoWake: 'always', autoKeepAwake: true })
+  expect(saves[1][0].settings).toEqual({})
 })
 
 test('agent models are saved with the workspace settings', () => {
@@ -452,6 +454,17 @@ test('explicit settings saves roll back a failed write and can be retried', asyn
   expect(workspaceDocument().settings?.notifications).toEqual(draft)
 })
 
+test('incoming preferences update without echoing the same keys', async () => {
+  const { applySettings, flushWorkspace } = await import('./workspace')
+  const { workspaceSave } = await import('./ipc')
+  useStore.setState({ restoring: false })
+  applySettings({ notifications: { ...useStore.getState().notifications, finished: true } })
+  expect(useStore.getState().notifications.finished).toBe(true)
+  await flushWorkspace(true)
+  expect(vi.mocked(workspaceSave).mock.calls.at(-1)?.[0].settings).not.toHaveProperty(
+    'notifications',
+  )
+})
 test('workspace recovery shows auto-approval off even on Windows', async () => {
   const { initializeWorkspace, workspaceSaveBlocked } = await import('./workspace')
   vi.mocked(workspaceLoad).mockRejectedValueOnce(new Error('Invalid workspace'))
@@ -493,4 +506,18 @@ test('switching to a new worktree clears the previous planner override and switc
   expect(useStore.getState().planModels).toEqual({ planner: 'first' })
   const layout = restoredLayout(workspaceDocument().projects[0].layout)
   expect(layout.taskWorkspaces?.other.planModels).toEqual({ planner: 'second' })
+})
+
+test('applySettings keeps agentRoles, notifications, and usage out of workspaceSettings', () => {
+  useStore.setState({ workspaceSettings: { existing: true } })
+  applySettings({
+    existing: false,
+    agentRoles: { build: ['claude'] },
+    notifications: { enabled: false } as never,
+    usage: { enabled: false } as never,
+  })
+  const state = useStore.getState()
+  expect(state.workspaceSettings).toEqual({ existing: false })
+  expect(state.agentRoles).toEqual({ build: ['claude'] })
+  expect(state.notifications.enabled).toBe(false)
 })

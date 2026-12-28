@@ -5,6 +5,7 @@ vi.mock('../store', async () => {
   const { create } = await import('zustand')
   return {
     useStore: create(() => ({
+      projects: { p: {} },
       sessions: {},
       serviceConnected: true,
       workspaceSettings: {},
@@ -559,4 +560,41 @@ test('Send now is offered only to an agent that can take it', () => {
   claude.status!.agent!.limitStoppedMs = 5
   expect(sendNowOffered(claude)).toBe(true)
   expect(sendNowOffered(undefined)).toBe(false)
+})
+
+test('queued prompt is not flushed for a project not open in this window', async () => {
+  stop = followQueuedPrompts()
+  useStore.setState({ projects: {} })
+  queue()
+  update(session('idle'))
+  await flushQueued(key)
+  expect(terminalPrompt).not.toHaveBeenCalled()
+  expect(useSimpleUi.getState().worktrees[key]?.queued).toBeDefined()
+  useStore.setState({ projects: { p: {} as never } })
+})
+
+test('queued prompt is not flushed while its project is transferring and tracks active flushes', async () => {
+  const { transferring } = await import('./mainWindow')
+  const { flushingProject } = await import('./simpleQueue')
+  stop = followQueuedPrompts()
+  transferring.add('p')
+  try {
+    queue()
+    update(session('idle'))
+    await flushQueued(key, true)
+    expect(terminalPrompt).not.toHaveBeenCalled()
+    expect(useSimpleUi.getState().worktrees[key]?.queued).toBeDefined()
+  } finally {
+    transferring.delete('p')
+  }
+  let release!: () => void
+  vi.mocked(terminalPrompt).mockImplementationOnce(
+    () => new Promise<void>((resolve) => (release = resolve)),
+  )
+  const pending = flushQueued(key)
+  await vi.waitFor(() => expect(release).toBeDefined())
+  expect(flushingProject('p')).toBe(true)
+  release()
+  await pending
+  expect(flushingProject('p')).toBe(false)
 })

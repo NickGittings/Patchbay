@@ -18,6 +18,7 @@
   const state = () => smoke.store.getState()
   const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`
   try {
+    state().setNotifications({ ...state().notifications, usageLimits: true })
     await until('workspace restore', () => !state().restoring && state().serviceConnected)
     for (const provider of ['claude', 'codex']) {
       assert(

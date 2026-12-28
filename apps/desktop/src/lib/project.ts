@@ -1,3 +1,6 @@
+import { isMainWindow, MAIN_WINDOW_LABEL } from './mainWindow'
+import { windowsProjects, workspaceWindowShow } from './ipc'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useReactFlow } from '@xyflow/react'
 import { useCallback } from 'react'
 import { appendToMap, useStore } from '../store'
@@ -23,8 +26,13 @@ export function useOpenProject() {
   return useCallback(async () => {
     const s = useStore.getState()
     try {
+      if (!isMainWindow()) return await (await import('./projectWindows')).requestOpen()
       const opened = await openProject()
       if (!opened) return
+      const other = (await windowsProjects()).find(
+        (p) => p.id === opened.id && p.owner !== MAIN_WINDOW_LABEL,
+      )
+      if (other) return await workspaceWindowShow(other.owner)
       const { project, detected, locked } = opened
       acceptOpened(opened)
       s.setMessage(
@@ -33,6 +41,9 @@ export function useOpenProject() {
           : locked.length
             ? `Locked (folder missing or not allowed): ${locked.join(', ')}. Pick their folders with Browse… or Add repo….`
             : '',
+        false,
+        undefined,
+        !detected && locked.length ? 'warning' : 'info',
       )
       if (detected) useStore.setState({ dirty: true })
       fitSoon(fitView)
@@ -123,12 +134,16 @@ export async function closeProjectTab(id: string) {
     return
   // Closed another way (a recovery banner, another window) while the dialog was open.
   if (!useStore.getState().projects[id]) return
+  let destroyWindow = false
   try {
     if (!(await flushMapSaves(id))) {
       useStore
         .getState()
         .setMessage(
           'Map could not be saved. Retry or resolve the map conflict before closing this project.',
+          false,
+          undefined,
+          'error',
         )
       return
     }
@@ -138,6 +153,7 @@ export async function closeProjectTab(id: string) {
     await projectClose(id)
     useStore.getState().closeProject(id)
     forgetMainWorktree(id)
+    destroyWindow = !isMainWindow()
   } catch (e) {
     useStore.getState().setMessage(`Project close failed: ${e}`, undefined, undefined, 'error')
   } finally {
@@ -149,4 +165,5 @@ export async function closeProjectTab(id: string) {
         .setMessage(`Workspace could not be saved: ${e}`, undefined, undefined, 'error')
     }
   }
+  if (destroyWindow) await getCurrentWindow().destroy()
 }

@@ -158,7 +158,7 @@ beforeEach(() => {
   mock.state = {
     sessions: { one: working, two: working, three: working },
     sessionRecords: [record('one'), record('two', { componentId: REVIEW_SCOPE }), record('three')],
-    notifications: { ...DEFAULT_NOTIFICATIONS },
+    notifications: { ...DEFAULT_NOTIFICATIONS, finished: true, failed: true },
     runtimeTerminals: {},
     projects: {
       other: { state: { project: { id: 'other', name: 'Patchbay' }, nodes: [], tasks: [] } },
@@ -358,10 +358,12 @@ for (const field of ['enabled', 'finished', 'needsInput', 'failed'] as const)
 test('changed settings and disposal cancel pending delivery', async () => {
   stop = followNotifications()
   transition()
-  update({ notifications: { ...DEFAULT_NOTIFICATIONS, enabled: false } })
+  update({
+    notifications: { ...DEFAULT_NOTIFICATIONS, finished: true, failed: true, enabled: false },
+  })
   await vi.advanceTimersByTimeAsync(750)
   expect(mock.send).not.toHaveBeenCalled()
-  update({ notifications: { ...DEFAULT_NOTIFICATIONS } })
+  update({ notifications: { ...DEFAULT_NOTIFICATIONS, finished: true, failed: true } })
   transition('two')
   stop()
   await vi.advanceTimersByTimeAsync(750)
@@ -1241,7 +1243,9 @@ test('Auto pauses respect preferences, skip input waits and restored states', as
   setAuto(autoRun({ status: 'failed', reason: 'Still failed' }))
   // Its agent's own input request alerts instead.
   setAuto(autoRun({ status: 'waitingOnYou', waitingFor: 'agentInput' }))
-  update({ notifications: { ...DEFAULT_NOTIFICATIONS, needsInput: false } })
+  update({
+    notifications: { ...DEFAULT_NOTIFICATIONS, finished: true, failed: true, needsInput: false },
+  })
   setAuto(autoRun({ status: 'waitingOnYou', stage: 'fix', waitingFor: 'fixBudget' }))
   await vi.advanceTimersByTimeAsync(750)
   expect(mock.toast).not.toHaveBeenCalled()
@@ -1435,7 +1439,15 @@ test.each(['inactive', 'interrupted', 'restored', 'user'] as const)(
 test.each([true, false])(
   'Auto launch failures respect the failed preference (%s)',
   async (failed) => {
-    update({ notifications: { ...DEFAULT_NOTIFICATIONS, failed, needsInput: !failed } })
+    update({
+      notifications: {
+        ...DEFAULT_NOTIFICATIONS,
+        finished: true,
+        autoRuns: failed,
+        failed,
+        needsInput: !failed,
+      },
+    })
     setAuto(autoRun())
     stop = followNotifications()
     setAuto(autoRun({ status: 'failed', stage: 'implement', reason: 'Launch was not confirmed' }))
@@ -1602,4 +1614,20 @@ test('a wake offer does not collide with or dismiss a regular alert for the same
   expect(mock.dismiss).toHaveBeenCalledWith('one', 'stop')
   expect(mock.state.notificationToast?.sessions).toHaveLength(1)
   expect(mock.state.notificationToast?.sessions[0].limit).toBeUndefined()
+})
+
+test('a known Auto run finishing alerts once', async () => {
+  stop = followNotifications()
+  setAuto(autoRun())
+  setAuto(autoRun({ stage: 'done', status: 'done' }))
+  setAuto(autoRun({ stage: 'done', status: 'done' }))
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.state.notificationToast?.sessions).toHaveLength(1)
+})
+test('default individual finishes stay silent', async () => {
+  update({ notifications: { ...DEFAULT_NOTIFICATIONS } })
+  stop = followNotifications()
+  transition('one')
+  await vi.advanceTimersByTimeAsync(750)
+  expect(mock.state.notificationToast?.sessions?.length ?? 0).toBe(0)
 })

@@ -1,3 +1,4 @@
+import { continuingRun } from './mainWindow'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { create } from 'zustand'
@@ -36,7 +37,7 @@ export function setAutoKeepAwake(enabled: boolean) {
   }))
 }
 
-/** Main window only. A pending Web Lock keeps background work eligible for execution on
+/** Each workspace window holds a shared lock. A pending Web Lock keeps background work eligible for execution on
  * webviews without Tauri's native throttling control. The backend also expires stale demand.
  */
 export function followAutoPower() {
@@ -52,12 +53,16 @@ export function followAutoPower() {
   const backgroundReady = locks
     ? new Promise<boolean>((ready) => {
         void locks
-          .request('patchbay-auto-scheduler', { signal: lifetime.signal }, async () => {
-            ready(true)
-            await new Promise<void>((release) => {
-              releaseLock = release
-            })
-          })
+          .request(
+            'patchbay-auto-scheduler',
+            { mode: 'shared', signal: lifetime.signal },
+            async () => {
+              ready(true)
+              await new Promise<void>((release) => {
+                releaseLock = release
+              })
+            },
+          )
           .catch(() => ready(false))
       })
     : Promise.resolve(false)
@@ -89,6 +94,7 @@ export function followAutoPower() {
             needsAutoPower(
               run,
               (state.project?.id === id && state.activeTask === task) ||
+                continuingRun(id, run.runId) ||
                 run.background === true ||
                 run.autonomous === true,
             ),

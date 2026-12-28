@@ -17,3 +17,13 @@ test('component window labels match the backend', () => {
     'component-5b-22-70-22-2c-22-61-5c-22-2f-fc-1f600-22-5d',
   )
 })
+
+test('a dedicated window only shows sessions of its project', async () => {
+  vi.resetModules()
+  vi.doMock('@tauri-apps/api/webviewWindow', () => ({
+    getCurrentWebviewWindow: () => ({ label: 'project-p' }),
+  }))
+  const { showsSession } = await import('./windows')
+  expect(showsSession({ projectId: 'p', componentId: 'web' })).toBe(true)
+  expect(showsSession({ projectId: 'q', componentId: 'web' })).toBe(false)
+})

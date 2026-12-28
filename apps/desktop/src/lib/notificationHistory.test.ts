@@ -33,6 +33,7 @@ test('history deduplicates delivery but retains later events from the same sessi
   ])
 })
 test('history retains the newest 100 events', () => {
+  useStore.setState((s) => ({ notifications: { ...s.notifications, confirmations: true } }))
   for (let i = 0; i < 110; i++)
     useStore.getState().setMessage(String(i), true, undefined, 'success')
   expect(useStore.getState().notificationHistory).toHaveLength(100)
@@ -153,4 +154,17 @@ test('wake-offer links keep distinct event ids and dismissals from session alert
   expect(state().notificationToast?.sessions[0].limit).toBeUndefined()
   expect(state().toastCards).toHaveLength(1)
   expect(state().toastCards[0].link?.limit).toBeUndefined()
+})
+
+test('confirmation updates state silently and explicit dismissal removes history', () => {
+  const s = useStore.getState
+  s().setMessage('Saved')
+  expect(s().message).toBe('Saved')
+  expect(s().notificationHistory).toHaveLength(0)
+  s().setMessage('Failure', false, undefined, 'error')
+  const card = s().toastCards[0]
+  s().dismissToastCard(card.id)
+  expect(s().notificationHistory).toHaveLength(1)
+  s().discardNotice(card)
+  expect(s().notificationHistory).toHaveLength(0)
 })

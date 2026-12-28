@@ -97,6 +97,7 @@ async function readStackProposal(projectId: string): Promise<boolean | null> {
 
 /** Read `projectId`'s waiting submission; returns whether one is waiting (or still shown). */
 export async function refreshStackProposal(projectId: string): Promise<boolean> {
+  if (!useStore.getState().projects[projectId]) return false
   return (await readStackProposal(projectId)) ?? !!useStackProposals.getState().pending[projectId]
 }
 
@@ -519,6 +520,7 @@ function report(projectId: string, outcome: AutoSetupOutcome) {
  * preset otherwise), applied without review when it submits.
  */
 export async function startAutoSetup(projectId: string, task: string | null, sessionId: string) {
+  if (!useStore.getState().projects[projectId]) return false
   askedFrom.set(projectId, task)
   const s = useStore.getState()
   const entry = s.projects[projectId]
@@ -559,6 +561,7 @@ export async function startAutoSetup(projectId: string, task: string | null, ses
 
 /** Apply an agent-triggered submission with Undo, or leave it for review and say why. */
 export async function autoApply(projectId: string, pending: PendingStack) {
+  if (!useStore.getState().projects[projectId]) return false
   if (handled.has(pending.id)) return
   handled.add(pending.id)
   const s = useStore.getState()
@@ -572,6 +575,8 @@ export async function autoApply(projectId: string, pending: PendingStack) {
         false,
         { label: 'Review', projectId, run: () => selectPanel('stack') },
         'warning',
+        undefined,
+        'needsInput',
       )
   }
   if (s.project?.id !== projectId) return review(`switch to ${name} in Patchbay to review it`)
@@ -639,11 +644,18 @@ export function initializeStackProposals(): () => void {
       const pending = useStackProposals.getState().pending[projectId]
       if (shown && pending?.auto) return void autoApply(projectId, pending)
       if (shown && s.project?.id === projectId && s.utilityPanel !== 'stack')
-        s.setMessage('Run & test detection proposed a setup.', false, {
-          label: 'Review',
-          projectId,
-          run: () => selectPanel('stack'),
-        })
+        s.setMessage(
+          'Run & test detection proposed a setup.',
+          false,
+          {
+            label: 'Review',
+            projectId,
+            run: () => selectPanel('stack'),
+          },
+          'info',
+          undefined,
+          'needsInput',
+        )
     })
   })
   const unlistenSetup = onAutoSetup(

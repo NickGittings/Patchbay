@@ -62,11 +62,12 @@ Read the relevant topic before editing its area:
 - [Dependency and stack detection](docs/architecture/dependency-and-stack-detection.md): manifest and agent-assisted discovery.
 - [Graph actions](docs/architecture/graph-actions.md): action scope, execution, validation.
 - [Worktrees](docs/architecture/worktrees.md): tasks, branch lifecycle, merge cleanup, session ownership.
+- [Notifications](docs/architecture/notifications.md) when changing alerts, preferences or lead messages.
 - [Frontend terminals](docs/architecture/frontend-terminals.md): mounting, replay, input authority, session reconciliation.
 - [Views and Auto](docs/architecture/views-and-auto.md): view state, role presets, Auto stages and gates.
 - [Scheduler](docs/architecture/scheduler.md): background runs, planner ownership, launch gates.
 - [Provider runs](docs/architecture/provider-runs.md): multi-provider scans, coordinated builds, worker assignments, recovery.
-- [Component windows](docs/architecture/component-windows.md): pop-out routing, project broadcasts, terminal authority.
+- [Component and project windows](docs/architecture/component-windows.md): project transfers, ownership, pop-out routing, project broadcasts, terminal authority.
 - [Extensions](docs/architecture/extensions.md): registry, permissions, hosts, contribution APIs.
 - [Chat mode](docs/architecture/chat-mode.md): timeline, Markdown, replies, composer, queued prompts, lead coordination, review councils.
 - [Story board](docs/architecture/story-board.md): story hierarchy, planning, task linkage, derived status.

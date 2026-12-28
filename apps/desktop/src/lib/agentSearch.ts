@@ -40,6 +40,7 @@ export function agentSearchInputs(s: Snapshot): unknown[] {
     s.sessionRecords,
     s.project,
     s.projects,
+    s.remoteProjects,
     s.activeTask,
     s.tasks,
     s.nodes,

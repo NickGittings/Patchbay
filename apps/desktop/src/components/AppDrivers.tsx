@@ -1,3 +1,4 @@
+import { isMainWindow } from '../lib/mainWindow'
 import { MergeCleanupDriver } from './MergeCleanupDialog'
 import { trackDriverSet } from '../lib/crashProbe'
 import { useEffect } from 'react'
@@ -128,7 +129,7 @@ export default function AppDrivers() {
     const stopQueues = followQueuedPrompts()
     const stopNotifications = followNotifications()
     const stopUsage = followUsage()
-    const stopUpdates = followUpdates()
+    const stopUpdates = isMainWindow() ? followUpdates() : () => {}
     const stopLimits = followLimits()
     const stopDependencies = initializeDependencyDetection()
     const stopValidation = initializeValidationProposals()

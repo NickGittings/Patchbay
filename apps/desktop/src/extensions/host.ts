@@ -15,7 +15,7 @@ import {
   type Story,
 } from '../types'
 import { serveContextRequests, setContextCollector } from './context'
-import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
+import { isWorkspaceWindow } from '../lib/mainWindow'
 import { promptSecret } from './secretPrompt'
 import { cancelReviewsFor, requestReview } from './reviewPrompt'
 import {
@@ -799,9 +799,7 @@ async function api(
       const queue = (storageQueues.get(id) ?? Promise.resolve())
         .catch(() => {})
         .then(async () => {
-          const data = await ipc.extensionStorageGet(id)
-          data[key] = args[1]
-          await ipc.extensionStorageSet(id, data)
+          await ipc.extensionStorageSetKey(id, key, args[1])
         })
       storageQueues.set(id, queue)
       await queue
@@ -1134,7 +1132,7 @@ export function bindViewFrame(id: string, frame: HTMLIFrameElement | null) {
   else viewFrames.delete(id)
 }
 export function startExtensionHost() {
-  if (getCurrentWebviewWindow().label !== MAIN_WINDOW_LABEL) return () => {}
+  if (!isWorkspaceWindow(getCurrentWebviewWindow().label)) return () => {}
   installed = true
   window.addEventListener('message', onMessage)
   setContextCollector(collectContext)

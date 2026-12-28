@@ -50,10 +50,12 @@ function restoredPlanner(value: AutoRun['handoffPlanner']): AutoRun['handoffPlan
 }
 
 /** Restored controllers are inert; pause kinds preserve choices a scheduler must never override. */
-export function restoredAuto(value: unknown): AutoRun | null {
+export function restoredAuto(value: unknown, live = false): AutoRun | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const r = value as AutoRun
   if (
+    (live &&
+      !['running', 'paused', 'waitingOnYou', 'done', 'stopped', 'failed'].includes(r.status)) ||
     typeof r.runId !== 'string' ||
     typeof r.goal !== 'string' ||
     typeof r.device !== 'string' ||
@@ -308,5 +310,25 @@ export function restoredAuto(value: unknown): AutoRun | null {
           ? r.reason
           : 'Paused — Resume?'
         : 'Restored after restart — Resume?',
+    ...(live
+      ? {
+          status: r.status,
+          pauseKind: r.pauseKind,
+          pausedMs: finite(r.pausedMs),
+          restartPending: r.restartPending,
+          waitingFor: r.waitingFor,
+          stopPending: r.stopPending,
+          reason: r.reason,
+          ...(usageWait &&
+          r.usageWait?.keep === true &&
+          !finished &&
+          r.status === 'paused' &&
+          r.pauseKind === 'usage'
+            ? { usageWait: { ...usageWait, keep: true } }
+            : {}),
+          ...(r.backup ? { backup: r.backup } : {}),
+          ...(finite(r.taskDoneAtMs) !== undefined ? { taskDoneAtMs: finite(r.taskDoneAtMs) } : {}),
+        }
+      : {}),
   }
 }

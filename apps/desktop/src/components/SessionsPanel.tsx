@@ -112,6 +112,7 @@ function SessionList({
 }: SessionListProps) {
   const activeSession = useStore((s) => s.activeSession)
   const records = useStore((s) => s.sessionRecords)
+  const remote = useStore((s) => s.remoteProjects)
   const groups = useMemo(() => groupByProject(records), [records])
   const projectTasks: Record<string, Task[] | undefined> = useStore(
     useShallow((s) =>
@@ -238,9 +239,17 @@ function SessionList({
                       const reopen = {
                         label: review ? 'Show in Review' : 'Start new',
                         // Both need the project open: Review reveals in the active project.
-                        disabled: unavailable || projectTasks[projectId] === undefined,
+                        disabled:
+                          unavailable ||
+                          (projectTasks[projectId] === undefined && !remote.includes(projectId)),
                         onClick: () =>
                           void perform(async () => {
+                            if (remote.includes(projectId)) {
+                              await (
+                                await import('../lib/projectWindows')
+                              ).showRemoteSession(projectId, r.id, true)
+                              return
+                            }
                             useStore.getState().activateProject(r.metadata.projectId)
                             if (review) {
                               onReveal(r)

@@ -3,21 +3,21 @@
   "identifier": "default",
   "description": "Main and component windows only; extension frames have opaque origins and receive no remote IPC capability",
   "windows": [
-    "main",
+    "main","project-*",
     "component-*"
   ],
   "permissions": [
     "core:default",
     "dialog:default",
     "core:window:allow-set-focus",
-    "core:window:allow-close",
+    "core:window:allow-hide","core:window:allow-close",
     "core:window:allow-destroy",
     "core:window:allow-set-title",
     "core:window:allow-start-dragging",
     "opener:default"
   ],
   "webviews": [
-    "main",
+    "main","project-*",
     "component-*"
   ]
 }

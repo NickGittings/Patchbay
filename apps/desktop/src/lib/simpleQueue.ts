@@ -2,6 +2,7 @@ import { useStore } from '../store'
 import type { SessionState } from '../types'
 import { leadDeliveryPending, teamFor, useChatTeams } from './chatTeams'
 import { chatAutoActive, limitStopped } from './chat'
+import { transferring } from './mainWindow'
 import {
   componentMentions,
   forceable,
@@ -86,6 +87,14 @@ export function sendableNow(queued: QueuedPrompt, session: SessionState | undefi
   )
 }
 
+const flushing = new Map<string, number>()
+export const flushingProject = (projectId: string) => (flushing.get(projectId) ?? 0) > 0
+
+export function flushProjectQueued(projectId: string) {
+  for (const [key, ui] of Object.entries(useSimpleUi.getState().worktrees))
+    if (ui.queued && JSON.parse(key)[0] === projectId) void flushQueued(key)
+}
+
 /** Remove before attempting delivery: a failed or uncertain write is never retried. */
 export async function flushQueued(key: string, force = false) {
   clearSettling(key)
@@ -93,6 +102,7 @@ export async function flushQueued(key: string, force = false) {
   if (!queued) return
   const state = useStore.getState()
   const [projectId, task] = JSON.parse(key) as [string, string | null]
+  if (!state.projects[projectId] || transferring.has(projectId)) return
   // Background queues retain their original workspace and wait while Auto owns it.
   const autoActive = () => {
     const latest = useStore.getState()
@@ -138,6 +148,7 @@ export async function flushQueued(key: string, force = false) {
   }
   useSimpleUi.getState().patch(key, { queued: undefined })
   useSimpleUi.getState().patch(key, { pendingAction: true })
+  flushing.set(projectId, (flushing.get(projectId) ?? 0) + 1)
   try {
     await sendToSession({
       projectId,
@@ -162,6 +173,9 @@ export async function flushQueued(key: string, force = false) {
   } catch (error) {
     restore(key, queued, error instanceof Error ? error.message : String(error))
   } finally {
+    const next = (flushing.get(projectId) ?? 1) - 1
+    if (next > 0) flushing.set(projectId, next)
+    else flushing.delete(projectId)
     useSimpleUi.getState().patch(key, { pendingAction: false })
   }
 }

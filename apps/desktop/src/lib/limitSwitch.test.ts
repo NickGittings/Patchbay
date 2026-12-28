@@ -38,7 +38,7 @@ vi.mock('./usage', async (original) => ({
   ...(await original<typeof import('./usage')>()),
   refreshUsage: vi.fn(async () => null),
 }))
-vi.mock('./notifications', () => ({ sendUsageNotification: vi.fn() }))
+vi.mock('./notifications', () => ({ notifyUser: vi.fn() }))
 vi.mock('./simpleActions', () => ({ logSimple: vi.fn() }))
 vi.mock('./chatAgent', () => ({ changeChatAgent: vi.fn(async () => {}) }))
 vi.mock('./chatTeams', async () => {

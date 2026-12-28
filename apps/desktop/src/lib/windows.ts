@@ -7,7 +7,7 @@ import {
 } from '@tauri-apps/api/webviewWindow'
 import { projectFrom, useStore } from '../store'
 import type { Task } from '../types'
-import { MAIN_WINDOW_LABEL } from './mainWindow'
+import { MAIN_WINDOW_LABEL, PROJECT_PREFIX } from './mainWindow'
 
 /**
  * Join a component path (which may start with `../`) onto the root, resolving `.` and `..`.
@@ -81,8 +81,8 @@ export function trackActiveWindow() {
   window.addEventListener('focus', activate)
   if (document.hasFocus()) activate()
   void listen<string>(ACTIVE_EVENT, (e) => setActive(e.payload)).catch(() => {})
-  void listen<string>(CLOSED_EVENT, (e) => {
-    if (e.payload === activeLabel) setActive(MAIN_WINDOW_LABEL)
+  void listen<{ label: string; owner: string }>(CLOSED_EVENT, ({ payload }) => {
+    if (payload.label === activeLabel) setActive(payload.owner)
   }).catch(() => {})
 }
 
@@ -93,6 +93,7 @@ export function trackActiveWindow() {
 export function showsSession(metadata: { projectId: string; componentId: string }) {
   return (
     ownLabel === MAIN_WINDOW_LABEL ||
+    ownLabel === PROJECT_PREFIX + metadata.projectId ||
     componentLabel(metadata.componentId, metadata.projectId) === ownLabel
   )
 }

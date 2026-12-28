@@ -1,3 +1,4 @@
+import { sharedChanged } from './sharedChanged'
 import { invoke } from '@tauri-apps/api/core'
 
 export interface AgentProfile {
@@ -18,7 +19,7 @@ export const PROFILE_SOURCE = 'profile'
 
 export const listAgentProfiles = () => invoke<AgentProfile[]>('agent_profiles_list')
 export const saveAgentProfile = (profile: AgentProfile, key?: string, clearKey = false) =>
-  invoke<AgentProfile>('agent_profile_save', { profile, key, clearKey })
+  invoke<AgentProfile>('agent_profile_save', { profile, key, clearKey }).then(sharedChanged)
 
 export function profileSnapshot(command: string): string | undefined {
   return command.match(/(?:^|\s)PATCHBAY_AGENT_PROFILE=([\w-]+)/)?.[1]

@@ -348,6 +348,7 @@ export async function startDetectionAgent(
  * `explicit`. Returns whether it is shown.
  */
 async function reviewPending(projectId: string, explicit = false): Promise<boolean> {
+  if (!useStore.getState().projects[projectId]) return false
   if (!canDetect(projectId)) return false
   const pending = await mapLinksRead(projectId).catch(() => null)
   if (!pending || !canDetect(projectId) || cleared.get(projectId) === pending.id) return false

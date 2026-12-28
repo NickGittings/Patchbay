@@ -5,7 +5,7 @@ import { LEAD_HOME_TASK, RESTART_NOTICE, useChatTeams, type ChatTeam } from './c
 import { activeJob } from './chatProgress'
 import { continueTeam, teamAutoResumeBlocker } from './chatWork'
 import { leadStageSessions } from './leadStageRun'
-import { sendTeamNotification } from './notifications'
+import { notifyUser } from './notifications'
 import type { ProviderRun } from './orchestration'
 import { workError } from './workBlocker'
 
@@ -109,8 +109,11 @@ export async function attemptTeamAutoResume(
       activeCount,
     })
     const summary = resumedSummary(activeCount)
-    useStore.getState().setMessage(summary, undefined, undefined, 'info', 'Agent team resumed')
-    void sendTeamNotification('Agent team resumed', summary)
+    void notifyUser('teamUpdates', {
+      message: summary,
+      kind: 'info',
+      heading: 'Agent team resumed',
+    })
     return 'resumed'
   } catch (error) {
     useTeamAutoResume.getState().setNotice(team.projectId, {

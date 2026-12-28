@@ -2,17 +2,20 @@ import ErrorBoundary from './ErrorBoundary'
 import { useEffect, useState } from 'react'
 import Dialog from './Dialog'
 import { projectOf, useStore } from '../store'
+import { transferring } from '../lib/mainWindow'
 import { mergeCleanupPreview, type MergeCleanupPreview } from '../lib/ipc'
 import {
   cleanupJobs,
   deleteMergedWork,
   finishCleanup,
+  announceMerge,
   completeMergeChat,
   decideCleanup,
   dismissUnverified,
   failedCleanup,
   isUnverified,
   recheckCleanup,
+  runProjectCleanup,
   settleDecidedCleanup,
   settleTaskContext,
   type CleanupJob,
@@ -55,51 +58,56 @@ export function MergeCleanupDriver() {
       try {
         for (const pending of cleanupJobs().filter((j) => j.contextPending)) {
           if (disposed) break
-          await settleTaskContext(pending)
+          if (transferring.has(pending.projectId)) continue
+          await runProjectCleanup(pending.projectId, () => settleTaskContext(pending))
         }
         for (const next of cleanupJobs().filter((j) => !j.handled)) {
           if (disposed) break
-          if (!(await completeMergeChat(next).catch(() => false))) continue
-          if (disposed) break
-          const decision = await decideCleanup(next)
-          if (disposed) break
-          if (decision.decided) {
-            await settleDecidedCleanup(next, decision)
-            continue
-          }
-          if (decision.action === 'ask') {
-            setError(undefined)
-            setPreview(undefined)
-            const project = projectOf(next.projectId)
-            if (project) {
+          if (transferring.has(next.projectId) || !projectOf(next.projectId)) continue
+          prompted = await runProjectCleanup(next.projectId, async () => {
+            if (!(await completeMergeChat(next).catch(() => false))) return false
+            announceMerge(next)
+            if (disposed) return false
+            const decision = await decideCleanup(next)
+            if (disposed) return false
+            if (decision.decided) {
+              await settleDecidedCleanup(next, decision)
+              return false
+            }
+            if (decision.action === 'ask') {
+              setError(undefined)
+              setPreview(undefined)
+              const project = projectOf(next.projectId)
+              if (project) {
+                try {
+                  setPreview(await mergeCleanupPreview(project, next.request))
+                } catch (e) {
+                  setError(await cleanupError(next, e))
+                }
+              }
+              setJob(next)
+              return true
+            }
+            if (decision.action === 'delete') {
               try {
-                setPreview(await mergeCleanupPreview(project, next.request))
+                await deleteMergedWork(next)
               } catch (e) {
-                setError(await cleanupError(next, e))
+                const failed = keepForRetry(next)
+                setError(await cleanupError(failed, e))
+                const project = projectOf(next.projectId)
+                setPreview(
+                  project
+                    ? await mergeCleanupPreview(project, next.request).catch(() => undefined)
+                    : undefined,
+                )
+                setJob(failed)
+                return true
               }
             }
-            prompted = true
-            setJob(next)
-            break
-          }
-          if (decision.action === 'delete') {
-            try {
-              await deleteMergedWork(next)
-            } catch (e) {
-              const failed = keepForRetry(next)
-              setError(await cleanupError(failed, e))
-              const project = projectOf(next.projectId)
-              setPreview(
-                project
-                  ? await mergeCleanupPreview(project, next.request).catch(() => undefined)
-                  : undefined,
-              )
-              prompted = true
-              setJob(failed)
-              break
-            }
-          }
-          await finishCleanup(next)
+            await finishCleanup(next)
+            return false
+          })
+          if (prompted) break
         }
         if (!disposed && !prompted)
           setUnverifiedId(cleanupJobs().find((j) => isUnverified(j) && projectOf(j.projectId))?.id)
@@ -150,19 +158,20 @@ export function MergeCleanupDriver() {
     if (busy || checkingPreview || !preview) return
     setBusy(true)
     setError(undefined)
-    void deleteMergedWork(job)
-      .then(() => {
-        void finishCleanup(job)
-        setJob(undefined)
-      })
-      .catch(async (e) => {
-        // The validation behind Delete is stale now, so it must be run again first.
-        setPreview(undefined)
-        const failed = keepForRetry(job)
-        setJob(failed)
-        setError(await cleanupError(failed, e))
-      })
-      .finally(() => setBusy(false))
+    void runProjectCleanup(job.projectId, () =>
+      deleteMergedWork(job)
+        .then(() => {
+          void finishCleanup(job)
+          setJob(undefined)
+        })
+        .catch(async (e) => {
+          // The validation behind Delete is stale now, so it must be run again first.
+          setPreview(undefined)
+          const failed = keepForRetry(job)
+          setJob(failed)
+          setError(await cleanupError(failed, e))
+        }),
+    ).finally(() => setBusy(false))
   }
   return (
     <ErrorBoundary name="Merge cleanup" variant="floating" resetKey={job.id} onClose={keep}>

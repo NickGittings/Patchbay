@@ -2,7 +2,7 @@
 use crate::{AppState, CmdResult, workspace_path};
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Manager, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent};
 
 pub fn save(app: &AppHandle) {
     let state = app.state::<AppState>();
@@ -18,9 +18,22 @@ pub fn save(app: &AppHandle) {
 }
 pub fn event(window: &Window, event: &WindowEvent) {
     let state = window.app_handle().state::<AppState>();
-    if matches!(event, WindowEvent::CloseRequested { .. }) && window.label() == "main" {
+    // A close request can be cancelled by the editor guard, or hide main.
+    if matches!(event, WindowEvent::Destroyed) && window.label() == "main" {
         state.quitting.store(true, Ordering::Release);
     }
+    let last_project = matches!(event, WindowEvent::Destroyed)
+        && window.label().starts_with("project-")
+        && !state.quitting.load(Ordering::Acquire)
+        && !window
+            .app_handle()
+            .webview_windows()
+            .keys()
+            .any(|label| label.starts_with("project-") && label != window.label())
+        && window
+            .app_handle()
+            .get_webview_window("main")
+            .is_some_and(|main| !main.is_visible().unwrap_or(true));
     if !state.workspace_ready.load(Ordering::Acquire) {
         return;
     }
@@ -30,6 +43,47 @@ pub fn event(window: &Window, event: &WindowEvent) {
     }
     if matches!(event, WindowEvent::Destroyed) {
         if window.label() != "main" && !state.quitting.load(Ordering::Acquire) {
+            if let Some(id) = window.label().strip_prefix("project-") {
+                let alive = document.projects.iter().any(|p| p.id == id);
+                if alive {
+                    window
+                        .state::<crate::wake::WakeManager>()
+                        .transfer(window.label());
+                    window
+                        .state::<crate::power::PowerManager>()
+                        .transfer(window.label());
+                    state.returning.lock().unwrap().insert(id.into());
+                    state.moving.lock().unwrap().insert(id.into());
+                } else {
+                    window
+                        .state::<crate::wake::WakeManager>()
+                        .drop_window(window.label());
+                    window
+                        .state::<crate::power::PowerManager>()
+                        .drop_window(window.label());
+                }
+                document
+                    .windows
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(window.label());
+                state.layout_dirty.store(true, Ordering::Release);
+                drop(document);
+                if alive {
+                    let _ = window.emit_to("main", crate::PROJECT_RETURNED_EVENT, id);
+                }
+                let _ = window.emit(crate::PROJECTS_CHANGED_EVENT, ());
+                if last_project {
+                    if alive {
+                        let _ = window.emit_to("main", crate::QUIT_REQUEST_EVENT, ());
+                    } else if let Some(main) = window.app_handle().get_webview_window("main") {
+                        let _ = main.show();
+                        let _ = main.unminimize();
+                        let _ = main.set_focus();
+                    }
+                }
+                return;
+            }
             document
                 .windows
                 .as_object_mut()

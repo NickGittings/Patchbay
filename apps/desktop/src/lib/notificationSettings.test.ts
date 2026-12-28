@@ -24,7 +24,10 @@ test('settings changed during restore win field by field over the saved ones', (
     ...saved,
     enabled: false,
   })
-  expect(mergeRestoredNotifications(saved, { ...initial, failed: true }, initial)).toEqual(saved)
+  expect(mergeRestoredNotifications(saved, { ...initial, failed: true }, initial)).toEqual({
+    ...saved,
+    failed: true,
+  })
   expect(mergeRestoredNotifications(null, { ...initial, finished: false }, initial)).toEqual({
     ...DEFAULT_NOTIFICATIONS,
     finished: false,
@@ -35,7 +38,10 @@ test('sameNotifications compares every field', () => {
   expect(sameNotifications(DEFAULT_NOTIFICATIONS, { ...DEFAULT_NOTIFICATIONS })).toBe(true)
   for (const key of Object.keys(DEFAULT_NOTIFICATIONS) as (keyof typeof DEFAULT_NOTIFICATIONS)[])
     expect(
-      sameNotifications(DEFAULT_NOTIFICATIONS, { ...DEFAULT_NOTIFICATIONS, [key]: false }),
+      sameNotifications(DEFAULT_NOTIFICATIONS, {
+        ...DEFAULT_NOTIFICATIONS,
+        [key]: !DEFAULT_NOTIFICATIONS[key],
+      }),
     ).toBe(false)
 })
 
@@ -57,4 +63,12 @@ test('restore keeps a known toast position and defaults anything else', () => {
       toastPosition: 'bottom-right',
     }),
   ).toBe(false)
+})
+
+test('legacy opt-outs survive while new preferences round trip', () => {
+  expect(
+    restoredNotifications({ failed: true, finished: true, usageLimits: true, needsInput: false }),
+  ).toEqual({ ...DEFAULT_NOTIFICATIONS, needsInput: false })
+  const saved = { ...DEFAULT_NOTIFICATIONS, failed: true }
+  expect(restoredNotifications(saved)).toEqual(saved)
 })

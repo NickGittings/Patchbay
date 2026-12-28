@@ -1,3 +1,5 @@
+import { isMainWindow } from './mainWindow'
+import { useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useReactFlow } from '@xyflow/react'
 import { useStore } from '../store'
@@ -28,7 +30,7 @@ export function useWorkspaceActions(): WorkspaceAction[] {
   const s = useStore(
     useShallow((state) => ({
       project: state.project,
-      hasProjects: state.projectOrder.length > 0,
+      hasProjects: state.projectOrder.length > 0 || state.remoteProjects.length > 0,
       chatMode: state.chatMode,
       view: state.view,
       nodeCount: state.nodes.length,
@@ -36,6 +38,11 @@ export function useWorkspaceActions(): WorkspaceAction[] {
     })),
   )
   const open = useOpenProject()
+  useEffect(() => {
+    if (!isMainWindow()) return
+    const stop = import('./projectWindows').then((m) => m.followOpen(open))
+    return () => void stop.then((f) => f())
+  }, [open])
   const rescan = useRescanProject()
   const add = useAddFolder()
   const flow = useReactFlow()
@@ -45,6 +52,14 @@ export function useWorkspaceActions(): WorkspaceAction[] {
   const setting = (settings: string) => () => useRail.setState({ settings })
   return [
     { id: 'open', title: 'Open folder…', group: 'project', enabled: true, run: open },
+    {
+      id: 'open-window',
+      title: 'Open project in new window',
+      group: 'project',
+      enabled: available && isMainWindow(),
+      run: async () =>
+        s.project && (await import('./projectWindows')).showProject(s.project.id, true),
+    },
     {
       id: 'save',
       title:

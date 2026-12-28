@@ -2,6 +2,7 @@ import { forgetFollow } from './lib/chatNavigation'
 import { simpleKey } from './lib/simpleUi'
 import { LEAD_HOME_TASK } from './lib/chatHome'
 import {
+  linkEventId,
   appendNotices,
   toastNotices,
   type Notice,
@@ -45,6 +46,7 @@ import type {
   AgentRole,
   AgentRoles,
   Story,
+  NotificationType,
   NotificationSettings,
   UsageSettings,
   NotificationToast,
@@ -323,6 +325,7 @@ interface State {
   dismissNotificationNotice: (id: string) => void
   /** Cards shown by `Toast`, one per notice or link; each hides on its own after a few seconds. */
   toastCards: Notice[]
+  discardNotice: (card: Notice) => void
   dismissToastCard: (id: string) => void
   usageSettings: UsageSettings
   setUsageSettings: (settings: UsageSettings) => void
@@ -344,6 +347,7 @@ interface State {
   } | null
   projects: Record<string, ProjectEntry>
   activeProjectId: string | null
+  remoteProjects: string[]
   projectOrder: string[]
   taskActivities: Record<string, TaskActivity>
   seenActivities: string[]
@@ -561,6 +565,7 @@ interface State {
     action?: MessageAction,
     kind?: NoticeKind,
     heading?: string,
+    type?: NotificationType,
   ) => void
   markSaved: () => void
 }
@@ -782,6 +787,7 @@ const createState: StateCreator<State> = (set, get) => ({
   project: null,
   activeProjectId: null,
   projects: {},
+  remoteProjects: [],
   projectOrder: [],
   taskActivities: {},
   seenActivities: [],
@@ -946,6 +952,14 @@ const createState: StateCreator<State> = (set, get) => ({
       toastCards: removeToastCards(s.toastCards, (card) => card.id === id),
     })),
   toastCards: [],
+  discardNotice: (card) => {
+    const state = get()
+    const live = state.notificationToast?.sessions.find((link) => linkEventId(link) === card.id)
+    if (live) state.dismissNotificationSession(live.sid, live.limit)
+    state.dismissNotificationNotice(card.id)
+    if (card.messageId === state.messageId) state.setMessage('')
+    set((s) => ({ notificationHistory: s.notificationHistory.filter((n) => n.id !== card.id) }))
+  },
   dismissToastCard: (id) =>
     set((s) => ({ toastCards: removeToastCards(s.toastCards, (card) => card.id === id) })),
   usageSettings: { ...DEFAULT_USAGE },
@@ -1368,13 +1382,24 @@ const createState: StateCreator<State> = (set, get) => ({
   setGitChanges: (gitChanges) => set({ gitChanges }),
   setGitStatus: ({ changes, repos }) => set({ gitChanges: changes, repos }),
   setDevices: (devices) => set({ devices }),
-  setMessage: (message, transient = false, action, kind = 'info', heading) =>
+  setMessage: (message, transient = false, action, kind = 'info', heading, type) =>
     set((s) => {
       const projectId = action?.projectId ?? s.project?.id
       const kept =
         message && s.messageAction?.persist && s.messageAction.projectId === s.project?.id
           ? s.messageAction
           : null
+      const category =
+        type ??
+        (action || kind === 'error' || kind === 'warning' ? 'actionProblems' : 'confirmations')
+      const show =
+        message &&
+        (category === 'actionProblems' || s.notifications.enabled) &&
+        s.notifications[category]
+      if (show && category === 'needsInput')
+        void import('./lib/notifications').then(({ notifyUser }) =>
+          notifyUser(category, { message, heading, kind }, () => get().message === message, true),
+        )
       const notice: Notice = {
         id: `message-${s.messageId + 1}`,
         kind,
@@ -1390,10 +1415,10 @@ const createState: StateCreator<State> = (set, get) => ({
         messageActionId: action ? s.messageId + 1 : kept ? s.messageActionId : undefined,
         messageKind: kind,
         messageHeading: heading,
-        notificationHistory: message
+        notificationHistory: show
           ? appendNotices(s.notificationHistory, [notice])
           : s.notificationHistory,
-        toastCards: message ? addToastCards(s.toastCards, [notice]) : s.toastCards,
+        toastCards: show ? addToastCards(s.toastCards, [notice]) : s.toastCards,
         messageTransient: transient,
         messageAction: action
           ? {

@@ -1,6 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
 import {
+  announceMerge,
   cleanupJobs,
   completeMergeChat,
   completeTaskContext,
@@ -771,3 +772,31 @@ test.each([
   const why = 'Destination worktree removed; retry cleanup'
   expect(await failedCleanup(cleanupJobs()[0], why)).toEqual({ message: why, unknown: false })
 })
+
+test.each([
+  { auto: false, status: undefined, reason: undefined, expected: 1 },
+  { auto: true, status: 'done', reason: 'Branch is integrated', expected: 0 },
+  { auto: true, status: 'done', reason: 'Stopped early', expected: 1 },
+  { auto: true, status: 'stopped', reason: 'Branch is integrated', expected: 1 },
+])(
+  'announces a merge once unless a finished integrated Auto run covers it (%o)',
+  ({ auto, status, reason, expected }) => {
+    useStore.setState({
+      auto: status
+        ? ({
+            runId: 'run-1',
+            ownershipId: 'run-1',
+            sessionId: 'session',
+            status,
+            reason,
+          } as never)
+        : null,
+    })
+    trackMergeCleanup(project, request, 'session', 'merge', 'ask')
+    const job = { ...cleanupJobs()[0], auto, ...(auto ? { autoOwnershipId: 'run-1' } : {}) }
+    announceMerge(job)
+    announceMerge(job)
+    expect(cleanupJobs()[0].notified).toBe(true)
+    expect(useStore.getState().notificationHistory).toHaveLength(expected)
+  },
+)
