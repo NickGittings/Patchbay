@@ -148,7 +148,11 @@ export async function requireDeviceAuth(
   return requireProviderAuth({ terminal, project, task, componentId }, interactive)
 }
 /** Final check for every desktop IPC launch, including extensions calling the shared wrappers. */
-export async function authenticateInvocation(command: string, args: Record<string, unknown>) {
+export async function authenticateInvocation(
+  command: string,
+  args: Record<string, unknown>,
+  interactive = true,
+) {
   if (command === 'session_resume') {
     const sid = args.sessionId as string
     if (useStore.getState().sessions[sid]?.running) return
@@ -156,10 +160,13 @@ export async function authenticateInvocation(command: string, args: Record<strin
       useStore.getState().sessionRecords.find((r) => r.id === sid) ??
       (await sessionsList()).find((r) => r.id === sid)
     if (record)
-      await requireProviderAuth({
-        terminal: { command: record.spec.command, adapter: record.metadata.adapter ?? undefined },
-        sessionId: sid,
-      })
+      await requireProviderAuth(
+        {
+          terminal: { command: record.spec.command, adapter: record.metadata.adapter ?? undefined },
+          sessionId: sid,
+        },
+        interactive,
+      )
     return
   }
   if (

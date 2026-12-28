@@ -11,6 +11,13 @@ vi.mock('./agentHooks', () => ({
   checkHooks: vi.fn(async () => ({})),
   hooksUsable: vi.fn(() => true),
 }))
+vi.mock('./auto', () => ({
+  autoRun: vi.fn(),
+  pauseAuto: vi.fn(),
+  PAUSED_BY_LEAD: 'paused-by-lead',
+  resumeAuto: vi.fn(),
+  stopAuto: vi.fn(),
+}))
 vi.mock('./ipc', () => ({
   agentProvider: vi.fn(async () => 'codex'),
   agentModels: vi.fn(async () => []),
@@ -31,12 +38,17 @@ vi.mock('./chatAgent', () => ({ changeChatAgent: vi.fn(async () => {}) }))
 vi.mock('./chatTeams', async () => {
   const { create } = await import('zustand')
   return {
+    PENDING_REQUESTS: [],
+    UNSETTLED_REQUESTS: [],
+    RESTART_NOTICE: 'Paused after restart',
     continueChat: vi.fn(),
     leadDeliveryPending: vi.fn(() => false),
     controlTeam: vi.fn(async () => {}),
     projectTeam: vi.fn(() => undefined),
+    readChatTeams: vi.fn(async () => []),
     requestWorktree: (team: { task: string | null }) => team.task,
     retryOnAgent: vi.fn(async () => {}),
+    teamFor: vi.fn(() => undefined),
     useChatTeams: create(() => ({ teams: {}, runs: {} })),
   }
 })
@@ -1270,8 +1282,13 @@ test.each(['lead', 'stage', 'agent', 'job'])(
     await flush()
     expect(terminalPrompt).not.toHaveBeenCalled()
     expect(retryOnAgent).not.toHaveBeenCalled()
-    const reopened = () =>
-      session((s) => ({ ...s, running: true, generation: 2, status: undefined }))
+    const reopened = (state: 'idle' | 'working' = 'idle', sinceMs = START + 70000) =>
+      session((s) => ({
+        ...s,
+        running: true,
+        generation: 2,
+        status: { agent: { state, authoritative: true, sinceMs } } as SessionState['status'],
+      }))
     if (kind === 'lead')
       vi.mocked(continueChat).mockImplementationOnce(async () => {
         reopened()
@@ -1284,17 +1301,285 @@ test.each(['lead', 'stage', 'agent', 'job'])(
       })
     if (kind !== 'job')
       vi.mocked(terminalPrompt).mockImplementationOnce(async () => {
-        reopened()
+        reopened('working', START + 70001)
       })
     team.state = 'running'
     await vi.advanceTimersByTimeAsync(45000)
     expect(continueChat).toHaveBeenCalledTimes(kind === 'lead' ? 1 : 0)
+    if (kind === 'lead') expect(continueChat).toHaveBeenCalledWith(team, { interactive: false })
     expect(sessionResume).toHaveBeenCalledTimes(kind === 'agent' ? 1 : 0)
+    if (kind === 'agent')
+      expect(sessionResume).toHaveBeenCalledWith('s', expect.any(String), false, false)
     expect(retryOnAgent).toHaveBeenCalledTimes(kind === 'job' ? 1 : 0)
     expect(terminalPrompt).toHaveBeenCalledTimes(kind === 'job' ? 0 : 1)
     expect(usageResumeOf(offer.key)).toBeUndefined()
+    expect(useLimits.getState().failed[offer.key]).toBeUndefined()
   },
 )
+
+test('a reconstructed lead polls the replacement session and does not fail on the old stopped id', async () => {
+  const team = { ...(leadTeam('s') as ChatTeam), state: 'running' as ChatTeam['state'] }
+  vi.mocked(projectTeam).mockReturnValue(team)
+  stopped(null)
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  stop()
+  userStops()
+  vi.setSystemTime(START + 70000)
+  stop = followLimits()
+  vi.mocked(continueChat).mockImplementationOnce(async () => {
+    useStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        'lead-new': {
+          running: true,
+          generation: 1,
+          status: { agent: { state: 'idle', authoritative: true, sinceMs: START + 70000 } },
+        } as SessionState,
+      },
+    }))
+    return { session: { id: 'lead-new' }, generation: 1 } as never
+  })
+  vi.mocked(terminalPrompt).mockImplementationOnce(async () => {
+    // Prompt resolves before the agent starts its turn; old session `s` stays stopped.
+  })
+  await vi.advanceTimersByTimeAsync(16000)
+  expect(continueChat).toHaveBeenCalledWith(team, { interactive: false })
+  expect(terminalPrompt).toHaveBeenCalledWith('lead-new', 1, expect.any(String))
+  expect(useLimits.getState().failed[offer.key]).toBeUndefined()
+  expect(usageResumeOf(offer.key)?.choice).toBe('resume')
+  useStore.setState((s) => ({
+    sessions: {
+      ...s.sessions,
+      'lead-new': {
+        ...s.sessions['lead-new'],
+        status: {
+          agent: { state: 'working', authoritative: true, sinceMs: START + 71000 },
+        } as SessionState['status'],
+      },
+    },
+  }))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(useLimits.getState().failed[offer.key]).toBeUndefined()
+  expect(usageResumeOf(offer.key)).toBeUndefined()
+})
+
+test('a restarted agent waits for a turn to start instead of clearing on the generation bump', async () => {
+  stopped(null)
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  stop()
+  userStops()
+  vi.setSystemTime(START + 70000)
+  stop = followLimits()
+  vi.mocked(sessionResume).mockImplementationOnce(async () => {
+    session((s) => ({
+      ...s,
+      running: true,
+      generation: 2,
+      status: {
+        agent: { state: 'idle', authoritative: true, sinceMs: START + 70000 },
+      } as SessionState['status'],
+    }))
+    return 's'
+  })
+  await vi.advanceTimersByTimeAsync(16000)
+  expect(sessionResume).toHaveBeenCalledWith('s', expect.any(String), false, false)
+  expect(terminalPrompt).toHaveBeenCalledWith('s', 2, expect.any(String))
+  expect(usageResumeOf(offer.key)?.choice).toBe('resume')
+  expect(useLimits.getState().failed[offer.key]).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(31000)
+  expect(usageResumeOf(offer.key)).toBeUndefined()
+  expect(useLimits.getState().failed[offer.key]).toContain('did not start again')
+})
+
+test('after restart with RESTART_NOTICE, a scheduled job resume retries, unblocks the team, and lets the lead resume', async () => {
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    task: 't',
+    lead: { sessionId: 'lead', generation: 1 },
+    state: 'paused' as ChatTeam['state'],
+    error: 'Paused after restart',
+    messages: [],
+    requests: [],
+  } as unknown as ChatTeam
+  vi.mocked(projectTeam).mockImplementation(() => team)
+  useChatTeams.setState({
+    teams: { p: [team] },
+    runs: {
+      p: [
+        {
+          id: 'r',
+          kind: 'implementation',
+          chatTeam: 'team',
+          state: 'paused',
+          jobs: [
+            {
+              id: 'j',
+              state: 'failed',
+              sessionId: 'worker',
+              terminal: { id: 'claude' },
+              resultKind: 'report',
+            },
+          ],
+        } as never,
+      ],
+    },
+  })
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 'lead',
+        requestIds: ['lead-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__root__',
+          terminalId: 'r',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+      {
+        id: 'worker',
+        requestIds: ['worker-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__worker__',
+          terminalId: 'w',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+    ],
+    sessions: {
+      lead: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+      worker: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+    },
+  })
+  nearReset(START + 60000)
+  stop = followLimits()
+  const offers = useStore.getState().usageOffers
+  expect(offers).toHaveLength(2)
+  const leadOffer = offers.find((o) => o.sid === 'lead')!
+  const workerOffer = offers.find((o) => o.sid === 'worker')!
+  chooseLimitResume(leadOffer, 'resume')
+  chooseLimitResume(workerOffer, 'resume')
+  vi.mocked(controlTeam).mockImplementationOnce(async (_team, control) => {
+    if (control.kind === 'resume') {
+      team.state = 'running'
+      team.error = null
+      useChatTeams.setState({ teams: { p: [{ ...team }] } })
+    }
+    return team
+  })
+  vi.mocked(terminalPrompt).mockImplementationOnce(async () => {
+    useStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        lead: {
+          ...s.sessions.lead,
+          status: {
+            agent: { state: 'working', authoritative: true, sinceMs: START + 70001 },
+          } as SessionState['status'],
+        },
+      },
+    }))
+  })
+  vi.setSystemTime(START + 70000)
+  await vi.advanceTimersByTimeAsync(20000)
+  expect(retryOnAgent).toHaveBeenCalledWith(team, 'j', expect.anything(), false)
+  expect(controlTeam).toHaveBeenCalledWith(team, { kind: 'resume' })
+  expect(terminalPrompt).toHaveBeenCalledWith('lead', 1, expect.any(String))
+  expect(usageResumeOf(workerOffer.key)).toBeUndefined()
+  expect(usageResumeOf(leadOffer.key)).toBeUndefined()
+})
+
+test('after restart with RESTART_NOTICE and an uncertain message, a scheduled job resume stays paused', async () => {
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    task: 't',
+    lead: { sessionId: 'lead', generation: 1 },
+    state: 'paused' as ChatTeam['state'],
+    error: 'Paused after restart',
+    messages: [{ id: 'm1', state: 'uncertain' }],
+    requests: [],
+  } as unknown as ChatTeam
+  vi.mocked(projectTeam).mockReturnValue(team)
+  useChatTeams.setState({
+    teams: { p: [team] },
+    runs: {
+      p: [
+        {
+          id: 'r',
+          kind: 'implementation',
+          chatTeam: 'team',
+          state: 'paused',
+          jobs: [
+            {
+              id: 'j',
+              state: 'failed',
+              sessionId: 's',
+              terminal: { id: 'claude' },
+              resultKind: 'report',
+            },
+          ],
+        } as never,
+      ],
+    },
+  })
+  stopped(null)
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  vi.setSystemTime(START + 70000)
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(retryOnAgent).not.toHaveBeenCalled()
+  expect(controlTeam).not.toHaveBeenCalled()
+  expect(usageResumeOf(offer.key)?.choice).toBe('resume')
+})
 test('a later reset keeps the saved wake id', async () => {
   stopped(null)
   nearReset(START + 60000)

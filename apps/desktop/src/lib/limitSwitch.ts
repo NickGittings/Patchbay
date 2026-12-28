@@ -52,10 +52,12 @@ import {
   controlTeam,
   projectTeam,
   requestWorktree,
+  RESTART_NOTICE,
   retryOnAgent,
   useChatTeams,
   type ChatTeam,
 } from './chatTeams'
+import { teamAutoResumeBlocker } from './chatWork'
 import {
   sessionResume,
   agentProvider,
@@ -508,7 +510,7 @@ async function switchWork(
     current(true)
     const team = run.chatTeam && projectTeam(projectId)
     if (run.chatTeam && !team) throw new Error('The lead’s team is no longer available.')
-    if (team) await retryOnAgent(team, job.id, agentTerminal(preset))
+    if (team) await retryOnAgent(team, job.id, agentTerminal(preset), !automatic && !resumed)
     else {
       await controlProviderRun(projectId, run.id, {
         kind: 'retry',
@@ -837,6 +839,33 @@ async function handle(work: LimitedWork) {
 
 const CLOSED = 'It was stopped while waiting for its reset.'
 const RESUME_MS = 30_000
+const restartPaused = (team: ChatTeam | undefined) =>
+  team?.state === 'paused' && team.error === RESTART_NOTICE
+
+const runsWithoutJob = (runs: ProviderRun[], target: NonNullable<LimitedWork['job']>) =>
+  runs.map((r) =>
+    r.id === target.run.id
+      ? {
+          ...r,
+          jobs: r.jobs.map((j) => (j.id === target.job.id ? { ...j, discarded: true } : j)),
+        }
+      : r,
+  )
+
+/** Whether a team paused by a restart may let a scheduled job resume unblock and continue it. */
+function canResumeJobAfterRestart(agent: LimitedAgent, team: ChatTeam) {
+  if (
+    !restartPaused(team) ||
+    agent.kind !== 'work' ||
+    !agent.work.job ||
+    agent.work.job.run.chatTeam !== team.id
+  )
+    return false
+  const runs = useChatTeams.getState().runs[agent.projectId] ?? []
+  const session = useStore.getState().sessions[team.lead.sessionId]
+  return !teamAutoResumeBlocker(team, runsWithoutJob(runs, agent.work.job), session)
+}
+
 /**
  * Prompt an agent on once the reset it waited for has come. The stop stays busy until the agent's
  * next turn clears its mark, so nobody following the agent takes the old stop for a new failure.
@@ -867,10 +896,11 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
       return
     let target = sid
     let generation = session.generation
+    const restarted = !!(agent && !session.running)
     if (agent) {
       const { projectId, task } = agent
       const team = projectTeam(projectId)
-      if (team && team.state !== 'running') return
+      if (team && team.state !== 'running' && !canResumeJobAfterRestart(agent, team)) return
       const next = resetOffer(agent, Date.now(), true)
       if (next) {
         chooseLimitResume(next, usageResumeOf(key)!.choice)
@@ -878,7 +908,22 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
       }
       refuseWhileAutoRuns(projectId, task)
       if (agent.kind === 'work' && agent.work.job) {
+        const job = agent.work.job
         await continueStage(agent.work, agent.preset, { resumed: true })
+        const latest = projectTeam(projectId)
+        if (
+          team &&
+          job.run.chatTeam === team.id &&
+          restartPaused(team) &&
+          latest?.id === team.id &&
+          latest.state === 'paused' &&
+          !teamAutoResumeBlocker(
+            latest,
+            runsWithoutJob(useChatTeams.getState().runs[projectId] ?? [], job),
+            useStore.getState().sessions[latest.lead.sessionId],
+          )
+        )
+          await controlTeam(latest, { kind: 'resume' })
         return
       }
       if (
@@ -891,11 +936,11 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
         return
       if (!session.running) {
         if (agent.kind === 'lead' && team) {
-          const result = await continueChat(team)
+          const result = await continueChat(team, { interactive: false })
           target = result.session.id
           generation = result.generation
         } else {
-          await sessionResume(sid, crypto.randomUUID(), false)
+          await sessionResume(sid, crypto.randomUUID(), false, false)
           await reconcileFreshSessions()
           generation = useStore.getState().sessions[sid]?.generation
         }
@@ -923,6 +968,10 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
         return
       }
     }
+    const before = useStore.getState().sessions[target]
+    const targetKey = restarted && before ? limitKey(target, before) : key
+    const beforeSince = before?.status?.agent?.sinceMs ?? 0
+    const hadLimit = before?.status?.agent?.limitStoppedMs != null
     if (generation === undefined) throw new Error('Missing session generation')
     await withTerminalAuthority(
       target,
@@ -942,12 +991,24 @@ async function finishWait(sid: string, key: string, wanted: () => boolean, agent
     }
     const deadline = Date.now() + RESUME_MS
     for (;;) {
-      const now = useStore.getState().sessions[sid]
-      if (!now || limitKey(sid, now) !== key) {
+      const now = useStore.getState().sessions[target]
+      if (!now || (restarted ? now.generation !== generation : limitKey(target, now) !== key)) {
         if (agent) clearLimitResume(key)
         return
       }
       if (!now.running) return failed(CLOSED)
+      if (restarted) {
+        const agentStatus = now.status?.agent
+        const started =
+          limitKey(target, now) !== targetKey ||
+          (!hadLimit &&
+            !!agentStatus &&
+            (agentStatus.state !== 'idle' || (agentStatus.sinceMs ?? 0) > beforeSince))
+        if (started) {
+          if (agent) clearLimitResume(key)
+          return
+        }
+      }
       if (Date.now() >= deadline)
         return failed('It did not start again after its reset. Continue in its terminal.')
       await new Promise((resolve) => setTimeout(resolve, 250))
@@ -1069,7 +1130,7 @@ export function followLimits() {
         )
           continue
         const team = projectTeam(agent.projectId)
-        if (team && team.state !== 'running') continue
+        if (team && team.state !== 'running' && !canResumeJobAfterRestart(agent, team)) continue
         if (
           agent.kind === 'lead' &&
           (!team || leadDeliveryPending(agent.projectId, agent.task, sid, session.generation ?? 0))

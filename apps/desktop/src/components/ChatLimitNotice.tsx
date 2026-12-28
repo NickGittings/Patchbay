@@ -104,7 +104,8 @@ export function useLimitTrayRows(
     }))
   for (const a of useOtherLimits())
     if (a.sid !== recipient?.id) {
-      const text = a.record.metadata.name + ' stopped at its usage limit.'
+      const text =
+        (a.kind === 'lead' ? 'Chat lead' : a.record.metadata.name) + ' stopped at its usage limit.'
       stageRows.push({
         id: 'limit:' + a.key,
         priority: 47,

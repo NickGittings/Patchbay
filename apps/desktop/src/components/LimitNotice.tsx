@@ -76,7 +76,7 @@ export default function LimitNotice({ stages }: { stages?: string[] }) {
     <>
       {others.map((a) => (
         <div key={a.key} className="auto-callout limit-notice" role="status">
-          {a.record.metadata.name} stopped at its usage limit.
+          {a.kind === 'lead' ? 'Chat lead' : a.record.metadata.name} stopped at its usage limit.
           <LimitResume limit={a.key} />
         </div>
       ))}

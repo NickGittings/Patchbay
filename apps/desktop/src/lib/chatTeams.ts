@@ -565,8 +565,9 @@ export async function requireTeamPreset(
   terminal: TerminalSpec,
   project: Project,
   task: string | null,
+  interactive = true,
 ) {
-  await requireProviderAuth({ terminal, project, task })
+  await requireProviderAuth({ terminal, project, task }, interactive)
   const provider =
     profileHookProvider(terminal.command) ?? terminal.adapter ?? (await agentProvider(terminal))
   if (!provider || !hooksUsable(await checkHooks(provider)))
@@ -575,10 +576,15 @@ export async function requireTeamPreset(
     )
 }
 /** Retry a failed assignment on a different agent. */
-export async function retryOnAgent(team: ChatTeam, assignment: string, terminal: TerminalSpec) {
+export async function retryOnAgent(
+  team: ChatTeam,
+  assignment: string,
+  terminal: TerminalSpec,
+  interactive = true,
+) {
   const project = projectOf(team.projectId)
   if (!project) throw new Error('Open the project before changing agent')
-  await requireTeamPreset(terminal, project, team.task)
+  await requireTeamPreset(terminal, project, team.task, interactive)
   const job = useChatTeams
     .getState()
     .runs[team.projectId]?.flatMap((run) => run.jobs)
@@ -674,11 +680,11 @@ export interface ChatContinuation {
 }
 const continuations = new Map<string, Promise<ChatContinuation>>()
 /** Resolve the same durable lead. Never infer failure classes from provider error text. */
-export function continueChat(team: ChatTeam) {
+export function continueChat(team: ChatTeam, { interactive = true } = {}) {
   const key = simpleKey(team.projectId, team.task)
   const pending = continuations.get(key)
   if (pending) return pending
-  const continuation = resolveChat(team).finally(() => {
+  const continuation = resolveChat(team, interactive).finally(() => {
     continuations.delete(key)
     useSimpleUi.getState().patch(key, { connection: undefined })
   })
@@ -701,7 +707,7 @@ export function continuationContext(projectId: string, task: string | null) {
     ),
   ])
 }
-async function resolveChat(team: ChatTeam) {
+async function resolveChat(team: ChatTeam, interactive = true) {
   const key = simpleKey(team.projectId, team.task)
   const project = projectOf(team.projectId)
   if (!project) throw new Error('Open the project to reconnect. Your draft was kept.')
@@ -711,7 +717,7 @@ async function resolveChat(team: ChatTeam) {
   useSimpleUi.getState().patch(key, { connection: live ? 'Connecting…' : 'Restoring context…' })
   if (!live) {
     try {
-      await requireTeamPreset(team.lead.preset, project, team.task)
+      await requireTeamPreset(team.lead.preset, project, team.task, interactive)
     } catch (error) {
       throw new ChatConnectionError(
         error instanceof ProviderSetupRequired ? 'authentication' : 'configuration',

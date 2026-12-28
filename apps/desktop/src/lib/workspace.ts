@@ -348,6 +348,7 @@ export function initializeWorkspace() {
     await getCurrentWindow().onCloseRequested(async (event) => {
       event.preventDefault()
       if (!(await guardAllEditorWindows())) return
+      markQuitting()
       await flushMapSaves()
       await flushWorkspace()
       await getCurrentWindow().destroy()

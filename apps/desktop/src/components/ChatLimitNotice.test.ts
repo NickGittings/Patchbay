@@ -8,6 +8,7 @@ import { useLimitTrayRows } from './ChatLimitNotice'
 
 const state = vi.hoisted(() => ({
   stages: [] as unknown[],
+  others: [] as unknown[],
   sessions: {} as object,
   failed: {} as object,
 }))
@@ -22,7 +23,7 @@ vi.mock('./LimitNotice', () => ({
   AlwaysSwitchItem: () => 'Always switch automatically',
 }))
 vi.mock('../lib/useLimitedWork', () => ({
-  useOtherLimits: () => [],
+  useOtherLimits: () => state.others,
   useLimitedWork: () => state.stages,
   backupLabel: (d: { name: string }) => d.name,
 }))
@@ -80,6 +81,7 @@ const render = (records: SessionRecord[] = []) =>
 
 beforeEach(() => {
   state.stages = []
+  state.others = []
   state.sessions = {}
   state.failed = {}
 })
@@ -96,6 +98,11 @@ test('a limited builder picked as the recipient keeps its backup', () => {
   state.sessions = { s: limited }
   state.stages = [notice('s', 'Build')]
   expect(render([record])).toContain('Continue Build')
+})
+
+test('a stopped Chat lead in other limits is labeled Chat lead', () => {
+  state.others = [{ key: 'lead', sid: 'lead', kind: 'lead', record }]
+  expect(render()).toContain('Chat lead stopped at its usage limit.')
 })
 
 test('the recipient’s row says why it could not switch', () => {
