@@ -6,6 +6,8 @@ import { flushMapSaves } from './mapSave'
 import { flushWorkspace } from './workspace'
 import { closeComponentWindows } from './windows'
 import { confirmAction } from './confirm'
+import { isMainWindow } from './mainWindow'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { SessionRecord } from '../types'
 
 vi.mock('./ipc', () => ({ projectClose: vi.fn() }))
@@ -14,9 +16,12 @@ vi.mock('./workspace', () => ({ flushWorkspace: vi.fn() }))
 vi.mock('./windows', () => ({ closeComponentWindows: vi.fn() }))
 vi.mock('./maintenance', () => ({ reviewRescan: vi.fn() }))
 vi.mock('./confirm', () => ({ confirmAction: vi.fn() }))
+vi.mock('./mainWindow', () => ({ isMainWindow: vi.fn(() => true), MAIN_WINDOW_LABEL: 'main' }))
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }))
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(isMainWindow).mockReturnValue(true)
   vi.mocked(confirmAction).mockResolvedValue(true)
   useStore.setState(useStore.getInitialState(), true)
   useStore.getState().loadProject({
@@ -176,4 +181,19 @@ test('the latest terminal exit takes precedence over an older live session recor
   await closeProjectTab('one')
   expect(confirmAction).not.toHaveBeenCalled()
   expect(projectClose).toHaveBeenCalledWith('one')
+})
+
+test('flushes the workspace before destroying a dedicated project window', async () => {
+  const order: string[] = []
+  vi.mocked(isMainWindow).mockReturnValue(false)
+  vi.mocked(flushWorkspace).mockImplementation(async () => {
+    order.push('flush')
+  })
+  vi.mocked(getCurrentWindow).mockReturnValue({
+    destroy: async () => {
+      order.push('destroy')
+    },
+  } as unknown as ReturnType<typeof getCurrentWindow>)
+  await closeProjectTab('one')
+  expect(order).toEqual(['flush', 'destroy'])
 })

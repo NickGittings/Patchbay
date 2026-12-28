@@ -131,6 +131,7 @@ export async function closeProjectTab(id: string) {
     return
   // Closed another way (a recovery banner, another window) while the dialog was open.
   if (!useStore.getState().projects[id]) return
+  let destroyWindow = false
   try {
     if (!(await flushMapSaves(id))) {
       useStore
@@ -146,7 +147,7 @@ export async function closeProjectTab(id: string) {
     await projectClose(id)
     useStore.getState().closeProject(id)
     forgetMainWorktree(id)
-    if (!isMainWindow()) await getCurrentWindow().destroy()
+    destroyWindow = !isMainWindow()
   } catch (e) {
     useStore.getState().setMessage(`Project close failed: ${e}`, undefined, undefined, 'error')
   } finally {
@@ -158,4 +159,5 @@ export async function closeProjectTab(id: string) {
         .setMessage(`Workspace could not be saved: ${e}`, undefined, undefined, 'error')
     }
   }
+  if (destroyWindow) await getCurrentWindow().destroy()
 }

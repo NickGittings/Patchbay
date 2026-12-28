@@ -163,17 +163,30 @@ export function foldWorktreeDrafts(worktrees: Record<string, SimpleUi>) {
   return folded
 }
 const DRAFT_KEY = 'patchbay.chat-drafts'
+const partializeEntry = (ui: SimpleUi): SimpleUi => ({
+  ...emptySimpleUi(),
+  ...appendDraft(ui, ui.queued ?? { draft: '', mentions: [] }),
+  unconfirmed: ui.unconfirmed,
+  dismissedAssignments: ui.dismissedAssignments,
+})
 let lastDrafts: Record<string, SimpleUi> = {}
 export function refreshProjectDrafts(id: string) {
   try {
     const saved = JSON.parse(globalThis.window?.localStorage?.getItem(DRAFT_KEY) ?? 'null')?.state
       ?.worktrees
     if (!saved) return
+    const folded = foldWorktreeDrafts(saved)
     const current = { ...useSimpleUi.getState().worktrees }
+    const nextLast = { ...lastDrafts }
     for (const key of Object.keys(current)) if (JSON.parse(key)[0] === id) delete current[key]
-    for (const [key, ui] of Object.entries(foldWorktreeDrafts(saved)))
-      if (JSON.parse(key)[0] === id) current[key] = ui
-    lastDrafts = current
+    for (const key of Object.keys(nextLast)) if (JSON.parse(key)[0] === id) delete nextLast[key]
+    for (const [key, ui] of Object.entries(folded)) {
+      if (JSON.parse(key)[0] === id) {
+        current[key] = ui
+        nextLast[key] = partializeEntry(ui)
+      }
+    }
+    lastDrafts = nextLast
     useSimpleUi.setState({ worktrees: current })
   } catch {
     /* Storage may be disabled. */
@@ -198,8 +211,12 @@ export const useSimpleUi = create<{
       name: DRAFT_KEY,
       merge: (persisted, current) => {
         const saved = (persisted as { worktrees?: Record<string, SimpleUi> } | null)?.worktrees
-        if (saved) lastDrafts = foldWorktreeDrafts(saved)
-        return saved ? { ...current, worktrees: lastDrafts } : current
+        if (!saved) return current
+        const folded = foldWorktreeDrafts(saved)
+        lastDrafts = Object.fromEntries(
+          Object.entries(folded).map(([key, ui]) => [key, partializeEntry(ui)]),
+        )
+        return { ...current, worktrees: folded }
       },
       storage: createJSONStorage(() => ({
         getItem: (key) => {
@@ -235,15 +252,7 @@ export const useSimpleUi = create<{
       })),
       partialize: (state) => ({
         worktrees: Object.fromEntries(
-          Object.entries(state.worktrees).map(([key, ui]) => [
-            key,
-            {
-              ...emptySimpleUi(),
-              ...appendDraft(ui, ui.queued ?? { draft: '', mentions: [] }),
-              unconfirmed: ui.unconfirmed,
-              dismissedAssignments: ui.dismissedAssignments,
-            },
-          ]),
+          Object.entries(state.worktrees).map(([key, ui]) => [key, partializeEntry(ui)]),
         ),
       }),
     },

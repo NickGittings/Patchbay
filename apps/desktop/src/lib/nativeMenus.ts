@@ -1,7 +1,7 @@
 import { isMac } from './platform'
 import { useEffect, useRef } from 'react'
 import { updateNativeMenu } from './ipc'
-import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { useStore } from '../store'
 import { useExtensionCommands } from '../extensions/commands'
 import { runWorkspaceAction, type WorkspaceAction } from './workspaceActions'
@@ -58,7 +58,7 @@ export function useNativeMenus(actions: WorkspaceAction[]) {
   }, [])
   useEffect(() => {
     if (!isMac) return
-    const unlisten = listen<string>(MENU_ACTION_EVENT, ({ payload }) => {
+    const unlisten = getCurrentWebviewWindow().listen<string>(MENU_ACTION_EVENT, ({ payload }) => {
       if (payload === 'commands') useStore.getState().setPaletteOpen(true)
       else if (payload.startsWith('action:'))
         runWorkspaceAction(latest.current.actions.find((a) => a.id === payload.slice(7)))

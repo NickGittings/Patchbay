@@ -214,3 +214,54 @@ test('writing a local draft preserves another window’s newer draft', () => {
     vi.unstubAllGlobals()
   }
 })
+
+test('refreshProjectDrafts keeps other windows’ newer drafts intact across subsequent writes', async () => {
+  const { refreshProjectDrafts } = await import('./simpleUi')
+  const other = simpleKey('other-proj', null)
+  const incoming = simpleKey('incoming-proj', null)
+  let value = JSON.stringify({ state: { worktrees: {} } })
+  vi.stubGlobal('window', {
+    localStorage: {
+      getItem: () => value,
+      setItem: (_key: string, data: string) => {
+        value = data
+      },
+    },
+  })
+  try {
+    // Window A previously held `other` with transient/un-partialized fields in memory.
+    useSimpleUi.setState({ worktrees: {} })
+    useSimpleUi.getState().patch(other, {
+      draft: 'old',
+      queued: {
+        sessionId: 's1',
+        generation: 1,
+        text: 'queued',
+        draft: 'queued',
+        mentions: [],
+        stage: 'plan',
+        atMs: 1,
+      },
+      diff: { componentId: 'c1', path: 'a.ts' },
+      terminalSession: { id: 's1', generation: 1 },
+    })
+    // Window B writes a newer draft for `other` and a draft for `incoming`.
+    value = JSON.stringify({
+      state: {
+        worktrees: {
+          [other]: { ...emptySimpleUi(), draft: 'newer from window B' },
+          [incoming]: { ...emptySimpleUi(), draft: 'incoming draft' },
+        },
+      },
+    })
+    // Project `incoming` transfers into Window A, then Window A edits it.
+    refreshProjectDrafts('incoming-proj')
+    useSimpleUi.getState().patch(incoming, { draft: 'edited here' })
+    expect(JSON.parse(value).state.worktrees).toMatchObject({
+      [other]: { draft: 'newer from window B' },
+      [incoming]: { draft: 'edited here' },
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

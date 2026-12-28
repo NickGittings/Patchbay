@@ -6,7 +6,7 @@
 //! answer, a skip, or the deadline. Nothing here touches the agent's terminal.
 use crate::agent_hooks::UserQuestion;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,8 @@ enum Outcome {
 pub struct Questions {
     pending: Mutex<Vec<(Pending, Outcome)>>,
     changed: Condvar,
-    /// Sessions whose questions Chat shows; any other asks in its terminal at once.
-    watched: Mutex<HashSet<String>>,
+    /// Sessions whose questions each Chat window shows; any other asks in its terminal at once.
+    watched: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 impl Questions {
@@ -70,7 +70,8 @@ impl Questions {
             .watched
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(&asked.session_id)
+            .values()
+            .any(|s| s.contains(&asked.session_id))
         {
             return None;
         }
@@ -124,18 +125,25 @@ impl Questions {
         answer
     }
 
-    /// The sessions Chat now shows. Questions of sessions it stopped showing go back to
-    /// their terminals.
-    pub fn watch(&self, sessions: impl IntoIterator<Item = String>) {
+    /// The sessions a Chat window now shows. Questions of sessions no window shows go back
+    /// to their terminals.
+    pub fn watch(&self, window: &str, sessions: impl IntoIterator<Item = String>) {
         let sessions: HashSet<String> = sessions.into_iter().collect();
         let mut all = self.lock();
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        if sessions.is_empty() {
+            watched.remove(window);
+        } else {
+            watched.insert(window.to_string(), sessions);
+        }
         for (pending, outcome) in all.iter_mut() {
-            if !sessions.contains(&pending.session_id) && matches!(outcome, Outcome::Waiting { .. })
+            if !watched.values().any(|s| s.contains(&pending.session_id))
+                && matches!(outcome, Outcome::Waiting { .. })
             {
                 *outcome = Outcome::Answered(None);
             }
         }
-        *self.watched.lock().unwrap_or_else(PoisonError::into_inner) = sessions;
+        drop(watched);
         drop(all);
         self.changed.notify_all();
     }
@@ -229,7 +237,7 @@ mod tests {
 
     fn watching(sessions: &[&str]) -> Arc<Questions> {
         let questions = Arc::new(Questions::default());
-        questions.watch(sessions.iter().map(|s| (*s).to_string()));
+        questions.watch("main", sessions.iter().map(|s| (*s).to_string()));
         questions
     }
 
@@ -259,8 +267,47 @@ mod tests {
             Duration::from_secs(5),
         );
         assert!(questions.claim(&id));
-        questions.watch(Vec::new());
+        questions.watch("main", Vec::new());
         assert_eq!(handle.join().unwrap(), None);
+    }
+
+    #[test]
+    fn windows_keep_independent_watch_lists() {
+        let questions = Arc::new(Questions::default());
+        questions.watch("main", ["a".to_string()]);
+        questions.watch("project-p", ["b".to_string()]);
+        let (id_a, handle_a) = asking(
+            &questions,
+            "a",
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        let (id_b, handle_b) = asking(
+            &questions,
+            "b",
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        assert!(questions.claim(&id_a));
+        assert!(questions.claim(&id_b));
+
+        // Leaving Chat in one window must not dismiss the other window's waiting question.
+        questions.watch("project-p", Vec::new());
+        assert_eq!(handle_b.join().unwrap(), None);
+        assert!(questions.list().iter().any(|q| q.id == id_a));
+        assert!(questions.answer(&id_a, Some(vec!["Red".into()])));
+        assert_eq!(handle_a.join().unwrap(), Some(vec!["Red".into()]));
+
+        // Dropping the watching window hands back any question it was showing.
+        let (id_c, handle_c) = asking(
+            &questions,
+            "a",
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        assert!(questions.claim(&id_c));
+        questions.watch("main", Vec::new());
+        assert_eq!(handle_c.join().unwrap(), None);
     }
 
     #[test]

@@ -161,8 +161,12 @@ pub fn agent_questions(state: State<'_, AppState>) -> Vec<Pending> {
 
 /// The sessions whose questions Chat shows; others ask in their terminals at once.
 #[tauri::command]
-pub fn agent_questions_watch(session_ids: Vec<String>, state: State<'_, AppState>) {
-    state.questions.watch(session_ids);
+pub fn agent_questions_watch(
+    window: tauri::WebviewWindow,
+    session_ids: Vec<String>,
+    state: State<'_, AppState>,
+) {
+    state.questions.watch(window.label(), session_ids);
 }
 
 /// Chat shows the question, so its hook keeps waiting for the answer.

@@ -4588,8 +4588,9 @@ pub fn run() {
                             }
                         }
                     }
-                    window
-                        .state::<AppState>()
+                    let state = window.state::<AppState>();
+                    state.questions.watch(window.label(), Vec::new());
+                    state
                         .provider_auth
                         .cancel_prefix(&format!("{}/", window.label()));
                     let bridge = window.app_handle().state::<AppState>().service.clone();
@@ -5946,11 +5947,19 @@ async fn project_close(
         if doc.owner(&project_id) != window.label() {
             return Err("Project belongs to another window".into());
         }
-        state.returning.lock().unwrap().remove(&project_id);
-        doc.projects.retain(|p| p.id != project_id);
-        if let Some(w) = doc.windows.as_object_mut() {
+        let mut updated = doc.clone();
+        updated.projects.retain(|p| p.id != project_id);
+        if let Some(w) = updated.windows.as_object_mut() {
             w.remove(&workspace::window_label(&project_id));
         }
+        if state
+            .workspace_ready
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            updated.save(&workspace_path()?).map_err(err)?;
+        }
+        state.returning.lock().unwrap().remove(&project_id);
+        *doc = updated;
     }
     let _ = window.emit(PROJECTS_CHANGED_EVENT, ());
     if let Some(project) = state.projects.write().unwrap().remove(&project_id) {

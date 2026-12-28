@@ -51,9 +51,16 @@ pub fn event(window: &Window, event: &WindowEvent) {
                     .state::<crate::power::PowerManager>()
                     .transfer(window.label());
                 if last_project {
-                    drop(document);
-                    let _ = window.emit_to("main", crate::QUIT_REQUEST_EVENT, ());
-                    return;
+                    if document.projects.iter().any(|p| p.id == id) {
+                        drop(document);
+                        let _ = window.emit_to("main", crate::QUIT_REQUEST_EVENT, ());
+                        return;
+                    }
+                    if let Some(main) = window.app_handle().get_webview_window("main") {
+                        let _ = main.show();
+                        let _ = main.unminimize();
+                        let _ = main.set_focus();
+                    }
                 }
                 if document.projects.iter().any(|p| p.id == id) {
                     state.returning.lock().unwrap().insert(id.into());
