@@ -99,7 +99,14 @@ vi.mock('./stageRecord', () => ({
 vi.mock('./stopAndWait', () => ({ stopAndWait: vi.fn(async () => true) }))
 import { useStore } from '../store'
 import { PLAN_SCOPE, type DeviceManifest, type SessionRecord, type SessionState } from '../types'
-import { controlTeam, projectTeam, retryOnAgent, useChatTeams, type ChatTeam } from './chatTeams'
+import {
+  controlTeam,
+  projectTeam,
+  readChatTeams,
+  retryOnAgent,
+  useChatTeams,
+  type ChatTeam,
+} from './chatTeams'
 import { mergeOutcome, planRead, reviewRead, terminalPrompt } from './ipc'
 import { limitPending, setLimitsFollowed, useLimits } from './limitState'
 import {
@@ -1240,7 +1247,7 @@ test('an old stop or a user-closed agent has no offer', () => {
   expect(usageResumeOf(offer.key)).toBeUndefined()
   expect(useStore.getState().usageOffers).toEqual([])
 })
-test.each(['lead', 'stage', 'agent', 'job'])(
+test.each(['lead', 'job'])(
   'a due %s resumes once after a restart and a paused team waits',
   async (kind) => {
     const team = {
@@ -1270,13 +1277,13 @@ test.each(['lead', 'stage', 'agent', 'job'])(
           ],
         },
       })
-    stopped(kind === 'stage' ? 'implement' : null)
+    stopped(null)
     nearReset(START + 60000)
     stop = followLimits()
     const [offer] = useStore.getState().usageOffers
     chooseLimitResume(offer, 'resume')
     stop()
-    if (kind === 'agent' || kind === 'lead') userStops()
+    if (kind === 'lead') userStops()
     vi.setSystemTime(START + 70000)
     stop = followLimits()
     await flush()
@@ -1294,12 +1301,7 @@ test.each(['lead', 'stage', 'agent', 'job'])(
         reopened()
         return { session: { id: 's' }, generation: 2 } as never
       })
-    if (kind === 'agent')
-      vi.mocked(sessionResume).mockImplementationOnce(async () => {
-        reopened()
-        return 's'
-      })
-    if (kind !== 'job')
+    if (kind === 'lead')
       vi.mocked(terminalPrompt).mockImplementationOnce(async () => {
         reopened('working', START + 70001)
       })
@@ -1307,15 +1309,46 @@ test.each(['lead', 'stage', 'agent', 'job'])(
     await vi.advanceTimersByTimeAsync(45000)
     expect(continueChat).toHaveBeenCalledTimes(kind === 'lead' ? 1 : 0)
     if (kind === 'lead') expect(continueChat).toHaveBeenCalledWith(team, { interactive: false })
-    expect(sessionResume).toHaveBeenCalledTimes(kind === 'agent' ? 1 : 0)
-    if (kind === 'agent')
-      expect(sessionResume).toHaveBeenCalledWith('s', expect.any(String), false, false)
     expect(retryOnAgent).toHaveBeenCalledTimes(kind === 'job' ? 1 : 0)
-    expect(terminalPrompt).toHaveBeenCalledTimes(kind === 'job' ? 0 : 1)
+    expect(terminalPrompt).toHaveBeenCalledTimes(kind === 'lead' ? 1 : 0)
     expect(usageResumeOf(offer.key)).toBeUndefined()
     expect(useLimits.getState().failed[offer.key]).toBeUndefined()
   },
 )
+
+test.each(['stage', 'agent'])('a due %s resumes once after a restart', async (kind) => {
+  stopped(kind === 'stage' ? 'implement' : null)
+  nearReset(START + 60000)
+  stop = followLimits()
+  const [offer] = useStore.getState().usageOffers
+  chooseLimitResume(offer, 'resume')
+  stop()
+  if (kind === 'agent') userStops()
+  vi.setSystemTime(START + 70000)
+  const reopened = (state: 'idle' | 'working' = 'idle', sinceMs = START + 70000) =>
+    session((s) => ({
+      ...s,
+      running: true,
+      generation: 2,
+      status: { agent: { state, authoritative: true, sinceMs } } as SessionState['status'],
+    }))
+  if (kind === 'agent')
+    vi.mocked(sessionResume).mockImplementationOnce(async () => {
+      reopened()
+      return 's'
+    })
+  vi.mocked(terminalPrompt).mockImplementationOnce(async () => {
+    reopened('working', START + 70001)
+  })
+  stop = followLimits()
+  await vi.advanceTimersByTimeAsync(45000)
+  expect(sessionResume).toHaveBeenCalledTimes(kind === 'agent' ? 1 : 0)
+  if (kind === 'agent')
+    expect(sessionResume).toHaveBeenCalledWith('s', expect.any(String), false, false)
+  expect(terminalPrompt).toHaveBeenCalledTimes(1)
+  expect(usageResumeOf(offer.key)).toBeUndefined()
+  expect(useLimits.getState().failed[offer.key]).toBeUndefined()
+})
 
 test('a reconstructed lead polls the replacement session and does not fail on the old stopped id', async () => {
   const team = { ...(leadTeam('s') as ChatTeam), state: 'running' as ChatTeam['state'] }
@@ -1632,6 +1665,556 @@ test('fresh clearance resumes early and an uncertain prompt is never retried', a
   await vi.advanceTimersByTimeAsync(90000)
   expect(terminalPrompt).toHaveBeenCalledOnce()
 })
+test('a paused or stopped Chat team does not block unrelated scheduled resumes', async () => {
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    task: 't',
+    lead: { sessionId: 'lead', generation: 1 },
+    state: 'paused' as ChatTeam['state'],
+    error: 'Paused by user',
+    messages: [],
+    requests: [],
+  } as unknown as ChatTeam
+  vi.mocked(projectTeam).mockImplementation(() => team)
+  useChatTeams.setState({
+    teams: { p: [team] },
+    runs: {
+      p: [
+        {
+          id: 'non-team-run',
+          kind: 'scan',
+          state: 'paused',
+          jobs: [
+            {
+              id: 'scan-job',
+              state: 'failed',
+              sessionId: 'scanner',
+              terminal: { id: 'claude' },
+              resultKind: 'report',
+            },
+          ],
+        } as never,
+      ],
+    },
+  })
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 'lead',
+        requestIds: ['lead-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__root__',
+          terminalId: 'r',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+      {
+        id: 'standalone',
+        requestIds: ['a-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__root__',
+          terminalId: 'a',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+      {
+        id: 'stage',
+        requestIds: ['st-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__root__',
+          terminalId: 'st',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+      {
+        id: 'scanner',
+        requestIds: ['sc-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__scan__',
+          terminalId: 'sc',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+    ],
+    sessions: {
+      lead: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+      standalone: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+      stage: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+      scanner: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+    },
+  })
+  useStore.getState().patchTask('p', 't', {
+    simple: {
+      startedMs: 1,
+      log: [
+        {
+          id: 'e-stage',
+          kind: 'action',
+          action: 'implement',
+          stage: 'build',
+          sessionId: 'stage',
+          generation: 1,
+          atMs: 9000,
+          origin: 'manual',
+        } as never,
+      ],
+    },
+  })
+  nearReset(START + 60000)
+  stop = followLimits()
+  const offers = useStore.getState().usageOffers
+  expect(offers).toHaveLength(4)
+  for (const offer of offers) chooseLimitResume(offer, 'resume')
+  vi.mocked(controlProviderRun).mockResolvedValue(undefined as never)
+  vi.mocked(terminalPrompt).mockImplementation(async (sid) => {
+    useStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        [sid]: {
+          ...s.sessions[sid],
+          status: {
+            agent: { state: 'working', authoritative: true, sinceMs: START + 70001 },
+          } as SessionState['status'],
+        },
+      },
+    }))
+  })
+  try {
+    vi.setSystemTime(START + 70000)
+    await vi.advanceTimersByTimeAsync(20000)
+    // Standalone agent and manual stage prompt; non-team provider job retries; lead stays paused.
+    expect(terminalPrompt).toHaveBeenCalledWith('standalone', 1, expect.any(String))
+    expect(terminalPrompt).toHaveBeenCalledWith('stage', 1, expect.any(String))
+    expect(controlProviderRun).toHaveBeenCalledWith('p', 'non-team-run', {
+      kind: 'retry',
+      job: 'scan-job',
+      terminal: expect.objectContaining({ id: 'claude' }),
+    })
+    expect(terminalPrompt).not.toHaveBeenCalledWith('lead', 1, expect.any(String))
+    expect(controlTeam).not.toHaveBeenCalledWith(team, { kind: 'resume' })
+  } finally {
+    vi.mocked(controlProviderRun)
+      .mockReset()
+      .mockResolvedValue(undefined as never)
+    vi.mocked(terminalPrompt)
+      .mockReset()
+      .mockResolvedValue(undefined as never)
+  }
+})
+
+test('after restart with RESTART_NOTICE, two scheduled jobs on the same team both retry and unblock the team', async () => {
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    task: 't',
+    lead: { sessionId: 'lead', generation: 1 },
+    state: 'paused' as ChatTeam['state'],
+    error: 'Paused after restart',
+    messages: [],
+    requests: [],
+  } as unknown as ChatTeam
+  const jobs = [
+    {
+      id: 'j1',
+      state: 'failed',
+      sessionId: 'w1',
+      terminal: { id: 'claude', name: 'claude' },
+      resultKind: 'report',
+    },
+    {
+      id: 'j2',
+      state: 'failed',
+      sessionId: 'w2',
+      terminal: { id: 'claude', name: 'claude' },
+      resultKind: 'report',
+    },
+  ]
+  const coreJobs = jobs.map((j) => ({ ...j }))
+  vi.mocked(projectTeam).mockImplementation(() => team)
+  useChatTeams.setState({
+    teams: { p: [team] },
+    runs: {
+      p: [
+        {
+          id: 'r',
+          kind: 'implementation',
+          chatTeam: 'team',
+          state: 'paused',
+          jobs,
+        } as never,
+      ],
+    },
+  })
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 'lead',
+        requestIds: ['lead-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__root__',
+          terminalId: 'r',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+      {
+        id: 'w1',
+        requestIds: ['w1-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__worker__',
+          terminalId: 'w1',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+      {
+        id: 'w2',
+        requestIds: ['w2-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__worker__',
+          terminalId: 'w2',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+    ],
+    sessions: {
+      lead: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+      w1: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+      w2: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+    },
+  })
+  nearReset(START + 60000)
+  stop = followLimits()
+  const offers = useStore.getState().usageOffers
+  expect(offers).toHaveLength(3)
+  for (const offer of offers) chooseLimitResume(offer, 'resume')
+  vi.mocked(retryOnAgent).mockImplementation(async (_team, assignment) => {
+    const job = coreJobs.find((j) => j.id === assignment)
+    if (job) job.state = 'running'
+    return team
+  })
+  vi.mocked(readChatTeams).mockImplementation(async () => {
+    useChatTeams.setState({
+      teams: { p: [{ ...team }] },
+      runs: {
+        p: [
+          {
+            id: 'r',
+            kind: 'implementation',
+            chatTeam: 'team',
+            state: 'paused',
+            jobs: coreJobs.map((j) => ({ ...j })),
+          } as never,
+        ],
+      },
+    })
+    return [team]
+  })
+  vi.mocked(controlTeam).mockImplementation(async (_team, control) => {
+    if (control.kind === 'resume') {
+      team.state = 'running'
+      team.error = null
+      useChatTeams.setState({ teams: { p: [{ ...team }] } })
+    }
+    return team
+  })
+  vi.mocked(terminalPrompt).mockImplementationOnce(async () => {
+    useStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        lead: {
+          ...s.sessions.lead,
+          status: {
+            agent: { state: 'working', authoritative: true, sinceMs: START + 70001 },
+          } as SessionState['status'],
+        },
+      },
+    }))
+  })
+  try {
+    vi.setSystemTime(START + 70000)
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(retryOnAgent).toHaveBeenCalledWith(team, 'j1', expect.anything(), false)
+    expect(retryOnAgent).toHaveBeenCalledWith(team, 'j2', expect.anything(), false)
+    expect(controlTeam).toHaveBeenCalledWith(expect.objectContaining({ id: 'team' }), {
+      kind: 'resume',
+    })
+    expect(terminalPrompt).toHaveBeenCalledWith('lead', 1, expect.any(String))
+    for (const offer of offers) expect(usageResumeOf(offer.key)).toBeUndefined()
+  } finally {
+    vi.mocked(retryOnAgent)
+      .mockReset()
+      .mockResolvedValue(undefined as never)
+    vi.mocked(readChatTeams).mockReset().mockResolvedValue([])
+    vi.mocked(controlTeam)
+      .mockReset()
+      .mockResolvedValue(undefined as never)
+    vi.mocked(terminalPrompt)
+      .mockReset()
+      .mockResolvedValue(undefined as never)
+  }
+})
+
+test('after restart with RESTART_NOTICE, an unscheduled failed job still blocks a scheduled sibling job', async () => {
+  const team = {
+    id: 'team',
+    projectId: 'p',
+    task: 't',
+    lead: { sessionId: 'lead', generation: 1 },
+    state: 'paused' as ChatTeam['state'],
+    error: 'Paused after restart',
+    messages: [],
+    requests: [],
+  } as unknown as ChatTeam
+  vi.mocked(projectTeam).mockReturnValue(team)
+  useChatTeams.setState({
+    teams: { p: [team] },
+    runs: {
+      p: [
+        {
+          id: 'r',
+          kind: 'implementation',
+          chatTeam: 'team',
+          state: 'paused',
+          jobs: [
+            {
+              id: 'j1',
+              state: 'failed',
+              sessionId: 'w1',
+              terminal: { id: 'claude', name: 'claude' },
+              resultKind: 'report',
+            },
+            {
+              id: 'j2',
+              state: 'failed',
+              sessionId: 'w2',
+              terminal: { id: 'claude', name: 'claude' },
+              resultKind: 'report',
+            },
+          ],
+        } as never,
+      ],
+    },
+  })
+  useStore.setState({
+    sessionRecords: [
+      {
+        id: 'w1',
+        requestIds: ['w1-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__worker__',
+          terminalId: 'w1',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+      {
+        id: 'w2',
+        requestIds: ['w2-req'],
+        snapshot: { startedMs: 9000 },
+        spec: { cwd: '/p', command: 'claude' },
+        metadata: {
+          projectId: 'p',
+          task: 't',
+          componentId: '__worker__',
+          terminalId: 'w2',
+          name: 'claude',
+          kind: 'agent',
+          command: 'claude',
+          adapter: 'claude',
+          device: 'claude',
+          branch: 'feature',
+        },
+      } as unknown as SessionRecord,
+    ],
+    sessions: {
+      w1: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+      w2: {
+        running: true,
+        generation: 1,
+        status: {
+          agent: {
+            state: 'idle',
+            authoritative: true,
+            sinceMs: START + 5,
+            limitStoppedMs: START + 5,
+          },
+        },
+      } as SessionState,
+    },
+  })
+  nearReset(START + 60000)
+  stop = followLimits()
+  const offers = useStore.getState().usageOffers
+  const w1Offer = offers.find((o) => o.sid === 'w1')!
+  const w2Offer = offers.find((o) => o.sid === 'w2')!
+  chooseLimitResume(w1Offer, 'resume')
+  chooseLimitResume(w2Offer, 'stay')
+  vi.setSystemTime(START + 70000)
+  await vi.advanceTimersByTimeAsync(20000)
+  expect(retryOnAgent).not.toHaveBeenCalled()
+  expect(controlTeam).not.toHaveBeenCalled()
+  expect(usageResumeOf(w1Offer.key)?.choice).toBe('resume')
+})
+
 test('stopping the service on quit preserves the saved choice', () => {
   stopped(null)
   nearReset(START + 60000)
