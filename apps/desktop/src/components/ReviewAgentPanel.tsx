@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { useFixSelection } from '../lib/fixSelection'
 import { useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
@@ -35,7 +36,7 @@ export default function ReviewAgentPanel({
   const records = useStore(
     useShallow((s) => reviewAgentRecords(s.sessionRecords, selected.metadata.projectId)),
   )
-  const session = useStore((s) => s.sessions[selected.id])
+  const session = useStore((s) => settledSessions(s.sessions)[selected.id])
   const status = terminalStatus('agent', session)
   const isReview = selected.metadata.componentId === REVIEW_SCOPE
   const [findings, setFindings] = useState(false)

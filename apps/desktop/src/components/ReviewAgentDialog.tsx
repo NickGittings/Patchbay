@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { approvePermissionsEnabled } from '../lib/agentPermissions'
 import { autoBlocker } from '../lib/workBlocker'
 import { useEffect, useState } from 'react'
@@ -25,7 +26,7 @@ export default function ReviewAgentDialog({
   const [project] = useState(() => useStore.getState().toProject())
   const bypass = useStore((s) => approvePermissionsEnabled(s.workspaceSettings))
   const records = useStore((s) => s.sessionRecords)
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const tasks = useStore((s) => s.tasks)
   const sourceTask = taskOfWorktree(source, project.projectId)
   const blockedMessage = useStore(() => autoBlocker(project.projectId, sourceTask)?.message)

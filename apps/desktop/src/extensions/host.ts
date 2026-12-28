@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import * as ipc from '../lib/ipc'
@@ -204,8 +205,9 @@ async function deactivate(runtime: Runtime, timeout = 500) {
 }
 async function deactivateAll() {
   epoch++
-  clearTimeout(badgeTimer)
-  useStore.getState().setExtensionBadges({})
+  invalidateBadges()
+  if (Object.keys(useStore.getState().extensionBadges).length)
+    useStore.getState().setExtensionBadges({})
   await Promise.all([
     ...[...runtimes.values()].map((runtime) => deactivate(runtime)),
     ...retiring.values(),
@@ -1029,53 +1031,97 @@ async function collectFor(
   const sections = (await Promise.all(asks)).flat()
   return current === epoch ? sections : []
 }
-function scheduleBadges() {
+let badgeDue = Infinity
+let badgeRunning = false
+let badgeFinished = -Infinity
+let queuedBadge: 'agent' | 'prompt' | undefined
+
+function invalidateBadges() {
+  badgeEpoch++
   clearTimeout(badgeTimer)
-  badgeTimer = setTimeout(() => void refreshBadges(), 150)
+  badgeDue = Infinity
+  badgeRunning = false
+  badgeFinished = -Infinity
+  queuedBadge = undefined
 }
-async function refreshBadges() {
+
+function scheduleBadges(agent = false) {
+  if (!installed) return
+  if (badgeRunning) {
+    if (!agent || !queuedBadge) queuedBadge = agent ? 'agent' : 'prompt'
+    return
+  }
+  const now = Date.now()
+  const due = Math.max(now + 150, agent ? badgeFinished + 2000 : 0)
+  if (due >= badgeDue) return
+  clearTimeout(badgeTimer)
+  badgeDue = due
+  const generation = badgeEpoch
+  badgeTimer = setTimeout(() => {
+    badgeDue = Infinity
+    badgeRunning = true
+    void refreshBadges(generation)
+      .catch(error)
+      .finally(() => {
+        if (generation !== badgeEpoch) return
+        badgeRunning = false
+        badgeFinished = Date.now()
+        const queued = queuedBadge
+        queuedBadge = undefined
+        if (queued) scheduleBadges(queued === 'agent')
+      })
+  }, due - now)
+}
+async function refreshBadges(generation: number) {
   await activateProviders()
-  const generation = ++badgeEpoch
+  if (generation !== badgeEpoch) return
   const current = epoch
-  const result: Record<string, ExtensionBadge[]> = {}
   const projectId = useStore.getState().project?.id
   const taskId = useStore.getState().activeTask
   const components = useStore.getState().toProject().components
-  await Promise.all(
-    [...runtimes.values()]
-      .filter((r) => isCurrent(r) && r.providers.has('badges'))
-      .map(async (runtime) => {
-        for (const component of components) {
-          if (current !== epoch || runtime.disposed) return
-          try {
-            const badge = (await request(
-              runtime,
-              'provider',
-              'badges',
-              [component],
-              2000,
-            )) as ExtensionBadge | null
-            if (badge && typeof badge.text === 'string')
-              (result[component.id] ??= []).push({
-                text: badge.text.slice(0, 40),
-                tone: ['info', 'success', 'warning', 'error'].includes(badge.tone ?? '')
-                  ? badge.tone
-                  : 'info',
-                tooltip:
-                  typeof badge.tooltip === 'string' ? badge.tooltip.slice(0, 500) : undefined,
-              })
-          } catch (e) {
-            error(e)
-            break
-          }
+  const providers = [...runtimes.values()].filter((r) => isCurrent(r) && r.providers.has('badges'))
+  const collected = await Promise.all(
+    providers.map(async (runtime) => {
+      const byComponent = new Map<string, ExtensionBadge>()
+      for (const component of components) {
+        if (generation !== badgeEpoch || current !== epoch || runtime.disposed) return byComponent
+        try {
+          const badge = (await request(
+            runtime,
+            'provider',
+            'badges',
+            [component],
+            2000,
+          )) as ExtensionBadge | null
+          if (badge && typeof badge.text === 'string')
+            byComponent.set(component.id, {
+              text: badge.text.slice(0, 40),
+              tone: ['info', 'success', 'warning', 'error'].includes(badge.tone ?? '')
+                ? badge.tone
+                : 'info',
+              tooltip: typeof badge.tooltip === 'string' ? badge.tooltip.slice(0, 500) : undefined,
+            })
+        } catch (e) {
+          error(e)
+          break
         }
-      }),
+      }
+      return byComponent
+    }),
   )
+  const result: Record<string, ExtensionBadge[]> = {}
+  for (const component of components) {
+    for (const byComponent of collected) {
+      const badge = byComponent.get(component.id)
+      if (badge) (result[component.id] ??= []).push(badge)
+    }
+  }
   if (
     current === epoch &&
     generation === badgeEpoch &&
     useStore.getState().project?.id === projectId &&
-    useStore.getState().activeTask === taskId
+    useStore.getState().activeTask === taskId &&
+    JSON.stringify(result) !== JSON.stringify(useStore.getState().extensionBadges)
   )
     useStore.getState().setExtensionBadges(result)
 }
@@ -1100,7 +1146,18 @@ export function startExtensionHost() {
     if (!entry?.state?.project) return Promise.resolve([])
     return collectContext(projectFromState(entry.state), ids, undefined, task)
   })
+  let sessions = settledSessions(useStore.getState().sessions)
   const unsubscribe = useStore.subscribe((s, previous) => {
+    const next = settledSessions(s.sessions)
+    const changed = next !== sessions || s.gitChanges !== previous.gitChanges
+    sessions = next
+    if (
+      s.extensions !== previous.extensions ||
+      s.project?.id !== previous.project?.id ||
+      s.activeTask !== previous.activeTask
+    )
+      invalidateBadges()
+    else if (changed) scheduleBadges(true)
     if (s.stories !== previous.stories)
       // Another project's board is no earlier state of this one.
       notifyStories(s.project?.id === previous.project?.id ? previous.stories : null)
@@ -1131,14 +1188,14 @@ export function startExtensionHost() {
         useStore.setState({ extensionViews: {}, extensionBadges: {} })
         void projectActivation().catch(error)
       }
-    } else if (s.sessions !== previous.sessions || s.gitChanges !== previous.gitChanges)
-      scheduleBadges()
+    }
   })
   setCheckRunner(runChecks)
   const unsubscribeAuto = onAutoChange((change) => void notifyAuto(change).catch(error))
   void activationEvent('onStartup').then(projectActivation).catch(error)
   return () => {
     installed = false
+    invalidateBadges()
     setCheckRunner(null)
     unsubscribeAuto()
     clearTimeout(notifyTimer)

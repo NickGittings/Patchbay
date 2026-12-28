@@ -206,7 +206,10 @@ function AgentStatus({ card, session }: { card: AgentCard; session: SessionState
   )
 }
 
-const AgentNode = memo(function AgentNode({ data: { card }, selected }: NodeProps<AgentFlowNode>) {
+export const AgentNode = memo(function AgentNode({
+  data: { card },
+  selected,
+}: NodeProps<AgentFlowNode>) {
   const session = useStore((s) => (card.sessionId ? s.sessions[card.sessionId] : undefined))
   const { select, openTerminal, dismiss, stop } = useContext(AgentActions)
   const name = nameOf(card)

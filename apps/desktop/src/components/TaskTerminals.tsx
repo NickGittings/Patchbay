@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { useEffect, useState, type CSSProperties } from 'react'
 import { chatIdentity, namedByRole } from '../lib/chatIdentity'
 import { useChatTeams } from '../lib/chatTeams'
@@ -32,7 +33,7 @@ export default function TaskTerminals({
   entries: TabbedTerminal[]
   tab: BuildTab
 }) {
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const records = useStore((s) => s.sessionRecords)
   const maximized = useStore((s) => s.maximizedTerminal)
   const focused = useStore((s) => s.activeSession)

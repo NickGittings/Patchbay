@@ -5,17 +5,30 @@ import { teamStatusIndicator } from '../lib/chatAgents'
 import type { ChatTeam } from '../lib/chatTeams'
 import { RECOVERY_NOTICE, RESTART_NOTICE } from '../lib/chatTeams'
 import { resumedSummary, type TeamRestartNotice } from '../lib/teamAutoResume'
-import { TeamStatus } from './AgentCanvas'
+import { AgentNode, TeamStatus } from './AgentCanvas'
+import type { AgentCard } from '../lib/chatAgents'
+import type { SessionState } from '../types'
 
-const mock = vi.hoisted(() => ({ notices: {} as Record<string, TeamRestartNotice> }))
+const mock = vi.hoisted(() => ({
+  notices: {} as Record<string, TeamRestartNotice>,
+  sessions: {} as Record<string, SessionState>,
+}))
+vi.mock('@xyflow/react', async (actual) => ({
+  ...(await actual<typeof import('@xyflow/react')>()),
+  Handle: () => null,
+}))
+vi.mock('../lib/clock', () => ({ useClockTick: () => {} }))
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({ label: 'main' }),
 }))
 vi.mock('../store', () => ({
-  useStore: Object.assign((select: (s: unknown) => unknown) => select({}), {
-    getState: () => ({}),
-    subscribe: () => () => {},
-  }),
+  useStore: Object.assign(
+    (select: (s: unknown) => unknown) => select({ sessions: mock.sessions }),
+    {
+      getState: () => ({ sessions: mock.sessions }),
+      subscribe: () => () => {},
+    },
+  ),
 }))
 vi.mock('../lib/teamAutoResume', async (actual) => {
   const real = await actual<typeof import('../lib/teamAutoResume')>()
@@ -74,6 +87,7 @@ const renderStatus = (props: Partial<Parameters<typeof TeamStatus>[0]> = {}) =>
 
 beforeEach(() => {
   mock.notices = {}
+  mock.sessions = {}
 })
 
 test('teamStatusIndicator hides idle running and complete states', () => {
@@ -162,4 +176,51 @@ test('TeamStatus renders transient restart notices and work errors', () => {
   const withRefused = renderStatus({ team: paused, restartNotice: true })
   expect(withRefused).toContain(RESTART_NOTICE)
   expect(withRefused).toContain('Branch changed since restart')
+})
+
+test('AgentNode shows live plan progress and tool steps for working sessions', () => {
+  mock.sessions['worker-1'] = {
+    running: true,
+    generation: 1,
+    activity: [{ sequence: 1, atMs: 1, tool: 'Edit', target: '/a/b.ts', turn: 't' }],
+    progress: [
+      {
+        turn: 't',
+        counts: { explore: 0, edit: 1, command: 0, task: 0, other: 0 },
+        failed: 0,
+        plan: [{ text: 'Implement fix', status: 'inProgress' }],
+      },
+    ],
+    status: { agent: { state: 'working', turnId: 't', sinceMs: 1 } },
+  } as unknown as SessionState
+  const card = {
+    id: 'session:worker-1',
+    role: 'Sub-builder',
+    roleKey: 'subBuilder',
+    row: 'worker',
+    sessionId: 'worker-1',
+    worktree: null,
+    place: 'main',
+    working: true,
+    record: { spec: { cwd: '/a' } },
+  } as unknown as AgentCard
+  const html = renderToStaticMarkup(
+    createElement(AgentNode, {
+      id: card.id,
+      type: 'agent',
+      data: { card },
+      selected: false,
+      dragging: false,
+      zIndex: 0,
+      selectable: true,
+      deletable: false,
+      draggable: false,
+      isConnectable: false,
+      positionAbsoluteX: 0,
+      positionAbsoluteY: 0,
+    } as Parameters<typeof AgentNode>[0]),
+  )
+  expect(html).toContain('0 of 1 step · Implement fix')
+  expect(html).toContain('Editing (/a/b.ts)')
+  expect(html).not.toContain('Working…')
 })

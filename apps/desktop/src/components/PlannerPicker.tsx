@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
 import { presetLabel, recordedModel, useAgentModels } from '../lib/agentModels'
 import { useStore } from '../store'
@@ -17,7 +18,7 @@ export default function PlannerPicker({
   onPick: (id: string) => void
 }) {
   const projectId = useStore((s) => s.project?.id)
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const records = useStore((s) => s.sessionRecords)
   useAgentModels()
   const statusOf = (t: TerminalSpec) =>

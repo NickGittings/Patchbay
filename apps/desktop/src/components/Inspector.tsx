@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { openInEditor, revealLabel } from '../lib/navigation'
 import { closeInspector } from '../lib/panels'
 import { revealPath } from '../lib/ipc'
@@ -183,7 +184,7 @@ function InspectorTerminal({
   const settingsId = useId()
   const task = useStore((s) => s.activeTask)
   const sid = sessionId(componentId, t.id, task)
-  const session = useStore((s) => s.sessions[sid])
+  const session = useStore((s) => settledSessions(s.sessions)[sid])
   const status = terminalStatus(t.kind, session)
   const { updateTerminal, removeTerminal } = useStore.getState()
   const update = (patch: Partial<TerminalSpec>) => updateTerminal(componentId, t.id, patch)

@@ -7,7 +7,12 @@ import { terminalResize, terminalWrite } from './ipc'
 import { useStore } from '../store'
 import { isMac } from './platform'
 
-interface Entry {
+interface LinkGesture {
+  hadSelectionOnMouseDown?: boolean
+  mouseDownPos?: { x: number; y: number }
+  pointerDragged?: boolean
+}
+interface Entry extends LinkGesture {
   term: Terminal
   fit: FitAddon
   el: HTMLDivElement
@@ -27,9 +32,6 @@ interface Entry {
   finishRestore?: () => void
   webgl?: WebglAddon
   webglLost?: boolean
-  hadSelectionOnMouseDown?: boolean
-  mouseDownPos?: { x: number; y: number }
-  pointerDragged?: boolean
   linkListenersCleanup?: () => void
 }
 
@@ -77,14 +79,14 @@ function webLinkHint(term: Terminal) {
   return term.modes.mouseTrackingMode !== 'none' ? `${MODIFIER_LABEL} to open` : 'Click to open'
 }
 
-function shouldOpenWebLink(term: Terminal, e: Entry, event: MouseEvent): boolean {
+function shouldOpenWebLink(term: Terminal, e: LinkGesture, event: MouseEvent): boolean {
   if (event.button !== 0 || term.hasSelection() || e.pointerDragged) return false
   if (event.metaKey || event.ctrlKey) return true
   if (term.modes.mouseTrackingMode !== 'none') return false
   return !e.hadSelectionOnMouseDown
 }
 
-function handleWebLinkClick(term: Terminal, e: Entry, event: MouseEvent, rawHref: string) {
+function handleWebLinkClick(term: Terminal, e: LinkGesture, event: MouseEvent, rawHref: string) {
   if (!shouldOpenWebLink(term, e, event)) return
   const safe = webLink(rawHref)
   if (!safe) return
@@ -277,15 +279,79 @@ function generationForRow(buffer: Terminal['buffer']['active'], sid: string, row
         .at(-1)?.generation
 }
 
+/** Sign-in terminals have web links but no project context for resolving files. */
+export function attachTerminalLinks(
+  term: Terminal,
+  el: HTMLElement,
+  session?: { id: string; gesture: LinkGesture },
+) {
+  const sessionId = session?.id ?? 'provider-login'
+  const gesture: LinkGesture = session?.gesture ?? {}
+  term.options.linkHandler = {
+    allowNonHttpProtocols: false,
+    activate(event, text) {
+      handleWebLinkClick(term, gesture, event, text)
+    },
+    hover(event, text) {
+      const safe = webLink(text)
+      if (safe) showLinkTooltip(sessionId, event, safe, webLinkHint(term))
+    },
+    leave() {
+      hideLinkTooltip(sessionId)
+    },
+  }
+  const provider = term.registerLinkProvider({
+    provideLinks(line, callback) {
+      callback(terminalLinks(term, sessionId, line, gesture, !!session))
+    },
+  })
+  const onMouseDown = (ev: MouseEvent) => {
+    gesture.hadSelectionOnMouseDown = term.hasSelection()
+    gesture.mouseDownPos = { x: ev.clientX, y: ev.clientY }
+    gesture.pointerDragged = false
+  }
+  const onMouseMove = (ev: MouseEvent) => {
+    if (!gesture.mouseDownPos || !(ev.buttons & 1)) return
+    const dx = ev.clientX - gesture.mouseDownPos.x
+    const dy = ev.clientY - gesture.mouseDownPos.y
+    if (dx * dx + dy * dy > 16) gesture.pointerDragged = true
+  }
+  const onMouseUp = () => {
+    gesture.mouseDownPos = undefined
+    // Keep the gesture guards through native xterm activation, until the next mousedown.
+  }
+  const onHide = () => hideLinkTooltip(sessionId)
+  const win = typeof window !== 'undefined' ? window : undefined
+  el.addEventListener?.('mousedown', onMouseDown, true)
+  document.addEventListener?.('mousemove', onMouseMove, true)
+  document.addEventListener?.('mouseup', onMouseUp, true)
+  el.addEventListener?.('mouseleave', onHide)
+  const scrollDisposable = term.onScroll?.(onHide)
+  win?.addEventListener?.('blur', onHide)
+  return () => {
+    provider?.dispose()
+    term.options.linkHandler = undefined
+    el.removeEventListener?.('mousedown', onMouseDown, true)
+    document.removeEventListener?.('mousemove', onMouseMove, true)
+    document.removeEventListener?.('mouseup', onMouseUp, true)
+    el.removeEventListener?.('mouseleave', onHide)
+    scrollDisposable?.dispose()
+    win?.removeEventListener?.('blur', onHide)
+    hideLinkTooltip(sessionId)
+  }
+}
+
 function terminalLinks(
   term: Terminal,
   sid: string,
   line: number,
+  gesture: LinkGesture,
+  includeFiles = true,
 ): (ILink & { generation?: number })[] {
   const buffer = term.buffer.active
   const { text, locate } = wrappedLine(buffer, line)
   const urls = findWebUrls(text)
-  const files = findTerminalFileReferences(text, urls)
+  const files = includeFiles ? findTerminalFileReferences(text, urls) : []
   const links: (ILink & { generation?: number })[] = []
   const pointerForWeb = term.modes.mouseTrackingMode === 'none'
   for (const url of urls) {
@@ -303,9 +369,7 @@ function terminalLinks(
         hideLinkTooltip(sid)
       },
       activate(event: MouseEvent) {
-        const e = registry.get(sid)
-        if (!e) return
-        handleWebLinkClick(term, e, event, url.href)
+        handleWebLinkClick(term, gesture, event, url.href)
       },
     })
   }
@@ -361,21 +425,6 @@ function entry(sessionId: string): Entry {
       cursorBlink: false,
       scrollback: 10000,
       theme: terminalTheme(),
-      linkHandler: {
-        allowNonHttpProtocols: false,
-        activate(event, text) {
-          const e = registry.get(sessionId)
-          if (!e) return
-          handleWebLinkClick(term, e, event, text)
-        },
-        hover(event, text) {
-          const safe = webLink(text)
-          if (safe) showLinkTooltip(sessionId, event, safe, webLinkHint(term))
-        },
-        leave() {
-          hideLinkTooltip(sessionId)
-        },
-      },
     })
     // The cursor never blinks: honour an app's cursor shape (DECSCUSR) but not its blink, and
     // undo the blink mode (`?12h`) after xterm applies the rest of the sequence.
@@ -406,11 +455,6 @@ function entry(sessionId: string): Entry {
       }
       return false
     })
-    term.registerLinkProvider({
-      provideLinks(line, callback) {
-        callback(terminalLinks(term, sessionId, line))
-      },
-    })
     const fit = new FitAddon()
     term.loadAddon(fit)
     const el = document.createElement('div')
@@ -425,38 +469,10 @@ function entry(sessionId: string): Entry {
       hiddenHosts: new WeakSet(),
       generations: [],
     }
-    const onMouseDown = (ev: MouseEvent) => {
-      created.hadSelectionOnMouseDown = term.hasSelection()
-      created.mouseDownPos = { x: ev.clientX, y: ev.clientY }
-      created.pointerDragged = false
-    }
-    const onMouseMove = (ev: MouseEvent) => {
-      if (!created.mouseDownPos || !(ev.buttons & 1)) return
-      const dx = ev.clientX - created.mouseDownPos.x
-      const dy = ev.clientY - created.mouseDownPos.y
-      if (dx * dx + dy * dy > 16) created.pointerDragged = true
-    }
-    const onMouseUp = () => {
-      created.mouseDownPos = undefined
-      // Keep the gesture guards through native xterm activation, until the next mousedown.
-    }
-    const onHide = () => hideLinkTooltip(sessionId)
-    const win = typeof window !== 'undefined' ? window : undefined
-    el.addEventListener?.('mousedown', onMouseDown, true)
-    document.addEventListener?.('mousemove', onMouseMove, true)
-    document.addEventListener?.('mouseup', onMouseUp, true)
-    el.addEventListener?.('mouseleave', onHide)
-    const scrollDisposable = term.onScroll?.(onHide)
-    win?.addEventListener?.('blur', onHide)
-    created.linkListenersCleanup = () => {
-      el.removeEventListener?.('mousedown', onMouseDown, true)
-      document.removeEventListener?.('mousemove', onMouseMove, true)
-      document.removeEventListener?.('mouseup', onMouseUp, true)
-      el.removeEventListener?.('mouseleave', onHide)
-      scrollDisposable?.dispose()
-      win?.removeEventListener?.('blur', onHide)
-      hideLinkTooltip(sessionId)
-    }
+    created.linkListenersCleanup = attachTerminalLinks(term, el, {
+      id: sessionId,
+      gesture: created,
+    })
     // Both typing and automatic replies go through the service's single-viewer authority.
     // Hidden, detached terminals retain output without replying to live queries.
     term.onData((d) => {
@@ -762,7 +778,7 @@ export function terminalNavigationState(sid: string, reference: string) {
   const rect = screen.getBoundingClientRect()
   const buffer = e.term.buffer.active
   for (let y = buffer.viewportY; y < buffer.viewportY + e.term.rows; y++) {
-    const link = terminalLinks(e.term, sid, y + 1).find((l) => l.text === reference)
+    const link = terminalLinks(e.term, sid, y + 1, e).find((l) => l.text === reference)
     if (!link) continue
     const column = link.range.start.y === y + 1 ? link.range.start.x - 1 : 0
     const width = rect.width / e.term.cols

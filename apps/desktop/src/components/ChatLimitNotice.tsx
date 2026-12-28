@@ -1,3 +1,5 @@
+import { settledSessions } from '../lib/settledSessions'
+import { useShallow } from 'zustand/react/shallow'
 import { useEffect, useState } from 'react'
 import { useStore } from '../store'
 import type { DeviceManifest, SessionRecord } from '../types'
@@ -33,12 +35,20 @@ export function useLimitTrayRows(
   task: string | null,
   conversationScope?: string,
 ): CoordinationTrayRow[] {
-  const s = useStore()
+  const s = useStore(
+    useShallow((s) => ({
+      project: s.project,
+      devices: s.devices,
+      sessions: settledSessions(s.sessions),
+      selectedAgent: simpleOf(s, task)?.selectedAgent,
+      autoStatus: autoOf(s, task)?.status,
+    })),
+  )
   const projectId = s.project?.id ?? ''
   const team = useChatTeams((t) => t.teams[projectId]?.find((team) => team.task === task))
   const ui = useSimpleUi((u) => u.worktrees[simpleKey(projectId, task)] ?? EMPTY_SIMPLE_UI)
   const usage = useUsage((u) => u.usage)
-  const recipient = chatRecipient(records, simpleOf(s, task)?.selectedAgent)
+  const recipient = chatRecipient(records, s.selectedAgent)
   const errorScope = `${projectId}:${task ?? ''}:${recipient?.id ?? ''}:${conversationScope ?? ''}`
   const [errorState, setErrorState] = useState<{ scope: string; text: string }>({
     scope: '',
@@ -104,7 +114,7 @@ export function useLimitTrayRows(
     !!busy[key] ||
     !!ui.pendingWorkflow ||
     !!team?.reset ||
-    chatAutoActive(autoOf(s, task)?.status)
+    chatAutoActive(s.autoStatus)
   const command = recipient.metadata.command || recipient.spec.command
   const linked = recipient.metadata.device
   // The lead's own preset, by its link first: an edited preset's command has changed.

@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import { useEffect, useState } from 'react'
 import { useStore } from '../store'
 import type { SessionRecord, UserQuestion } from '../types'
@@ -32,7 +33,7 @@ export default function ChatQuestion({
   record: SessionRecord
   request: ChatInputRequest
 }) {
-  const session = useStore((s) => s.sessions[record.id])
+  const session = useStore((s) => settledSessions(s.sessions)[record.id])
   const pending = useAgentQuestions((s) =>
     pendingQuestion(s.pending, record.id, session?.generation),
   )

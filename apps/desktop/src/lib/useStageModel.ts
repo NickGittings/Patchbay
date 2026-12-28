@@ -1,3 +1,4 @@
+import { settledSessions } from './settledSessions'
 import { createContext, useContext, useMemo } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
@@ -30,7 +31,7 @@ export function useStageModel(explicit?: WorktreeReader) {
       activeTask: s.activeTask,
       tasks: s.tasks,
       sessionRecords: s.sessionRecords,
-      sessions: s.sessions,
+      sessions: settledSessions(s.sessions),
       simple: s.simple,
       auto: s.auto,
     })),

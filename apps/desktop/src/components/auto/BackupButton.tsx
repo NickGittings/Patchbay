@@ -1,3 +1,4 @@
+import { settledSessions } from '../../lib/settledSessions'
 import { useEffect } from 'react'
 import { stoppedPreset } from '../../lib/auto'
 import {
@@ -29,7 +30,7 @@ export default function BackupButton({
   const projectId = useStore((s) => s.project?.id)
   const runs = useChatTeams((s) => s.runs[projectId ?? '']) ?? []
   // `stoppedPreset` finds the agent that stopped through these.
-  useStore((s) => s.sessions)
+  useStore((s) => settledSessions(s.sessions))
   useStore((s) => s.sessionRecords)
   // These decide which backup is offered; `backupContext` reads them from their stores.
   useUsage((s) => s.usage)

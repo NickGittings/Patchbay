@@ -1,3 +1,4 @@
+import { settledSessions } from './settledSessions'
 import { useEffect, useMemo } from 'react'
 import { useStore } from '../store'
 import type { DeviceManifest } from '../types'
@@ -38,7 +39,7 @@ export function useLimitedWork(
   { dismissed = false } = {},
 ): LimitNoticeState[] {
   const projectId = useStore((s) => s.project?.id)
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const records = useStore((s) => s.sessionRecords)
   const devices = useStore((s) => s.devices)
   const simple = useStore((s) => s.simple)

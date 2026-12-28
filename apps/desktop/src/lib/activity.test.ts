@@ -280,11 +280,8 @@ test('newestWrite can skip writes the change list no longer shows', () => {
     ],
   }
   expect(newestWrite(record(), session, components, '/task')?.file.path).toBe('src/committed.ts')
-  expect(
-    newestWrite(record(), session, components, '/task', [
-      { componentId: 'src', path: 'src/listed.ts' },
-    ])?.file,
-  ).toEqual({ componentId: 'src', path: 'src/listed.ts' })
+  const listed = { componentId: 'src', path: 'src/listed.ts' }
+  expect(newestWrite(record(), session, components, '/task', [listed])?.file).toBe(listed)
   expect(newestWrite(record(), session, components, '/task', [])).toBeUndefined()
 })
 

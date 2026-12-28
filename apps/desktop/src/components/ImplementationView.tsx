@@ -1,3 +1,4 @@
+import { settledSessions } from '../lib/settledSessions'
 import LimitNotice from './LimitNotice'
 import ProviderRunsPanel from './ProviderRunsPanel'
 import { retainedTerminal, taskTerminals } from '../lib/taskTerminals'
@@ -9,7 +10,7 @@ import TaskTerminals from './TaskTerminals'
 import { ActivityStatus } from './tasks/TaskActivityPanel'
 
 export default function ImplementationView() {
-  const sessions = useStore((s) => s.sessions)
+  const sessions = useStore((s) => settledSessions(s.sessions))
   const nodes = useStore((s) => s.nodes)
   const projectId = useStore((s) => s.project?.id) ?? ''
   const rootTerminals = useStore((s) => s.rootTerminals)

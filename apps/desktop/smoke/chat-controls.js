@@ -378,24 +378,35 @@
     state().setChatMode(false)
     await until('unmounted before remount', () => !document.querySelector('.simple-chat'))
     state().setChatMode(true)
-    await until('remount follows latest', () => {
-      const el = document.querySelector('.simple-thread')
-      return (
-        el &&
-        !document.querySelector('.simple-jump') &&
-        el.scrollHeight - el.scrollTop - el.clientHeight < 5
-      )
-    }).catch((error) => {
-      const el = document.querySelector('.simple-thread')
-      throw new Error(
-        `${error.message}: ${JSON.stringify({
-          jump: !!document.querySelector('.simple-jump'),
-          top: el?.scrollTop,
-          height: el?.scrollHeight,
-          client: el?.clientHeight,
-        })}`,
-      )
-    })
+    await until('remount keeps the reading position', () => document.querySelector('.simple-jump'))
+    smoke.fillComposer('First project draft')
+    const second = await smoke.openSecondProject()
+    smoke.acceptOpened(second)
+    state().setChatMode(true)
+    await until(
+      'second project mounted',
+      () => state().project?.id === second.id && document.querySelector('.simple-chat'),
+    )
+    const draft = () => document.querySelector('[aria-label="Message agent"]')?.textContent
+    assert(!draft()?.includes('First project draft'), 'draft leaked across projects')
+    smoke.fillComposer('Second project draft')
+    const switchChat = async (id, expected) => {
+      state().activateProject(id)
+      for (let i = 0; i < 6; i++) {
+        // Hidden smoke windows may never run animation frames.
+        await new Promise((done) => {
+          requestAnimationFrame(done)
+          setTimeout(done, 100)
+        })
+        assert(document.querySelector('.simple-chat'), 'missing Chat frame')
+        assert(draft() === expected, 'stale or missing draft on switch')
+      }
+    }
+    await switchChat(projectId, 'First project draft')
+    await switchChat(second.id, 'Second project draft')
+    await switchChat(projectId, 'First project draft')
+    assert(document.querySelector('.simple-thread').scrollTop < 5, 'lost reading anchor')
+    smoke.fillComposer('')
     const remountedThread = document.querySelector('.simple-thread')
     remountedThread.scrollTop = 0
     remountedThread.dispatchEvent(new Event('scroll'))
@@ -484,8 +495,7 @@
       assert(Math.abs(chatWidth() - rootChatWidth) < 0.1, `${view} lost chat width`)
     }
     // Project tabs show each project's Chat from every Full view.
-    const second = await smoke.openSecondProject()
-    smoke.acceptOpened(second)
+    state().activateProject(second.id)
     state().setChatMode(true)
     await sleep(100)
     await until('second project Chat', () => document.querySelector('.simple-chat'))
@@ -498,7 +508,7 @@
     state().setChatMode(true)
     await until('chat restored to Navigation', () => document.querySelector('.simple-chat'))
     await smoke.report(
-      'PASS chat controls: chat menu and team options, follow/unread, remount reset and kept place across focus moves, exact message/code copying and clipboard errors, semantic Markdown, keyboard/IME/mouse mentions, visible clearing, narrow panels, resize/hide/show and project tabs',
+      'PASS chat controls: chat menu and team options, follow/unread, project drafts and scroll restoration and kept place across focus moves, exact message/code copying and clipboard errors, semantic Markdown, keyboard/IME/mouse mentions, visible clearing, narrow panels, resize/hide/show and project tabs',
     )
   } catch (e) {
     await smoke.report(

@@ -24,6 +24,8 @@ Merge cleanup uses `session::Request::MergeCleanup` (protocol 27) after stopping
 
 - the source is outside the project folder and a lead merge has a known source task (Tauri also refuses a `restore` preview);
 - no other unfinished story was linked to the worktree when the merge started (`CleanupJob.openStories`) or is linked now, the saved board is read before launching the merge agent and again at cleanup, and a failed launch read persists as `launchBoardUnreadable` and prevents automatic deletion; for a Chat lead merge into `main` (`CleanupJob.lead` and `mergeEndsTask`), a single unfinished story captured at launch is treated as the story being merged, so the worktree and branch are deleted once the board reports no unfinished stories left after merge completion, while a second unfinished story at launch or any unfinished story still linked at cleanup keeps the worktree and names it (non-`main` destinations still keep on any launch-time unfinished story);
+  The keep note names a currently unfinished story when possible. If multiple stories were open
+  at launch and all have since finished, it lists them as unfinished at merge start.
 - no other agent is running there, idle ones included (`CleanupPreview::agent_running`). The run's tracked agents and the merge agent don't count, nor do plain shells, which deletion stops;
 - Git's usual checks: clean, integrated, branch not checked out elsewhere, not open as a project.
 

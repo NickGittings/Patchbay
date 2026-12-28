@@ -383,3 +383,29 @@ test('a mapped key is sent once on keydown and withheld from xterm on every even
   expect(input).toHaveBeenCalledTimes(1)
   expect(handler!({ ...event('keydown'), shiftKey: false } as KeyboardEvent)).toBe(true)
 })
+
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => {}) }))
+test('sign-in links span wrapped rows and respect selection, mouse tracking and safe schemes', async () => {
+  const { Terminal } = await import('@xterm/xterm')
+  const { openUrl } = await import('@tauri-apps/plugin-opener')
+  const { attachTerminalLinks } = await import('./terminals')
+  const term = new Terminal({ cols: 14, rows: 5 })
+  const register = vi.spyOn(term, 'registerLinkProvider')
+  const detach = attachTerminalLinks(term, document.createElement('div'))
+  const url = 'https://example.org/login/code'
+  await new Promise<void>((done) => term.write(url, done))
+  const links: import('@xterm/xterm').ILink[] = []
+  register.mock.calls[0][0].provideLinks(2, (items) => links.push(...(items ?? [])))
+  expect(links[0].text).toBe(url)
+  const click = { button: 0 } as MouseEvent
+  term.options.linkHandler!.activate(click, 'javascript:alert(1)', links[0].range)
+  vi.spyOn(term, 'hasSelection').mockReturnValueOnce(true)
+  links[0].activate(click, url)
+  await new Promise<void>((done) => term.write('\x1b[?1000h', done))
+  links[0].activate(click, url)
+  expect(openUrl).not.toHaveBeenCalled()
+  links[0].activate({ ...click, ctrlKey: true } as MouseEvent, url)
+  expect(openUrl).toHaveBeenCalledWith(url)
+  detach()
+  term.dispose()
+})
