@@ -1,3 +1,4 @@
+import { sharedChanged } from './sharedChanged'
 import { invoke } from '@tauri-apps/api/core'
 
 /** `local_models::LocalModel`: an agent running a model from a local server, kept in config.json. */
@@ -61,6 +62,7 @@ export function slug(name: string) {
 
 export const listLocalModels = () => invoke<LocalModel[]>('local_models_list')
 export const saveLocalModel = (model: LocalModel) =>
-  invoke<LocalModel[]>('local_model_save', { model })
-export const removeLocalModel = (id: string) => invoke<LocalModel[]>('local_model_remove', { id })
+  invoke<LocalModel[]>('local_model_save', { model }).then(sharedChanged)
+export const removeLocalModel = (id: string) =>
+  invoke<LocalModel[]>('local_model_remove', { id }).then(sharedChanged)
 export const revealConfig = () => invoke<void>('config_reveal')

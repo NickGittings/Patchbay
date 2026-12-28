@@ -18,7 +18,7 @@ export default function WorkspaceContext({ actions }: { actions: WorkspaceAction
     0,
   )
   const project = useStore((s) => s.project)
-  const hasProjects = useStore((s) => s.projectOrder.length > 0)
+  const hasProjects = useStore((s) => s.projectOrder.length > 0 || s.remoteProjects.length > 0)
   const task = useStore((s) => s.tasks.find((t) => t.id === s.activeTask))
   const panel = useStore((s) => s.utilityPanel)
   const entry = useStore((s) => s.projects[s.activeProjectId ?? ''])

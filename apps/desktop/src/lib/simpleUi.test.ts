@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { StorageValue } from 'zustand/middleware'
 import type { SessionRecord, SessionState } from '../types'
 import {
@@ -190,4 +190,27 @@ test('openChatHistory closes a user terminal drawer but preserves an active inpu
     terminal: 'input',
     terminalSession: { id: 'worker', generation: 2 },
   })
+})
+
+test('writing a local draft preserves another window’s newer draft', () => {
+  const other = simpleKey('other', null)
+  let value = JSON.stringify({ state: { worktrees: { [other]: { draft: 'new' } } } })
+  vi.stubGlobal('window', {
+    localStorage: {
+      getItem: () => value,
+      setItem: (_key: string, data: string) => {
+        value = data
+      },
+    },
+  })
+  try {
+    const own = simpleKey('own', null)
+    useSimpleUi.getState().patch(own, { draft: 'mine' })
+    expect(JSON.parse(value).state.worktrees).toMatchObject({
+      [own]: { draft: 'mine' },
+      [other]: { draft: 'new' },
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

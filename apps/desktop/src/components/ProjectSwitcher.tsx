@@ -1,4 +1,8 @@
-import { useContext } from 'react'
+import { isMainWindow, MAIN_WINDOW_LABEL } from '../lib/mainWindow'
+import { showProject, PROJECTS_EVENT } from '../lib/projectWindows'
+import { windowsProjects, type WindowProject } from '../lib/ipc'
+import { listen } from '@tauri-apps/api/event'
+import { useState, useEffect, useContext } from 'react'
 import { CloseMenu } from './menuContext'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store'
@@ -11,10 +15,19 @@ export default function ProjectSwitcher() {
   const close = useContext(CloseMenu)
   const activate = (id: string) => {
     close()
-    useStore.getState().activateProject(id)
+    void showProject(id)
   }
+  const [remote, setRemote] = useState<WindowProject[]>([])
+  useEffect(() => {
+    const refresh = () => void windowsProjects().then(setRemote)
+    const stop = listen(PROJECTS_EVENT, refresh)
+    refresh()
+    return () => void stop.then((f) => f())
+  }, [])
+
   const order = useStore((s) => s.projectOrder)
   const projects = useStore((s) => s.projects)
+  const elsewhere = remote.filter((p) => !projects[p.id])
   const activeId = useStore((s) => s.activeProjectId)
   // Counted in the selector, so live session updates re-render only when a count changes.
   const running = useStore(
@@ -48,6 +61,19 @@ export default function ProjectSwitcher() {
               <span className="project-name">{entry.name}</span>
               {entry.unavailable && <span className="worktree-tag bad">Unavailable</span>}
             </button>
+            {isMainWindow() && !entry.unavailable && (
+              <button
+                className="panel-row-actions"
+                title="Open in new window"
+                aria-label={'Open ' + entry.name + ' in new window'}
+                onClick={() => {
+                  close()
+                  void showProject(id, true)
+                }}
+              >
+                ↗
+              </button>
+            )}
             <button
               className="panel-row-actions"
               aria-label={`Close ${entry.name}`}
@@ -72,7 +98,26 @@ export default function ProjectSwitcher() {
           </div>
         )
       })}
-      {!order.length && <p className="panel-empty">No open projects.</p>}
+      {elsewhere.map((p) => (
+        <div key={p.id} className="panel-list-row">
+          <button className="grow" title={p.root} onClick={() => activate(p.id)}>
+            {p.name}{' '}
+            <span className="worktree-tag">
+              {p.owner === MAIN_WINDOW_LABEL ? 'Main window' : 'Own window'}
+            </span>
+          </button>
+          <button
+            title="Open in new window"
+            onClick={() => {
+              close()
+              void showProject(p.id, true)
+            }}
+          >
+            ↗
+          </button>
+        </div>
+      ))}
+      {!elsewhere.length && !order.length && <p className="panel-empty">No open projects.</p>}
     </div>
   )
 }

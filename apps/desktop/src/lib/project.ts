@@ -1,3 +1,6 @@
+import { isMainWindow, MAIN_WINDOW_LABEL } from './mainWindow'
+import { windowsProjects, workspaceWindowShow } from './ipc'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useReactFlow } from '@xyflow/react'
 import { useCallback } from 'react'
 import { appendToMap, useStore } from '../store'
@@ -23,8 +26,13 @@ export function useOpenProject() {
   return useCallback(async () => {
     const s = useStore.getState()
     try {
+      if (!isMainWindow()) return await (await import('./projectWindows')).requestOpen()
       const opened = await openProject()
       if (!opened) return
+      const other = (await windowsProjects()).find(
+        (p) => p.id === opened.id && p.owner !== MAIN_WINDOW_LABEL,
+      )
+      if (other) return await workspaceWindowShow(other.owner)
       const { project, detected, locked } = opened
       acceptOpened(opened)
       s.setMessage(
@@ -138,6 +146,7 @@ export async function closeProjectTab(id: string) {
     await projectClose(id)
     useStore.getState().closeProject(id)
     forgetMainWorktree(id)
+    if (!isMainWindow()) await getCurrentWindow().destroy()
   } catch (e) {
     useStore.getState().setMessage(`Project close failed: ${e}`, undefined, undefined, 'error')
   } finally {

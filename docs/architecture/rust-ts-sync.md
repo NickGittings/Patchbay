@@ -62,7 +62,7 @@ Changing a model field or command means updating both sides.
   mapped to epoch milliseconds. The reply has `registered` deadlines and per-ID `errors`.
   `auto_wake_helper(remove, setup?)` returns ready, approval, absent, unsupported or native.
   Only explicit helper setup requests set `setup` here. Other platforms check the system scheduler.
-  Both commands belong to the main window. `usageChoice` stays in opaque workspace UI state.
+  Both commands accept workspace windows. `usageChoice` stays in opaque workspace UI state.
 
 ### Lead Auto and worktree requests
 
@@ -100,3 +100,9 @@ issues in priority. The session wire protocol is unchanged.
 The paired parser tests use `finding-parity.txt` to pin numbering across blank lines in fences, legends and compact markers. Session metadata carries optional `fixSelection` for restarts. A resolve-only `terminal_open_reference` result includes `isDir` so the frontend can route directories externally.
 
 The desktop sends `patchbay://terminal-input` to the typing window with `{sessionId, message, uncertain}` (input.rs and ipc.ts).
+
+### Project window IPC
+
+`project_window_open`, `workspace_window_show`, `windows_projects` and `project_take` mirror the wrappers in `lib/ipc.ts`. Load and take return the filtered document, opened projects, errors and one-use live IDs. Workspace saves send an incoming snapshot. Window closure carries label and fallback owner. The terminal event for dedicated windows uses the same label suffix as pop-outs.
+
+The `patchbay://` events include `project-returned` (ID), `projects-changed` (refresh list), `move-project` (ID), `open-folder`, `show-session` (session ID and reopen flag), `settings` (changed keys), `shared-changed` (sender label) and `wake-report` (combined registration and error maps).

@@ -1,3 +1,4 @@
+import { sharedChanged } from './sharedChanged'
 import { inProjectFolder, recordProjectWrite } from './projectWrites'
 import { planningScope, planningTask } from '../types'
 import { authenticateInvocation, type AuthRequest, type AuthStatus } from './providerAuth'
@@ -540,15 +541,18 @@ export const editorResolveTarget = (
   })
 
 export const listExtensions = () => invoke<ExtensionRegistry>('list_extensions')
-export const reloadExtensions = () => invoke<ExtensionRegistry>('reload_extensions')
+export const reloadExtensions = () =>
+  invoke<ExtensionRegistry>('reload_extensions').then(sharedChanged)
 export const setExtensionEnabled = (id: string, enabled: boolean) =>
-  invoke<ExtensionRegistry>('set_extension_enabled', { id, enabled })
+  invoke<ExtensionRegistry>('set_extension_enabled', { id, enabled }).then(sharedChanged)
 /** The new extension waits, disabled, until the person approves it. */
 export const installExtension = () =>
-  invoke<{ registry: ExtensionRegistry; id: string } | null>('install_extension')
+  invoke<{ registry: ExtensionRegistry; id: string } | null>('install_extension').then(
+    sharedChanged,
+  )
 /** Only Patchbay's own approval dialog calls this, with the digest it displayed. */
 export const approveExtension = (id: string, expected: string) =>
-  invoke<ExtensionRegistry>('approve_extension', { id, expected })
+  invoke<ExtensionRegistry>('approve_extension', { id, expected }).then(sharedChanged)
 export const revealExtensionsDir = () => invoke<void>('reveal_extensions_dir')
 export const commandRun = (
   project: Project,
@@ -664,11 +668,14 @@ export const quitPatchbay = (stopSessions?: boolean) =>
 export const setStopSessionsOnQuitSetting = (enabled: boolean) =>
   invoke<void>('set_stop_sessions_on_quit', { enabled })
 export const workspaceLoad = () =>
-  invoke<{ document: WorkspaceDocument; opened: OpenedProject[]; errors: Record<string, string> }>(
-    'workspace_load',
-  )
+  invoke<{
+    live?: string[]
+    document: WorkspaceDocument
+    opened: OpenedProject[]
+    errors: Record<string, string>
+  }>('workspace_load')
 export const workspaceSave = (document: WorkspaceDocument) =>
-  invoke<void>('workspace_save', { document })
+  invoke<void>('workspace_save', { incoming: document })
 export const projectRelink = (projectId: string) =>
   invoke<OpenedProject | null>('project_relink', { projectId })
 
@@ -1289,3 +1296,18 @@ export const orchestrationRecover = (projectId: string, choice: Choice) =>
   invoke<void>('orchestration_recover', { projectId, choice })
 export const sessionHistoryRecover = (choice: Choice) =>
   invoke<void>('session_history_recover', { choice })
+
+export const projectWindowOpen = (projectId: string) =>
+  invoke<void>('project_window_open', { projectId })
+export const projectTake = (projectId: string) =>
+  invoke<Awaited<ReturnType<typeof workspaceLoad>>>('project_take', { projectId })
+export const workspaceWindowShow = (label: string) =>
+  invoke<void>('workspace_window_show', { label })
+export type WindowProject = {
+  id: string
+  root: string
+  name: string
+  owner: string
+  active: boolean
+}
+export const windowsProjects = () => invoke<WindowProject[]>('windows_projects')

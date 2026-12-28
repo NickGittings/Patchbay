@@ -1,3 +1,4 @@
+import { ownProjectId } from './mainWindow'
 import { forgetCoordination } from './chatRevisions'
 import { inputFailure } from './terminals'
 import { preparingBuilds, BUILD_UNCERTAIN } from './buildTransition'
@@ -125,6 +126,11 @@ const fetchingReplies = new Map<string, symbol>()
 // What each reconcile last persisted per session (`persistChangedReplies`' key), so unchanged replies aren't
 // logged again on every pass.
 const persistedReplies = new Map<string, string>()
+export function launchingProject(id: string) {
+  return [...starting.keys(), ...restarting.keys()].some(
+    (sid) => sessionMetadata.get(sid)?.projectId === id,
+  )
+}
 const starting = new Map<string, Promise<string | undefined>>()
 const restarting = new Map<string, Promise<string | undefined>>()
 // Keep successful shared-agent launches until their request can be matched to a run.
@@ -1680,7 +1686,8 @@ export function reconcileSessions(force = true): Promise<void> {
       }
       if (!!status.outdated !== !!useStore.getState().serviceOutdated)
         useStore.setState({ serviceOutdated: !!status.outdated })
-      const records = await sessionsList()
+      const own = ownProjectId()
+      const records = (await sessionsList()).filter((r) => !own || r.metadata.projectId === own)
       const current = useStore.getState()
       const changed = status.instanceId !== current.serviceInstance
       const reconnecting = !current.serviceConnected || changed

@@ -1,3 +1,4 @@
+import { transferring } from './mainWindow'
 import { chatRevisions } from './chatRevisions'
 import {
   refreshChatTeams,
@@ -291,13 +292,15 @@ export async function driveProviderRuns(
   }
 }
 /** Scheduler outlives individual views, so manual builds progress while another view is open. */
+const busy = new Set<string>()
+export const pollingProject = (id: string) => busy.has(id)
 export function watchProviderRuns() {
   let stopped = false
-  const busy = new Set<string>()
+
   const tick = () => {
     if (stopped || !useStore.getState().serviceConnected) return
     for (const id of useStore.getState().projectOrder) {
-      if (busy.has(id)) continue
+      if (transferring.has(id) || busy.has(id)) continue
       busy.add(id)
       void poll(id).finally(() => busy.delete(id))
     }

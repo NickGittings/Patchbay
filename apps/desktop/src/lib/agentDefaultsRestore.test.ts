@@ -79,7 +79,7 @@ test.each([false, true])(
     const saved = vi.mocked(ipc.workspaceSave).mock.calls.at(-1)![0]
     expect(saved.settings).toMatchObject({
       agentRoles: roles,
-      chatAgent: edit ? 'claude' : 'codex',
+      ...(edit ? { chatAgent: 'claude' } : {}),
     })
     expect(saved.settings).not.toHaveProperty('implementSubagents')
     expect(saved.projects.find((p) => p.id === 'missing')?.layout).toEqual({ view: 'plan' })

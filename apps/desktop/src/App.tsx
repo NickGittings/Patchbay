@@ -1,3 +1,4 @@
+import { isMainWindow } from './lib/mainWindow'
 import { useShallow } from 'zustand/react/shallow'
 import ErrorBoundary from './components/ErrorBoundary'
 import { closeDependencies } from './lib/dependencies'
@@ -409,7 +410,7 @@ function AppWorkspace() {
           <WorkspaceContext actions={actions} />
         </ErrorBoundary>
         <ErrorBoundary name="Updates" resetKey={setupScope}>
-          <UpdateNotice />
+          {isMainWindow() && <UpdateNotice />}
         </ErrorBoundary>
         <ErrorBoundary name="Notifications" resetKey={setupScope}>
           <NotificationCenter />

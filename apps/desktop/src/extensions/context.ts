@@ -1,7 +1,8 @@
-import { emitTo, listen } from '@tauri-apps/api/event'
+import { useStore } from '../store'
+import { emit, emitTo, listen } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type { ContextSection, Project } from '../types'
-import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
+import { isWorkspaceWindow } from '../lib/mainWindow'
 
 type Collector = (
   project: Project,
@@ -33,7 +34,7 @@ export function extraContext(
 ): Promise<ContextSection[]> {
   if (collector) return collector(project, ids, caller, task)
   const { label } = getCurrentWebviewWindow()
-  return label === MAIN_WINDOW_LABEL
+  return isWorkspaceWindow(label)
     ? Promise.resolve([])
     : askMain(label, project.projectId ?? '', ids, task)
 }
@@ -62,7 +63,7 @@ function askMain(
       .then((stop) => {
         unlisten = stop
         if (settled) stop()
-        else return emitTo(MAIN_WINDOW_LABEL, REQUEST_EVENT, { id, label, projectId, ids, task })
+        else return emit(REQUEST_EVENT, { id, label, projectId, ids, task })
       })
       .catch(() => done([]))
   })
@@ -80,6 +81,7 @@ export function serveContextRequests(
     task?: string
   }>(REQUEST_EVENT, (e) => {
     const { id, label, projectId, ids, task } = e.payload
+    if (!useStore.getState().projects[projectId]) return
     void collect(
       projectId,
       Array.isArray(ids) ? ids.filter((i) => typeof i === 'string') : [],

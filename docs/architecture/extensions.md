@@ -112,10 +112,10 @@
   `extension_file_preview`, `extension_file_write`, `extension_map_preview`, `extension_map_apply`. Terminal/context
   commands accept optional `extraContext` for code providers, added to core-owned file sections.
   The frontend collects it only for agent terminals and briefings (`extensions/context.ts`);
-  pop-outs ask the main window over `patchbay://context-request`/`-reply`, so every window gives
+  pop-outs ask the owning workspace window over `patchbay://context-request`/`-reply`, so every window gives
   an agent the same briefing. Extension commands, file I/O and the `patchbay-ext` protocol run
   off the main thread.
-- `src/extensions/host.ts` owns hidden opaque-origin extension frames in the main window only.
+- `src/extensions/host.ts` owns hidden opaque-origin extension frames in each workspace window.
   Source-bound JSON-RPC checks manifest permissions and limits sizes/concurrency/rate. A timed-out
   call only fails; a host is stopped after `MAX_TIMEOUTS` consecutive timeouts or a protocol
   violation. Calls made during an extension's own activation never wait on it. `terminals.run`

@@ -1,6 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
 import {
+  announceMerge,
   cleanupJobs,
   completeMergeChat,
   completeTaskContext,
@@ -770,4 +771,13 @@ test.each([
   vi.mocked(gitWorktrees).mockResolvedValue([tree] as never)
   const why = 'Destination worktree removed; retry cleanup'
   expect(await failedCleanup(cleanupJobs()[0], why)).toEqual({ message: why, unknown: false })
+})
+
+test.each([true, false])('announces a merge once unless Auto covers it (%s)', (auto) => {
+  trackMergeCleanup(project, request, 'session', 'merge', 'ask')
+  const job = { ...cleanupJobs()[0], auto }
+  announceMerge(job)
+  announceMerge(job)
+  expect(cleanupJobs()[0].notified).toBe(true)
+  expect(useStore.getState().notificationHistory).toHaveLength(auto ? 0 : 1)
 })

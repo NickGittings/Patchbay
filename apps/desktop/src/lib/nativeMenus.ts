@@ -32,9 +32,13 @@ export function useNativeMenus(actions: WorkspaceAction[]) {
   ])
   useEffect(() => {
     if (!isMac) return
-    void updateNativeMenu(JSON.parse(entries)).catch((e) =>
-      useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
-    )
+    const push = () =>
+      void updateNativeMenu(JSON.parse(entries)).catch((e) =>
+        useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+      )
+    if (document.hasFocus() || (import.meta.env.DEV && window.__patchbaySmokeRun)) push()
+    window.addEventListener('focus', push)
+    return () => window.removeEventListener('focus', push)
   }, [entries])
   useEffect(() => {
     // macOS owns Cmd+S in its native menu. Other platforms use this handler.

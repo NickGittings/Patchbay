@@ -1,3 +1,4 @@
+import { isMainWindow } from '../lib/mainWindow'
 import { useStore } from '../store'
 import { acceptOpened, restoredLayout } from '../lib/workspace'
 import { projectRelink } from '../lib/ipc'
@@ -15,7 +16,7 @@ export default function RecoveryBanners() {
   const active = useStore((s) => s.projects[s.activeProjectId ?? ''])
   return (
     <>
-      <ServiceBanner />
+      <ServiceBanner componentWindow={!isMainWindow()} />
       {active && damage && (
         <DamagedFileNotice key={active.id} projectId={active.id} damage={damage} />
       )}
@@ -37,44 +38,46 @@ export default function RecoveryBanners() {
           </span>
           <button
             onClick={() =>
-              void projectRelink(active.id)
-                .then((opened) => {
-                  if (opened) {
-                    useStore.getState().closeProject(active.id)
-                    forgetMainWorktree(active.id)
-                    acceptOpened(opened)
-                    refreshMainWorktree(opened.id)
-                    useStore.setState(restoredLayout(active.unavailableLayout ?? {}))
-                    if (active.conflict) {
-                      const fingerprint = active.draftFingerprint ?? active.fingerprint
-                      if (fingerprint === opened.fingerprint) {
-                        useStore.getState().syncProject({
-                          ...active.conflict,
-                          root: opened.project.root,
-                          projectId: opened.id,
-                        })
-                        useStore.setState({ dirty: true })
-                      } else {
-                        useStore.setState((state) => ({
-                          projects: {
-                            ...state.projects,
-                            [opened.id]: {
-                              ...state.projects[opened.id],
-                              conflict: active.conflict,
-                              draftFingerprint: fingerprint,
-                            },
-                          },
-                        }))
+              !isMainWindow()
+                ? void import('../lib/projectWindows').then((m) => m.releaseProject(active.id))
+                : void projectRelink(active.id)
+                    .then((opened) => {
+                      if (opened) {
+                        useStore.getState().closeProject(active.id)
+                        forgetMainWorktree(active.id)
+                        acceptOpened(opened)
+                        refreshMainWorktree(opened.id)
+                        useStore.setState(restoredLayout(active.unavailableLayout ?? {}))
+                        if (active.conflict) {
+                          const fingerprint = active.draftFingerprint ?? active.fingerprint
+                          if (fingerprint === opened.fingerprint) {
+                            useStore.getState().syncProject({
+                              ...active.conflict,
+                              root: opened.project.root,
+                              projectId: opened.id,
+                            })
+                            useStore.setState({ dirty: true })
+                          } else {
+                            useStore.setState((state) => ({
+                              projects: {
+                                ...state.projects,
+                                [opened.id]: {
+                                  ...state.projects[opened.id],
+                                  conflict: active.conflict,
+                                  draftFingerprint: fingerprint,
+                                },
+                              },
+                            }))
+                          }
+                        }
                       }
-                    }
-                  }
-                })
-                .catch((e) =>
-                  useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
-                )
+                    })
+                    .catch((e) =>
+                      useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+                    )
             }
           >
-            Locate folder
+            {isMainWindow() ? 'Locate folder' : 'Return to main'}
           </button>
           <button onClick={() => void closeProjectTab(active.id)}>Close project</button>
         </div>

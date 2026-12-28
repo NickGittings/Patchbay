@@ -18,7 +18,7 @@ export function sessionDestinationAvailable(record: SessionRecord): boolean {
   const s = useStore.getState()
   const { projectId, componentId, terminalId } = record.metadata
   const project = projectStateOf(projectId, s)
-  if (!project?.project) return false
+  if (!project?.project) return !!s.remoteProjects?.includes(projectId)
   const availableTask = (task: string | null) =>
     task === null || project.tasks.some((t) => t.id === task && !t.missing)
   // Ask the same resolver as revealTerminal: Chat can retain a terminal even after its preset
@@ -62,6 +62,13 @@ export async function openSession(record: SessionRecord): Promise<SessionOpenRes
   const s = useStore.getState()
   if (!snapshot || !(s.sessions[record.id] ?? snapshot).running) return 'ended'
   if (!sessionDestinationAvailable(record)) return 'unavailable'
+  if (
+    !s.projects[record.metadata.projectId] &&
+    s.remoteProjects?.includes(record.metadata.projectId)
+  ) {
+    await (await import('./projectWindows')).showRemoteSession(record.metadata.projectId, record.id)
+    return 'revealed'
+  }
   if (s.project?.id !== record.metadata.projectId) s.activateProject(record.metadata.projectId)
   revealTerminal({ sid: record.id, componentId: record.metadata.componentId })
   return 'revealed'

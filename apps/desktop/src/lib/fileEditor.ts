@@ -46,7 +46,15 @@ export async function listenForEditorClose() {
   return listen<{ reply: string; requester: string }>(
     EDITOR_CLOSE_REQUEST_EVENT,
     async ({ payload }) => {
-      const allowed = await guardEditorClose().catch(() => false)
+      const allowed = await guardEditorClose()
+        .then(async (ok) => {
+          if (ok && new URLSearchParams(globalThis.location?.search).has('projectWindow')) {
+            if (!(await (await import('./mapSave')).flushMapSaves())) return false
+            await (await import('./workspace')).flushWorkspace(true)
+          }
+          return ok
+        })
+        .catch(() => false)
       await emitTo(payload.requester, payload.reply, allowed)
     },
   )
@@ -58,7 +66,10 @@ export async function guardAllEditorWindows() {
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
   const { emitTo, listen } = await import('@tauri-apps/api/event')
   for (const window of await getAllWebviewWindows()) {
-    if (window.label === getCurrentWindow().label || !window.label.startsWith('component-'))
+    if (
+      window.label === getCurrentWindow().label ||
+      (!window.label.startsWith('component-') && !window.label.startsWith('project-'))
+    )
       continue
     const request = crypto.randomUUID()
     const reply = `patchbay://editor-close-${request}`

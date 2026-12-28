@@ -162,6 +162,23 @@ export function foldWorktreeDrafts(worktrees: Record<string, SimpleUi>) {
   }
   return folded
 }
+const DRAFT_KEY = 'patchbay.chat-drafts'
+let lastDrafts: Record<string, SimpleUi> = {}
+export function refreshProjectDrafts(id: string) {
+  try {
+    const saved = JSON.parse(globalThis.window?.localStorage?.getItem(DRAFT_KEY) ?? 'null')?.state
+      ?.worktrees
+    if (!saved) return
+    const current = { ...useSimpleUi.getState().worktrees }
+    for (const key of Object.keys(current)) if (JSON.parse(key)[0] === id) delete current[key]
+    for (const [key, ui] of Object.entries(foldWorktreeDrafts(saved)))
+      if (JSON.parse(key)[0] === id) current[key] = ui
+    lastDrafts = current
+    useSimpleUi.setState({ worktrees: current })
+  } catch {
+    /* Storage may be disabled. */
+  }
+}
 export const useSimpleUi = create<{
   worktrees: Record<string, SimpleUi>
   patch: (key: string, patch: Partial<SimpleUi>) => void
@@ -178,10 +195,11 @@ export const useSimpleUi = create<{
         })),
     }),
     {
-      name: 'patchbay.chat-drafts',
+      name: DRAFT_KEY,
       merge: (persisted, current) => {
         const saved = (persisted as { worktrees?: Record<string, SimpleUi> } | null)?.worktrees
-        return saved ? { ...current, worktrees: foldWorktreeDrafts(saved) } : current
+        if (saved) lastDrafts = foldWorktreeDrafts(saved)
+        return saved ? { ...current, worktrees: lastDrafts } : current
       },
       storage: createJSONStorage(() => ({
         getItem: (key) => {
@@ -193,7 +211,16 @@ export const useSimpleUi = create<{
         },
         setItem: (key, value) => {
           try {
-            globalThis.window?.localStorage?.setItem(key, value)
+            const storage = globalThis.window?.localStorage
+            const doc = JSON.parse(value)
+            const latest = JSON.parse(storage?.getItem(key) ?? 'null')?.state?.worktrees ?? {}
+            const next = doc.state.worktrees
+            for (const id of new Set([...Object.keys(lastDrafts), ...Object.keys(next)])) {
+              if (JSON.stringify(lastDrafts[id]) !== JSON.stringify(next[id])) latest[id] = next[id]
+            }
+            lastDrafts = next
+            doc.state.worktrees = latest
+            storage?.setItem(key, JSON.stringify(doc))
           } catch {
             /* Keep the in-memory draft if storage is full. */
           }

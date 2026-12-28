@@ -345,6 +345,7 @@ interface State {
   } | null
   projects: Record<string, ProjectEntry>
   activeProjectId: string | null
+  remoteProjects: string[]
   projectOrder: string[]
   taskActivities: Record<string, TaskActivity>
   seenActivities: string[]
@@ -784,6 +785,7 @@ const createState: StateCreator<State> = (set, get) => ({
   project: null,
   activeProjectId: null,
   projects: {},
+  remoteProjects: [],
   projectOrder: [],
   taskActivities: {},
   seenActivities: [],
@@ -1388,6 +1390,10 @@ const createState: StateCreator<State> = (set, get) => ({
         message &&
         (category === 'actionProblems' || s.notifications.enabled) &&
         s.notifications[category]
+      if (show && category === 'needsInput')
+        void import('./lib/notifications').then(({ notifyUser }) =>
+          notifyUser(category, { message, heading, kind }, () => get().message === message, true),
+        )
       const notice: Notice = {
         id: `message-${s.messageId + 1}`,
         kind,

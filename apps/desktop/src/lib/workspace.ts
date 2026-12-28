@@ -1,3 +1,6 @@
+import { returnedRuns, isMainWindow, PROJECT_PREFIX } from './mainWindow'
+import { refreshProjectDrafts } from './simpleUi'
+import { projectTake, projectWindowOpen } from './ipc'
 import { AUTO_WAKE, type WakePreference } from './autoState'
 import { AUTO_DEFAULTS, normalizeAutoDefaults, type AutoDefaults } from './autoSettings'
 import { UPDATE_CHECK_SETTING } from './updates'
@@ -156,7 +159,10 @@ export function flushWorkspace(
     .then(async () => {
       const document = workspaceDocument()
       if (changes) document.settings = { ...document.settings, ...changes }
+      const settings = document.settings ?? {}
+      document.settings = { ...changedSettings(settings, synced), ...changes }
       await workspaceSave(document)
+      synced = { ...synced, ...document.settings }
       onSaved?.()
     })
     .catch((e) => {
@@ -168,6 +174,7 @@ export function flushWorkspace(
 export function restoredLayout(
   layout: Record<string, unknown>,
   nested = false,
+  live = false,
 ): Partial<ProjectState> {
   const out: Partial<ProjectState> = {}
   const models = layout.planModels
@@ -178,7 +185,7 @@ export function restoredLayout(
     )
     if (valid.length) out.planModels = Object.fromEntries(valid)
   }
-  out.auto = restoredAuto(layout.auto)
+  out.auto = restoredAuto(layout.auto, live)
   out.simple = restoredSimple(layout.simple)
   out.planStory = typeof layout.planStory === 'string' ? layout.planStory : null
   out.planStoryTerminal =
@@ -276,7 +283,7 @@ export function restoredLayout(
     out.taskWorkspaces = {}
     for (const [key, value] of Object.entries(layout.taskWorkspaces)) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) continue
-      const restored = restoredLayout(value as Record<string, unknown>, true)
+      const restored = restoredLayout(value as Record<string, unknown>, true, live)
       out.taskWorkspaces[key] = { ...emptyTaskWorkspace(), ...restored }
     }
   }
@@ -311,6 +318,118 @@ export function restoredLayout(
     }
   return out
 }
+type Loaded = Awaited<ReturnType<typeof workspaceLoad>>
+let synced: Record<string, unknown> = {}
+let applyingSettings = false
+const SETTINGS_EVENT = 'patchbay://settings'
+const RETURN_EVENT = 'patchbay://project-returned'
+export function changedSettings(
+  settings: Record<string, unknown>,
+  previous: Record<string, unknown>,
+) {
+  return Object.fromEntries(
+    Object.entries(settings).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(previous[k])),
+  )
+}
+export function applySettings(changes: NonNullable<WorkspaceDocument['settings']>) {
+  synced = { ...synced, ...changes }
+  applyingSettings = true
+  try {
+    useStore.setState((s) => ({
+      workspaceSettings: { ...s.workspaceSettings, ...changes },
+      notifications: changes.notifications
+        ? restoredNotifications(changes.notifications)
+        : s.notifications,
+      usageSettings: changes.usage ? restoredUsage(changes.usage) : s.usageSettings,
+      agentRoles: (changes.agentRoles as typeof s.agentRoles) ?? s.agentRoles,
+    }))
+  } finally {
+    applyingSettings = false
+  }
+}
+function restoreEntries(loaded: Loaded) {
+  const { document, opened, errors } = loaded
+  for (const entry of document.projects) {
+    refreshProjectDrafts(entry.id)
+    const project = opened.find((p) => p.id === entry.id)
+    if (!project) {
+      useStore.setState((s) => ({
+        projects: {
+          ...s.projects,
+          [entry.id]: {
+            id: entry.id,
+            root: entry.root,
+            name: entry.name,
+            fingerprint: entry.savedFingerprint,
+            unavailable: errors[entry.id] ?? 'Folder unavailable',
+            conflict: entry.draft ?? undefined,
+            draftFingerprint: entry.savedFingerprint,
+            unavailableLayout: entry.layout,
+          },
+        },
+        projectOrder: [...s.projectOrder, entry.id],
+      }))
+      continue
+    }
+    acceptOpened(project)
+    const matching = entry.draft && entry.savedFingerprint === project.fingerprint
+    if (matching) {
+      useStore
+        .getState()
+        .syncProject({ ...entry.draft!, root: project.project.root, projectId: project.id })
+      useStore.setState({ dirty: true })
+    }
+    const conflict = entry.draft && !matching ? entry.draft : undefined
+    useStore.setState((s) => ({
+      ...restoredLayout(entry.layout, false, loaded.live?.includes(entry.id)),
+      projects: {
+        ...s.projects,
+        [entry.id]: {
+          ...s.projects[entry.id],
+          conflict,
+          draftFingerprint: entry.savedFingerprint,
+        },
+      },
+    }))
+  }
+}
+async function takeProject(id: string) {
+  const loaded = await projectTake(id)
+  if (useStore.getState().projects[id]) return
+  const previous = useStore.getState().activeProjectId
+  const jobs = loaded.document.settings?.mergeCleanupJobs
+  if (Array.isArray(jobs))
+    useStore.setState((s) => ({
+      workspaceSettings: {
+        ...s.workspaceSettings,
+        mergeCleanupJobs: [...((s.workspaceSettings.mergeCleanupJobs as unknown[]) ?? []), ...jobs],
+      },
+    }))
+  restoreEntries(loaded)
+  const run = useStore.getState().auto
+  if (
+    previous &&
+    loaded.live?.includes(id) &&
+    useStore.getState().project?.id === id &&
+    run &&
+    (run.status === 'running' || run.status === 'waitingOnYou')
+  )
+    returnedRuns.set(id, run.runId)
+  if (previous) useStore.getState().activateProject(previous)
+  await reconcileSessions()
+}
+async function followShared() {
+  const { SHARED_EVENT } = await import('./sharedChanged')
+  const { useWake } = await import('./autoWake')
+  await listen<ReturnType<typeof useWake.getState>>('patchbay://wake-report', ({ payload }) =>
+    useWake.setState(payload),
+  )
+  await listen<string>(SHARED_EVENT, async ({ payload }) => {
+    if (payload !== getCurrentWindow().label)
+      await (await import('../extensions/host')).refreshExtensions()
+  })
+  await (await import('./projectWindows')).followProjectWindows()
+}
 export function initializeWorkspace() {
   initialized ??= (async () => {
     // Settings changed during restore win over the saved ones and are saved once it ends.
@@ -337,14 +456,27 @@ export function initializeWorkspace() {
     let savedStopOnQuit: unknown
     // Listen before restoring: the backend defers every quit to this listener, so a slow
     // restore must not swallow Cmd+Q. Flushing is a no-op until restore finishes.
-    await listen(QUIT_REQUEST_EVENT, async () => {
-      if (!(await guardAllEditorWindows())) return
-      await flushMapSaves()
-      await flushWorkspace()
-      await quitPatchbay(quitStopsSessions(initialStopOnQuit))
-    })
+    await listen<NonNullable<WorkspaceDocument['settings']>>(SETTINGS_EVENT, ({ payload }) =>
+      applySettings(payload),
+    )
+    if (isMainWindow()) {
+      await listen<string>(
+        RETURN_EVENT,
+        ({ payload }) =>
+          void takeProject(payload).catch((e) =>
+            useStore.getState().setMessage(String(e), false, undefined, 'error'),
+          ),
+      )
+      await listen(QUIT_REQUEST_EVENT, async () => {
+        if (!(await guardAllEditorWindows())) return
+        await flushMapSaves()
+        await flushWorkspace()
+        await quitPatchbay(quitStopsSessions(initialStopOnQuit))
+      })
+    }
     await getCurrentWindow().onCloseRequested(async (event) => {
       event.preventDefault()
+      if (await (await import('./projectWindows')).closeWorkspaceWindow()) return
       if (!(await guardAllEditorWindows())) return
       await flushMapSaves()
       await flushWorkspace()
@@ -363,7 +495,12 @@ export function initializeWorkspace() {
     }
     try {
       if (!loaded) return
-      const { document, opened, errors } = loaded
+      if (globalThis.window)
+        void followShared().catch((e) =>
+          useStore.getState().setMessage(String(e), false, undefined, 'error'),
+        )
+      const { document } = loaded
+      synced = document.settings ?? {}
       savedUsage = document.settings?.usage
       restoredSettings = document.settings?.notifications
       savedHookSources = document.settings?.hookSources
@@ -423,53 +560,24 @@ export function initializeWorkspace() {
           ),
         }
       })
-      for (const entry of document.projects) {
-        const project = opened.find((p) => p.id === entry.id)
-        if (!project) {
-          useStore.setState((s) => ({
-            projects: {
-              ...s.projects,
-              [entry.id]: {
-                id: entry.id,
-                root: entry.root,
-                name: entry.name,
-                fingerprint: entry.savedFingerprint,
-                unavailable: errors[entry.id] ?? 'Folder unavailable',
-                conflict: entry.draft ?? undefined,
-                draftFingerprint: entry.savedFingerprint,
-                unavailableLayout: entry.layout,
-              },
-            },
-            projectOrder: [...s.projectOrder, entry.id],
-          }))
-          continue
-        }
-        acceptOpened(project)
-        const matching = entry.draft && entry.savedFingerprint === project.fingerprint
-        if (matching) {
-          useStore
-            .getState()
-            .syncProject({ ...entry.draft!, root: project.project.root, projectId: project.id })
-          useStore.setState({ dirty: true })
-        }
-        const conflict = entry.draft && !matching ? entry.draft : undefined
-        useStore.setState((s) => ({
-          ...restoredLayout(entry.layout),
-          projects: {
-            ...s.projects,
-            [entry.id]: {
-              ...s.projects[entry.id],
-              conflict,
-              draftFingerprint: entry.savedFingerprint,
-            },
-          },
-        }))
-      }
+      restoreEntries(loaded)
       if (document.activeProject && useStore.getState().projects[document.activeProject])
         useStore.getState().activateProject(document.activeProject)
       // The service may still be starting; the periodic reconcile catches up later.
       await reconcileSessions().catch(() => {})
       useStore.setState({ restoring: false })
+      if (isMainWindow()) {
+        const { followMoves } = await import('./projectWindows')
+        await followMoves()
+        for (const label of Object.keys(document.windows ?? {}))
+          if (label.startsWith(PROJECT_PREFIX)) {
+            const id = label.slice(PROJECT_PREFIX.length)
+            await projectWindowOpen(id).catch(async (e) => {
+              await takeProject(id)
+              useStore.getState().setMessage(String(e), false, undefined, 'error')
+            })
+          }
+      }
       for (const saved of Object.values(document.windows ?? {})) {
         if (!saved.projectId || !saved.componentId) continue
         const entry = useStore.getState().captureProjects()[saved.projectId]
@@ -486,6 +594,9 @@ export function initializeWorkspace() {
       if (!recoveryBlocked) initializeMapAutosave()
     }
     useStore.subscribe((s, prev) => {
+      if (applyingSettings) return
+      if (s.activeProjectId && s.activeProjectId !== prev.activeProjectId)
+        returnedRuns.delete(s.activeProjectId)
       if (
         s.restoring ||
         (s.nodes === prev.nodes &&

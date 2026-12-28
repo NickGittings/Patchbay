@@ -26,6 +26,7 @@ struct Report {
 
 #[derive(Default)]
 struct Control {
+    demands: std::collections::HashSet<String>,
     sender: Option<mpsc::Sender<bool>>,
     closed: bool,
 }
@@ -34,6 +35,13 @@ struct Control {
 pub struct PowerManager(Mutex<Control>);
 
 impl PowerManager {
+    pub fn transfer(&self, label: &str) {
+        let mut c = self.0.lock().unwrap();
+        if c.demands.remove(label) {
+            c.demands.insert("main".into());
+        }
+    }
+
     pub fn close(&self) {
         if let Ok(mut control) = self.0.lock() {
             control.closed = true;
@@ -49,8 +57,8 @@ pub fn set_auto_keep_awake_demand(
     needed: bool,
     manager: tauri::State<'_, PowerManager>,
 ) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("power management belongs to the main window".into());
+    if !crate::is_workspace_window(window.label()) {
+        return Err("power management belongs to workspace windows".into());
     }
     let mut control = manager.0.lock().map_err(|e| e.to_string())?;
     if control.closed {
@@ -78,16 +86,21 @@ pub fn set_auto_keep_awake_demand(
                     external_power,
                     acquire,
                 );
-                let _ = app.emit_to("main", "auto-power-status", report);
+                let _ = app.emit("auto-power-status", &report);
             }
         });
         control.sender = Some(sender);
+    }
+    if enabled && needed {
+        control.demands.insert(window.label().into());
+    } else {
+        control.demands.remove(window.label());
     }
     control
         .sender
         .as_ref()
         .unwrap()
-        .send(enabled && needed)
+        .send(!control.demands.is_empty())
         .map_err(|e| e.to_string())
 }
 
@@ -202,6 +215,21 @@ fn external_power() -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn independent_windows_keep_power_demand() {
+        let manager = super::PowerManager::default();
+        manager
+            .0
+            .lock()
+            .unwrap()
+            .demands
+            .extend(["project-b".to_owned(), "project-c".to_owned()]);
+        manager.transfer("project-b");
+        let mut c = manager.0.lock().unwrap();
+        assert!(c.demands.remove("main"));
+        assert!(c.demands.contains("project-c"));
+    }
+
     use super::*;
     use std::cell::Cell;
 

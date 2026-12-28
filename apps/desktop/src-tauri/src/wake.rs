@@ -8,7 +8,7 @@ use std::{
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg(target_os = "macos")]
 #[path = "wake/macos.rs"]
@@ -166,10 +166,15 @@ fn sync(desired: &Deadlines, setup: bool) -> Result<Report> {
 
 #[derive(Default)]
 struct Control {
+    demands: BTreeMap<String, Deadlines>,
     closed: bool,
     owner: Option<std::fs::File>,
 }
 impl Control {
+    fn combined(&self) -> Deadlines {
+        self.demands.values().flat_map(|d| d.clone()).collect()
+    }
+
     fn sync(&mut self, desired: &Deadlines, setup: bool) -> Result<Report> {
         // A second app using this workspace must not clear the first one's events.
         if self.owner.is_none() {
@@ -198,6 +203,13 @@ impl Control {
 #[derive(Default)]
 pub struct WakeManager(Mutex<Control>);
 impl WakeManager {
+    pub fn transfer(&self, label: &str) {
+        let mut c = self.0.lock().unwrap();
+        if let Some(d) = c.demands.remove(label) {
+            c.demands.entry("main".into()).or_default().extend(d);
+        }
+    }
+
     pub fn close(&self) {
         if let Ok(mut control) = self.0.lock() {
             if control.closed {
@@ -221,8 +233,8 @@ async fn locked<T: Send + 'static>(
     window: tauri::WebviewWindow,
     work: impl FnOnce(&mut Control) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    if window.label() != "main" {
-        return Err("Only the main window manages wakes".into());
+    if !crate::is_workspace_window(window.label()) {
+        return Err("Only workspace windows manage wakes".into());
     }
     blocking(move || {
         let manager = window.state::<WakeManager>();
@@ -238,7 +250,7 @@ async fn locked<T: Send + 'static>(
 /// Reconcile the set of future OS wake registrations against the caller's desired map.
 ///
 /// # Errors
-/// Returns an error if called outside the main window, if Patchbay is quitting, if identifiers
+/// Returns an error if called outside a workspace window, if Patchbay is quitting, if identifiers
 /// are invalid, or if locking or persisting the wake journal fails.
 #[tauri::command]
 pub async fn sync_auto_wakes(
@@ -246,13 +258,21 @@ pub async fn sync_auto_wakes(
     desired: Deadlines,
     setup: bool,
 ) -> Result<Report> {
-    locked(window, move |control| control.sync(&desired, setup)).await
+    let label = window.label().to_owned();
+    let app = window.app_handle().clone();
+    let report = locked(window, move |control| {
+        control.demands.insert(label, desired);
+        control.sync(&control.combined(), setup)
+    })
+    .await?;
+    let _ = app.emit("patchbay://wake-report", &report);
+    Ok(report)
 }
 
 /// Inspect, install or remove the macOS wake helper daemon (`native` on other platforms).
 ///
 /// # Errors
-/// Returns an error if called outside the main window, if Patchbay is quitting, if both `remove`
+/// Returns an error if called outside a workspace window, if Patchbay is quitting, if both `remove`
 /// and `setup` are requested, if `remove` is requested while wakes remain scheduled, or if
 /// checking the scheduler or managing the helper fails.
 #[tauri::command]
@@ -299,6 +319,24 @@ pub async fn auto_wake_helper(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deadlines_survive_project_return() {
+        let manager = super::WakeManager::default();
+        for (label, key) in [("main", "a"), ("project-b", "b"), ("project-c", "c")] {
+            manager
+                .0
+                .lock()
+                .unwrap()
+                .demands
+                .insert(label.into(), [(key.into(), 123)].into());
+        }
+        manager.transfer("project-b");
+        let mut control = manager.0.lock().unwrap();
+        assert_eq!(control.combined().len(), 3);
+        control.demands.remove("main");
+        assert_eq!(control.combined(), [("c".to_owned(), 123)].into());
+    }
+
     use super::*;
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

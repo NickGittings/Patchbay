@@ -32,7 +32,7 @@ import {
   taskRemove,
   taskUpdate,
 } from './ipc'
-import { MAIN_WINDOW_LABEL } from './mainWindow'
+import { isWorkspaceWindow } from './mainWindow'
 
 const TASK_ACTIVITY_EVENT = 'patchbay://task-activity'
 
@@ -69,7 +69,7 @@ export async function refreshTasks(
   projectId = useStore.getState().project?.id,
   { quiet = false, requireSuccess = false }: { quiet?: boolean; requireSuccess?: boolean } = {},
 ) {
-  if (getCurrentWebviewWindow().label !== MAIN_WINDOW_LABEL || !projectId) return
+  if (!isWorkspaceWindow(getCurrentWebviewWindow().label) || !projectId) return
   const seq = (requested.get(projectId) ?? 0) + 1
   requested.set(projectId, seq)
   const request = (async () => {

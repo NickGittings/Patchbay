@@ -147,6 +147,7 @@ const SCRIPTS = {
     { PATCHBAY_SMOKE_ROOT: tmp('patchbay-smoke-tasks/shop') },
     'tasks-fixture.sh',
   ),
+  windows: smoke('windows.js', { PATCHBAY_SMOKE_ROOT_2: defaultFixture }),
   workspace: smoke('workspace.js', {
     PATCHBAY_SMOKE_ROOT_2: defaultFixture,
   }),

@@ -37,7 +37,7 @@ pub async fn chat_teams(
     project_id: String,
     state: State<'_, AppState>,
 ) -> CmdResult<ChatPoll> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
@@ -146,7 +146,7 @@ pub async fn chat_team_initialize(
     seed: chat::Initialize,
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
@@ -175,7 +175,7 @@ pub async fn chat_team_control(
     control: Control,
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
@@ -368,7 +368,7 @@ pub async fn chat_history_read(
     project_id: String,
     state: State<'_, AppState>,
 ) -> CmdResult<patchbay_core::chat_history::Saved> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     blocking(move || patchbay_core::chat_history::read(&root, &project_id).map_err(err)).await
 }
@@ -380,7 +380,7 @@ pub async fn chat_history_write(
     revision: String,
     state: State<'_, AppState>,
 ) -> CmdResult<bool> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, _) = task_repo(&state, &project_id)?;
     blocking(move || {
         patchbay_core::chat_history::write(&root, &project_id, &document, &revision).map_err(err)
@@ -397,7 +397,7 @@ pub async fn chat_team_message(
     text: String,
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     blocking(move || {
         let _driver = drive(&scoped, &root, &project_id)?;
@@ -414,7 +414,7 @@ pub async fn auto_worktree_ownership(
     acquire: bool,
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     blocking(move || {
         let _driver = drive(&scoped, &root, &project_id)?;
@@ -440,7 +440,7 @@ pub async fn chat_team_new_lead(
     read_only_lead: Option<bool>,
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
@@ -478,7 +478,7 @@ pub async fn chat_team_delegate_shared(
     worktree: Option<String>,
     state: State<'_, AppState>,
 ) -> CmdResult<Team> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
@@ -526,7 +526,7 @@ pub async fn chat_continue(
     state: State<'_, AppState>,
 ) -> Result<chat::Continuation, chat::ContinuationFailure> {
     use chat::{ContinuationFailure, FailureKind};
-    crate::main_only(&window)
+    crate::workspace_window_only(&window)
         .map_err(|e| ContinuationFailure::new(FailureKind::Configuration, e))?;
     let (root, scoped) = task_repo(&state, &project_id)
         .map_err(|e| ContinuationFailure::new(FailureKind::Configuration, e))?;

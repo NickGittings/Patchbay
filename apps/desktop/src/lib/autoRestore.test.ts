@@ -399,3 +399,8 @@ test('restores which overrides came from app defaults', () => {
       ?.defaultOverrides,
   ).toEqual(['maxRounds'])
 })
+
+test('live transfers preserve running state while a restart pauses', () => {
+  expect(restoredAuto(saved, true)?.status).toBe('running')
+  expect(restoredAuto(saved)?.status).toBe('paused')
+})

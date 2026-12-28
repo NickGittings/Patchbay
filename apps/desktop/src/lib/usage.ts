@@ -1,3 +1,4 @@
+import { isMainWindow } from './mainWindow'
 import { commandProfile } from './agentProfiles'
 import { LOCAL_SOURCE, localModelId } from './localModels'
 import { create } from 'zustand'
@@ -330,7 +331,7 @@ export function followUsage() {
   const seen = new Set<string>()
   const warn = () => {
     const s = useStore.getState()
-    if (disposed || s.restoring) return
+    if (!isMainWindow() || disposed || s.restoring) return
     // Consume thresholds even while delivery is disabled, so re-enabling doesn't replay them.
     const messages = usageAlerts(useUsage.getState().usage, s.usageSettings, Date.now(), seen)
     if (!s.notifications.enabled || !s.notifications.usageLimits || !messages.length) return

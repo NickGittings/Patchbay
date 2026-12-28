@@ -13,7 +13,7 @@ import {
   type TextFile,
 } from '../lib/fileEditor'
 import { editorOpen } from '../lib/ipc'
-import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
+import { isWorkspaceWindow } from '../lib/mainWindow'
 
 interface Tab extends FileRequest {
   id: string
@@ -143,7 +143,7 @@ export default function FileEditor({
     let disposed = false
     let unlisten: (() => void) | undefined
     // Main-window close is coordinated by workspace.ts; pop-outs need their own guard.
-    if (getCurrentWindow().label !== MAIN_WINDOW_LABEL) {
+    if (!isWorkspaceWindow(getCurrentWindow().label)) {
       void getCurrentWindow()
         .onCloseRequested((event) => {
           if (!current.current.some((tab) => dirty(tab) || tab.busy)) return

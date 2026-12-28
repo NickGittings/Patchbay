@@ -149,7 +149,7 @@ pub async fn provider_run_create(
     draft: Draft,
     state: State<'_, AppState>,
 ) -> CmdResult<Run> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
@@ -177,7 +177,7 @@ pub async fn provider_run_control(
     control: Control,
     state: State<'_, AppState>,
 ) -> CmdResult<Run> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     blocking(move || {
@@ -260,7 +260,7 @@ pub async fn provider_job_start(
     job: String,
     state: State<'_, AppState>,
 ) -> CmdResult<Run> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let access = scoped.access.snapshot();
     let bridge = state.service.clone();
@@ -339,7 +339,7 @@ pub async fn orchestration_recover(
     choice: patchbay_core::recovery::Choice,
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let (root, scoped) = task_repo(&state, &project_id)?;
     let open: Vec<_> = state
         .projects

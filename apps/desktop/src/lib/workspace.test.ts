@@ -425,11 +425,9 @@ test('a concurrent flush during saveAutoSettings preserves the committed wake se
   expect(useStore.getState().workspaceSettings.autoWake).toBeUndefined()
   finishFirst()
   await Promise.all([saving, concurrent])
-  expect(workspaceSave).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      settings: expect.objectContaining({ autoWake: 'always', autoKeepAwake: true }),
-    }),
-  )
+  const saves = vi.mocked(workspaceSave).mock.calls.slice(-2)
+  expect(saves[0][0].settings).toMatchObject({ autoWake: 'always', autoKeepAwake: true })
+  expect(saves[1][0].settings).toEqual({})
 })
 
 test('agent models are saved with the workspace settings', () => {
@@ -453,6 +451,17 @@ test('explicit settings saves roll back a failed write and can be retried', asyn
   expect(workspaceDocument().settings?.notifications).toEqual(draft)
 })
 
+test('incoming preferences update without echoing the same keys', async () => {
+  const { applySettings, flushWorkspace } = await import('./workspace')
+  const { workspaceSave } = await import('./ipc')
+  useStore.setState({ restoring: false })
+  applySettings({ notifications: { ...useStore.getState().notifications, finished: true } })
+  expect(useStore.getState().notifications.finished).toBe(true)
+  await flushWorkspace(true)
+  expect(vi.mocked(workspaceSave).mock.calls.at(-1)?.[0].settings).not.toHaveProperty(
+    'notifications',
+  )
+})
 test('workspace recovery shows auto-approval off even on Windows', async () => {
   const { initializeWorkspace, workspaceSaveBlocked } = await import('./workspace')
   vi.mocked(workspaceLoad).mockRejectedValueOnce(new Error('Invalid workspace'))

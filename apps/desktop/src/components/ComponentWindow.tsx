@@ -3,7 +3,7 @@ import UnifiedSearch from './UnifiedSearch'
 import NavigationDialogs from './NavigationDialogs'
 import { openInEditor, revealLabel } from '../lib/navigation'
 import PersistedGroup from './PersistedGroup'
-import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { useEffect, useState, type CSSProperties } from 'react'
 import { Panel, Separator } from 'react-resizable-panels'
@@ -29,7 +29,6 @@ import FileTree from './FileTree'
 import FileEditor from './FileEditor'
 import ServiceBanner from './ServiceBanner'
 import TerminalGrid from './TerminalGrid'
-import { MAIN_WINDOW_LABEL } from '../lib/mainWindow'
 
 /** Panel sizes saved for this window, applied once the project model has loaded. */
 let savedPanels: Record<string, Record<string, number>> | undefined
@@ -77,7 +76,7 @@ export default function ComponentWindow({ id }: { id: string }) {
         }),
       )
       if (!disposed) {
-        await emitTo(MAIN_WINDOW_LABEL, READY_EVENT, {
+        await emit(READY_EVENT, {
           label: getCurrentWebviewWindow().label,
           projectId: new URLSearchParams(location.search).get('project'),
         })

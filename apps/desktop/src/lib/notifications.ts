@@ -176,7 +176,7 @@ export function autoPauses(s: Snapshot) {
   )
 }
 
-/** Whether the Auto pause an alert was for still lasts. */
+/** Keep a link only while its pause or completed run is still current. */
 export function autoEventCurrent(s: Snapshot, target: AutoPauseTarget) {
   const state = projectStateOf(target.projectId, s)
   if (
@@ -339,13 +339,14 @@ export async function notifyUser(
   type: import('../types').NotificationType,
   alert: Pick<NonNullable<Snapshot['notificationToast']>, 'heading' | 'kind' | 'message'>,
   stillNeeded = () => true,
+  nativeOnly = false,
 ) {
   const wanted = () => {
     const n = useStore.getState().notifications
     return n.enabled && n[type] && stillNeeded()
   }
   if (!wanted()) return
-  useStore.getState().setNotificationToast({ ...alert, sessions: [] })
+  if (!nativeOnly) useStore.getState().setNotificationToast({ ...alert, sessions: [] })
   try {
     if (
       !document.hasFocus() &&
@@ -420,7 +421,7 @@ function summarize(events: NotificationEvent[]): NotificationDelivery {
 }
 
 function mainWindowFocused() {
-  // Runs only in the main window, so its own document answers without IPC.
+  // Each workspace window checks its own focus.
   try {
     return typeof document !== 'undefined' && document.hasFocus()
   } catch {
@@ -434,7 +435,7 @@ function watching(s: Snapshot, projectId: string, task: string | null) {
 }
 
 /**
- * Installed only by App (the main window), watching every project's retained sessions and Auto
+ * Installed by each workspace window, watching its projects’ retained sessions and Auto
  * runs. Events of sessions whose project isn't open in a tab wait (their links couldn't be
  * followed) and alert once it opens, if still current; an in-app link drops out once its event is
  * no longer current or its project closes.
@@ -575,6 +576,7 @@ export function followNotifications() {
     // Branch jobs can emit live events before their first session-record reconciliation, and a
     // closed project's sessions keep running.
     if (!alerting(identity)) return
+    if (identity.projectId && s.remoteProjects?.includes(identity.projectId)) return
     if (!identity.kind || !revealable(identity, s)) {
       deferred.set(sid, event)
       return

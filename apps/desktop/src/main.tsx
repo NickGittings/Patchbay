@@ -1,3 +1,4 @@
+import { ownProjectId } from './lib/mainWindow'
 import { listenForEditorClose } from './lib/fileEditor'
 import { prepareCrashReload } from './lib/crashReload'
 import ErrorBoundary from './components/ErrorBoundary'
@@ -34,7 +35,7 @@ async function reload() {
 installErrorLog()
 installTheme()
 trackActiveWindow()
-if (component !== null) void listenForEditorClose()
+if (component !== null || ownProjectId()) void listenForEditorClose()
 
 // Hooks for `npm run smoke`; the dead branch keeps them out of production bundles.
 if (import.meta.env.DEV) void import('./lib/smoke').then((m) => m.installSmokeHooks())

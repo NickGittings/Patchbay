@@ -38,7 +38,7 @@ pub struct Bridge {
     writes: Mutex<Arc<Input>>,
     app: std::sync::OnceLock<AppHandle>,
     /// Session id → the label of the pop-out that shows it.
-    routes: Mutex<HashMap<String, String>>,
+    routes: Mutex<HashMap<String, [String; 2]>>,
     stopped: AtomicBool,
     retirement: Mutex<Retirement>,
     /// Why the last connection attempts failed; cleared on connecting.
@@ -255,7 +255,10 @@ impl Bridge {
         request_id: String,
         resume: bool,
     ) -> Result<String, (String, bool)> {
-        let label = crate::component_window_label(&metadata.project_id, &metadata.component_id);
+        let label = [
+            crate::component_window_label(&metadata.project_id, &metadata.component_id),
+            patchbay_core::workspace::window_label(&metadata.project_id),
+        ];
         let metadata = Box::new(metadata);
         let lookup = request_id.clone();
         let request = if resume {
@@ -282,7 +285,10 @@ impl Bridge {
         request_id: String,
         transition: patchbay_core::build::Transition,
     ) -> Result<String, String> {
-        let label = crate::component_window_label(&metadata.project_id, &metadata.component_id);
+        let label = [
+            crate::component_window_label(&metadata.project_id, &metadata.component_id),
+            patchbay_core::workspace::window_label(&metadata.project_id),
+        ];
         let lookup = request_id.clone();
         let request = Request::Build {
             spec,
@@ -313,7 +319,10 @@ impl Bridge {
         request_id: String,
         handoff: patchbay_core::fix::Handoff,
     ) -> Result<String, String> {
-        let label = crate::component_window_label(&metadata.project_id, &metadata.component_id);
+        let label = [
+            crate::component_window_label(&metadata.project_id, &metadata.component_id),
+            patchbay_core::workspace::window_label(&metadata.project_id),
+        ];
         let lookup = request_id.clone();
         let request = Request::Fix {
             spec,
@@ -333,7 +342,10 @@ impl Bridge {
         metadata: Metadata,
         request_id: String,
     ) -> Result<String, String> {
-        let label = crate::component_window_label(&metadata.project_id, &metadata.component_id);
+        let label = [
+            crate::component_window_label(&metadata.project_id, &metadata.component_id),
+            patchbay_core::workspace::window_label(&metadata.project_id),
+        ];
         let lookup = request_id.clone();
         let request = Request::NewConversation {
             request_id,
@@ -386,7 +398,10 @@ impl Bridge {
         for r in records {
             routes.insert(
                 r.id.clone(),
-                crate::component_window_label(&r.metadata.project_id, &r.metadata.component_id),
+                [
+                    crate::component_window_label(&r.metadata.project_id, &r.metadata.component_id),
+                    patchbay_core::workspace::window_label(&r.metadata.project_id),
+                ],
             );
         }
     }
@@ -557,8 +572,10 @@ impl Bridge {
             .unwrap()
             .get(envelope.event.session_id())
             .cloned();
-        if let Some(label) = label.filter(|l| !l.is_empty())
-            && app.get_webview_window(&label).is_some()
+        for label in label
+            .into_iter()
+            .flatten()
+            .filter(|l| !l.is_empty() && app.get_webview_window(l).is_some())
         {
             let _ = app.emit_to(&label, &format!("{TERMINAL_EVENT}/{label}"), envelope);
         }

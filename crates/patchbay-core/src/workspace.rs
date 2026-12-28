@@ -365,7 +365,61 @@ pub struct WorkspaceProject {
     #[serde(default)]
     pub layout: serde_json::Value,
 }
+#[must_use]
+pub fn window_label(project_id: &str) -> String {
+    format!("project-{project_id}")
+}
+
 impl Workspace {
+    #[must_use]
+    pub fn owner(&self, id: &str) -> &str {
+        self.windows
+            .as_object()
+            .and_then(|w| w.get_key_value(&window_label(id)))
+            .map_or("main", |(key, _)| key.as_str())
+    }
+    /// Merge one webview's snapshot without replacing another owner's projects or geometry.
+    pub fn merge_window(&mut self, label: &str, incoming: Self) {
+        let mut projects = std::mem::take(&mut self.projects);
+        projects.retain(|p| self.owner(&p.id) != label);
+        projects.extend(
+            incoming
+                .projects
+                .into_iter()
+                .filter(|p| self.owner(&p.id) == label),
+        );
+        self.projects = projects;
+        if label == "main" {
+            self.active_project = incoming.active_project;
+        }
+        if let serde_json::Value::Object(changes) = incoming.settings {
+            for (key, mut value) in changes {
+                if key == "mergeCleanupJobs" {
+                    let owned = |job: &serde_json::Value| {
+                        self.owner(job["projectId"].as_str().unwrap_or_default()) == label
+                    };
+                    let mut jobs: Vec<_> = self.settings[&key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|job| !owned(job))
+                        .cloned()
+                        .collect();
+                    jobs.extend(
+                        value
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|job| owned(job))
+                            .cloned(),
+                    );
+                    value = serde_json::Value::Array(jobs);
+                }
+                self.settings[key] = value;
+            }
+        }
+    }
+
     /// # Errors
     /// Fails if the file can't be read, is invalid, or has another version.
     pub fn load(path: &Path) -> Result<Self> {
@@ -583,6 +637,41 @@ pub(crate) fn run_concurrent_writers(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saves_respect_window_ownership() {
+        use serde_json::json;
+        let doc = |ids: &[&str], settings: serde_json::Value| super::Workspace {
+            projects: ids
+                .iter()
+                .map(|id| serde_json::from_value(json!({"id":id,"name":id,"root":id})).unwrap())
+                .collect(),
+            settings,
+            ..Default::default()
+        };
+        let mut w = doc(
+            &["a", "b"],
+            json!({"one":true,"mergeCleanupJobs":[{"projectId":"b"}]}),
+        );
+        w.windows = json!({"project-b":{},"component-a":{}});
+        assert_eq!(w.owner("a"), "main");
+        assert_eq!(w.owner("b"), "project-b");
+        w.merge_window(
+            "main",
+            doc(
+                &["c", "b"],
+                json!({"two":true,"mergeCleanupJobs":[{"projectId":"c"}]}),
+            ),
+        );
+        assert_eq!(
+            w.projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["b", "c"]
+        );
+        assert_eq!(
+            w.settings,
+            json!({"one":true,"two":true,"mergeCleanupJobs":[{"projectId":"b"},{"projectId":"c"}]})
+        );
+    }
+
     use super::*;
     #[test]
     fn identities_isolate_worktrees_and_slashes() {

@@ -69,9 +69,7 @@ impl Host for Desktop {
     }
     /// The main window re-reads the task list on this event, as after a branch change.
     fn worktrees_changed(&self, launch: &LaunchContext) {
-        let _ = self
-            .0
-            .emit_to("main", crate::BRANCHES_CHANGED_EVENT, &launch.project_id);
+        crate::emit_to_owner(&self.0, crate::BRANCHES_CHANGED_EVENT, &launch.project_id);
     }
     fn auto_setup_enabled(&self, project_id: &str) -> bool {
         self.0
@@ -151,7 +149,7 @@ pub fn auto_setup_report(
     outcome: patchbay_core::auto_setup::Outcome,
     window: tauri::WebviewWindow,
 ) -> CmdResult<bool> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     Ok(patchbay_core::auto_setup::finish(&project_id, outcome))
 }
 
@@ -418,7 +416,7 @@ pub fn sync_agent_project(
     state: State<'_, AppState>,
     mut project: Project,
 ) -> CmdResult<()> {
-    crate::main_only(&window)?;
+    crate::workspace_window_only(&window)?;
     let scoped = state.project(&project_id)?;
     scoped.access.snapshot().trust(&mut project).map_err(err)?;
     project.validate().map_err(err)?;

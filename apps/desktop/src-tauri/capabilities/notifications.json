@@ -1,9 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "notifications",
-  "description": "Native agent notifications, sent and permission-checked by the main window only",
+  "description": "Native agent notifications, sent and permission-checked by the workspace windows",
   "windows": [
-    "main"
+    "main","project-*"
   ],
   "permissions": [
     "notification:allow-is-permission-granted",
@@ -11,6 +11,6 @@
     "notification:allow-notify"
   ],
   "webviews": [
-    "main"
+    "main","project-*"
   ]
 }
