@@ -495,6 +495,8 @@ pub struct Team {
     pub observed_agents: BTreeMap<String, u64>,
     /// Sessions the user started independently. Their finish does not wake the lead.
     #[serde(default)]
+    pub auto_agents: std::collections::BTreeSet<String>,
+    #[serde(default)]
     pub noted_agents: std::collections::BTreeSet<String>,
     /// When each noted session's work was noted, in Unix milliseconds.
     #[serde(default)]
@@ -1073,6 +1075,7 @@ pub fn initialize(
             current_plan: String::new(),
             original_briefing: retained_briefing(briefing),
             observed_agents: BTreeMap::new(),
+            auto_agents: Default::default(),
             noted_agents: Default::default(),
             noted_since: BTreeMap::new(),
             status: None,
@@ -3127,6 +3130,8 @@ pub fn control(
                 t.agent_roles = roles;
                 t.agent_models = models;
                 t.auto_worktree_cleanup = auto_worktree_cleanup;
+                t.auto_agents
+                    .extend(active_auto_agents(&auto_catalog).map(str::to_owned));
                 t.auto_catalog = auto_catalog;
                 if let Some(read_only_lead) = read_only_lead {
                     t.read_only_lead = read_only_lead;
@@ -4825,6 +4830,7 @@ fn finish_task(t: &mut Team, runs: &[Run], records: &[Record]) {
         .collect();
     t.observed_agents
         .retain(|session, _| working.contains(session.as_str()));
+    t.auto_agents.retain(|id| working.contains(id.as_str()));
     t.noted_agents
         .retain(|session| working.contains(session.as_str()));
     t.noted_since
@@ -4924,6 +4930,16 @@ pub fn reconcile_poll(
 ) -> Result<Vec<Team>> {
     reconcile_inner(root, project, records, Restoring::No, true, !first)
 }
+fn active_auto_agents(catalog: &serde_json::Value) -> impl Iterator<Item = &str> {
+    catalog["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|run| super::chat_view::is_unfinished_auto_run(run))
+        .flat_map(|run| run["sessions"].as_array().into_iter().flatten())
+        .filter_map(serde_json::Value::as_str)
+}
+
 fn reconcile_inner(
     root: &Path,
     project: &str,
@@ -5041,6 +5057,15 @@ fn reconcile_inner(
                             })));
                 let waiting = awaits_background(record);
                 if !waiting && (unseen || (observed && (ready(record) || !snapshot.running))) {
+                    if t.auto_agents.contains(&record.id) {
+                        t.observed_agents.remove(&record.id);
+                        t.noted_agents.remove(&record.id);
+                        t.noted_since.remove(&record.id);
+                        if !active_auto_agents(&t.auto_catalog).any(|id| id == record.id) {
+                            t.auto_agents.remove(&record.id);
+                        }
+                        continue;
+                    }
                     let notice_id =
                         format!("external-finished-{}-{}", record.id, snapshot.generation);
                     let notice = format!(
@@ -9831,6 +9856,27 @@ mod tests {
         assert!(settled.id.starts_with("external-finished-quick") && settled.passive);
         records.pop();
 
+        for runs in [
+            serde_json::json!([{"status":"running","sessions":["builder"]}]),
+            serde_json::json!([]),
+        ] {
+            ctl(
+                &f,
+                serde_json::from_value(
+                    serde_json::json!({"kind":"catalog","presets":[],"autoCatalog":{"runs":runs}}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        finish("builder", &mut records);
+        assert!(
+            !f.state()
+                .messages
+                .iter()
+                .any(|m| m.id.starts_with("external-finished-builder"))
+        );
+        records.pop();
         // An agent that was not announced to the lead still wakes it.
         finish("stranger", &mut records);
         let t = f.state();

@@ -54,16 +54,21 @@ export default function NotificationsPanel({ onClose }: { onClose: () => void })
           Enable notifications
         </label>
       </p>
-      <fieldset disabled={!settings.enabled} className="settings-section">
+      <fieldset className="settings-section">
         <legend>Notify about</legend>
         <p className="hint">
-          Finished-turn alerts require Agent status integration. Background alerts appear as a toast
-          while Patchbay is focused, otherwise as a native notification.
+          Background alerts also appear on the desktop. Action problems and buttons work
+          independently of the master switch.
         </p>
         {(
           [
+            ['needsInput', 'Input requests and wake offers'],
+            ['autoRuns', 'Auto runs finished or failed'],
+            ['merged', 'Merges'],
+            ['actionProblems', 'Action errors, warnings and buttons'],
             ['finished', 'Finished turns'],
-            ['needsInput', 'Input requests'],
+            ['teamUpdates', 'Team updates and cleanup'],
+            ['confirmations', 'Action confirmations'],
             ['failed', 'Agent failures'],
             ['usageLimits', 'Subscription usage limits'],
           ] as const
@@ -72,6 +77,7 @@ export default function NotificationsPanel({ onClose }: { onClose: () => void })
             <label className="notifications-toggle">
               <input
                 type="checkbox"
+                disabled={!settings.enabled && key !== 'actionProblems'}
                 checked={settings[key]}
                 onChange={(e) => edit({ ...settings, [key]: e.target.checked })}
               />{' '}
@@ -80,7 +86,7 @@ export default function NotificationsPanel({ onClose }: { onClose: () => void })
           </p>
         ))}
       </fieldset>
-      {/* Outside the fieldset: app messages still toast while notifications are off. */}
+
       <SettingsSection title="Toasts">
         <label className="settings-field">
           Toast position

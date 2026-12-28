@@ -7,6 +7,7 @@ import {
   cleanupJobs,
   deleteMergedWork,
   finishCleanup,
+  announceMerge,
   completeMergeChat,
   decideCleanup,
   dismissUnverified,
@@ -60,6 +61,7 @@ export function MergeCleanupDriver() {
         for (const next of cleanupJobs().filter((j) => !j.handled)) {
           if (disposed) break
           if (!(await completeMergeChat(next).catch(() => false))) continue
+          announceMerge(next)
           if (disposed) break
           const decision = await decideCleanup(next)
           if (disposed) break

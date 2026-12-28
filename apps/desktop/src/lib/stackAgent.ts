@@ -572,6 +572,8 @@ export async function autoApply(projectId: string, pending: PendingStack) {
         false,
         { label: 'Review', projectId, run: () => selectPanel('stack') },
         'warning',
+        undefined,
+        'needsInput',
       )
   }
   if (s.project?.id !== projectId) return review(`switch to ${name} in Patchbay to review it`)
@@ -639,11 +641,18 @@ export function initializeStackProposals(): () => void {
       const pending = useStackProposals.getState().pending[projectId]
       if (shown && pending?.auto) return void autoApply(projectId, pending)
       if (shown && s.project?.id === projectId && s.utilityPanel !== 'stack')
-        s.setMessage('Run & test detection proposed a setup.', false, {
-          label: 'Review',
-          projectId,
-          run: () => selectPanel('stack'),
-        })
+        s.setMessage(
+          'Run & test detection proposed a setup.',
+          false,
+          {
+            label: 'Review',
+            projectId,
+            run: () => selectPanel('stack'),
+          },
+          'info',
+          undefined,
+          'needsInput',
+        )
     })
   })
   const unlistenSetup = onAutoSetup(

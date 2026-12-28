@@ -124,13 +124,15 @@
       throw new Error('Notification dismiss button is not in the top-right corner')
     dismiss.click()
     await until(
-      'toast dismissed, history retained',
+      'toast dismissed, history removed',
       () =>
         !document
           .querySelector('.toast-region')
           ?.textContent.includes('Notification smoke failure') &&
-        s().notificationHistory.some((entry) => entry.message === 'Notification smoke failure'),
+        !s().notificationHistory.some((entry) => entry.message === 'Notification smoke failure'),
     )
+    s().setNotifications({ ...s().notifications, confirmations: true })
+    s().setMessage('Notification smoke failure', false, undefined, 'error')
     bell.click()
     const inbox = await until('notification inbox', () =>
       document.querySelector('#notification-inbox'),
@@ -176,6 +178,8 @@
     if (document.querySelector('.toast-region').textContent.includes('Notification smoke warning'))
       throw new Error('Dismissed standalone notice reappeared after closing the inbox')
     s().setNotificationToast(null)
+    s().setNotifications({ ...s().notifications, confirmations: true })
+    s().setMessage('Notification smoke failure', false, undefined, 'error')
     bell.click()
     await until('reopened inbox', () => document.querySelector('#notification-inbox'))
     Array.from(document.querySelectorAll('#notification-inbox button'))

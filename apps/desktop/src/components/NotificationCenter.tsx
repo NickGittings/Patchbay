@@ -175,17 +175,7 @@ export default function NotificationCenter() {
                     className="toast-close"
                     aria-label={`Dismiss ${entry.heading ?? entry.message}`}
                     title="Dismiss"
-                    onClick={() => {
-                      const state = useStore.getState()
-                      if (live && link) state.dismissNotificationSession(link.sid)
-                      state.dismissNotificationNotice(entry.id)
-                      if (entry.messageId === state.messageId) state.setMessage('')
-                      useStore.setState((s) => ({
-                        notificationHistory: s.notificationHistory.filter(
-                          (item) => item.id !== entry.id,
-                        ),
-                      }))
-                    }}
+                    onClick={() => useStore.getState().discardNotice(entry)}
                   >
                     ×
                   </button>

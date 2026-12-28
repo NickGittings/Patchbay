@@ -1,3 +1,4 @@
+import { notifyUser } from './notifications'
 import { projectOf, projectStateOf, useStore, workspaceOf } from '../store'
 import type { MergeCleanup, MergeRequest, Project } from '../types'
 import {
@@ -52,6 +53,7 @@ export interface CleanupJob {
   lead?: boolean
   /** The run's stable ownership identity, preserved across controller resumes. */
   autoOwnershipId?: string
+  notified?: boolean
   chatCleared?: boolean
   handled?: boolean
   /** When the merge was started, to tell later lead work from the merged task's. */
@@ -154,6 +156,17 @@ function autoRunFor(projectId: string, sessionId: string | undefined, ownershipI
   return autoRuns(state).find(({ run }) =>
     ownershipId ? (run.ownershipId ?? run.runId) === ownershipId : run.sessionId === sessionId,
   )?.run
+}
+
+export function announceMerge(job: CleanupJob) {
+  if (job.notified || cleanupJobs().some((j) => j.id === job.id && j.notified)) return
+  patchCleanup(job.id, { notified: true })
+  if (job.auto && useStore.getState().notifications.autoRuns) return
+  void notifyUser('merged', {
+    heading: 'Merged',
+    message: job.request.sourceBranch + ' → ' + job.request.destinationBranch,
+    kind: 'info',
+  })
 }
 
 function patchCleanup(id: string, update: Partial<CleanupJob>) {
@@ -379,7 +392,7 @@ export async function recheckCleanup(job: CleanupJob) {
 
 /** Tell the user now, and the project's lead with its next message. `key` makes the note unique. */
 export async function reportWorktreeCleanup(projectId: string, key: string, message: string) {
-  useStore.getState().setMessage(message, false, undefined, 'info')
+  useStore.getState().setMessage(message, false, undefined, 'info', undefined, 'teamUpdates')
   const team = projectTeam(projectId)
   if (!team) return
   await controlTeam(team, {

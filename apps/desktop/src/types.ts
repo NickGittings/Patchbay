@@ -1256,7 +1256,14 @@ export const TOAST_POSITIONS = [
   'bottom-left',
 ] as const
 export type ToastPosition = (typeof TOAST_POSITIONS)[number]
+export type NotificationType = Exclude<keyof NotificationSettings, 'enabled' | 'toastPosition'>
 export interface NotificationSettings {
+  autoRuns: boolean
+  merged: boolean
+  actionProblems: boolean
+  teamUpdates: boolean
+  confirmations: boolean
+
   enabled: boolean
   finished: boolean
   needsInput: boolean
@@ -1266,10 +1273,15 @@ export interface NotificationSettings {
 }
 export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   enabled: true,
-  finished: true,
+  autoRuns: true,
+  merged: true,
+  actionProblems: true,
+  teamUpdates: false,
+  confirmations: false,
+  finished: false,
   needsInput: true,
-  failed: true,
-  usageLimits: true,
+  failed: false,
+  usageLimits: false,
   toastPosition: 'auto',
 }
 export interface WorkspaceDocument {

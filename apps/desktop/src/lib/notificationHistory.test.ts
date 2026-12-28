@@ -33,6 +33,7 @@ test('history deduplicates delivery but retains later events from the same sessi
   ])
 })
 test('history retains the newest 100 events', () => {
+  useStore.setState((s) => ({ notifications: { ...s.notifications, confirmations: true } }))
   for (let i = 0; i < 110; i++)
     useStore.getState().setMessage(String(i), true, undefined, 'success')
   expect(useStore.getState().notificationHistory).toHaveLength(100)
@@ -138,4 +139,17 @@ test('a notice retains its dismissal identity after all agent links resolve', ()
   expect(state().notificationToast?.message).toBe(warning.message)
   state().dismissNotificationNotice(id)
   expect(state().notificationToast).toBeNull()
+})
+
+test('confirmation updates state silently and explicit dismissal removes history', () => {
+  const s = useStore.getState
+  s().setMessage('Saved')
+  expect(s().message).toBe('Saved')
+  expect(s().notificationHistory).toHaveLength(0)
+  s().setMessage('Failure', false, undefined, 'error')
+  const card = s().toastCards[0]
+  s().dismissToastCard(card.id)
+  expect(s().notificationHistory).toHaveLength(1)
+  s().discardNotice(card)
+  expect(s().notificationHistory).toHaveLength(0)
 })

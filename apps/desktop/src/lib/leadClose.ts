@@ -157,6 +157,7 @@ export async function closeLeadAgent(team: ChatTeam, request: Workflow) {
       undefined,
       'info',
       'Agent closed',
+      'teamUpdates',
     )
   if (cited) {
     logSimple(projectId, null, {

@@ -26,7 +26,7 @@ fn auto_runs(team: &Team) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-fn is_unfinished_auto_run(run: &Value) -> bool {
+pub(super) fn is_unfinished_auto_run(run: &Value) -> bool {
     let status = run.get("status").and_then(Value::as_str).unwrap_or("");
     !matches!(status, "" | "done" | "stopped" | "failed")
 }

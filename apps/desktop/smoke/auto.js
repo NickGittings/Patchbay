@@ -27,16 +27,19 @@
       document.querySelector('[role="dialog"][aria-label="Notifications"]'),
     )
     const toggles = [...panel.querySelectorAll('input[type="checkbox"]')]
-    assert(toggles.length === 5, 'Missing notification settings')
+    assert(toggles.length === 10, 'Missing notification settings')
     toggles[0].click()
     await until('notifications disabled', () => !toggles[0].checked)
     assert(
-      toggles.slice(1).every((input) => input.matches(':disabled')),
+      toggles
+        .slice(1)
+        .filter((input) => input !== toggles[4])
+        .every((input) => input.matches(':disabled')),
       'Event controls remain enabled',
     )
     toggles[0].click()
     await until('notifications enabled', () => toggles[0].checked)
-    for (const [index, key] of ['finished', 'needsInput', 'failed', 'usageLimits'].entries()) {
+    for (const [index, key] of ['needsInput', 'autoRuns', 'merged', 'actionProblems'].entries()) {
       toggles[index + 1].click()
       await until(`${key} disabled`, () => !toggles[index + 1].checked)
       assert(
@@ -51,6 +54,13 @@
       .click()
     await until('test notification recorded', () => smoke.notificationLog.length > 0)
     panel.querySelector('[aria-label="Close Notifications"]').click()
+    state().setNotifications({
+      ...state().notifications,
+      finished: true,
+      failed: true,
+      usageLimits: true,
+      confirmations: true,
+    })
     smoke.notificationLog.length = 0
     await smoke.agentHooksConfigure('codex', true)
     smoke.acceptOpened(await smoke.openProject())
@@ -81,10 +91,12 @@
         state().notificationToast.sessions[0].sid === notificationSid,
     )
     document.querySelector('[aria-label="Dismiss notification"]').click()
-    // Closing a card hides it; its link stays live in the inbox until cleared.
+
     await until('notification card dismissed', () => !state().toastCards.some((c) => c.link))
-    assert(state().notificationToast?.sessions.length === 1, 'Closing a card dropped its live link')
-    state().setNotificationToast(null)
+    assert(
+      !state().notificationHistory.some((n) => n.link?.sid === notificationSid),
+      'Dismissed link retained',
+    )
     await until('notification dismissed', () => !state().notificationToast)
     assert(
       state().message === 'Notification regression: keep this error',

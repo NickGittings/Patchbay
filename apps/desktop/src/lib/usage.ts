@@ -20,7 +20,7 @@ import {
   providerLabel,
 } from './providers'
 import { onUsageChanged, usageRead } from './ipc'
-import { sendUsageNotification } from './notifications'
+import { notifyUser } from './notifications'
 export { restoredUsage, mergeRestoredUsage, parseThreshold } from './usageSettings'
 
 export type UsageLevel = 'ok' | 'warn' | 'limit'
@@ -335,18 +335,11 @@ export function followUsage() {
     const messages = usageAlerts(useUsage.getState().usage, s.usageSettings, Date.now(), seen)
     if (!s.notifications.enabled || !s.notifications.usageLimits || !messages.length) return
     const body = messages.join('\n')
-    // Keep a toast even when native delivery succeeds, so it is available on return.
-    s.setNotificationToast({ message: body, sessions: [], kind: 'warning', heading: 'Usage limit' })
-    if (!document.hasFocus())
-      void sendUsageNotification(body, () => {
-        const s = useStore.getState()
-        return (
-          !disposed &&
-          !document.hasFocus() &&
-          s.notifications.enabled &&
-          s.notifications.usageLimits
-        )
-      })
+    void notifyUser(
+      'usageLimits',
+      { message: body, kind: 'warning', heading: 'Usage limit' },
+      () => !disposed,
+    )
   }
   const refresh = () => void refreshUsage()
   const stopUsage = useUsage.subscribe((s) => s.usage, warn)

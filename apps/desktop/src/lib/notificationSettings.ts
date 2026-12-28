@@ -13,6 +13,11 @@ const isBoolean = (value: unknown): value is boolean => typeof value === 'boolea
 const VALID: {
   [K in keyof NotificationSettings]: (value: unknown) => value is NotificationSettings[K]
 } = {
+  autoRuns: isBoolean,
+  merged: isBoolean,
+  actionProblems: isBoolean,
+  teamUpdates: isBoolean,
+  confirmations: isBoolean,
   enabled: isBoolean,
   finished: isBoolean,
   needsInput: isBoolean,
@@ -43,7 +48,11 @@ function copyField<K extends keyof NotificationSettings>(
 export function restoredNotifications(value: unknown): NotificationSettings {
   const settings = { ...DEFAULT_NOTIFICATIONS }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return settings
-  for (const key of KEYS) restoreField(settings, value as Record<string, unknown>, key)
+  const saved = value as Record<string, unknown>
+  for (const key of KEYS) {
+    if (!('merged' in saved) && key !== 'enabled' && saved[key] === true) continue
+    restoreField(settings, saved, key)
+  }
   return settings
 }
 

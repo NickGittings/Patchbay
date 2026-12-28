@@ -74,3 +74,5 @@ Read the relevant topic before editing its area:
 ## Maintaining agent guidance
 
 `AGENTS.md` is the shared source of repository instructions; keep `CLAUDE.md` as a short pointer to it. Keep this file under 15,000 bytes (`wc -c AGENTS.md`). Update the relevant `docs/architecture/<topic>.md` when behavior changes and add a short, explicitly triggered pointer for new topics. Keep implementation details in topic docs, out of this always-loaded file.
+
+- [Notifications](docs/architecture/notifications.md) when changing alerts, preferences or lead messages.

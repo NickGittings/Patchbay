@@ -177,7 +177,16 @@ export function autoPauses(s: Snapshot) {
 }
 
 /** Whether the Auto pause an alert was for still lasts. */
-export function autoPauseCurrent(s: Snapshot, target: AutoPauseTarget) {
+export function autoEventCurrent(s: Snapshot, target: AutoPauseTarget) {
+  const state = projectStateOf(target.projectId, s)
+  if (
+    state &&
+    autoRuns(state).some(
+      ({ run, task }) =>
+        task === target.task && run.status === 'done' && autoSignature(run) === target.signature,
+    )
+  )
+    return true
   return autoPauses(s).some(
     (p) =>
       p.target.projectId === target.projectId &&
@@ -326,20 +335,25 @@ async function send(delivery: NotificationDelivery) {
     })
 }
 
-/** Usage alerts share permission handling, delivery and the debug smoke sink. */
-export async function sendUsageNotification(body: string, stillNeeded: () => boolean) {
-  try {
-    if ((!!smokeLog() || (await notificationPermission())) && stillNeeded())
-      await send({ title: 'Subscription usage', body, events: [] })
-  } catch {
-    forgetNotificationPermission()
+export async function notifyUser(
+  type: import('../types').NotificationType,
+  alert: Pick<NonNullable<Snapshot['notificationToast']>, 'heading' | 'kind' | 'message'>,
+  stillNeeded = () => true,
+) {
+  const wanted = () => {
+    const n = useStore.getState().notifications
+    return n.enabled && n[type] && stillNeeded()
   }
-}
-
-/** Team lifecycle notices (such as post-restart auto-resume) share permission handling and smoke sink. */
-export async function sendTeamNotification(title: string, body: string) {
+  if (!wanted()) return
+  useStore.getState().setNotificationToast({ ...alert, sessions: [] })
   try {
-    if (!!smokeLog() || (await notificationPermission())) await send({ title, body, events: [] })
+    if (
+      !document.hasFocus() &&
+      (!!smokeLog() || (await notificationPermission())) &&
+      wanted() &&
+      !document.hasFocus()
+    )
+      await send({ title: alert.heading ?? 'Patchbay', body: alert.message, events: [] })
   } catch {
     forgetNotificationPermission()
   }
@@ -474,13 +488,14 @@ export function followNotifications() {
   let disposed = false
   let metadataVersion = sessionMetadata.version
   const enabled = (s: Snapshot, e: NotificationEvent) =>
-    s.notifications.enabled && s.notifications[e.kind]
+    s.notifications.enabled &&
+    s.notifications[e.auto && e.kind !== 'needsInput' ? 'autoRuns' : e.kind]
   const eligible = (s: Snapshot, e: NotificationEvent) => {
     if (!enabled(s, e)) return false
     if (e.auto)
       return (
-        autoPauseCurrent(s, e.auto) &&
-        (e.kind === 'failed' || !watching(s, e.auto.projectId, e.auto.task))
+        autoEventCurrent(s, e.auto) &&
+        (e.kind !== 'needsInput' || !watching(s, e.auto.projectId, e.auto.task))
       )
     const identity = sessionIdentity(s, e.sid)
     return (
@@ -596,7 +611,32 @@ export function followNotifications() {
         const sid = autoSid(id, task)
         const signature = autoSignature(run)
         if (autoStates.get(sid) === signature) continue
+        const previous = autoStates.get(sid)
         autoStates.set(sid, signature)
+        if (known && previous && run.status === 'done') {
+          const name = state.project!.name
+          const label = state.tasks?.find((t) => t.id === task)?.title ?? task ?? 'Project folder'
+          const body = [
+            label,
+            name,
+            run.reason === 'Branch is integrated' && 'merged into ' + run.merge.destinationBranch,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+          const entry: NotificationEvent = {
+            kind: 'finished',
+            sid,
+            owner: 'Auto',
+            label,
+            title: 'Auto run finished',
+            body,
+            toastBody: body,
+            atMs: Date.now(),
+            project: { id, name },
+            auto: { projectId: id, task, signature },
+          }
+          if (enabled(s, entry)) queue(entry)
+        }
         const pause = pauses.get(sid)
         // An input wait alerts through the session that asks. A pause on one alerts too, since
         // the run no longer goes on by itself, unless its own session already alerted for it.
@@ -641,7 +681,7 @@ export function followNotifications() {
 
   const prune = (s: Snapshot) => {
     const stale = (s.notificationToast?.sessions ?? []).filter(({ sid, kind, atMs, auto }) => {
-      if (auto) return !autoPauseCurrent(s, auto)
+      if (auto) return !autoEventCurrent(s, auto)
       const identity = sessionIdentity(s, sid)
       return (
         !alerting(identity) ||

@@ -993,7 +993,7 @@ test('merge confirmation uses the live log even when saved chat history cannot b
 
   // Missing from the live log: history read fails, request stays pending, user is notified once.
   useLeadConfirm.setState({ entries: {} })
-  const notify = vi.spyOn(useStore.getState(), 'setMessage')
+  const notify = vi.spyOn(useStore.getState(), 'setNotificationToast')
   saved.requests![0] = {
     ...saved.requests![0],
     id: 'miss-req',
@@ -1002,7 +1002,9 @@ test('merge confirmation uses the live log even when saved chat history cannot b
   await refreshChatTeams('p')
   await refreshChatTeams('p')
   expect(saved.requests![0].state).toBe('queued')
-  const historyNotices = notify.mock.calls.filter((call) => call[4] === 'Chat history unavailable')
+  const historyNotices = notify.mock.calls.filter(
+    (call) => call[0]?.heading === 'Chat history unavailable',
+  )
   expect(historyNotices).toHaveLength(1)
   notify.mockRestore()
 })

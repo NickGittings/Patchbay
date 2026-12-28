@@ -46,7 +46,11 @@ vi.mock('./ipc', () => ({
     })
   }),
 }))
-vi.mock('./notifications', () => ({ sendUsageNotification: vi.fn() }))
+vi.mock('./notifications', () => ({
+  notifyUser: vi.fn((_: string, alert: { message: string }, _needed: () => boolean) =>
+    useStore.getState().setNotificationToast({ ...alert, sessions: [] }),
+  ),
+}))
 vi.mock('../store', async () => {
   const { create } = await import('zustand')
   const { DEFAULT_USAGE, DEFAULT_NOTIFICATIONS } = await import('../types')
@@ -55,7 +59,7 @@ vi.mock('../store', async () => {
       restoring: false,
       sessions: {},
       usageSettings: { ...DEFAULT_USAGE },
-      notifications: { ...DEFAULT_NOTIFICATIONS },
+      notifications: { ...DEFAULT_NOTIFICATIONS, usageLimits: true },
       setNotificationToast: vi.fn(),
     })),
   }
@@ -84,7 +88,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   useUsage.setState({ usage: null, error: null })
   useStore.setState({
-    notifications: { ...DEFAULT_NOTIFICATIONS },
+    notifications: { ...DEFAULT_NOTIFICATIONS, usageLimits: true },
     usageSettings: { ...DEFAULT_USAGE },
     restoring: false,
   })
@@ -489,20 +493,17 @@ test('background warnings keep a toast and native delivery rechecks focus and pr
   let focused = false
   vi.stubGlobal('document', { hasFocus: () => focused })
   vi.mocked(usageRead).mockResolvedValue(usage(96))
-  const { sendUsageNotification } = await import('./notifications')
+  const { notifyUser } = await import('./notifications')
   const stop = followUsage()
   try {
     await refreshUsage()
     expect(useStore.getState().setNotificationToast).toHaveBeenCalledTimes(1)
-    expect(sendUsageNotification).toHaveBeenCalledTimes(1)
-    const [body, stillNeeded] = vi.mocked(sendUsageNotification).mock.calls[0]
+    expect(notifyUser).toHaveBeenCalledTimes(1)
+    const [, { message: body }, stillNeeded] = vi.mocked(notifyUser).mock.calls[0]
     expect(body).toContain('Claude 5-hour limit is 96% used')
-    expect(stillNeeded()).toBe(true)
-    focused = true
-    expect(stillNeeded()).toBe(false)
-    focused = false
-    useStore.setState({ notifications: { ...DEFAULT_NOTIFICATIONS, usageLimits: false } })
-    expect(stillNeeded()).toBe(false)
+    expect(stillNeeded!()).toBe(true)
+    stop()
+    expect(stillNeeded!()).toBe(false)
   } finally {
     stop()
   }
@@ -533,7 +534,7 @@ test.each(['enabled', 'usageLimits'] as const)(
     try {
       await refreshUsage()
       expect(useStore.getState().setNotificationToast).not.toHaveBeenCalled()
-      useStore.setState({ notifications: { ...DEFAULT_NOTIFICATIONS } })
+      useStore.setState({ notifications: { ...DEFAULT_NOTIFICATIONS, usageLimits: true } })
       expect(useStore.getState().setNotificationToast).not.toHaveBeenCalled()
       vi.mocked(usageRead).mockResolvedValue(usage(96))
       await refreshUsage()
@@ -541,7 +542,7 @@ test.each(['enabled', 'usageLimits'] as const)(
       useStore.setState({ notifications: { ...DEFAULT_NOTIFICATIONS, [preference]: false } })
       vi.mocked(usageRead).mockResolvedValue(usage(96, now + 3_600_000))
       await refreshUsage()
-      useStore.setState({ notifications: { ...DEFAULT_NOTIFICATIONS } })
+      useStore.setState({ notifications: { ...DEFAULT_NOTIFICATIONS, usageLimits: true } })
       expect(useStore.getState().setNotificationToast).toHaveBeenCalledTimes(1)
       vi.mocked(usageRead).mockResolvedValue(usage(96, now + 7_200_000))
       await refreshUsage()

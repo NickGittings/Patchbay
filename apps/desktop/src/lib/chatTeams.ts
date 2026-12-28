@@ -1,3 +1,4 @@
+import { notifyUser } from './notifications'
 import { chatRevisions, ownershipReleases } from './chatRevisions'
 import {
   confirmationKey,
@@ -1400,13 +1401,11 @@ function notifyHistoryReadWait(team: ChatTeam, requestId: string, error: unknown
     state.project?.id === team.projectId
       ? ''
       : `${projectOf(team.projectId)?.name ?? team.projectId}: `
-  state.setMessage(
-    `${prefix}Waiting on saved chat history before verifying a lead request: ${String(error)}`,
-    undefined,
-    undefined,
-    'warning',
-    'Chat history unavailable',
-  )
+  void notifyUser('needsInput', {
+    message: `${prefix}Waiting on saved chat history before verifying a lead request: ${String(error)}`,
+    kind: 'warning',
+    heading: 'Chat history unavailable',
+  })
 }
 
 function mayVerifyConsent(request: NonNullable<ChatTeam['requests']>[number]) {
@@ -1555,13 +1554,11 @@ async function driveLeadRequests(team: ChatTeam) {
               state.project?.id === team.projectId
                 ? ''
                 : (projectOf(team.projectId)?.name ?? team.projectId) + ': '
-            state.setMessage(
-              prefix + 'Confirm merge in Chat: ' + source.branch + ' → ' + destination,
-              undefined,
-              undefined,
-              'info',
-              'Merge confirmation',
-            )
+            void notifyUser('needsInput', {
+              message: prefix + 'Confirm merge in Chat: ' + source.branch + ' → ' + destination,
+              kind: 'info',
+              heading: 'Merge confirmation',
+            })
           }
         } catch (error) {
           await controlTeam(team, {

@@ -129,6 +129,7 @@ test('Auto persists per worktree without dirtying the map and restores paused', 
 
 test('notification settings stay global, persist without projects and never dirty the map', () => {
   const settings = {
+    ...useStore.getState().notifications,
     enabled: false,
     finished: true,
     needsInput: false,

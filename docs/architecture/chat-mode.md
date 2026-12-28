@@ -784,3 +784,5 @@ The lead reports review findings by their 1-based `#N` numbers matching Patchbay
 Chat messages and user prompts (`Markdown.tsx`, `SimpleAgent.tsx`, reused in `ChatHistory.tsx`) linkify Markdown links, `<https://...>` autolinks, and bare `http(s)` URLs via `lib/links.ts`, show the destination URL in `title`, guard `auxclick`, and render inline project file paths as clickable buttons calling `openInEditor` against the active project/worktree roots.
 
 Review, its agent drawer and Chat share pending selection edits. Initial loading precedes editing, and Fix waits for queued saves. A failed save keeps the draft visible for retry. Reset clears finding choices and preserves diff comments. The lead checks refusals before saving a new scope. Numbered summaries are capped at 8,000 characters. The CLI defaults to the launch task. Chat file links retain the originating session's project-folder or worktree identity, and emphasis preserves web links.
+
+The team catalog remembers Auto sessions through stage changes. Their individual finishes never message the lead. Stage and run results still do.
