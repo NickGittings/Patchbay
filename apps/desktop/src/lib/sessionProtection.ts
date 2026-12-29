@@ -28,26 +28,47 @@ type Candidate = {
   metadata: Pick<SessionRecord['metadata'], 'projectId' | 'componentId' | 'task' | 'kind'>
 }
 
-export function sessionProtection({ id, metadata }: Candidate) {
+export type SessionProtection = {
+  kind: 'detection' | 'lead' | 'auto' | 'stage' | 'provider' | 'unknown' | 'loading'
+  reason: string
+}
+
+export const isUnknownProtection = (protection: { kind: string }) =>
+  protection.kind === 'unknown' || protection.kind === 'loading'
+
+type StoreSlice = NonNullable<Parameters<typeof projectStateOf>[1]>
+
+export function isAutoOwned(
+  { id, metadata }: Pick<Candidate, 'id' | 'metadata'>,
+  storeState: StoreSlice = useStore.getState(),
+) {
+  const { projectId } = metadata
+  const state = projectStateOf(projectId, storeState)
+  if (!state) return false
+  const jobs = useChatTeams.getState().runs[projectId] ?? []
+  return autoRuns(state).some(
+    ({ run }) =>
+      unfinished(run.status) &&
+      (autoSessions(run).includes(id) ||
+        autoJobSessions(run, jobs).includes(id) ||
+        run.sessionBrief?.sessionId === id ||
+        run.handoffPlanner?.sessionId === id),
+  )
+}
+
+export function sessionProtection(
+  { id, metadata }: Candidate,
+  storeState: StoreSlice = useStore.getState(),
+): SessionProtection | null {
   const { projectId, componentId, kind, task } = metadata
   if (componentId === MAP_SCOPE)
     return { kind: 'detection', reason: 'Detection belongs to the whole project' }
-  const state = projectStateOf(projectId)
+  const state = projectStateOf(projectId, storeState)
   const { teams, runs } = useChatTeams.getState()
   const jobs = runs[projectId]
   if (state && isChatLead(projectId, state, id, task ?? null))
     return { kind: 'lead', reason: 'Chat resumes this conversation' }
-  if (
-    state &&
-    autoRuns(state).some(
-      ({ run }) =>
-        unfinished(run.status) &&
-        (autoSessions(run).includes(id) ||
-          autoJobSessions(run, jobs ?? []).includes(id) ||
-          run.sessionBrief?.sessionId === id ||
-          run.handoffPlanner?.sessionId === id),
-    )
-  )
+  if (state && isAutoOwned({ id, metadata }, storeState))
     return { kind: 'auto', reason: 'Auto is still using it' }
   if (teams[projectId]?.some((t) => leadStageSessions(t).includes(id)))
     return { kind: 'stage', reason: 'The Chat lead is waiting for it' }
@@ -62,8 +83,8 @@ export function sessionProtection({ id, metadata }: Candidate) {
   if (kind === 'agent') {
     if (
       !state ||
-      useStore.getState().remoteProjects.includes(projectId) ||
-      useStore.getState().drivenElsewhere[projectId]
+      storeState.remoteProjects.includes(projectId) ||
+      storeState.drivenElsewhere[projectId]
     )
       return {
         kind: 'unknown',

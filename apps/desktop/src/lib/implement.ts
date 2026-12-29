@@ -8,6 +8,7 @@ import {
   type TerminalSpec,
 } from '../types'
 import { startTerminal } from './sessions'
+import { sessionProtection } from './sessionProtection'
 
 /** A blank command, typed in the terminal's own editor. */
 export const CUSTOM: DeviceManifest = {
@@ -56,19 +57,21 @@ export function nextCopy(device: DeviceManifest, terminals: TerminalSpec[]): Dev
 /**
  * A saved copy of this agent on the component that this task isn't showing and isn't running, so
  * adding the agent again reuses it instead of saving one more copy to the map for every worktree.
+ * Finished copies still in Build keep their conversation until dismissed or discarded.
  */
 function idleCopy(componentId: string, device: DeviceManifest) {
   const s = useStore.getState()
   const terminals = s.nodes.find((n) => n.id === componentId)?.data.terminals ?? []
   return terminals.find((t) => {
     const sid = sessionId(componentId, t.id, s.activeTask)
-    // Shown in this task as an added, kept (exited) or revealed tile, or running: not idle.
+    const session = s.sessions[sid]
+    if (!matching([t], device) || session?.running || s.revealed?.sid === sid) return false
+    const record = s.sessionRecords?.find((r) => r.id === sid)
+    if (record && sessionProtection(record)) return false
+    // Shown in this task as an added or kept tile (including folded finished ones): not idle.
     return (
-      matching([t], device) &&
       !s.componentTerminals.some((a) => a.componentId === componentId && a.terminalId === t.id) &&
-      !s.keptTerminals.includes(sid) &&
-      s.revealed?.sid !== sid &&
-      !s.sessions[sid]?.running
+      !s.keptTerminals.includes(sid)
     )
   })
 }

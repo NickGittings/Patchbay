@@ -125,4 +125,5 @@ test('only unviewed, finished tiles fold and unseen failures stay visible', () =
   expect(foldsTile(entry, exit, null, 'sid', {}, [])).toBe(false)
   expect(foldsTile(entry, exit, null, null, { sid: 'all' }, [])).toBe(false)
   expect(foldsTile(entry, exit, null, null, {}, ['sid'])).toBe(false)
+  expect(foldsTile(entry, { running: false, exitedMs: 5 }, null, null, {}, [], ['sid'])).toBe(true)
 })

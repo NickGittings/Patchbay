@@ -20,16 +20,35 @@ export default function DiscardTerminalsDialog({
   const [generations] = useState(
     () => new Map(entries.map(({ sid }) => [sid, useStore.getState().sessions[sid]?.generation])),
   )
+  // Running entries listed for visibility must not auto-select if they exit while open.
+  const [startedRunning] = useState(
+    () =>
+      new Set(
+        entries
+          .filter(({ sid }) => {
+            const s = useStore.getState()
+            const session = s.sessions[sid]
+            const record = s.sessionRecords.find((r) => r.id === sid)
+            return (
+              !!session?.running ||
+              !!session?.disconnected ||
+              (record ? finishedProtection(record, s)?.kind === 'running' : false)
+            )
+          })
+          .map(({ sid }) => sid),
+      ),
+  )
   useChatTeams()
   const reasons = useStore(
-    useShallow(() =>
+    useShallow((s) =>
       entries.map(({ sid }) => {
-        const record = records.find((r) => r.id === sid)
+        const record = s.sessionRecords.find((r) => r.id === sid)
         if (!record) return 'Waiting for session details'
-        const protection = finishedProtection(record)
+        const protection = finishedProtection(record, s)
         if (protection) return protection.reason
-        if (generations.get(sid) !== useStore.getState().sessions[sid]?.generation)
+        if (generations.get(sid) !== s.sessions[sid]?.generation)
           return 'This terminal has restarted'
+        if (startedRunning.has(sid)) return 'Finished after this dialog opened'
         return undefined
       }),
     ),
@@ -37,6 +56,13 @@ export default function DiscardTerminalsDialog({
   const selected = entries.flatMap(({ sid }, i) =>
     reasons[i] || excluded.includes(sid) ? [] : records.filter((r) => r.id === sid),
   )
+  const hasCheckResults = useStore((s) => {
+    const ids = new Set(selected.map((r) => r.id))
+    return entries.some(
+      ({ sid, terminal }) =>
+        ids.has(sid) && terminal.kind === 'task' && s.sessions[sid]?.exitCode !== undefined,
+    )
+  })
   const confirm = async () => {
     setBusy(true)
     try {
@@ -70,8 +96,9 @@ export default function DiscardTerminalsDialog({
       }
     >
       <p>
-        Selected terminals will lose their output and the option to resume. Terminals saved on the
-        map stay there.
+        Selected terminals will lose their output and the option to resume
+        {hasCheckResults ? ', and checks will show as not run' : ''}. Terminals saved on the map
+        stay there.
       </p>
       {entries.map(({ sid, label, terminal }, i) => (
         <label key={sid} className="row">

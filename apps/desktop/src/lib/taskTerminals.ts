@@ -114,12 +114,13 @@ export function finished(session?: SessionState) {
 }
 
 export function foldsTile(
-  { sid, terminal }: TaskTerminal,
+  { sid, terminal }: Pick<TaskTerminal, 'sid' | 'terminal'>,
   session: SessionState | undefined,
   active: string | null,
   maximized: string | null,
   pins: Record<string, string>,
   expanded: readonly string[],
+  collapsed: readonly string[] = [],
 ) {
   return (
     finished(session) &&
@@ -127,6 +128,6 @@ export function foldsTile(
     sid !== maximized &&
     !(sid in pins) &&
     !expanded.includes(sid) &&
-    !terminalStatus(terminal.kind, session).unseenSince
+    (collapsed.includes(sid) || !terminalStatus(terminal.kind, session).unseenSince)
   )
 }

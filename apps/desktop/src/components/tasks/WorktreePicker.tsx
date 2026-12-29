@@ -30,6 +30,7 @@ import { planTerminals } from '../../lib/plan'
 import { selectPanel } from '../../lib/rail'
 import { activityLabel, unseenFinished } from '../../lib/taskActions'
 import { shownInBuild } from '../../lib/launchNotice'
+import { foldsTile } from '../../lib/taskTerminals'
 import { useClockTick } from '../../lib/clock'
 import { focusTerminal } from '../../lib/terminals'
 import { refreshTasks, removeTask, seedNewTask } from '../../lib/tasks'
@@ -342,9 +343,29 @@ function WorktreeRow({
               )
             }),
           ]
-          // The open tab stays when it already shows one of the component's terminals.
-          if (sids.length && !sids.some((sid) => shownInBuild(current, sid)))
-            current.showBuildTab(sids[0])
+          // The open tab stays when it already shows one of the component's unfolded terminals.
+          const isFolded = (sid: string) => {
+            const parsed = parseSessionId(sid)
+            const terminal =
+              current.nodes
+                .find((n) => n.id === parsed.componentId)
+                ?.data.terminals.find((t) => t.id === parsed.terminalId) ??
+              current.runtimeTerminals[sid]?.terminal
+            if (!terminal) return false
+            return foldsTile(
+              { terminal, sid },
+              current.sessions[sid],
+              current.activeSession,
+              current.maximizedTerminal,
+              current.buildPins,
+              current.expandedTerminals,
+              current.collapsedTerminals,
+            )
+          }
+          const visible = sids.filter((sid) => !isFolded(sid))
+          const candidates = visible.length ? visible : sids
+          if (candidates.length && !candidates.some((sid) => shownInBuild(current, sid)))
+            current.showBuildTab(candidates[0])
         }}
       >
         <span className="kind-dot" style={{ background: KIND_COLOR[node.data.kind] }} />

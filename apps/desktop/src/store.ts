@@ -368,13 +368,15 @@ interface State {
   utilityPanel: UtilityPanel | null
   /** Remount an already open Auto draft when a story supplies a new goal. */
   autoDraftVersion: number
-  /**
-   * Sessions Build keeps tiling after they exit, until their tile is closed: ones revealed,
-   * failed, or exited while active (UI only).
-   */
+  /** Finished Build tiles temporarily expanded or collapsed for the current visit (UI only). */
   expandedTerminals: string[]
+  collapsedTerminals: string[]
   expandTerminalTile: (id: string) => void
   collapseTerminalTile: (id: string) => void
+  /**
+   * Sessions Build keeps after they exit or are interrupted, until dismissed or discarded (see
+   * `docs/architecture/frontend-terminals.md#finished-terminals-in-build`).
+   */
   keptTerminals: string[]
   /** Explicit merge selection and Hide state survive Review remounts, per project. */
   reviewAgents: Record<string, { sid: string; hidden: boolean }>
@@ -821,17 +823,29 @@ const createState: StateCreator<State> = (set, get) => ({
         : { keptTerminals: [...s.keptTerminals, id] },
     ),
   expandedTerminals: [],
+  collapsedTerminals: [],
   expandTerminalTile: (id) =>
-    set((s) =>
-      s.expandedTerminals.includes(id) ? s : { expandedTerminals: [...s.expandedTerminals, id] },
-    ),
+    set((s) => ({
+      expandedTerminals: s.expandedTerminals.includes(id)
+        ? s.expandedTerminals
+        : [...s.expandedTerminals, id],
+      collapsedTerminals: s.collapsedTerminals.includes(id)
+        ? s.collapsedTerminals.filter((k) => k !== id)
+        : s.collapsedTerminals,
+    })),
   closeTerminalTile: (id) => {
     get().collapseTerminalTile(id)
-    set((s) => ({ keptTerminals: s.keptTerminals.filter((k) => k !== id) }))
+    set((s) => ({
+      keptTerminals: s.keptTerminals.filter((k) => k !== id),
+      collapsedTerminals: s.collapsedTerminals.filter((k) => k !== id),
+    }))
   },
   collapseTerminalTile: (id) =>
     set((s) => ({
       expandedTerminals: s.expandedTerminals.filter((k) => k !== id),
+      collapsedTerminals: s.collapsedTerminals.includes(id)
+        ? s.collapsedTerminals
+        : [...s.collapsedTerminals, id],
       revealed: s.revealed?.sid === id ? null : s.revealed,
       maximizedTerminal: s.maximizedTerminal === id ? null : s.maximizedTerminal,
       activeSession: s.activeSession === id ? null : s.activeSession,
@@ -1388,6 +1402,10 @@ const createState: StateCreator<State> = (set, get) => ({
         st.running && s.expandedTerminals.includes(id)
           ? s.expandedTerminals.filter((k) => k !== id)
           : s.expandedTerminals,
+      collapsedTerminals:
+        st.running && s.collapsedTerminals.includes(id)
+          ? s.collapsedTerminals.filter((k) => k !== id)
+          : s.collapsedTerminals,
       inputFailures:
         s.inputFailures[id] && st.generation !== s.sessions[id]?.generation
           ? { ...s.inputFailures, [id]: undefined }

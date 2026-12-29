@@ -8,7 +8,7 @@ import { readOnlyLeadEnabled } from './leadReadOnly'
 import { beginAgentChat, claimAgentChat, endAgentChat } from './agentChats'
 import { leadTileClosed, withClosedLead } from './simple'
 import { sessionLive } from './sessionList'
-import { sessionProtection } from './sessionProtection'
+import { isAutoOwned, isUnknownProtection, sessionProtection } from './sessionProtection'
 import { launchedRun, logLaunch } from './simpleActions'
 import { requireProviderAuth } from './providerAuth'
 import { waitForSetup } from './worktreeSetup'
@@ -1065,9 +1065,15 @@ function dropRuntimeTerminal(sid: string) {
  * Take a terminal out of the active task. A root or retained terminal is also stopped and its
  * service record forgotten, or the next reconcile would bring it back as a retained tile. A saved
  * component terminal just stops and stays on the map. The Chat lead stops too but keeps its
- * record, so Chat's next message resumes the same conversation.
+ * record, so Chat's next message resumes the same conversation. `before` carries the protection
+ * shown to the user before confirmation so a race clearing it cannot discard promised state.
  */
-export async function removeTaskTerminal(componentId: string, terminalId: string, sid: string) {
+export async function removeTaskTerminal(
+  componentId: string,
+  terminalId: string,
+  sid: string,
+  before?: { protected?: boolean; autoOwned?: boolean },
+) {
   const s = useStore.getState()
   // Detection belongs to the project and tiles in every worktree: closing its tile stops it but
   // keeps its record (and the preset it ran), which detection reads back.
@@ -1097,19 +1103,22 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
     },
   }
   const protection = sessionProtection(record)
-  const keepsRecord = saved || !!protection
-  if (protection?.kind !== 'auto') s.removeTaskTerminal(componentId, terminalId, identity)
-  if (protection?.kind === 'lead')
+  const auto = protection?.kind === 'auto' || isAutoOwned(record) || !!before?.autoOwned
+  const keepsRecord = saved || auto || !!protection || !!before?.protected
+  if (!auto) s.removeTaskTerminal(componentId, terminalId, identity)
+  if (protection?.kind === 'lead' && !auto)
     markLeadClosed(record.metadata.projectId, s, sid, record.metadata.task ?? null)
-  // An exited run Build kept for its output leaves with its tile.
-  closeTile(sid)
-  dropRuntimeTerminal(sid)
+  // An exited run Build kept for its output leaves with its tile, unless Auto still owns it.
+  if (!auto) {
+    closeTile(sid)
+    dropRuntimeTerminal(sid)
+  }
   try {
+    await cancelPreparing(sid)
     if (keepsRecord) {
       if (useStore.getState().sessions[sid]?.running) await terminalStop(sid)
       return
     }
-    await cancelPreparing(sid)
     if (!(await stopAndWait(sid, 'Terminal is still stopping; remove it again.'))) return
     if (sessionMetadata.has(sid) && !sessionProtection(record)) await forgetSessionRecord(sid)
   } catch (e) {
@@ -1117,9 +1126,9 @@ export async function removeTaskTerminal(componentId: string, terminalId: string
   }
 }
 
-export function finishedProtection(record: SessionRecord) {
+export function finishedProtection(record: SessionRecord, storeState = useStore.getState()) {
   const { id } = record
-  const session = useStore.getState().sessions[id]
+  const session = storeState.sessions[id]
   if (launching(id) || session?.disconnected || (session?.running ?? sessionLive(record)))
     return { kind: 'running', reason: 'Still running' }
   if (
@@ -1128,17 +1137,27 @@ export function finishedProtection(record: SessionRecord) {
     record.snapshot.generation !== session.generation
   )
     return { kind: 'changed', reason: 'This terminal has restarted' }
-  return sessionProtection(record)
+  return sessionProtection(record, storeState)
 }
 
-export async function forgetFinished(record: SessionRecord) {
-  const { id } = record
+export async function forgetFinished(record: SessionRecord, { allowUnknown = false } = {}) {
+  const {
+    id,
+    metadata: { componentId, terminalId, projectId, task },
+  } = record
   const protection = finishedProtection(record)
-  if (protection) throw new Error(protection.reason)
+  if (protection && !(allowUnknown && isUnknownProtection(protection)))
+    throw new Error(protection.reason)
   if (closingSessions.has(id)) throw new Error('Already closing')
   closingSessions.add(id)
   try {
     await forgetSessionRecord(id)
+    if (componentId === TASK_ROOT_SCOPE || !isReservedScope(componentId))
+      useStore
+        .getState()
+        .removeTaskTerminal(componentId, terminalId, { projectId, task: task ?? null })
+    closeTile(id)
+    dropRuntimeTerminal(id)
   } finally {
     closingSessions.delete(id)
   }
@@ -1146,18 +1165,15 @@ export async function forgetFinished(record: SessionRecord) {
 
 export async function discardFinished(records: SessionRecord[]) {
   const failures: string[] = []
+  const discarded: string[] = []
   for (const record of records) {
     const {
       id,
-      metadata: { componentId, terminalId, projectId, task, name },
+      metadata: { name },
     } = record
     try {
       await forgetFinished(record)
-      useStore
-        .getState()
-        .removeTaskTerminal(componentId, terminalId, { projectId, task: task ?? null })
-      closeTile(id)
-      dropRuntimeTerminal(id)
+      discarded.push(id)
     } catch (e) {
       failures.push(name + ' — ' + String(e))
     }
@@ -1167,6 +1183,8 @@ export async function discardFinished(records: SessionRecord[]) {
   } catch (e) {
     failures.push('Session refresh failed — ' + String(e))
   }
+  // A list already being read may predate the forget and bring back the runtime entry.
+  for (const id of discarded) dropRuntimeTerminal(id)
   if (failures.length) throw new Error('Could not discard ' + failures.join(', '))
 }
 
@@ -1186,21 +1204,25 @@ export async function closeSession(record: SessionRecord) {
   closingSessions.add(sid)
   try {
     const before = sessionProtection(record)
+    const autoBefore = before?.kind === 'auto' || isAutoOwned(record)
     await cancelPreparing(sid)
     // A launch between its stop and its start has no process yet, so would outlive the stop.
     await Promise.allSettled([restarting.get(sid), starting.get(sid)])
     await stopAndWait(sid, `${metadata.name} is still stopping. Try closing it again.`)
     // Its owner may have changed while it stopped; either one still reads the record.
     const now = sessionProtection(record)
+    const autoNow = now?.kind === 'auto' || isAutoOwned(record)
     const lead = [before, now].some((p) => p?.kind === 'lead')
-    const auto = [before, now].some((p) => p?.kind === 'auto')
+    const auto = autoBefore || autoNow
     const state = projectStateOf(projectId)
     // Only once it has stopped, so a failed close leaves the terminal where it was.
-    if (lead && state) markLeadClosed(projectId, state, sid, task)
+    if (lead && !auto && state) markLeadClosed(projectId, state, sid, task)
     if (inWorktree && !auto)
       useStore.getState().removeTaskTerminal(componentId, terminalId, { projectId, task })
-    closeTile(sid)
-    dropRuntimeTerminal(sid)
+    if (!auto) {
+      closeTile(sid)
+      dropRuntimeTerminal(sid)
+    }
     const keepsRecord = before || now || (!inWorktree && componentId !== PLAN_SCOPE)
     if (!keepsRecord) await forgetSessionRecord(sid)
     // A list already being read may predate this close and bring back its row and tile.
@@ -1506,16 +1528,17 @@ export function hydrateSession(
         if (!current()) return null
         // A run that ended mid-TUI must not leave this window's xterm in its modes.
         if (replay && !snapshot.running) restoreModes(sid)
-        const prev = useStore.getState().sessions[sid]
-        useStore.getState().setSession(
-          sid,
-          sessionFromSnapshot(
-            useStore.getState().sessions[sid],
-            snapshot,
-            useStore.getState().sessionRecords.find((r) => r.id === sid),
-          ),
+        const s = useStore.getState()
+        const prev = s.sessions[sid]
+        const next = sessionFromSnapshot(
+          prev,
+          snapshot,
+          s.sessionRecords.find((r) => r.id === sid),
         )
+        s.setSession(sid, next)
         noticeRejection(sid, prev)
+        if (prev?.running && !next.running && !exitOfClosedRun(sid, snapshot.generation))
+          s.keepTerminal(sid)
       }
       if (!current()) return null
       rememberReplySnapshot(sid, snapshot)
@@ -1676,14 +1699,20 @@ async function fetchReplies(record: SessionRecord) {
     )
       return
     const prev = s.sessions[record.id]
-    if ((prev?.generation ?? 0) <= snapshot.generation)
-      s.setSession(
-        record.id,
+    if ((prev?.generation ?? 0) <= snapshot.generation) {
+      if (prev?.generation === snapshot.generation) {
         // The same run keeps what this window has of it; a newer one comes whole from the snapshot.
-        prev?.generation === snapshot.generation
-          ? { ...prev, replies: hydrateReplies(prev, snapshot.generation, snapshot.replies) }
-          : sessionFromSnapshot(prev, snapshot, record),
-      )
+        s.setSession(record.id, {
+          ...prev,
+          replies: hydrateReplies(prev, snapshot.generation, snapshot.replies),
+        })
+      } else {
+        const next = sessionFromSnapshot(prev, snapshot, record)
+        s.setSession(record.id, next)
+        if (prev?.running && !next.running && !exitOfClosedRun(record.id, snapshot.generation))
+          s.keepTerminal(record.id)
+      }
+    }
     rememberReplySnapshot(record.id, snapshot)
     persistReplies(record.id, snapshot.generation, snapshot.replies ?? [], record)
   } catch {
@@ -1716,6 +1745,9 @@ export function reconcileSessions(force = true): Promise<void> {
       if (!!status.outdated !== !!useStore.getState().serviceOutdated)
         useStore.setState({ serviceOutdated: !!status.outdated })
       const own = ownProjectId()
+      const beforeState = useStore.getState()
+      const before = beforeState.sessionRecords
+      const beforeSessions = beforeState.sessions
       const records = (await sessionsList()).filter((r) => !own || r.metadata.projectId === own)
       const current = useStore.getState()
       const changed = status.instanceId !== current.serviceInstance
@@ -1736,11 +1768,51 @@ export function reconcileSessions(force = true): Promise<void> {
       )
       for (const sid of missing) if (unlisted.has(sid)) forgetSession(sid)
       unlisted = missing
+      // Remove worktree tiles of records forgotten elsewhere (e.g. Sessions > Forget in another
+      // window) before `withoutForgotten` clears their session state, or a folded shell would
+      // unfold and auto-start. Compare against `before` and keep records added, updated, or still
+      // launching while the list was in flight so a stale list cannot drop a concurrent launch.
+      const beforeById = new Map(before.map((r) => [r.id, r]))
+      const currentById = new Map(current.sessionRecords.map((r) => [r.id, r]))
+      const relaunched = (r: SessionRecord) => {
+        const latest = currentById.get(r.id)
+        if (!latest) return false
+        return (
+          (current.sessions[r.id]?.generation ?? -1) >
+            Math.max(beforeSessions[r.id]?.generation ?? -1, r.snapshot?.generation ?? -1) ||
+          (latest.snapshot?.generation ?? -1) > (r.snapshot?.generation ?? -1) ||
+          (latest.requestIds?.at(-1) !== undefined &&
+            latest.requestIds?.at(-1) !== r.requestIds?.at(-1))
+        )
+      }
+      const kept = changed
+        ? []
+        : current.sessionRecords.filter((r) => {
+            if (listed.has(r.id) || (own && r.metadata.projectId !== own)) return false
+            const prev = beforeById.get(r.id)
+            return !prev || relaunched(prev) || launching(r.id)
+          })
+      const nextRecords = kept.length ? [...records, ...kept] : records
+      const forgotten = changed
+        ? []
+        : before.filter((r) => !listed.has(r.id) && !launching(r.id) && !relaunched(r))
+      for (const r of forgotten) {
+        // The service drops a never-started record if its first spawn fails; keep its tile to retry.
+        if (!r.snapshot && beforeSessions[r.id]?.generation === undefined) continue
+        const {
+          id,
+          metadata: { componentId, terminalId, projectId, task },
+        } = r
+        if (componentId === TASK_ROOT_SCOPE || !isReservedScope(componentId))
+          current.removeTaskTerminal(componentId, terminalId, { projectId, task: task ?? null })
+        current.closeTerminalTile(id)
+        dropRuntimeTerminal(id)
+      }
       useStore.setState((s) => ({
         serviceConnected: reconnecting ? false : current.serviceConnected,
         serviceInstance: status.instanceId,
-        sessionRecords: records,
-        sessions: withoutForgotten(s.sessions, current.sessionRecords, records),
+        sessionRecords: nextRecords,
+        sessions: withoutForgotten(s.sessions, changed ? before : forgotten, nextRecords),
       }))
       // Apply every record before awaiting anything, so events that arrive while
       // sessions hydrate aren't overwritten by this (by then older) list.
@@ -1772,6 +1844,8 @@ export function reconcileSessions(force = true): Promise<void> {
           ) {
             current.setSession(r.id, next)
             noticeRejection(r.id, prev)
+            if (prev?.running && !next.running && !exitOfClosedRun(r.id, snapshot.generation))
+              current.keepTerminal(r.id)
           }
         }
         // A live reply may have preceded its metadata or the chat's planner claim. Persist again

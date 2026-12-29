@@ -2,7 +2,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { useStore } from '../store'
 import { MAP_SCOPE } from '../types'
 import { useChatTeams } from './chatTeams'
-import { sessionProtection } from './sessionProtection'
+import { isAutoOwned, isUnknownProtection, sessionProtection } from './sessionProtection'
 
 vi.mock('./sessions', () => ({}))
 const agent = { id: 'a', metadata: { projectId: 'p', componentId: 'api', kind: 'agent' as const } }
@@ -83,4 +83,16 @@ test('unknown ownership blocks agents until loaded locally', () => {
   expect(check()).toBe('unknown')
   useStore.setState({ remoteProjects: [], project: null })
   expect(check()).toBe('unknown')
+  expect(isUnknownProtection({ kind: 'unknown' })).toBe(true)
+  expect(isUnknownProtection({ kind: 'loading' })).toBe(true)
+  expect(isUnknownProtection({ kind: 'auto' })).toBe(false)
+})
+
+test('isAutoOwned stays true even when lead protection wins', () => {
+  useStore.setState({
+    simple: { selectedAgent: 'a' } as never,
+    auto: { status: 'paused', sessionId: 'a' } as never,
+  })
+  expect(check()).toBe('lead')
+  expect(isAutoOwned(agent)).toBe(true)
 })

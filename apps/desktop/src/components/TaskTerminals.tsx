@@ -1,7 +1,8 @@
+import { useShallow } from 'zustand/react/shallow'
 import FinishedTerminals from './FinishedTerminals'
 import DiscardTerminalsDialog from './DiscardTerminalsDialog'
 import { terminalSeen } from '../lib/ipc'
-import { sessionProtection } from '../lib/sessionProtection'
+import { isAutoOwned, isUnknownProtection, sessionProtection } from '../lib/sessionProtection'
 import { taskRuns } from '../lib/chatTeams'
 import { settledSessions } from '../lib/settledSessions'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
@@ -52,14 +53,37 @@ export default function TaskTerminals({
   const hasMaximized = entries.some((e) => e.sid === maximized && inTab(e))
   const [discard, setDiscard] = useState<TabbedTerminal[]>()
   const done = entries.filter((e) => finished(sessions[e.sid]))
-  const unseen = done
+  const unseenKey = done
     .filter((e) => terminalStatus(e.terminal.kind, sessions[e.sid]).unseenSince)
     .map((e) => e.sid)
+    .join('\n')
   useEffect(() => {
+    const unseen = unseenKey ? unseenKey.split('\n') : []
     for (const id of unseen)
       if (!previousUnseen.current.includes(id)) useStore.getState().expandTerminalTile(id)
     previousUnseen.current = unseen
-  }, [unseen])
+  }, [unseenKey])
+  const tileState = useStore(
+    useShallow((s) => {
+      const out: Record<string, string> = {}
+      for (const entry of entries) {
+        const { sid, componentId, terminal } = entry
+        const { task, projectId } = parseSessionId(sid)
+        const record = records.find((r) => r.id === sid)
+        const candidate = record ?? {
+          id: sid,
+          metadata: { projectId, componentId, task, kind: terminal.kind },
+        }
+        const p = sessionProtection(candidate, s)
+        const auto = p?.kind === 'auto' || isAutoOwned(candidate, s)
+        const saved = s.nodes.some(
+          (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminal.id),
+        )
+        out[sid] = [p?.kind ?? '', p?.reason ?? '', auto ? '1' : '0', saved ? '1' : '0'].join('\0')
+      }
+      return out
+    }),
+  )
   const empty = !entries.some(inTab) && BUILD_TABS.find((t) => t.id === tab)
   // A tile keeps its tab from the first edit of its command until Done, a start or a reveal.
   const finishEditing = (sid: string) => {
@@ -71,7 +95,13 @@ export default function TaskTerminals({
       if (sessions[sid]?.running) useStore.getState().releaseBuildTile(sid)
   }, [pins, sessions])
   // Leaving Build or the worktree closes its editors.
-  useEffect(() => () => useStore.setState({ buildPins: {}, expandedTerminals: [] }), [])
+  useEffect(
+    () => () => {
+      previousUnseen.current = []
+      useStore.setState({ buildPins: {}, expandedTerminals: [], collapsedTerminals: [] })
+    },
+    [],
+  )
   const tile = (entry: TabbedTerminal) => {
     const { terminal, sid, componentId, label } = entry
     const { task, projectId } = parseSessionId(sid)
@@ -90,12 +120,15 @@ export default function TaskTerminals({
     // Detection runs for the project, so closing its tile reaches every worktree.
     const project = componentId === MAP_SCOPE
     const exited = finished(session)
-    const protection = sessionProtection(
-      record ?? { id: sid, metadata: { projectId, componentId, task, kind: terminal.kind } },
+    const [kind = '', reason = '', autoFlag = '0', savedFlag = '0'] = (tileState[sid] ?? '').split(
+      '\0',
     )
-    const saved = s.nodes.some(
-      (n) => n.id === componentId && n.data.terminals.some((t) => t.id === terminal.id),
-    )
+    const protection = kind ? { kind, reason } : null
+    const autoOwned = autoFlag === '1'
+    const saved = savedFlag === '1'
+    const protectedDismissible =
+      exited && !!protection && !autoOwned && !isUnknownProtection(protection)
+    const canDismiss = protectedDismissible || (exited && saved && !protection && !autoOwned)
     const warning = protection
       ? 'Its record will be kept. ' + protection.reason
       : saved
@@ -166,7 +199,25 @@ export default function TaskTerminals({
               <RailIcon name="settings" size={14} />
             </button>
           )}
-          {exited && (
+          {canDismiss && (
+            <button
+              title={
+                protection
+                  ? 'Dismiss from Build — its record is kept. ' + protection.reason
+                  : 'Dismiss from Build — its record stays with the map terminal.'
+              }
+              onClick={() => {
+                setEditing((open) => open.filter((id) => id !== sid))
+                void removeTaskTerminal(componentId, terminal.id, sid, {
+                  protected: !!protection,
+                  autoOwned,
+                })
+              }}
+            >
+              Dismiss
+            </button>
+          )}
+          {exited && !protectedDismissible && (
             <button disabled={!record} onClick={() => setDiscard([entry])}>
               Discard…
             </button>
@@ -184,13 +235,16 @@ export default function TaskTerminals({
             }
             onClick={async () => {
               if (exited) {
-                void terminalSeen(sid).catch(() => {})
+                void terminalSeen(sid).catch((e) =>
+                  useStore.getState().setMessage(String(e), undefined, undefined, 'error'),
+                )
                 setEditing((open) => open.filter((id) => id !== sid))
                 s.collapseTerminalTile(sid)
                 return
               }
+              const shown = session?.running ? { protected: !!protection, autoOwned } : undefined
               if (
-                session?.running &&
+                shown &&
                 !(await confirmAction(
                   project
                     ? {
@@ -198,10 +252,10 @@ export default function TaskTerminals({
                         message: `${terminal.name} runs for the whole project. Stop it in every worktree? ${warning}`,
                         confirmLabel: 'Stop detection',
                       }
-                    : protection?.kind === 'auto'
+                    : autoOwned
                       ? {
                           title: `Stop ${terminal.name}?`,
-                          message: `Its terminal and record will be kept. ${protection.reason}.`,
+                          message: 'Its terminal and record will be kept. Auto is still using it.',
                           confirmLabel: 'Stop',
                         }
                       : {
@@ -213,7 +267,7 @@ export default function TaskTerminals({
               )
                 return
               setEditing((open) => open.filter((id) => id !== sid))
-              void removeTaskTerminal(componentId, terminal.id, sid)
+              void removeTaskTerminal(componentId, terminal.id, sid, shown)
             }}
           >
             <RailIcon name="close" size={14} />
@@ -270,9 +324,13 @@ export default function TaskTerminals({
           entries={entries.filter((e) => inTab(e) && e.folded)}
           onDiscard={() =>
             setDiscard(
-              done.filter(
-                (e) => e.componentId === MAP_SCOPE || parseSessionId(e.sid).task === taskId,
-              ),
+              entries.filter((e) => {
+                const session = sessions[e.sid]
+                return (
+                  (e.componentId === MAP_SCOPE || parseSessionId(e.sid).task === taskId) &&
+                  (finished(session) || !!session?.running || !!session?.disconnected)
+                )
+              }),
             )
           }
         />

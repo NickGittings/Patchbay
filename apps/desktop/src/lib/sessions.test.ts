@@ -11,6 +11,7 @@ import {
   STACK_AGENT_TERMINAL,
   PLAN_SCOPE,
   TASK_ROOT_SCOPE,
+  WORKER_SCOPE,
   sessionId,
   REVIEW_SCOPE,
   type Project,
@@ -2538,4 +2539,582 @@ test('a confirmation for an older run cannot forget a newly exited run', async (
   useStore.getState().setSession(record.id, { generation: 2, running: false })
   await expect(forgetFinished(record)).rejects.toThrow('restarted')
   expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test('removing a protected Build tile still cancels its preparing request', async () => {
+  const { preparingBuilds } = await import('./buildTransition')
+  const sid = sessionId(TASK_ROOT_SCOPE, 'worker', null, 'p')
+  useStore.setState({ auto: { status: 'paused', sessionId: sid } as never })
+  preparingBuilds.set(sid, { projectId: 'p', task: null, requestId: 'prep-auto' })
+  try {
+    await removeTaskTerminal(TASK_ROOT_SCOPE, 'worker', sid)
+  } finally {
+    preparingBuilds.delete(sid)
+  }
+  expect(ipc.buildControl).toHaveBeenCalledWith('p', null, {
+    kind: 'cancel',
+    requestId: 'prep-auto',
+  })
+})
+
+test('stopping a running Auto runtime terminal keeps its Build tile and record', async () => {
+  const sid = sessionId(WORKER_SCOPE, 'sub', null, 'p')
+  useStore.setState({
+    auto: { status: 'paused', inputSessionId: sid } as never,
+    sessions: { [sid]: { running: true, generation: 1 } },
+    keptTerminals: [sid],
+    runtimeTerminals: {
+      [sid]: {
+        projectId: 'p',
+        taskId: null,
+        componentId: WORKER_SCOPE,
+        terminal: { id: 'sub', name: 'Sub', command: 'claude', kind: 'agent' },
+      },
+    },
+  })
+  await removeTaskTerminal(WORKER_SCOPE, 'sub', sid)
+  expect(ipc.terminalStop).toHaveBeenCalledWith(sid)
+  expect(useStore.getState().keptTerminals).toContain(sid)
+  expect(useStore.getState().runtimeTerminals[sid]).toBeDefined()
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test('a Chat lead that Auto also owns keeps its worktree terminal on remove and close', async () => {
+  const r = railRecord(TASK_ROOT_SCOPE, 'lead', { kind: 'agent' })
+  useStore.setState({
+    rootTerminals: [{ id: 'lead', name: 'Lead', command: 'claude', kind: 'agent' }],
+    simple: { selectedAgent: r.id } as never,
+    auto: { status: 'paused', sessionId: r.id } as never,
+    sessionRecords: [r],
+    sessions: { [r.id]: { running: true, generation: 1 } },
+    keptTerminals: [r.id],
+  })
+  await removeTaskTerminal(TASK_ROOT_SCOPE, 'lead', r.id)
+  expect(useStore.getState().rootTerminals).toHaveLength(1)
+  expect(useStore.getState().keptTerminals).toContain(r.id)
+  await closeSession(r)
+  expect(useStore.getState().rootTerminals).toHaveLength(1)
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test('reconcile keeps a terminal when it moves from running to exited or interrupted', async () => {
+  const exitedSid = sessionId('web', 'dev', null, 'p')
+  const interruptedSid = sessionId('web', 'build', null, 'p')
+  useStore.setState({
+    serviceInstance: 'test',
+    chatMode: false,
+    sessions: {
+      [exitedSid]: { running: true, generation: 1 },
+      [interruptedSid]: { running: true, generation: 2 },
+    },
+  })
+  vi.mocked(ipc.sessionsList).mockResolvedValue([
+    {
+      id: exitedSid,
+      metadata: {
+        projectId: 'p',
+        componentId: 'web',
+        terminalId: 'dev',
+        name: 'Dev',
+        kind: 'shell',
+      },
+      spec: { command: 'npm run dev', cwd: '/p' },
+      snapshot: { ...snapshot(false), generation: 1, exitCode: 0, exitedMs: 10 },
+      history: [],
+    },
+    {
+      id: interruptedSid,
+      metadata: {
+        projectId: 'p',
+        componentId: 'web',
+        terminalId: 'build',
+        name: 'Build',
+        kind: 'shell',
+      },
+      spec: { command: 'npm run build', cwd: '/p' },
+      snapshot: { ...snapshot(false), generation: 2 },
+      interrupted: true,
+      history: [],
+    },
+  ] as unknown as Awaited<ReturnType<typeof ipc.sessionsList>>)
+  const { reconcileSessions } = await import('./sessions')
+  await reconcileSessions()
+  expect(useStore.getState().keptTerminals).toContain(exitedSid)
+  expect(useStore.getState().keptTerminals).toContain(interruptedSid)
+})
+
+test('closeSession keeps an Auto-owned runtime terminal tile and record', async () => {
+  const r = railRecord(WORKER_SCOPE, 'sub', { kind: 'agent' })
+  useStore.setState({
+    auto: { status: 'paused', inputSessionId: r.id } as never,
+    sessionRecords: [r],
+    sessions: { [r.id]: { running: true, generation: 1 } },
+    keptTerminals: [r.id],
+    runtimeTerminals: {
+      [r.id]: {
+        projectId: 'p',
+        taskId: null,
+        componentId: WORKER_SCOPE,
+        terminal: { id: 'sub', name: 'Sub', command: 'claude', kind: 'agent' },
+      },
+    },
+  })
+  await closeSession(r)
+  expect(useStore.getState().keptTerminals).toContain(r.id)
+  expect(useStore.getState().runtimeTerminals[r.id]).toBeDefined()
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test('hydrateSession keeps a terminal that transitions from running to exited unless closed', async () => {
+  const exitedSid = sessionId('web', 'snap-exit', null, 'p')
+  const closedSid = sessionId('web', 'snap-closed', null, 'p')
+  useStore.setState({
+    chatMode: false,
+    keptTerminals: [closedSid],
+    sessions: {
+      [exitedSid]: { running: true, generation: 1 },
+      [closedSid]: { running: true, generation: 1 },
+    },
+  })
+  vi.mocked(ipc.terminalSnapshot)
+    .mockResolvedValueOnce({ ...snapshot(false), generation: 1, exitCode: 0, exitedMs: 10 })
+    .mockResolvedValueOnce({ ...snapshot(false), generation: 1, exitCode: 0, exitedMs: 10 })
+  await hydrateSession(exitedSid)
+  expect(useStore.getState().keptTerminals).toContain(exitedSid)
+
+  await removeTaskTerminal('web', 'snap-closed', closedSid)
+  expect(useStore.getState().keptTerminals).not.toContain(closedSid)
+  await hydrateSession(closedSid)
+  expect(useStore.getState().keptTerminals).not.toContain(closedSid)
+})
+
+test('forgetFinished allows unknown/loading only when opted in, and never allows known owners', async () => {
+  const unknown = railRecord(TASK_ROOT_SCOPE, 'old', { projectId: 'gone', kind: 'agent' })
+  useStore.setState({
+    sessionRecords: [unknown],
+    sessions: { [unknown.id]: { running: false, generation: 1 } },
+  })
+  await expect(forgetFinished(unknown)).rejects.toThrow(/can’t check/)
+  await forgetFinished(unknown, { allowUnknown: true })
+  expect(ipc.sessionForget).toHaveBeenCalledWith(unknown.id)
+
+  vi.mocked(ipc.sessionForget).mockClear()
+  const owned = railRecord(TASK_ROOT_SCOPE, 'auto', { kind: 'agent' })
+  useStore.setState({
+    auto: { status: 'paused', sessionId: owned.id } as never,
+    sessionRecords: [owned],
+    sessions: { [owned.id]: { running: false, generation: 1 } },
+  })
+  await expect(forgetFinished(owned, { allowUnknown: true })).rejects.toThrow(/Auto/)
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test('removeTaskTerminal and closeSession do not mark a Chat lead closed when Auto owns it', async () => {
+  const lead = railRecord(TASK_ROOT_SCOPE, 'lead', { kind: 'agent' })
+  useChatTeams.setState({
+    teams: { p: [{ task: null, lead: { sessionId: lead.id } } as never] },
+  })
+  useStore.setState({
+    serviceInstance: 'test',
+    auto: { status: 'paused', inputSessionId: lead.id } as never,
+    simple: { startedMs: 1, log: [], selectedAgent: lead.id },
+    sessionRecords: [lead],
+    sessions: { [lead.id]: { running: true, generation: 1 } },
+    keptTerminals: [lead.id],
+    runtimeTerminals: {
+      [lead.id]: {
+        projectId: 'p',
+        taskId: null,
+        componentId: TASK_ROOT_SCOPE,
+        terminal: { id: 'lead', name: 'Lead', command: 'claude', kind: 'agent' },
+      },
+    },
+  })
+  await removeTaskTerminal(TASK_ROOT_SCOPE, 'lead', lead.id)
+  expect(useStore.getState().simple?.closedLeads).toBeUndefined()
+  expect(useStore.getState().keptTerminals).toContain(lead.id)
+  expect(useStore.getState().runtimeTerminals[lead.id]).toBeDefined()
+
+  vi.mocked(ipc.sessionsList).mockResolvedValue([lead])
+  await closeSession(lead)
+  expect(useStore.getState().simple?.closedLeads).toBeUndefined()
+  expect(useStore.getState().keptTerminals).toContain(lead.id)
+  expect(useStore.getState().runtimeTerminals[lead.id]).toBeDefined()
+
+  // After exit, reconciling must keep the Auto-owned lead's runtime terminal.
+  vi.mocked(ipc.sessionsList).mockResolvedValue([
+    {
+      ...lead,
+      snapshot: { ...snapshot(false), generation: 1, exitCode: 0, exitedMs: 10 },
+      history: [],
+    },
+  ] as unknown as Awaited<ReturnType<typeof ipc.sessionsList>>)
+  const { reconcileSessions } = await import('./sessions')
+  await reconcileSessions()
+  expect(useStore.getState().runtimeTerminals[lead.id]).toBeDefined()
+})
+
+test('discardFinished drops runtimeTerminals again after reconcile', async () => {
+  const r = railRecord(WORKER_SCOPE, 'sub', { kind: 'agent' })
+  useStore.setState({
+    serviceInstance: 'test',
+    sessionRecords: [r],
+    sessions: { [r.id]: { running: false, generation: 1, exitCode: 0 } },
+    keptTerminals: [r.id],
+    runtimeTerminals: {
+      [r.id]: {
+        projectId: 'p',
+        taskId: null,
+        componentId: WORKER_SCOPE,
+        terminal: { id: 'sub', name: 'Sub', command: 'claude', kind: 'agent' },
+      },
+    },
+  })
+  vi.mocked(ipc.sessionsList).mockResolvedValue([
+    {
+      ...r,
+      snapshot: { ...snapshot(false), generation: 1, exitCode: 0, exitedMs: 10 },
+      history: [],
+    },
+  ] as unknown as Awaited<ReturnType<typeof ipc.sessionsList>>)
+  await discardFinished([r])
+  expect(ipc.sessionForget).toHaveBeenCalledWith(r.id)
+  expect(useStore.getState().runtimeTerminals[r.id]).toBeUndefined()
+})
+
+test('forgetFinished removes the worktree tile and runtime entry without touching saved map terminals', async () => {
+  const shell = railRecord('web', 'sh')
+  useStore.setState({
+    serviceInstance: 'test',
+    nodes: [
+      {
+        id: 'web',
+        position: { x: 0, y: 0 },
+        data: {
+          name: 'Web',
+          kind: 'frontend',
+          path: 'web',
+          terminals: [{ id: 'sh', name: 'Shell', command: '', kind: 'shell' }],
+        },
+      } as never,
+    ],
+    componentTerminals: [{ componentId: 'web', terminalId: 'sh' }],
+    sessionRecords: [shell],
+    sessions: { [shell.id]: { running: false, generation: 1, exitCode: 0 } },
+    keptTerminals: [shell.id],
+    runtimeTerminals: {
+      [shell.id]: {
+        projectId: 'p',
+        taskId: null,
+        componentId: 'web',
+        terminal: { id: 'sh', name: 'Shell', command: '', kind: 'shell' },
+      },
+    },
+  })
+  await forgetFinished(shell)
+  expect(ipc.sessionForget).toHaveBeenCalledWith(shell.id)
+  expect(useStore.getState().componentTerminals).toEqual([])
+  expect(useStore.getState().keptTerminals).not.toContain(shell.id)
+  expect(useStore.getState().runtimeTerminals[shell.id]).toBeUndefined()
+  expect(useStore.getState().nodes[0].data.terminals).toHaveLength(1)
+})
+
+test('removeTaskTerminal keeps promised terminal and record when protection clears before confirming', async () => {
+  const { sessionMetadata } = await import('../types')
+  useChatTeams.setState({ teams: { p: [] }, runs: { p: [] } })
+  const auto = railRecord(TASK_ROOT_SCOPE, 'worker', { kind: 'agent' })
+  sessionMetadata.set(auto.id, { ...auto.metadata, task: null })
+  useStore.setState({
+    rootTerminals: [{ id: 'worker', name: 'Worker', command: 'claude', kind: 'agent' }],
+    sessionRecords: [auto],
+    sessions: { [auto.id]: { running: true, generation: 1 } },
+    keptTerminals: [auto.id],
+    auto: null,
+  })
+  await removeTaskTerminal(TASK_ROOT_SCOPE, 'worker', auto.id, {
+    protected: true,
+    autoOwned: true,
+  })
+  expect(ipc.terminalStop).toHaveBeenCalledWith(auto.id)
+  expect(useStore.getState().rootTerminals).toHaveLength(1)
+  expect(useStore.getState().keptTerminals).toContain(auto.id)
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+
+  vi.mocked(ipc.terminalStop).mockClear()
+  const loading = railRecord(TASK_ROOT_SCOPE, 'check', { kind: 'agent' })
+  sessionMetadata.set(loading.id, { ...loading.metadata, task: null })
+  useStore.setState({
+    rootTerminals: [{ id: 'check', name: 'Check', command: 'claude', kind: 'agent' }],
+    sessionRecords: [loading],
+    sessions: { [loading.id]: { running: true, generation: 1 } },
+    keptTerminals: [loading.id],
+  })
+  await removeTaskTerminal(TASK_ROOT_SCOPE, 'check', loading.id, {
+    protected: true,
+    autoOwned: false,
+  })
+  expect(ipc.terminalStop).toHaveBeenCalledWith(loading.id)
+  expect(useStore.getState().rootTerminals).toEqual([])
+  expect(useStore.getState().keptTerminals).not.toContain(loading.id)
+  expect(ipc.sessionForget).not.toHaveBeenCalled()
+})
+
+test('reconcileSessions removes a forgotten component shell tile before clearing its session state', async () => {
+  const { emptyTaskWorkspace } = await import('../store')
+  const { reconcileSessions } = await import('./sessions')
+  const shell = railRecord('web', 'sh')
+  const taskShell = railRecord('web', 'sh', { task: 't1' })
+  useStore.setState({
+    serviceInstance: 'test',
+    nodes: [
+      {
+        id: 'web',
+        position: { x: 0, y: 0 },
+        data: {
+          name: 'Web',
+          kind: 'frontend',
+          path: 'web',
+          terminals: [{ id: 'sh', name: 'Shell', command: '', kind: 'shell' }],
+        },
+      } as never,
+    ],
+    componentTerminals: [{ componentId: 'web', terminalId: 'sh' }],
+    taskWorkspaces: {
+      t1: {
+        ...emptyTaskWorkspace(),
+        componentTerminals: [{ componentId: 'web', terminalId: 'sh' }],
+      },
+    },
+    sessionRecords: [shell, taskShell],
+    sessions: {
+      [shell.id]: { running: false, generation: 1, exitCode: 0 },
+      [taskShell.id]: { running: false, generation: 1, exitCode: 0 },
+    },
+    keptTerminals: [shell.id, taskShell.id],
+    runtimeTerminals: {
+      [shell.id]: {
+        projectId: 'p',
+        taskId: null,
+        componentId: 'web',
+        terminal: { id: 'sh', name: 'Shell', command: '', kind: 'shell' },
+      },
+    },
+  })
+  const observedUnfolded: boolean[] = []
+  const unsubscribe = useStore.subscribe((s) => {
+    if (
+      !s.sessions[shell.id] &&
+      s.componentTerminals.some((t) => t.componentId === 'web' && t.terminalId === 'sh')
+    )
+      observedUnfolded.push(true)
+  })
+  vi.mocked(ipc.sessionsList).mockResolvedValue([])
+  try {
+    await reconcileSessions()
+  } finally {
+    unsubscribe()
+  }
+  expect(observedUnfolded).toEqual([])
+  expect(useStore.getState().componentTerminals).toEqual([])
+  expect(useStore.getState().taskWorkspaces.t1.componentTerminals).toEqual([])
+  expect(useStore.getState().sessions[shell.id]).toBeUndefined()
+  expect(useStore.getState().sessions[taskShell.id]).toBeUndefined()
+  expect(useStore.getState().keptTerminals).not.toContain(shell.id)
+  expect(useStore.getState().keptTerminals).not.toContain(taskShell.id)
+  expect(useStore.getState().runtimeTerminals[shell.id]).toBeUndefined()
+  expect(useStore.getState().nodes[0].data.terminals).toHaveLength(1)
+})
+
+test('reconcileSessions keeps worktree tiles when the service instance changes', async () => {
+  const { reconcileSessions } = await import('./sessions')
+  const shell = railRecord('web', 'sh')
+  useStore.setState({
+    serviceInstance: 'old',
+    componentTerminals: [{ componentId: 'web', terminalId: 'sh' }],
+    sessionRecords: [shell],
+    sessions: { [shell.id]: { running: false, generation: 1, exitCode: 0 } },
+    keptTerminals: [shell.id],
+  })
+  vi.mocked(ipc.sessionsList).mockResolvedValue([])
+  vi.stubGlobal('window', { dispatchEvent: vi.fn() })
+  try {
+    await reconcileSessions()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+  expect(useStore.getState().componentTerminals).toEqual([{ componentId: 'web', terminalId: 'sh' }])
+})
+
+test('a stale sessionsList cannot remove a launch appended while it was in flight', async () => {
+  const { reconcileSessions } = await import('./sessions')
+  const launched = {
+    ...railRecord('web', 'dev'),
+    requestIds: ['req-1'],
+    snapshot: { generation: 1, running: false, exitCode: 0, end: 0, data: '' },
+  } as SessionRecord
+  const listed = deferred()
+  vi.mocked(ipc.sessionsList).mockImplementationOnce(async () => {
+    await listed.promise
+    return []
+  })
+  useStore.setState({
+    serviceInstance: 'test',
+    componentTerminals: [{ componentId: 'web', terminalId: 'dev' }],
+    sessionRecords: [],
+    sessions: {},
+    keptTerminals: [],
+  })
+  const polling = reconcileSessions()
+  await vi.waitFor(() => expect(ipc.sessionsList).toHaveBeenCalledOnce())
+  // Simulate `launchedRun` completing and `starting` clearing before the older list returns.
+  useStore.setState({
+    sessionRecords: [launched],
+    sessions: { [launched.id]: { running: false, generation: 1, exitCode: 0 } },
+    keptTerminals: [launched.id],
+  })
+  listed.resolve()
+  await polling
+  expect(useStore.getState().componentTerminals).toEqual([
+    { componentId: 'web', terminalId: 'dev' },
+  ])
+  expect(useStore.getState().keptTerminals).toContain(launched.id)
+  expect(useStore.getState().sessionRecords).toEqual([launched])
+  expect(useStore.getState().sessions[launched.id]).toEqual({
+    running: false,
+    generation: 1,
+    exitCode: 0,
+  })
+})
+
+test('a stale sessionsList cannot remove a session relaunched while it was in flight', async () => {
+  const { reconcileSessions } = await import('./sessions')
+  const before = {
+    ...railRecord('web', 'dev'),
+    requestIds: ['req-1'],
+    snapshot: { generation: 1, running: false, exitCode: 0, end: 0, data: '' },
+  } as SessionRecord
+  const after = {
+    ...railRecord('web', 'dev'),
+    requestIds: ['req-1', 'req-2'],
+    snapshot: { generation: 2, running: false, exitCode: 0, end: 0, data: '' },
+  } as SessionRecord
+  const listed = deferred()
+  vi.mocked(ipc.sessionsList).mockImplementationOnce(async () => {
+    await listed.promise
+    return []
+  })
+  useStore.setState({
+    serviceInstance: 'test',
+    componentTerminals: [{ componentId: 'web', terminalId: 'dev' }],
+    sessionRecords: [before],
+    sessions: { [before.id]: { running: false, generation: 1, exitCode: 0 } },
+    keptTerminals: [before.id],
+  })
+  const polling = reconcileSessions()
+  await vi.waitFor(() => expect(ipc.sessionsList).toHaveBeenCalledOnce())
+  useStore.setState({
+    sessionRecords: [after],
+    sessions: { [after.id]: { running: false, generation: 2, exitCode: 0 } },
+    keptTerminals: [after.id],
+  })
+  listed.resolve()
+  await polling
+  expect(useStore.getState().componentTerminals).toEqual([
+    { componentId: 'web', terminalId: 'dev' },
+  ])
+  expect(useStore.getState().keptTerminals).toContain(after.id)
+  expect(useStore.getState().sessionRecords).toEqual([after])
+  expect(useStore.getState().sessions[after.id]).toEqual({
+    running: false,
+    generation: 2,
+    exitCode: 0,
+  })
+  // If the next reconcile still omits it without another relaunch, it is cleaned up normally.
+  vi.mocked(ipc.sessionsList).mockResolvedValueOnce([])
+  await reconcileSessions()
+  expect(useStore.getState().componentTerminals).toEqual([])
+  expect(useStore.getState().sessionRecords).toEqual([])
+  expect(useStore.getState().sessions[after.id]).toBeUndefined()
+})
+
+test('a stale sessionsList cannot remove a session restarted via sessions[id] while it was in flight', async () => {
+  const { reconcileSessions } = await import('./sessions')
+  const before = {
+    ...railRecord('web', 'dev'),
+    requestIds: ['req-1'],
+    snapshot: { generation: 1, running: false, exitCode: 0, end: 0, data: '' },
+  } as SessionRecord
+  const listed = deferred()
+  vi.mocked(ipc.sessionsList).mockImplementationOnce(async () => {
+    await listed.promise
+    return []
+  })
+  useStore.setState({
+    serviceInstance: 'test',
+    componentTerminals: [{ componentId: 'web', terminalId: 'dev' }],
+    sessionRecords: [before],
+    sessions: { [before.id]: { running: false, generation: 1, exitCode: 0 } },
+    keptTerminals: [before.id],
+  })
+  const polling = reconcileSessions()
+  await vi.waitFor(() => expect(ipc.sessionsList).toHaveBeenCalledOnce())
+  // Simulate a Resume or ordinary launch advancing sessions[id] without updating sessionRecords.
+  useStore.setState({
+    sessions: { [before.id]: { running: true, generation: 2 } },
+  })
+  listed.resolve()
+  await polling
+  expect(useStore.getState().componentTerminals).toEqual([
+    { componentId: 'web', terminalId: 'dev' },
+  ])
+  expect(useStore.getState().keptTerminals).toContain(before.id)
+  expect(useStore.getState().sessionRecords).toEqual([before])
+  expect(useStore.getState().sessions[before.id]).toEqual({ running: true, generation: 2 })
+  // If the next reconcile still omits it without another relaunch, it is cleaned up normally.
+  vi.mocked(ipc.sessionsList).mockResolvedValueOnce([])
+  await reconcileSessions()
+  expect(useStore.getState().componentTerminals).toEqual([])
+  expect(useStore.getState().sessionRecords).toEqual([])
+  expect(useStore.getState().sessions[before.id]).toBeUndefined()
+})
+
+test('reconcileSessions keeps tiles when the service drops a failed first launch with no snapshot', async () => {
+  const { reconcileSessions } = await import('./sessions')
+  const pending = {
+    ...railRecord(TASK_ROOT_SCOPE, 'rt1'),
+    snapshot: null,
+  } as SessionRecord
+  useStore.setState({
+    serviceInstance: 'test',
+    rootTerminals: [{ id: 'rt1', name: 'Dev', kind: 'shell', command: 'npm run dev' }],
+    sessionRecords: [pending],
+    sessions: {},
+  })
+  vi.mocked(ipc.sessionsList).mockResolvedValueOnce([])
+  await reconcileSessions()
+  expect(useStore.getState().rootTerminals).toEqual([
+    { id: 'rt1', name: 'Dev', kind: 'shell', command: 'npm run dev' },
+  ])
+  expect(useStore.getState().sessionRecords).toEqual([])
+})
+
+test('reconcileSessions cleans up a forgotten record without a snapshot once it had started', async () => {
+  const { reconcileSessions } = await import('./sessions')
+  const shell = {
+    ...railRecord('web', 'sh'),
+    snapshot: null,
+  } as SessionRecord
+  useStore.setState({
+    serviceInstance: 'test',
+    componentTerminals: [{ componentId: 'web', terminalId: 'sh' }],
+    sessionRecords: [shell],
+    sessions: { [shell.id]: { running: false, generation: 1, exitCode: 0 } },
+    keptTerminals: [shell.id],
+  })
+  vi.mocked(ipc.sessionsList).mockResolvedValueOnce([])
+  await reconcileSessions()
+  expect(useStore.getState().componentTerminals).toEqual([])
+  expect(useStore.getState().sessionRecords).toEqual([])
+  expect(useStore.getState().sessions[shell.id]).toBeUndefined()
+  expect(useStore.getState().keptTerminals).not.toContain(shell.id)
 })
