@@ -6980,6 +6980,205 @@ mod tests {
     }
 
     #[test]
+    fn expiry_keeps_last_delivered_message_when_pending_handoff_is_dropped() {
+        let f = Fixture::new();
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            t.recovery = false;
+            t.workflow = false;
+            append(t, "msg-1".into(), "user", LEAD_RECIPIENT, None, "hi".into())?;
+            note_mode(t)?;
+            for m in &mut t.messages {
+                m.state = DeliveryState::Delivered;
+                m.settled_ms = Some(1);
+            }
+            append(
+                t,
+                "handoff-pending".into(),
+                "patchbay",
+                LEAD_RECIPIENT,
+                None,
+                format!("{HANDOFF_HEADING}\nResume state."),
+            )?;
+            archive::expire(&f.dir, s, "p", 10, 100, &|_| false)?;
+            let t = &mut s.teams[0];
+            assert_eq!(
+                t.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                ["mode-2", "handoff-pending"]
+            );
+            drop_pending_handoffs(t);
+            t.workflow = true;
+            note_mode(t)?;
+            assert_eq!(
+                t.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                ["mode-2", "mode-3"]
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn expiry_keeps_task_runs_for_shortened_unrouted_legacy_and_unreadable_chat_history() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("shortened-task", ResultKind::Task, &[])]);
+        let path = file(&f.dir).unwrap();
+        let archive_path = path.with_file_name(archive::ARCHIVE);
+        let task_request = |id: &str, chat_id: Option<&str>| WorkflowRequest {
+            id: id.into(),
+            action: WorkflowAction::StartTask,
+            settings: serde_json::json!({"instructions": "Report"}),
+            state: WorkflowState::Completed,
+            result: None,
+            council: None,
+            council_run: None,
+            follow: None,
+            chat_id: chat_id.map(str::to_owned),
+            chat_title: None,
+            created_ms: Some(1),
+        };
+        let make_run = |base: &Run, round: &str, job: &str| {
+            let mut run = base.clone();
+            run.id = round.into();
+            run.jobs[0].id = job.into();
+            run
+        };
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            t.active_chat = Some("chat-a".into());
+            t.requests
+                .push(task_request("shortened-task", Some("chat-b")));
+            t.requests
+                .push(task_request("unrouted-task", Some("chat-b")));
+            t.requests.push(task_request("routed-task", Some("chat-b")));
+            t.requests
+                .push(task_request("deleted-chat-task", Some("deleted-chat")));
+            t.requests.push(task_request("legacy-task", None));
+            let mut base = s.runs[0].clone();
+            base.state = State::Complete;
+            base.jobs[0].state = JobState::Complete;
+            base.jobs[0].result_kind = ResultKind::Task;
+            base.jobs[0].summary = Some("Full report text".into());
+            base.jobs[0].outputs = vec!["out.md".into()];
+            let mut runs = vec![
+                make_run(&base, "shortened-round", "shortened-task"),
+                make_run(&base, "unrouted-round", "unrouted-task"),
+                make_run(&base, "routed-round", "routed-task"),
+                make_run(&base, "deleted-chat-round", "deleted-chat-task"),
+                make_run(&base, "legacy-round", "legacy-task"),
+            ];
+            for i in 6..=26 {
+                let mut filler = make_run(&base, &format!("filler-{i}"), &format!("filler-j-{i}"));
+                filler.jobs[0].result_kind = ResultKind::Report;
+                runs.push(filler);
+            }
+            s.runs = runs;
+            t.rounds = s.runs.iter().map(|r| r.id.clone()).collect();
+            archive::compact(&f.dir, s, "p", &[])
+        })
+        .unwrap();
+        let history = serde_json::json!({
+            "version": 1,
+            "chats": [{
+                "id": "chat-b",
+                "createdMs": 1,
+                "updatedMs": 2,
+                "archivedFor": ["task:shortened-task", "task:routed-task"],
+                "entries": [
+                    {
+                        "id": "files:shortened-task",
+                        "kind": "files",
+                        "stage": "build",
+                        "atMs": 2,
+                        "taskId": "shortened-task",
+                        "paths": ["out.md"],
+                        "summary": "Excerpt\n\n[Report shortened]",
+                        "shortened": true
+                    },
+                    {
+                        "id": "files:routed-task",
+                        "kind": "files",
+                        "stage": "build",
+                        "atMs": 2,
+                        "taskId": "routed-task",
+                        "paths": ["out.md"],
+                        "summary": "Full report text"
+                    }
+                ]
+            }]
+        });
+        crate::chat_history::write(&f.dir, "p", &history, "").unwrap();
+        let age_archive = || {
+            let text = fs::read_to_string(&archive_path).unwrap();
+            let aged = text
+                .lines()
+                .map(|line| {
+                    let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+                    if v.get("archived_ms").is_some() {
+                        v["archived_ms"] = serde_json::json!(1);
+                    }
+                    v.to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            fs::write(&archive_path, aged).unwrap();
+        };
+        age_archive();
+        modify(&f.dir, |s| {
+            archive::expire(&f.dir, s, "p", 10, now_ms(), &|_| false)
+        })
+        .unwrap();
+        assert!(
+            super::super::find(&f.dir, "p", "shortened-round")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            super::super::find(&f.dir, "p", "unrouted-round")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            super::super::find(&f.dir, "p", "legacy-round")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            super::super::find(&f.dir, "p", "routed-round")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            super::super::find(&f.dir, "p", "deleted-chat-round")
+                .unwrap()
+                .is_none()
+        );
+        // Once chat-history.json cannot be read, remaining completed task runs are preserved.
+        let history_name = crate::workspace::session_id("p", "@chats", "");
+        let history_file = crate::tasks::store_dir(&f.dir)
+            .unwrap()
+            .join("chats")
+            .join(format!("{history_name}.json"));
+        fs::write(&history_file, "{not json").unwrap();
+        modify(&f.dir, |s| {
+            s.teams[0].active_chat = None;
+            archive::expire(&f.dir, s, "p", 10, now_ms(), &|_| false)
+        })
+        .unwrap();
+        assert!(
+            super::super::find(&f.dir, "p", "unrouted-round")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            super::super::find(&f.dir, "p", "legacy-round")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn expiry_scopes_archived_messages_to_project() {
         let f = Fixture::new();
         let path = file(&f.dir).unwrap();

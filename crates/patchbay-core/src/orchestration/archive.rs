@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 pub(super) const ARCHIVE: &str = "orchestration-archive.jsonl";
 const AUTO_NOTE: &str = "note-auto-";
+/// Mirrors `TASK_MARK_PREFIX` in `apps/desktop/src/lib/chatHistory.ts`.
+const CHAT_TASK_MARK_PREFIX: &str = "task:";
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Ledger {
     messages: BTreeMap<String, BTreeMap<String, String>>,
@@ -312,6 +314,13 @@ fn pins<'a>(t: &'a chat::Team, s: &'a Store) -> impl Fn(&Message) -> bool + 'a {
             m.recipient == chat::LEAD_RECIPIENT && m.text.contains(chat::LEAD_CONTRACT_MARKER)
         })
         .map(|m| &m.id);
+    // Pending handoffs and closed questions can be dropped later; keep the newest delivered
+    // message so sequence numbering never restarts past a tombstoned `mode-` / `role-update-` ID.
+    let last_delivered = t
+        .messages
+        .iter()
+        .rfind(|m| m.state == DeliveryState::Delivered)
+        .map(|m| &m.id);
     let open: HashSet<_> = s
         .runs
         .iter()
@@ -325,7 +334,7 @@ fn pins<'a>(t: &'a chat::Team, s: &'a Store) -> impl Fn(&Message) -> bool + 'a {
         m.state != DeliveryState::Delivered
             || m.id.starts_with(AUTO_NOTE)
             || marker == Some(&m.id)
-            || t.messages.last().is_some_and(|last| last.id == m.id)
+            || last_delivered == Some(&m.id)
             || t.pending_handoff
                 .as_ref()
                 .is_some_and(|h| h.message_id == m.id)
@@ -423,27 +432,141 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
     Ok(())
 }
 
-fn open_chat_task_run(teams: &BTreeMap<String, &chat::Team>, project: &str, run: &Run) -> bool {
-    let Some(team) = run
+#[derive(Default)]
+struct SavedChats {
+    ids: HashSet<String>,
+    delivered: BTreeMap<String, HashSet<String>>,
+    shortened: HashSet<String>,
+}
+
+enum SavedHistory {
+    Loaded(SavedChats),
+    /// Corrupt, unreadable, or unrecognized history: keep completed task reports rather than lose them.
+    Unreadable,
+}
+
+impl SavedHistory {
+    fn load(root: &Path, project: &str) -> Self {
+        let saved = match crate::chat_history::read(root, project) {
+            Ok(saved) => saved,
+            Err(_) => return Self::Unreadable,
+        };
+        let mut parsed = SavedChats::default();
+        let Some(doc) = saved.document else {
+            return Self::Loaded(parsed);
+        };
+        let Some(chats) = doc.get("chats").and_then(serde_json::Value::as_array) else {
+            return Self::Unreadable;
+        };
+        for chat in chats {
+            let Some(chat_id) = chat.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            parsed.ids.insert(chat_id.to_owned());
+            if let Some(marks) = chat
+                .get("archivedFor")
+                .and_then(serde_json::Value::as_array)
+            {
+                for mark in marks.iter().filter_map(serde_json::Value::as_str) {
+                    if let Some(task_id) = mark.strip_prefix(CHAT_TASK_MARK_PREFIX) {
+                        parsed
+                            .delivered
+                            .entry(chat_id.to_owned())
+                            .or_default()
+                            .insert(task_id.to_owned());
+                    }
+                }
+            }
+            if let Some(entries) = chat.get("entries").and_then(serde_json::Value::as_array) {
+                for entry in entries {
+                    if entry.get("kind").and_then(serde_json::Value::as_str) != Some("files") {
+                        continue;
+                    }
+                    let Some(task_id) = entry.get("taskId").and_then(serde_json::Value::as_str)
+                    else {
+                        continue;
+                    };
+                    parsed
+                        .delivered
+                        .entry(chat_id.to_owned())
+                        .or_default()
+                        .insert(task_id.to_owned());
+                    if entry.get("shortened").and_then(serde_json::Value::as_bool) == Some(true) {
+                        parsed.shortened.insert(task_id.to_owned());
+                    }
+                }
+            }
+        }
+        Self::Loaded(parsed)
+    }
+
+    fn keeps_shortened(&self, job_id: &str) -> bool {
+        match self {
+            Self::Unreadable => true,
+            Self::Loaded(chats) => chats.shortened.contains(job_id),
+        }
+    }
+
+    fn awaits_routing(&self, chat_id: &str, job_id: &str) -> bool {
+        match self {
+            Self::Unreadable => true,
+            Self::Loaded(chats) => {
+                chats.ids.contains(chat_id)
+                    && !chats
+                        .delivered
+                        .get(chat_id)
+                        .is_some_and(|tasks| tasks.contains(job_id))
+            }
+        }
+    }
+}
+
+fn kept_chat_task_run(
+    root: &Path,
+    teams: &BTreeMap<String, &chat::Team>,
+    project: &str,
+    run: &Run,
+    saved: &mut Option<SavedHistory>,
+) -> bool {
+    let candidates: Vec<_> = run
+        .jobs
+        .iter()
+        .filter(|job| {
+            job.result_kind == ResultKind::Task
+                && job.state == JobState::Complete
+                && (!job.outputs.is_empty()
+                    || job.summary.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    let history = saved.get_or_insert_with(|| SavedHistory::load(root, project));
+    let team = run
         .chat_team
         .as_deref()
-        .and_then(|id| teams.get(&team_key(project, id)))
-    else {
-        return false;
-    };
-    let Some(active) = team.active_chat.as_deref() else {
-        return false;
-    };
-    run.jobs.iter().any(|job| {
-        job.result_kind == ResultKind::Task
-            && job.state == JobState::Complete
-            && (!job.outputs.is_empty()
-                || job.summary.as_deref().is_some_and(|s| !s.trim().is_empty()))
-            && team.requests.iter().any(|req| {
-                req.action == chat::WorkflowAction::StartTask
-                    && req.id == job.id
-                    && req.chat_id.as_deref() == Some(active)
-            })
+        .and_then(|id| teams.get(&team_key(project, id)));
+    candidates.into_iter().any(|job| {
+        if history.keeps_shortened(&job.id) {
+            return true;
+        }
+        let Some(team) = team else {
+            return false;
+        };
+        let req = team
+            .requests
+            .iter()
+            .find(|req| req.action == chat::WorkflowAction::StartTask && req.id == job.id);
+        match (
+            team.active_chat.as_deref(),
+            req.and_then(|r| r.chat_id.as_deref()),
+        ) {
+            (Some(active), Some(owner)) if owner == active => true,
+            // Matches `liveEntries` (`chatHistory.ts`), which shows legacy tasks without a chatId.
+            (Some(_), None) => true,
+            (_, Some(owner)) => history.awaits_routing(owner, &job.id),
+            (None, None) => false,
+        }
     })
 }
 
@@ -502,6 +625,7 @@ fn plan_expiry(
             }
         }
     }
+    let mut saved_history = None;
     for line in original.split_inclusive(|b| *b == b'\n') {
         let replacement = match serde_json::from_slice(line) {
             Ok(Entry::Message {
@@ -544,12 +668,18 @@ fn plan_expiry(
                     Some(ms)
                         if old(ms)
                             && !needed(&run.id)
-                            && !open_chat_task_run(&teams, project, &run)
                             && !run
                                 .jobs
                                 .iter()
                                 .chain(&run.coordinator)
-                                .any(|j| needed(&j.id)) =>
+                                .any(|j| needed(&j.id))
+                            && !kept_chat_task_run(
+                                root,
+                                &teams,
+                                project,
+                                &run,
+                                &mut saved_history,
+                            ) =>
                     {
                         Some(Entry::RemovedRun {
                             id: run.id,

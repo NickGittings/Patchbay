@@ -26,6 +26,10 @@ pub(crate) struct Restored {
 }
 
 impl Restored {
+    pub(crate) fn chats_ready(&self) -> bool {
+        self.chats
+    }
+
     pub(crate) fn cleanup_due(&self, keep: u64, now: Instant) -> bool {
         self.chats
             && self.cleaned.is_none_or(|(last, previous)| {

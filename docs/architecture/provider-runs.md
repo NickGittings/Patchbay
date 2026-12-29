@@ -95,11 +95,15 @@ Messages age from the first pass that sees delivery, including those
 still in the hot store. A return to an unsettled state clears the clock. Runs age from
 archiving. Legacy entries without a timestamp get a full period on first observation.
 
-Compaction and expiry keep the last message for sequencing, Auto notes, the latest lead
+Compaction and expiry keep the newest delivered message for sequencing (so dropping a trailing
+pending handoff or closed question cannot restart IDs), Auto notes, the latest lead
 contract, pending handoffs, unanswered questions and messages involving unfinished jobs.
-Expiry leaves hot runs alone, keeps archived runs whose run or job IDs appear in workspace
-settings or any project layout so paused Auto work can resume, and keeps archived completed
-quick-task runs with outputs or a summary that belong to the team's active chat. Archived
+Expiry leaves hot runs alone, keeps archived runs whose run or job IDs match an Auto run
+reference (`scanRound`, `implementationRun`, `implementationLaunch`) in any project layout so
+paused Auto work can resume, and keeps archived completed quick-task runs with outputs or a
+summary when they belong to the team's active chat (including legacy requests without a chat ID
+while a chat is open), still await routing into a saved non-open chat, back a shortened report
+in saved chats, or when `chat-history.json` cannot be read. Archived
 messages carry their owning project ID (new and newly stamped entries), so expiry in a shared
 repository store only touches the cleaning project's messages and leaves other projects and
 untagged deleted-team entries alone. Saved chats have their own limit.
