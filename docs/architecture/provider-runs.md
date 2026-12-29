@@ -92,8 +92,12 @@ archiving. Legacy entries without a timestamp get a full period on first observa
 
 Compaction and expiry keep the last message for sequencing, Auto notes, the latest lead
 contract, pending handoffs, unanswered questions and messages involving unfinished jobs.
-Expiry leaves hot runs alone and keeps archived runs whose run or job IDs appear in workspace
-settings or any project layout, so paused Auto work can resume. Saved chats have their own limit.
+Expiry leaves hot runs alone, keeps archived runs whose run or job IDs appear in workspace
+settings or any project layout so paused Auto work can resume, and keeps archived completed
+quick-task runs with outputs or a summary that belong to the team's active chat. Archived
+messages carry their owning project ID (new and newly stamped entries), so expiry in a shared
+repository store only touches the cleaning project's messages and leaves other projects and
+untagged deleted-team entries alone. Saved chats have their own limit.
 
 Cleanup atomically rewrites the archive before updating the hot store. Permanent tombstones
 retain message IDs and digests, run and job IDs and output paths so rebuilding the ledger

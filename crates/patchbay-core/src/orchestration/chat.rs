@@ -6855,6 +6855,192 @@ mod tests {
     }
 
     #[test]
+    fn expiry_keeps_archived_quick_task_runs_for_active_chat() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("active-task", ResultKind::Task, &[])]);
+        let path = file(&f.dir).unwrap();
+        let archive_path = path.with_file_name(archive::ARCHIVE);
+        let task_request = |id: &str, chat_id: &str| WorkflowRequest {
+            id: id.into(),
+            action: WorkflowAction::StartTask,
+            settings: serde_json::json!({"instructions": "Report"}),
+            state: WorkflowState::Completed,
+            result: None,
+            council: None,
+            council_run: None,
+            follow: None,
+            chat_id: Some(chat_id.into()),
+            chat_title: None,
+            created_ms: Some(1),
+        };
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            t.active_chat = Some("chat-a".into());
+            t.requests.push(task_request("active-task", "chat-a"));
+            t.requests.push(task_request("other-task", "chat-b"));
+            t.requests.push(task_request("empty-task", "chat-a"));
+            let mut base = s.runs[0].clone();
+            base.state = State::Complete;
+            base.jobs[0].state = JobState::Complete;
+            base.jobs[0].result_kind = ResultKind::Task;
+            base.jobs[0].summary = Some("Saved report".into());
+            base.jobs[0].outputs = vec!["out.md".into()];
+            let mut other = base.clone();
+            other.id = "other-round".into();
+            other.jobs[0].id = "other-task".into();
+            let mut empty = base.clone();
+            empty.id = "empty-round".into();
+            empty.jobs[0].id = "empty-task".into();
+            empty.jobs[0].summary = Some("   ".into());
+            empty.jobs[0].outputs.clear();
+            let mut runs = vec![base, other, empty];
+            for i in 4..=26 {
+                let mut filler = runs[0].clone();
+                filler.id = format!("filler-{i}");
+                filler.jobs[0].id = format!("filler-job-{i}");
+                filler.jobs[0].result_kind = ResultKind::Report;
+                runs.push(filler);
+            }
+            s.runs = runs;
+            t.rounds = s.runs.iter().map(|r| r.id.clone()).collect();
+            archive::compact(&f.dir, s, "p", &[])
+        })
+        .unwrap();
+        let active_round = modify(&f.dir, |s| {
+            let active_round = s.teams[0].rounds[0].clone();
+            archive::expire(&f.dir, s, "p", 10, 100, &|_| false)?;
+            let now = now_ms();
+            // Backdate archived_ms by replacing timestamps in the archive with 1.
+            let text = fs::read_to_string(&archive_path)?;
+            let aged = text
+                .lines()
+                .map(|line| {
+                    let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+                    if v.get("archived_ms").is_some() {
+                        v["archived_ms"] = serde_json::json!(1);
+                    }
+                    v.to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            fs::write(&archive_path, aged)?;
+            archive::expire(&f.dir, s, "p", 10, now, &|_| false)?;
+            Ok(active_round)
+        })
+        .unwrap();
+        assert!(
+            super::super::find(&f.dir, "p", &active_round)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            super::super::find(&f.dir, "p", "other-round")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            super::super::find(&f.dir, "p", "empty-round")
+                .unwrap()
+                .is_none()
+        );
+        // Once the team switches away (e.g., New chat), the archived task run can expire.
+        modify(&f.dir, |s| {
+            s.teams[0].active_chat = None;
+            archive::expire(&f.dir, s, "p", 10, now_ms(), &|_| false)
+        })
+        .unwrap();
+        assert!(
+            super::super::find(&f.dir, "p", &active_round)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn expiry_scopes_archived_messages_to_project() {
+        let f = Fixture::new();
+        let path = file(&f.dir).unwrap();
+        let archive_path = path.with_file_name(archive::ARCHIVE);
+        let msg = |id: &str, settled_ms: Option<u64>| {
+            serde_json::json!({
+                "id": id,
+                "sequence": 1,
+                "sender": "from",
+                "recipient": "lead",
+                "assignment": null,
+                "text": format!("body-{id}"),
+                "state": "delivered",
+                "settledMs": settled_ms,
+                "generation": null,
+                "passive": false
+            })
+        };
+        let (p_team, other_team) = modify(&f.dir, |s| {
+            let mut other = s.teams[0].clone();
+            other.id = "other-team".into();
+            other.project_id = "other".into();
+            let p_team = crate::workspace::session_id("p", &s.teams[0].id, "archive");
+            let other_team = crate::workspace::session_id("other", &other.id, "archive");
+            s.teams.push(other);
+            Ok((p_team, other_team))
+        })
+        .unwrap();
+        let deleted_p = crate::workspace::session_id("p", "deleted-p", "archive");
+        let deleted_other = crate::workspace::session_id("other", "deleted-other", "archive");
+        let deleted_unknown = crate::workspace::session_id("unknown", "deleted-unknown", "archive");
+        let lines = [
+            // Legacy entry for live team in "p": should be stamped with project "p" and expired.
+            serde_json::json!({"kind": "message", "team": p_team, "message": msg("p-legacy", None)}),
+            // Entry for deleted team tagged with "p": should expire.
+            serde_json::json!({"kind": "message", "team": deleted_p, "project": "p", "message": msg("p-deleted", Some(1))}),
+            // Legacy entry for live team in sibling project "other": must stay untouched.
+            serde_json::json!({"kind": "message", "team": other_team, "message": msg("other-live", None)}),
+            // Entry for deleted team tagged with "other": must stay untouched.
+            serde_json::json!({"kind": "message", "team": deleted_other, "project": "other", "message": msg("other-deleted", Some(1))}),
+            // Legacy untagged entry for deleted team: owner unknown, must stay untouched.
+            serde_json::json!({"kind": "message", "team": deleted_unknown, "message": msg("unknown-legacy", Some(1))}),
+        ];
+        fs::write(
+            &archive_path,
+            lines.iter().map(|v| format!("{v}\n")).collect::<String>(),
+        )
+        .unwrap();
+        modify(&f.dir, |s| {
+            archive::expire(&f.dir, s, "p", 10, 100, &|_| false)
+        })
+        .unwrap();
+        let first: Vec<serde_json::Value> = fs::read_to_string(&archive_path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(first[0]["kind"], "message");
+        assert_eq!(first[0]["project"], "p");
+        assert_eq!(first[0]["message"]["settledMs"], 100);
+        assert_eq!(first[1]["kind"], "removedMessage");
+        assert_eq!(first[2]["kind"], "message");
+        assert!(first[2]["message"]["settledMs"].is_null());
+        assert_eq!(first[3]["kind"], "message");
+        assert_eq!(first[4]["kind"], "message");
+        modify(&f.dir, |s| {
+            archive::expire(&f.dir, s, "p", 10, 111, &|_| false)
+        })
+        .unwrap();
+        let second: Vec<serde_json::Value> = fs::read_to_string(&archive_path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(second[0]["kind"], "removedMessage");
+        assert_eq!(second[1]["kind"], "removedMessage");
+        assert_eq!(second[2]["kind"], "message");
+        assert!(second[2]["message"]["settledMs"].is_null());
+        assert_eq!(second[3]["kind"], "message");
+        assert_eq!(second[4]["kind"], "message");
+    }
+
+    #[test]
     fn archive_survives_torn_lines_downgrade_and_duplicate_commands() {
         let f = archive_fixture();
         let a = || assignment("inspect", ResultKind::Report, &[]);

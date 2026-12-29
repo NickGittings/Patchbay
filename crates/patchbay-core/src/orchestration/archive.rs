@@ -18,6 +18,9 @@ pub(super) struct Ledger {
 enum Entry {
     Message {
         team: String,
+        /// Owning project ID so shared-store expiry skips other projects and cleans deleted teams.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         message: Message,
     },
     Run {
@@ -95,7 +98,9 @@ impl Ledger {
                         .extend(outputs.iter().cloned());
                 }
             }
-            Entry::Message { team, message: m } => {
+            Entry::Message {
+                team, message: m, ..
+            } => {
                 self.messages
                     .entry(team.clone())
                     .or_default()
@@ -387,6 +392,7 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
             }
             entries.push(Entry::Message {
                 team: team_key(project, &t.id),
+                project: Some(project.to_owned()),
                 message: m.clone(),
             });
         }
@@ -399,7 +405,7 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
     let mut removed: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for entry in entries {
         ledger.add(&entry);
-        if let Entry::Message { team, message } = entry {
+        if let Entry::Message { team, message, .. } = entry {
             removed.entry(team).or_default().insert(message.id);
         }
     }
@@ -415,6 +421,30 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
         }
     }
     Ok(())
+}
+
+fn open_chat_task_run(teams: &BTreeMap<String, &chat::Team>, project: &str, run: &Run) -> bool {
+    let Some(team) = run
+        .chat_team
+        .as_deref()
+        .and_then(|id| teams.get(&team_key(project, id)))
+    else {
+        return false;
+    };
+    let Some(active) = team.active_chat.as_deref() else {
+        return false;
+    };
+    run.jobs.iter().any(|job| {
+        job.result_kind == ResultKind::Task
+            && job.state == JobState::Complete
+            && (!job.outputs.is_empty()
+                || job.summary.as_deref().is_some_and(|s| !s.trim().is_empty()))
+            && team.requests.iter().any(|req| {
+                req.action == chat::WorkflowAction::StartTask
+                    && req.id == job.id
+                    && req.chat_id.as_deref() == Some(active)
+            })
+    })
 }
 
 pub(super) fn expire(
@@ -439,6 +469,10 @@ pub(super) fn expire(
         .iter()
         .map(|t| (team_key(&t.project_id, &t.id), t))
         .collect();
+    let owns_message = |team: &str, owner: Option<&str>| match teams.get(team) {
+        Some(t) => t.project_id == project && owner.is_none_or(|p| p == project),
+        None => owner == Some(project),
+    };
     for (team, t) in &teams {
         if t.project_id != project {
             continue;
@@ -456,16 +490,24 @@ pub(super) fn expire(
     }
     for line in original.split_inclusive(|b| *b == b'\n') {
         let replacement = match serde_json::from_slice(line) {
-            Ok(Entry::Message { team, mut message })
-                if message.state == DeliveryState::Delivered
-                    && !teams
-                        .get(&team)
-                        .is_some_and(|t| t.messages.iter().any(|m| m.id == message.id)) =>
+            Ok(Entry::Message {
+                team,
+                project: owner,
+                mut message,
+            }) if message.state == DeliveryState::Delivered
+                && owns_message(&team, owner.as_deref())
+                && !teams
+                    .get(&team)
+                    .is_some_and(|t| t.messages.iter().any(|m| m.id == message.id)) =>
             {
                 match message.settled_ms {
                     None => {
                         message.settled_ms = Some(now);
-                        Some(Entry::Message { team, message })
+                        Some(Entry::Message {
+                            team,
+                            project: Some(project.to_owned()),
+                            message,
+                        })
                     }
                     Some(ms) if old(ms) => Some(Entry::RemovedMessage {
                         team,
@@ -488,6 +530,7 @@ pub(super) fn expire(
                     Some(ms)
                         if old(ms)
                             && !needed(&run.id)
+                            && !open_chat_task_run(&teams, project, &run)
                             && !run
                                 .jobs
                                 .iter()
