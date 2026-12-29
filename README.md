@@ -223,6 +223,8 @@ concurrency through **Settings → Agent roles**. The Chat menu offers **Pause w
 fresh provider conversation with a concise work handoff. Clearing happens immediately; choose
 **Reopen previous chat** in the status tray to undo it.
 
+**Settings → Chat and run history…** sets how long to keep delivered messages and archived agent runs (30 days by default, or keep forever). Saved chats stay in History.
+
 ## Concepts
 
 - **Project**: open a repo folder. Patchbay loads `patchbay.json` from the root, or, if there isn't one, detects components from `package.json`, `Cargo.toml`, `pyproject.toml`, `requirements.txt`, `go.mod`, Xcode projects/workspaces, and Android Gradle projects. Native apps use their project folder as the component; Android modules stay on their owning project's node. Review the result, then choose **Project → Create map configuration** to write `patchbay.json` (commit it to share the map). Later map edits save automatically after 750 ms of inactivity; the Project panel shows map-saving status. **Save map configuration now** and Cmd/Ctrl+S flush the current map. **Rescan** opens a selectable preview of detected additions, dependencies, stale links, missing folders, and unique package moves. **Apply selected** changes the draft and autosaves it when a map configuration already exists. Existing configuration and manual relationships survive. Inspector and hierarchy show origin and Missing, Locked, or Unreadable folders. Stop live sessions and managed environments before deleting components or repairing paths. See [map maintenance and validation](docs/map-maintenance.md).

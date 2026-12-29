@@ -87,6 +87,8 @@ pub struct Message {
     pub assignment: Option<String>,
     pub text: String,
     pub state: DeliveryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_ms: Option<u64>,
     pub generation: Option<u64>,
     /// Waits for the recipient's next turn instead of starting one.
     #[serde(default)]
@@ -1304,6 +1306,7 @@ fn append(
     }
     let sequence = t.messages.last().map_or(1, |m| m.sequence + 1);
     t.messages.push(Message {
+        settled_ms: None,
         id,
         sequence,
         sender: sender.into(),
@@ -6026,7 +6029,7 @@ pub fn deliver(
         call,
     )
 }
-fn message_question<'a>(
+pub(super) fn message_question<'a>(
     requests: &'a [InformationRequest],
     m: &Message,
 ) -> Option<&'a InformationRequest> {
@@ -6638,8 +6641,7 @@ mod tests {
             .unwrap();
         }
     }
-    #[test]
-    fn archive_survives_torn_lines_downgrade_and_duplicate_commands() {
+    fn archive_fixture() -> Fixture {
         let f = Fixture::new();
         let a = || assignment("inspect", ResultKind::Report, &[]);
         f.delegate(vec![a()]);
@@ -6681,6 +6683,183 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        f
+    }
+
+    #[test]
+    fn expiry_protects_open_work_and_recovery_messages() {
+        let f = Fixture::new();
+        f.delegate(vec![assignment("worker", ResultKind::Report, &[])]);
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            t.pending_handoff = Some(PendingHandoff {
+                message_id: "handoff".into(),
+                record: HandoffRecord {
+                    conversation: None,
+                    generation: 1,
+                    hash: "hash".into(),
+                    compaction_ms: None,
+                },
+            });
+            t.information_requests.push(InformationRequest {
+                id: "q".into(),
+                recipient: "other".into(),
+                generation: 1,
+                question: "?".into(),
+                response: None,
+                error: None,
+                task: None,
+                created_ms: None,
+            });
+            for id in [
+                "from", "to", "assigned", "handoff", "ask-q", "old", "recent", "future", "last",
+            ] {
+                append(
+                    t,
+                    id.into(),
+                    if id == "from" { "worker" } else { "lead" },
+                    if id == "to" { "worker" } else { "other" },
+                    (id == "assigned").then(|| "worker".into()),
+                    "hello".into(),
+                )?;
+                let m = t.messages.last_mut().unwrap();
+                m.state = DeliveryState::Delivered;
+                m.settled_ms = Some(match id {
+                    "recent" => 95,
+                    "future" => 101,
+                    _ => 1,
+                });
+            }
+            archive::expire(&f.dir, s, "p", 10, 100, &|_| false)
+        })
+        .unwrap();
+        assert_eq!(
+            f.state()
+                .messages
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "from", "to", "assigned", "handoff", "ask-q", "recent", "future", "last"
+            ]
+        );
+    }
+
+    #[test]
+    fn expiry_grants_legacy_history_a_full_period_and_preserves_duplicate_checks() {
+        let f = archive_fixture();
+        let path = file(&f.dir).unwrap();
+        let archive_path = path.with_file_name(archive::ARCHIVE);
+        modify(&f.dir, |s| {
+            s.runs[0].jobs[0].outputs.push("report.md".into());
+            archive::compact(&f.dir, s, "p", &[])
+        })
+        .unwrap();
+        // Simulate a pre-retention archive, including the torn first line.
+        let mut legacy = String::new();
+        for line in fs::read_to_string(&archive_path).unwrap().lines() {
+            if let Ok(mut item) = serde_json::from_str::<serde_json::Value>(line) {
+                item.as_object_mut().unwrap().remove("archived_ms");
+                if let Some(m) = item["message"].as_object_mut() {
+                    m.remove("settledMs");
+                }
+                legacy.push_str(&item.to_string());
+            } else {
+                legacy.push_str(line);
+            }
+            legacy.push('\n');
+        }
+        fs::write(&archive_path, legacy).unwrap();
+        modify(&f.dir, |s| {
+            for m in &mut s.teams[0].messages {
+                m.settled_ms = None;
+            }
+            archive::expire(&f.dir, s, "p", 10, 100, &|_| false)
+        })
+        .unwrap();
+        let cleanup = |now| {
+            modify(&f.dir, |s| {
+                archive::expire(&f.dir, s, "p", 10, now, &|id| {
+                    matches!(id, "round2" | "job3")
+                })
+            })
+            .unwrap()
+        };
+        cleanup(110);
+        let before = fs::read(&path).unwrap();
+        assert_eq!(f.state().messages.len(), 205);
+        assert!(fs::read_to_string(&archive_path).unwrap().contains("hello"));
+        assert!(super::super::find(&f.dir, "p", "round1").unwrap().is_some());
+        cleanup(111);
+        let after = fs::read(&path).unwrap();
+        let lines = fs::read_to_string(&archive_path).unwrap();
+        assert!(lines.starts_with("{\"kind\":\n"));
+        assert!(!lines.contains("hello"));
+        cleanup(112);
+        assert_eq!(fs::read_to_string(&archive_path).unwrap(), lines);
+        assert_eq!(fs::read(&path).unwrap(), after);
+        fs::write(&path, before).unwrap();
+        assert_eq!(f.state().messages.len(), 205);
+        fs::write(&path, &after).unwrap();
+        for rebuild in [false, true] {
+            if rebuild {
+                let mut doc: serde_json::Value = serde_json::from_slice(&after).unwrap();
+                doc.as_object_mut().unwrap().remove("ledger");
+                fs::write(&path, doc.to_string()).unwrap();
+            }
+            let mut t = f.state();
+            assert_eq!(
+                t.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                ["msg1", "msg2", "msg3", "note-auto-pinned", "msg5", "msg259"]
+            );
+            for id in ["msg0", "msg200"] {
+                append(&mut t, id.into(), "from", "lead", None, "hello".into()).unwrap();
+                assert_eq!(t.messages.len(), 6);
+                assert!(append(&mut t, id.into(), "from", "lead", None, "changed".into()).is_err());
+            }
+            assert!(super::super::find(&f.dir, "p", "round1").unwrap().is_none());
+            assert!(
+                super::super::recorded_outputs(&f.dir, "p")
+                    .unwrap()
+                    .iter()
+                    .any(|path| path == "report.md")
+            );
+            for id in ["round2", "round3"] {
+                assert!(super::super::find(&f.dir, "p", id).unwrap().is_some());
+            }
+            let delegate = |id: &str| {
+                f.cmd(Command::Delegate {
+                    id: id.into(),
+                    assignments: vec![assignment("inspect", ResultKind::Report, &[])],
+                })
+                .unwrap_err()
+            };
+            assert!(delegate("round1").is::<archive::Removed>());
+            assert!(delegate("another").to_string().contains("unique"));
+            let draft = Draft {
+                auto: None,
+                id: "round1".into(),
+                kind: Kind::Scan,
+                goal: "goal".into(),
+                components: vec![],
+                task: None,
+                presets: vec![preset()],
+                coordinator: None,
+            };
+            assert!(
+                super::super::create(&f.project, "p", draft)
+                    .unwrap_err()
+                    .is::<archive::Removed>()
+            );
+        }
+    }
+
+    #[test]
+    fn archive_survives_torn_lines_downgrade_and_duplicate_commands() {
+        let f = archive_fixture();
+        let a = || assignment("inspect", ResultKind::Report, &[]);
+        let path = file(&f.dir).unwrap();
+        let archive_path = path.with_file_name(archive::ARCHIVE);
         let before = fs::read(&path).unwrap();
         // A running lead sits in every Chat round's coordinator and must not block archiving.
         modify(&f.dir, |s| {
@@ -9060,6 +9239,7 @@ mod tests {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| Message {
+                    settled_ms: None,
                     id: "m".into(),
                     sequence: 1,
                     sender: "worker".into(),

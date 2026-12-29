@@ -9,6 +9,7 @@ use patchbay_core::{
     session::{Record, Request},
 };
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use tauri::{State, WebviewWindow};
 
 fn target(root: &Path, task: Option<&str>) -> CmdResult<PathBuf> {
@@ -30,6 +31,28 @@ pub struct ChatPoll {
     teams: Option<Vec<Team>>,
     runs: Option<Vec<orchestration::Run>>,
 }
+// Snapshot recovery references only when due. The worker rechecks after acquiring the driver.
+fn history_cleanup(state: &AppState, project: &str) -> Option<(u64, String)> {
+    if !state
+        .workspace_ready
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return None;
+    }
+    let workspace = state.workspace.lock().unwrap();
+    let slot = restored(project);
+    let Some(keep) = orchestration::history_retention_ms(&workspace.settings) else {
+        slot.lock().unwrap().keep_forever();
+        return None;
+    };
+    if !slot.lock().unwrap().cleanup_due(keep, Instant::now()) {
+        return None;
+    }
+    let layouts: Vec<_> = workspace.projects.iter().map(|p| &p.layout).collect();
+    let references = serde_json::to_string(&(layouts, &workspace.settings)).ok()?;
+    Some((keep, references))
+}
+
 #[tauri::command]
 pub async fn chat_teams(
     known: Option<String>,
@@ -41,12 +64,21 @@ pub async fn chat_teams(
     let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
+    let cleanup = history_cleanup(&state, &project_id);
     blocking(move || {
         let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         use orchestration::poll;
         let slot = restored(&project_id);
+        if let Some((keep, references)) = cleanup
+            && slot.lock().unwrap().begin_cleanup(keep, Instant::now())
+            && let Err(e) = orchestration::expire_history(&root, &project_id, keep, &|id| {
+                references.contains(id)
+            })
+        {
+            eprintln!("Could not clean up Chat and run history: {e}");
+        }
         let before = poll::revision(&root).map_err(err)?;
         let key = poll::records_key(&records, &project_id).map_err(err)?;
         let pass = {

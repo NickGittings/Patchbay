@@ -16,8 +16,39 @@ pub(super) struct Ledger {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Entry {
-    Message { team: String, message: Message },
-    Run { run: Box<Run> },
+    Message {
+        team: String,
+        message: Message,
+    },
+    Run {
+        run: Box<Run>,
+        #[serde(default)]
+        archived_ms: Option<u64>,
+    },
+    RemovedMessage {
+        team: String,
+        id: String,
+        digest: String,
+    },
+    RemovedRun {
+        id: String,
+        project: String,
+        jobs: Vec<String>,
+        outputs: Vec<String>,
+    },
+}
+
+#[derive(Debug)]
+pub(super) struct Removed;
+impl std::fmt::Display for Removed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This run was removed from history")
+    }
+}
+impl std::error::Error for Removed {}
+
+fn message_digest(m: &Message) -> String {
+    digest(&m.sender, &m.recipient, &m.assignment, &m.text)
 }
 fn team_key(project: &str, team: &str) -> String {
     crate::workspace::session_id(project, team, "archive")
@@ -44,13 +75,33 @@ impl Ledger {
     }
     fn add(&mut self, entry: &Entry) {
         match entry {
-            Entry::Message { team, message: m } => {
-                self.messages.entry(team.clone()).or_default().insert(
-                    m.id.clone(),
-                    digest(&m.sender, &m.recipient, &m.assignment, &m.text),
-                );
+            Entry::RemovedMessage { team, id, digest } => {
+                self.messages
+                    .entry(team.clone())
+                    .or_default()
+                    .insert(id.clone(), digest.clone());
             }
-            Entry::Run { run } => {
+            Entry::RemovedRun {
+                id,
+                project,
+                jobs,
+                outputs,
+            } => {
+                self.runs.insert(id.clone(), jobs.clone());
+                if let Some(index) = &mut self.outputs {
+                    index
+                        .entry(project.clone())
+                        .or_default()
+                        .extend(outputs.iter().cloned());
+                }
+            }
+            Entry::Message { team, message: m } => {
+                self.messages
+                    .entry(team.clone())
+                    .or_default()
+                    .insert(m.id.clone(), message_digest(m));
+            }
+            Entry::Run { run, .. } => {
                 self.runs.insert(
                     run.id.clone(),
                     run.jobs.iter().map(|j| j.id.clone()).collect(),
@@ -110,19 +161,21 @@ pub(super) fn lookup(root: &Path, s: &Store, id: &str) -> Result<Option<Run>> {
         return Ok(None);
     }
     let mut result = None;
-    each(&file(root)?, |entry| {
-        if let Entry::Run { run } = entry
-            && run.id == id
-        {
-            result = Some(*run);
+    each(&file(root)?, |entry| match entry {
+        Entry::Run { run, .. } if run.id == id => result = Some(Ok(Some(*run))),
+        Entry::RemovedRun { id: removed, .. } if removed == id => {
+            result = Some(Err(Removed.into()))
         }
+        _ => {}
     })?;
-    Ok(Some(result.context("Archived run is unreadable")?))
+    result.context("Archived run is unreadable")?
 }
 pub(super) fn task_runs(root: &Path, s: &Store, project: &str) -> Result<Vec<Run>> {
     let mut runs = BTreeMap::new();
     each(&file(root)?, |entry| {
-        if let Entry::Run { run } = entry
+        if let Entry::RemovedRun { id, .. } = &entry {
+            runs.remove(id);
+        } else if let Entry::Run { run, .. } = entry
             && run.project_id == project
             && run.jobs.iter().any(|j| j.result_kind == ResultKind::Task)
             && !s.runs.iter().any(|r| r.id == run.id)
@@ -147,7 +200,15 @@ pub(super) fn recorded_outputs(root: &Path, project_id: &str, s: &Store) -> Resu
         return Ok(outputs);
     }
     each(&file(root)?, |entry| {
-        if let Entry::Run { run } = entry
+        if let Entry::RemovedRun {
+            project,
+            outputs: paths,
+            ..
+        } = &entry
+            && project == project_id
+        {
+            outputs.extend(paths.iter().cloned());
+        } else if let Entry::Run { run, .. } = entry
             && run.project_id == project_id
         {
             for job in run.jobs {
@@ -226,7 +287,54 @@ fn eligible(r: &Run, s: &Store, records: &[Record]) -> bool {
         })
     })
 }
+fn stamp(s: &mut Store, project: &str, now: u64) {
+    for t in s.teams.iter_mut().filter(|t| t.project_id == project) {
+        for m in &mut t.messages {
+            if m.state == DeliveryState::Delivered {
+                m.settled_ms.get_or_insert(now);
+            } else {
+                m.settled_ms = None;
+            }
+        }
+    }
+}
+
+fn pins<'a>(t: &'a chat::Team, s: &'a Store) -> impl Fn(&Message) -> bool + 'a {
+    let marker = t
+        .messages
+        .iter()
+        .rfind(|m| {
+            m.recipient == chat::LEAD_RECIPIENT && m.text.contains(chat::LEAD_CONTRACT_MARKER)
+        })
+        .map(|m| &m.id);
+    let open: HashSet<_> = s
+        .runs
+        .iter()
+        .filter(|r| {
+            r.project_id == t.project_id && !matches!(r.state, State::Complete | State::Stopped)
+        })
+        .flat_map(|r| r.jobs.iter().chain(&r.coordinator))
+        .map(|j| j.id.as_str())
+        .collect();
+    move |m| {
+        m.state != DeliveryState::Delivered
+            || m.id.starts_with(AUTO_NOTE)
+            || marker == Some(&m.id)
+            || t.messages.last().is_some_and(|last| last.id == m.id)
+            || t.pending_handoff
+                .as_ref()
+                .is_some_and(|h| h.message_id == m.id)
+            || chat::message_question(&t.information_requests, m)
+                .is_some_and(|q| q.response.is_none() && q.error.is_none())
+            || open.contains(m.sender.as_str())
+            || open.contains(m.recipient.as_str())
+            || m.assignment.as_deref().is_some_and(|id| open.contains(id))
+    }
+}
+
 pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Record]) -> Result<()> {
+    let now = now_ms();
+    stamp(s, project, now);
     let mut latest_regular = HashSet::new();
     let mut seen_regular = HashSet::new();
     for r in s.runs.iter().rev() {
@@ -254,6 +362,7 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
                 archived.insert(r.id.clone());
                 entries.push(Entry::Run {
                     run: Box::new((*r).clone()),
+                    archived_ms: Some(now),
                 });
             }
         }
@@ -263,30 +372,17 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
         .iter()
         .filter(|t| t.project_id == project && t.messages.len() > 250)
     {
-        let marker = t
-            .messages
-            .iter()
-            .rfind(|m| {
-                m.recipient == chat::LEAD_RECIPIENT && m.text.contains(chat::LEAD_CONTRACT_MARKER)
-            })
-            .map(|m| &m.id);
+        let pinned = pins(t, s);
         for m in &t.messages[..t.messages.len() - 200] {
-            if m.state != DeliveryState::Delivered
-                || m.id.starts_with(AUTO_NOTE)
-                || marker == Some(&m.id)
-                || t.pending_handoff
-                    .as_ref()
-                    .is_some_and(|h| h.message_id == m.id)
-            {
-                continue;
-            }
-            if m.assignment.as_ref().is_some_and(|id| {
-                s.runs.iter().any(|r| {
-                    r.chat_team.as_ref() == Some(&t.id)
-                        && !archived.contains(&r.id)
-                        && r.jobs.iter().any(|j| j.id == *id)
+            if pinned(m)
+                || m.assignment.as_ref().is_some_and(|id| {
+                    s.runs.iter().any(|r| {
+                        r.chat_team.as_ref() == Some(&t.id)
+                            && !archived.contains(&r.id)
+                            && r.jobs.iter().any(|j| j.id == *id)
+                    })
                 })
-            }) {
+            {
                 continue;
             }
             entries.push(Entry::Message {
@@ -316,6 +412,134 @@ pub(super) fn compact(root: &Path, s: &mut Store, project: &str, records: &[Reco
         if let Some(ids) = removed.get(&key) {
             t.messages.retain(|m| !ids.contains(&m.id));
             t.archived = ledger.messages[&key].clone();
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn expire(
+    root: &Path,
+    s: &mut Store,
+    project: &str,
+    keep_ms: u64,
+    now: u64,
+    needed: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    let old = |time| now.saturating_sub(time) > keep_ms;
+    let path = file(root)?.with_file_name(ARCHIVE);
+    let original = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = Vec::new();
+    let mut removed = vec![];
+    let teams: BTreeMap<_, _> = s
+        .teams
+        .iter()
+        .map(|t| (team_key(&t.project_id, &t.id), t))
+        .collect();
+    for (team, t) in &teams {
+        if t.project_id != project {
+            continue;
+        }
+        let pinned = pins(t, s);
+        for m in &t.messages {
+            if m.settled_ms.is_some_and(old) && !pinned(m) {
+                removed.push(Entry::RemovedMessage {
+                    team: team.clone(),
+                    id: m.id.clone(),
+                    digest: message_digest(m),
+                });
+            }
+        }
+    }
+    for line in original.split_inclusive(|b| *b == b'\n') {
+        let replacement = match serde_json::from_slice(line) {
+            Ok(Entry::Message { team, mut message })
+                if message.state == DeliveryState::Delivered
+                    && !teams
+                        .get(&team)
+                        .is_some_and(|t| t.messages.iter().any(|m| m.id == message.id)) =>
+            {
+                match message.settled_ms {
+                    None => {
+                        message.settled_ms = Some(now);
+                        Some(Entry::Message { team, message })
+                    }
+                    Some(ms) if old(ms) => Some(Entry::RemovedMessage {
+                        team,
+                        digest: message_digest(&message),
+                        id: message.id,
+                    }),
+                    _ => None,
+                }
+            }
+            Ok(Entry::Run { run, archived_ms })
+                if run.project_id == project
+                    && matches!(run.state, State::Complete | State::Stopped)
+                    && !s.runs.iter().any(|r| r.id == run.id) =>
+            {
+                match archived_ms {
+                    None => Some(Entry::Run {
+                        run,
+                        archived_ms: Some(now),
+                    }),
+                    Some(ms)
+                        if old(ms)
+                            && !needed(&run.id)
+                            && !run
+                                .jobs
+                                .iter()
+                                .chain(&run.coordinator)
+                                .any(|j| needed(&j.id)) =>
+                    {
+                        Some(Entry::RemovedRun {
+                            id: run.id,
+                            project: run.project_id,
+                            jobs: run.jobs.iter().map(|j| j.id.clone()).collect(),
+                            outputs: run.jobs.into_iter().flat_map(|j| j.outputs).collect(),
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(entry) = replacement {
+            serde_json::to_writer(&mut bytes, &entry)?;
+            bytes.push(b'\n');
+        } else {
+            bytes.extend_from_slice(line);
+        }
+    }
+    if !removed.is_empty() && !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
+    }
+    for entry in &removed {
+        serde_json::to_writer(&mut bytes, entry)?;
+        bytes.push(b'\n');
+    }
+    // Archive replacements have the same ledger keys. Only hot removals add keys.
+    if bytes != original {
+        crate::workspace::atomic_write(&path, &bytes)?;
+    }
+    stamp(s, project, now);
+    if !removed.is_empty() {
+        let ledger = s.ledger.get_or_insert_with(Ledger::empty);
+        for entry in &removed {
+            ledger.add(entry);
+        }
+        for t in s.teams.iter_mut().filter(|t| t.project_id == project) {
+            let key = team_key(project, &t.id);
+            for entry in &removed {
+                if let Entry::RemovedMessage { team, id, digest } = entry
+                    && *team == key
+                {
+                    t.archived.insert(id.clone(), digest.clone());
+                }
+            }
+            t.messages.retain(|m| !t.archived.contains_key(&m.id));
         }
     }
     Ok(())

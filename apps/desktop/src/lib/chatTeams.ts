@@ -122,6 +122,7 @@ const SUB_BUILDERS_OFF =
   'Sub-builders are off (Settings → Agent roles → Sub-builders). Use a stage such as startPlan, startBuild or startAuto, or ask the user to turn sub-builders on.'
 
 export interface TeamMessage {
+  settledMs?: number
   id: string
   sequence: number
   sender: string

@@ -1008,7 +1008,10 @@ pub fn find(root: &Path, project_id: &str, id: &str) -> Result<Option<Run>> {
         return Ok(None);
     }
     let _guard = store_lock(root)?;
-    Ok(archive::lookup(root, &load(root)?, id)?.filter(|r| r.project_id == project_id))
+    match archive::lookup(root, &load(root)?, id) {
+        Err(e) if e.is::<archive::Removed>() => Ok(None),
+        result => result.map(|run| run.filter(|r| r.project_id == project_id)),
+    }
 }
 pub fn read(root: &Path, project_id: &str, id: &str) -> Result<Run> {
     find(root, project_id, id)?.ok_or_else(|| anyhow!("Unknown provider run"))
@@ -2512,10 +2515,68 @@ pub(crate) fn clear_restart_notice(error: &mut Option<String>) {
     }
 }
 
+pub const HISTORY_DAYS_SETTING: &str = "historyDays";
+pub const DEFAULT_HISTORY_DAYS: u64 = 30;
+
+/// A zero setting keeps history forever.
+#[must_use]
+pub fn history_retention_ms(settings: &serde_json::Value) -> Option<u64> {
+    const DAY: u64 = 86_400_000;
+    match settings[HISTORY_DAYS_SETTING]
+        .as_u64()
+        .and_then(|days| days.checked_mul(DAY))
+    {
+        Some(0) => None,
+        value => Some(value.unwrap_or(DEFAULT_HISTORY_DAYS * DAY)),
+    }
+}
+
+/// Remove old settled history while preserving IDs and workspace references.
+///
+/// # Errors
+/// Returns an error if the store or archive cannot be read or persisted.
+pub fn expire_history(
+    root: &Path,
+    project_id: &str,
+    keep_ms: u64,
+    needed: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    if !file(root)?.try_exists()? {
+        return Ok(());
+    }
+    modify(root, |store| {
+        archive::expire(root, store, project_id, keep_ms, now_ms(), needed)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::TerminalKind;
+
+    #[test]
+    fn history_days_default_on_invalid_values_and_zero_disables_expiry() {
+        use serde_json::json;
+        for days in [
+            json!(null),
+            json!(30),
+            json!(-1),
+            json!("7"),
+            json!(1.5),
+            json!(u64::MAX),
+        ] {
+            assert_eq!(
+                history_retention_ms(&json!({"historyDays":days})),
+                Some(30 * 86_400_000)
+            );
+        }
+        assert_eq!(history_retention_ms(&json!({})), Some(30 * 86_400_000));
+        assert_eq!(history_retention_ms(&json!({"historyDays":0})), None);
+        assert_eq!(
+            history_retention_ms(&json!({"historyDays":7})),
+            Some(7 * 86_400_000)
+        );
+    }
 
     struct Fixture {
         dir: PathBuf,

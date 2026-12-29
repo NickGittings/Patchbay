@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::{Duration, Instant};
 use tauri::{State, WebviewWindow};
 
 /// What each project has done since this process began driving it.
@@ -17,6 +18,7 @@ pub(crate) struct Restored {
     paused: bool,
     /// The first Chat pass finished; that pass launches and delivers nothing.
     chats: bool,
+    cleaned: Option<(Instant, u64)>,
     /// Exclusive project drivers held by this process.
     driver: Option<Arc<Driver>>,
     /// Drivers of closed projects, which a running command may still hold.
@@ -24,6 +26,25 @@ pub(crate) struct Restored {
 }
 
 impl Restored {
+    pub(crate) fn cleanup_due(&self, keep: u64, now: Instant) -> bool {
+        self.chats
+            && self.cleaned.is_none_or(|(last, previous)| {
+                previous != keep || now.duration_since(last) >= Duration::from_secs(3600)
+            })
+    }
+
+    pub(crate) fn begin_cleanup(&mut self, keep: u64, now: Instant) -> bool {
+        if !self.cleanup_due(keep, now) {
+            return false;
+        }
+        self.cleaned = Some((now, keep));
+        true
+    }
+
+    pub(crate) fn keep_forever(&mut self) {
+        self.cleaned = None;
+    }
+
     pub(crate) fn drive(&mut self, root: &Path, id: &str) -> CmdResult<Arc<Driver>> {
         let expected = orchestration::driver_path(root, id).map_err(err)?;
         if let Some(existing) = self.driver.as_ref()
@@ -92,6 +113,7 @@ impl Restored {
         self.idle = None;
         self.paused = false;
         self.chats = false;
+        self.cleaned = None;
     }
 }
 
@@ -377,4 +399,20 @@ pub async fn orchestration_recover(
         Ok(())
     })
     .await
+}
+
+#[test]
+fn cleanup_waits_for_recovery_then_runs_hourly_or_on_change() {
+    let mut state = Restored::default();
+    let now = Instant::now();
+    assert!(!state.begin_cleanup(30, now));
+    state.chats = true;
+    assert!(state.begin_cleanup(30, now));
+    assert!(!state.begin_cleanup(30, now + Duration::from_secs(3599)));
+    assert!(state.begin_cleanup(30, now + Duration::from_secs(3600)));
+    assert!(state.begin_cleanup(7, now + Duration::from_secs(3601)));
+    state.keep_forever();
+    assert!(state.begin_cleanup(7, now + Duration::from_secs(3602)));
+    state.forget();
+    assert!(!state.begin_cleanup(7, now + Duration::from_secs(7203)));
 }

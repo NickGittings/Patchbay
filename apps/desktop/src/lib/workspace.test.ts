@@ -385,6 +385,17 @@ test('repeated View requests each supply a fresh reveal token', () => {
   expect(useStore.getState().chatReveal).not.toBe(first)
 })
 
+test('history retention is saved locally and preserves unrelated settings', async () => {
+  const { saveHistorySettings } = await import('./workspace')
+  const { workspaceSave } = await import('./ipc')
+  useStore.setState({ restoring: false, workspaceSettings: { custom: 'kept' } })
+  await saveHistorySettings(0)
+  expect(workspaceSave).toHaveBeenLastCalledWith(
+    expect.objectContaining({ settings: expect.objectContaining({ historyDays: 0 }) }),
+  )
+  expect(workspaceDocument().settings).toMatchObject({ historyDays: 0, custom: 'kept' })
+})
+
 test('Auto publishes local wake authorization only after a successful workspace save', async () => {
   const { saveAutoSettings } = await import('./workspace')
   const { workspaceSave } = await import('./ipc')

@@ -4,6 +4,7 @@ import { refreshProjectDrafts } from './simpleUi'
 import { projectTake, projectWindowOpen } from './ipc'
 import { AUTO_WAKE, type WakePreference } from './autoState'
 import { AUTO_DEFAULTS, normalizeAutoDefaults, type AutoDefaults } from './autoSettings'
+import { HISTORY_DAYS_SETTING } from './historySettings'
 import { UPDATE_CHECK_SETTING } from './updates'
 import { confirmQuitFlushes, guardAllEditorWindows } from './fileEditor'
 import { AUTO_WORKTREE_CLEANUP } from './worktreeCleanup'
@@ -124,6 +125,13 @@ export function workspaceSaveBlocked(): string | null {
   if (recoveryBlocked) return 'The saved workspace could not be read; resolve that first'
   return null
 }
+export async function saveHistorySettings(days: number) {
+  const changes = { [HISTORY_DAYS_SETTING]: days }
+  await flushWorkspace(true, changes, () =>
+    useStore.setState((s) => ({ workspaceSettings: { ...s.workspaceSettings, ...changes } })),
+  )
+}
+
 /** Publish wake authorization only after the write succeeds. An optimistic change
  * could schedule an unattended resume that outlives a failed settings save. */
 export async function saveUpdateSettings(enabled: boolean) {

@@ -1,5 +1,6 @@
 import ErrorBoundary from './ErrorBoundary'
 import AutoSettings from './auto/AutoSettings'
+import HistoryPanel from './HistoryPanel'
 import UpdatesPanel from './UpdatesPanel'
 import RailIcon from './RailIcon'
 import RailTooltip, { focusQuietly } from './RailTooltip'
@@ -449,6 +450,9 @@ export default function WorkspaceRail() {
         )}
         {settings === 'appearance' && (
           <AppearancePanel onClose={() => useRail.setState({ settings: null })} />
+        )}
+        {settings === 'history' && (
+          <HistoryPanel onClose={() => useRail.setState({ settings: null })} />
         )}
         {settings === 'updates' && (
           <UpdatesPanel onClose={() => useRail.setState({ settings: null })} />
