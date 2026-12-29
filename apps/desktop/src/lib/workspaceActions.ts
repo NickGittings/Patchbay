@@ -172,6 +172,13 @@ export function useWorkspaceActions(): WorkspaceAction[] {
       run: setting('notifications'),
     },
     {
+      id: 'history',
+      title: 'Chat and run history…',
+      group: 'settings',
+      enabled: true,
+      run: setting('history'),
+    },
+    {
       id: 'updates',
       title: 'Updates…',
       group: 'settings',

@@ -84,6 +84,36 @@ checks; it is rebuilt from the archive when missing, as after an older build rew
 `provider_runs` lists hot runs only; `provider_run_read` (`findProviderRun`) also reads the archive.
 Older builds don't show archived items but leave the file alone.
 
+After the first Chat recovery pass, the desktop checks open projects hourly and when the
+machine's retention setting changes, even when polling is idle. The default is 30 days.
+Zero disables expiry. Saving a shorter period (including leaving Keep forever) requires
+confirmation before the setting changes. The dialog previews the current cleanup plan
+across open projects, or reports unavailable counts if a project cannot be read.
+Previewing neither writes history nor starts legacy expiry clocks.
+
+Messages age from the first pass that sees delivery, including those
+still in the hot store. A return to an unsettled state clears the clock. Runs age from
+archiving. Legacy entries without a timestamp get a full period on first observation.
+
+Compaction and expiry keep the newest delivered message for sequencing (so dropping a trailing
+pending handoff or closed question cannot restart IDs), Auto notes, the latest lead
+contract, pending handoffs, unanswered questions and messages involving unfinished jobs.
+Expiry leaves hot runs alone, keeps archived runs whose run or job IDs match an Auto run
+reference (`scanRound`, `implementationRun`, `implementationLaunch`) in any project layout so
+paused Auto work can resume, and keeps archived completed quick-task runs with outputs or a
+summary when they belong to the team's active chat (including legacy requests without a chat ID
+while a chat is open), still await routing into a saved non-open chat, back a shortened report
+in saved chats, or when `chat-history.json` cannot be read. Archived
+messages carry their owning project ID (new and newly stamped entries), so expiry in a shared
+repository store only touches the cleaning project's messages and leaves other projects and
+untagged deleted-team entries alone. Saved chats have their own limit.
+
+Cleanup atomically rewrites the archive before updating the hot store. Permanent tombstones
+retain message IDs and digests, run and job IDs and output paths so rebuilding the ledger
+still prevents duplicate work and saved chats can open files. Lookups treat removed runs
+as missing and commands refuse to reuse their IDs. Unreadable lines and entries with a
+hot copy survive the rewrite.
+
 Slow orchestration operations (merges, job launches, lead continuation, lead replacement, delivery,
 destructive controls such as Stop/Cancel/Discard/Retry, and retiring a deleted task's team) serialize per
 project under a cross-process work lock (`work-<key>.lock`) while releasing `orchestration.lock` around

@@ -8,8 +8,12 @@ use patchbay_core::{
     },
     session::{Record, Request},
 };
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use tauri::{State, WebviewWindow};
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
+use tauri::{Manager, State, WebviewWindow};
 
 fn target(root: &Path, task: Option<&str>) -> CmdResult<PathBuf> {
     let path = match task {
@@ -30,6 +34,114 @@ pub struct ChatPoll {
     teams: Option<Vec<Team>>,
     runs: Option<Vec<orchestration::Run>>,
 }
+const AUTO_RUN_REF_FIELDS: [&str; 3] = ["scanRound", "implementationRun", "implementationLaunch"];
+
+// Acquire `slot` before `workspace` so workspace commands never wait on a slow reconcile.
+fn take_history_cleanup(
+    state: &AppState,
+    slot: &Mutex<crate::orchestration::Restored>,
+    now: Instant,
+) -> Option<(u64, HashSet<String>)> {
+    if !state.workspace_ready.load(Ordering::Acquire) {
+        return None;
+    }
+    let mut restored = slot.lock().unwrap();
+    if !restored.chats_ready() {
+        return None;
+    }
+    take_history_cleanup_locked(&state.workspace_ready, &state.workspace, &mut restored, now)
+}
+
+fn take_history_cleanup_locked(
+    ready: &std::sync::atomic::AtomicBool,
+    workspace: &Mutex<crate::Workspace>,
+    restored: &mut MutexGuard<'_, crate::orchestration::Restored>,
+    now: Instant,
+) -> Option<(u64, HashSet<String>)> {
+    if !ready.load(Ordering::Acquire) {
+        return None;
+    }
+    let workspace = workspace.lock().unwrap();
+    let Some(keep) = orchestration::history_retention_ms(&workspace.settings) else {
+        restored.keep_forever();
+        return None;
+    };
+    if !restored.begin_cleanup(keep, now) {
+        return None;
+    }
+    Some((keep, history_references(&workspace)))
+}
+
+fn collect_auto_run_ids(layout: &serde_json::Value, ids: &mut HashSet<String>) {
+    let Some(auto) = layout.get("auto").and_then(serde_json::Value::as_object) else {
+        return;
+    };
+    for key in AUTO_RUN_REF_FIELDS {
+        if let Some(id) = auto.get(key).and_then(serde_json::Value::as_str)
+            && !id.is_empty()
+        {
+            ids.insert(id.to_owned());
+        }
+    }
+}
+
+fn history_references(workspace: &crate::Workspace) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for project in &workspace.projects {
+        collect_auto_run_ids(&project.layout, &mut ids);
+        if let Some(tasks) = project
+            .layout
+            .get("taskWorkspaces")
+            .and_then(serde_json::Value::as_object)
+        {
+            for layout in tasks.values() {
+                collect_auto_run_ids(layout, &mut ids);
+            }
+        }
+    }
+    ids
+}
+
+#[tauri::command]
+pub async fn preview_history(
+    days: u64,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> CmdResult<orchestration::HistoryPreview> {
+    crate::workspace_window_only(&window)?;
+    if !state
+        .workspace_ready
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("Workspace is still loading".into());
+    }
+    let (keep, references) = {
+        let workspace = state.workspace.lock().unwrap();
+        let mut settings = workspace.settings.clone();
+        settings[orchestration::HISTORY_DAYS_SETTING] = days.into();
+        let keep = orchestration::history_retention_ms(&settings).ok_or("No history limit")?;
+        (keep, history_references(&workspace))
+    };
+    let ids: Vec<_> = state.projects.read().unwrap().keys().cloned().collect();
+    let mut projects = Vec::new();
+    for id in ids {
+        let (root, _) = task_repo(&state, &id)?;
+        projects.push((id, root));
+    }
+    blocking(move || {
+        let mut total = orchestration::HistoryPreview::default();
+        for (id, root) in projects {
+            let count =
+                orchestration::preview_history(&root, &id, keep, &|key| references.contains(key))
+                    .map_err(err)?;
+            total.messages += count.messages;
+            total.runs += count.runs;
+        }
+        Ok(total)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn chat_teams(
     known: Option<String>,
@@ -41,12 +153,21 @@ pub async fn chat_teams(
     let (root, scoped) = task_repo(&state, &project_id)?;
     let bridge = state.service.clone();
     let server = state.agent_commands.lock().unwrap().clone();
+    let app = window.app_handle().clone();
     blocking(move || {
         let _driver = drive(&scoped, &root, &project_id)?;
         let sampled_ms = orchestration::now_ms();
         let records = bridge.list()?;
         use orchestration::poll;
         let slot = restored(&project_id);
+        let cleanup = take_history_cleanup(&app.state::<AppState>(), &slot, Instant::now());
+        if let Some((keep, references)) = cleanup
+            && let Err(e) = orchestration::expire_history(&root, &project_id, keep, &|id| {
+                references.contains(id)
+            })
+        {
+            eprintln!("Could not clean up Chat and run history: {e}");
+        }
         let before = poll::revision(&root).map_err(err)?;
         let key = poll::records_key(&records, &project_id).map_err(err)?;
         let pass = {
@@ -967,5 +1088,105 @@ mod tests {
             .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
             .unwrap();
         assert!(after_takeover);
+    }
+
+    #[test]
+    fn history_references_only_matches_exact_auto_run_ids() {
+        let workspace = crate::Workspace {
+            version: 1,
+            active_project: Some("p".into()),
+            windows: serde_json::json!({}),
+            settings: serde_json::json!({
+                "note": "review plan build",
+                "historyDays": 7,
+            }),
+            projects: vec![patchbay_core::workspace::WorkspaceProject {
+                id: "p".into(),
+                root: "/tmp/p".into(),
+                name: "p".into(),
+                saved_fingerprint: String::new(),
+                draft: None,
+                layout: serde_json::json!({
+                    "auto": {
+                        "scanRound": "scan-123",
+                        "implementationRun": "impl-456",
+                        "implementationLaunch": "launch-789",
+                        "goal": "review plan",
+                    },
+                    "simple": {
+                        "log": [{ "kind": "prompt", "text": "review and plan" }],
+                    },
+                    "taskWorkspaces": {
+                        "task-1": {
+                            "auto": {
+                                "scanRound": "task-scan-1",
+                            }
+                        }
+                    }
+                }),
+            }],
+        };
+        let refs = history_references(&workspace);
+        assert!(refs.contains("scan-123"));
+        assert!(refs.contains("impl-456"));
+        assert!(refs.contains("launch-789"));
+        assert!(refs.contains("task-scan-1"));
+        assert!(!refs.contains("review"));
+        assert!(!refs.contains("plan"));
+        assert!(!refs.contains("scan-12"));
+        assert!(!refs.contains("build"));
+    }
+
+    #[test]
+    fn take_history_cleanup_rechecks_live_retention_and_references() {
+        let (repo, _, records) = team_with_failed_job(JobState::Failed);
+        let ready = std::sync::atomic::AtomicBool::new(true);
+        let workspace = Mutex::new(crate::Workspace {
+            version: 1,
+            active_project: Some("p".into()),
+            windows: serde_json::json!({}),
+            settings: serde_json::json!({ orchestration::HISTORY_DAYS_SETTING: 7 }),
+            projects: vec![],
+        });
+        let slot = Mutex::new(crate::orchestration::Restored::default());
+        {
+            let mut guard = slot.lock().unwrap();
+            assert!(
+                take_history_cleanup_locked(&ready, &workspace, &mut guard, Instant::now())
+                    .is_none()
+            );
+            guard
+                .reconcile_chat(&repo.0, "p", &records, orchestration::now_ms())
+                .unwrap();
+            let now = Instant::now();
+            let (keep, refs) =
+                take_history_cleanup_locked(&ready, &workspace, &mut guard, now).unwrap();
+            assert_eq!(keep, 7 * 86_400_000);
+            assert!(refs.is_empty());
+            // Already ran for this retention period.
+            assert!(take_history_cleanup_locked(&ready, &workspace, &mut guard, now).is_none());
+
+            // Switching to Keep forever resets the clock and skips cleanup.
+            workspace.lock().unwrap().settings[orchestration::HISTORY_DAYS_SETTING] = 0.into();
+            assert!(take_history_cleanup_locked(&ready, &workspace, &mut guard, now).is_none());
+
+            // Switching back with a new Auto reference re-reads both retention and references.
+            let mut doc = workspace.lock().unwrap();
+            doc.settings[orchestration::HISTORY_DAYS_SETTING] = 30.into();
+            doc.projects
+                .push(patchbay_core::workspace::WorkspaceProject {
+                    id: "p".into(),
+                    root: "/tmp/p".into(),
+                    name: "p".into(),
+                    saved_fingerprint: String::new(),
+                    draft: None,
+                    layout: serde_json::json!({ "auto": { "scanRound": "live-round" } }),
+                });
+            drop(doc);
+            let (keep, refs) =
+                take_history_cleanup_locked(&ready, &workspace, &mut guard, now).unwrap();
+            assert_eq!(keep, 30 * 86_400_000);
+            assert!(refs.contains("live-round"));
+        }
     }
 }
