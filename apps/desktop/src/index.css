@@ -1577,6 +1577,8 @@ button.tile-icon[aria-pressed='true'] {
   min-width: 0;
 }
 .implementation-terminals {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
 }
@@ -6114,4 +6116,25 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.implementation-terminals .task-terminal-grid {
+  flex: 1;
+}
+.finished-terminals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  max-height: 30%;
+  overflow: auto;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+.finished-terminals .discard-finished {
+  margin-left: auto;
+}
+.discard-dialog label {
+  padding: 6px 0;
 }

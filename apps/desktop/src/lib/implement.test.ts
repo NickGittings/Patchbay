@@ -23,6 +23,11 @@ const addTerminal = vi.fn((_c: string, d: DeviceManifest | null) => {
 })
 const keptTerminals: string[] = []
 const componentTerminals: { componentId: string; terminalId: string }[] = []
+const sessions: Record<string, { running: boolean; exitCode?: number; exitedMs?: number }> = {}
+const sessionRecords: { id: string; metadata: Record<string, unknown> }[] = []
+let activeSession: string | null = null
+let expandedTerminals: string[] = []
+let collapsedTerminals: string[] = []
 const addTaskComponentTerminal = vi.fn((componentId: string, terminalId: string) => {
   componentTerminals.push({ componentId, terminalId })
 })
@@ -30,24 +35,45 @@ const setMaximizedTerminal = vi.fn()
 const setActiveSession = vi.fn()
 const showBuildTab = vi.fn()
 const startTerminal = vi.fn(() => Promise.resolve())
+const mockStoreState = () => ({
+  project: { id: 'p' },
+  projects: {},
+  remoteProjects: [] as string[],
+  drivenElsewhere: {} as Record<string, boolean>,
+  auto: null,
+  taskWorkspaces: {},
+  simple: null,
+  sessions,
+  sessionRecords,
+  componentTerminals,
+  keptTerminals,
+  revealed: null,
+  activeSession,
+  maximizedTerminal: null,
+  buildPins: {},
+  expandedTerminals,
+  collapsedTerminals,
+  rootTerminals,
+  nodes,
+  addRootTerminal,
+  addTerminal,
+  addTaskComponentTerminal,
+  activeTask: 't1',
+  setMaximizedTerminal,
+  setActiveSession,
+  showBuildTab,
+})
 vi.mock('../store', () => ({
+  projectStateOf: (id: string, s: ReturnType<typeof mockStoreState>) =>
+    s.project.id === id ? s : undefined,
+  workspaceOf: (s: ReturnType<typeof mockStoreState>) => s,
   useStore: {
-    getState: () => ({
-      sessions: {},
-      componentTerminals,
-      keptTerminals,
-      revealed: null,
-      rootTerminals,
-      nodes,
-      addRootTerminal,
-      addTerminal,
-      addTaskComponentTerminal,
-      activeTask: 't1',
-      setMaximizedTerminal,
-      setActiveSession,
-      showBuildTab,
-    }),
+    getState: mockStoreState,
   },
+}))
+vi.mock('./chatTeams', () => ({
+  teamFor: () => undefined,
+  useChatTeams: { getState: () => ({ teams: { p: [] }, runs: { p: [] } }) },
 }))
 vi.mock('./sessions', () => ({ startTerminal }))
 const { addTaskTerminal, matching, nextCopy, startTaskAgent } = await import('./implement')
@@ -149,6 +175,59 @@ test('adding a component agent never reuses a copy the task keeps as an exited t
   await addTaskTerminal('api', { kind: 'device', device: claude })
   keptTerminals.length = 0
   expect(addTerminal).toHaveBeenCalledTimes(1)
+})
+
+test('adding a component agent does not replace a folded finished copy still in Build', async () => {
+  const sid = sessionId('api', 'api-claude', 't1')
+  componentTerminals.length = 0
+  componentTerminals.push({ componentId: 'api', terminalId: 'api-claude' })
+  keptTerminals.length = 0
+  keptTerminals.push(sid)
+  sessions[sid] = { running: false, exitCode: 0 }
+  activeSession = null
+  expandedTerminals = []
+  collapsedTerminals = []
+  addTerminal.mockClear()
+  startTerminal.mockClear()
+  await addTaskTerminal('api', { kind: 'device', device: claude })
+  expect(addTerminal).toHaveBeenCalledTimes(1)
+
+  // Once dismissed from Build, the saved copy is idle and reused.
+  componentTerminals.length = 0
+  keptTerminals.length = 0
+  addTerminal.mockClear()
+  startTerminal.mockClear()
+  await addTaskTerminal('api', { kind: 'device', device: claude })
+  expect(addTerminal).not.toHaveBeenCalled()
+  expect(startTerminal.mock.calls).toEqual([['api', 'api-claude', 't1']])
+
+  delete sessions[sid]
+  componentTerminals.length = 0
+  collapsedTerminals = []
+})
+
+test('adding a component agent does not reuse a dismissed copy whose ownership is unknown', async () => {
+  const sid = sessionId('api', 'api-claude', 't1')
+  componentTerminals.length = 0
+  keptTerminals.length = 0
+  sessions[sid] = { running: false, exitCode: 0 }
+  sessionRecords.length = 0
+  sessionRecords.push({
+    id: sid,
+    metadata: { projectId: 'elsewhere', componentId: 'api', task: 't1', kind: 'agent' },
+  })
+  activeSession = null
+  expandedTerminals = []
+  collapsedTerminals = []
+  addTerminal.mockClear()
+  startTerminal.mockClear()
+  await addTaskTerminal('api', { kind: 'device', device: claude })
+  expect(addTerminal).toHaveBeenCalledTimes(1)
+
+  sessionRecords.length = 0
+  delete sessions[sid]
+  keptTerminals.length = 0
+  componentTerminals.length = 0
 })
 
 test('copies of a preset are numbered after the names already taken', () => {

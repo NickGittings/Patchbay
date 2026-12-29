@@ -393,10 +393,13 @@
     tileButton(lastSid, 'Stop').click()
     await until('exited terminal kept in Build', () => !state().sessions[lastSid]?.running)
     assert(tile(lastSid), 'exited terminal left Build before it was closed')
-    tile(lastSid).querySelector('[aria-label^="Remove "]').click()
+    tile(lastSid).querySelector('[aria-label^="Collapse "]').click()
     await until(
-      'closed exited tile removed',
-      () => !state().keptTerminals.includes(lastSid) && !tile(lastSid),
+      'exited tile folded',
+      () =>
+        state().keptTerminals.includes(lastSid) &&
+        !tile(lastSid) &&
+        document.querySelector(`.finished-terminals [data-session="${lastSid}"]`),
     )
     assert(tile(firstSid), 'closing one tile removed another')
     state().setView('navigation')

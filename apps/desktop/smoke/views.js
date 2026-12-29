@@ -139,12 +139,32 @@
     assert(state().selectedId === 'unrelated', 'closing the inspector cleared the selection')
     click(nodeElement('unrelated'))
     assert(state().inspector === false, 'reselecting the same component reopened the inspector')
-    // The exited terminal stays as a Build tile until closed there.
+    // A viewed exit can be collapsed, restored and explicitly discarded.
+    state().setActiveSession(unrelatedTask)
     state().setView('implementation')
     const keptTile = () => query(`.terminal-tile[data-session="${CSS.escape(unrelatedTask)}"]`)
     await until('exited terminal kept in Build', keptTile)
-    click(keptTile().querySelector('[aria-label^="Remove "]'))
-    await until('exited tile closed', () => !keptTile())
+    // The Finished row lists only the open tab's terminals, and this is a shell.
+    const openTab = state().buildTab
+    state().setBuildTab('all')
+    await until('exited tile shown', () => keptTile() && !keptTile().hidden)
+    click(keptTile().querySelector('[aria-label^="Collapse "]'))
+    const folded = () => query(`.finished-terminals [data-session="${CSS.escape(unrelatedTask)}"]`)
+    await until('exited tile folded', () => !keptTile() && folded())
+    click(folded())
+    await until('restored with restart', () => keptTile()?.textContent.includes('Restart'))
+    await smoke.reconcileSessions()
+    const discard = () =>
+      [...keptTile().querySelectorAll('button')].find(
+        (b) => b.textContent === 'Discard…' && !b.disabled,
+      )
+    await until('discard available', discard)
+    click(discard())
+    await until('discard confirmation', () => query('.discard-dialog .danger:not(:disabled)'))
+    assert(state().keptTerminals.includes(unrelatedTask), 'discarded before confirmation')
+    click(query('.discard-dialog .danger'))
+    await until('discarded', () => !keptTile() && !folded() && !query('.discard-dialog'))
+    state().setBuildTab(openTab)
     state().setView('navigation')
     await until('Navigation back', () => query('.inspector-toggle'))
     click(query('.inspector-toggle'))
@@ -788,7 +808,10 @@
     smoke.stopTerminal(componentAgent)
     await until('agent exited', () => !state().sessions[componentAgent]?.running)
     assert(state().keptTerminals.includes(componentAgent), 'the exited agent lost its Build tile')
-    assert(agentTile(), 'the exited agent left Build before it was closed')
+    assert(
+      state().activeSession === componentAgent && agentTile(),
+      'the viewed agent folded on exit',
+    )
     click(viewButton('Build'))
 
     const scopeBefore = [...state().highlighted]

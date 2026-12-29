@@ -481,6 +481,7 @@
     await until('other task terminal revealed', revealedTile)
     click(button(revealedTile(), '■ Stop'))
     await until('revealed terminal stopped', () => !state().sessions[taskSid]?.running)
+    assert(state().activeSession === taskSid, 'Stop did not keep the revealed terminal active')
     click(await until('revealed terminal restart', () => button(revealedTile(), '▶ Restart')))
     await until(
       'revealed terminal restarted in its own task',

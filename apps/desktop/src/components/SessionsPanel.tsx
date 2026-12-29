@@ -1,3 +1,5 @@
+import { useChatTeams } from '../lib/chatTeams'
+import { isUnknownProtection } from '../lib/sessionProtection'
 import { settledSessions } from '../lib/settledSessions'
 import { plannerChatTask, MAIN_PLANNING_TASK, PROJECT_DRAFT } from '../types'
 import { createPortal } from 'react-dom'
@@ -14,7 +16,8 @@ import {
 } from '../lib/ipc'
 import {
   closeSession,
-  forgetSessionRecord,
+  finishedProtection,
+  forgetFinished,
   hydrateSession,
   reconcileSessions,
   startTerminal,
@@ -92,6 +95,7 @@ interface SessionListProps {
   perform: (action: () => Promise<unknown>) => Promise<void>
   onSelect: (record: SessionRecord, live: boolean) => Promise<void>
   closing: ReadonlySet<string>
+  onForgotten: (id: string) => void
   onClose: (record: SessionRecord) => void
   onReveal: (record: SessionRecord) => void
   onConversation: (conversation: { id: string; value: string }) => void
@@ -106,13 +110,27 @@ function SessionList({
   perform,
   onSelect,
   closing,
+  onForgotten,
   onClose,
   onReveal,
   onConversation,
 }: SessionListProps) {
+  useChatTeams()
+  useStore((s) => s.drivenElsewhere)
   const activeSession = useStore((s) => s.activeSession)
   const records = useStore((s) => s.sessionRecords)
   const remote = useStore((s) => s.remoteProjects)
+  const protections: Record<string, string> = useStore(
+    useShallow((s) => {
+      const out: Record<string, string> = {}
+      for (const r of records) {
+        if (sessionLive(r)) continue
+        const p = finishedProtection(r, s)
+        if (p) out[r.id] = `${p.kind}\0${p.reason}`
+      }
+      return out
+    }),
+  )
   const groups = useMemo(() => groupByProject(records), [records])
   const projectTasks: Record<string, Task[] | undefined> = useStore(
     useShallow((s) =>
@@ -231,6 +249,15 @@ function SessionList({
                   <div className="session-worktree-rows">
                     {worktree.rows.map(({ record: r, time }) => {
                       const live = sessionLive(r)
+                      const encoded = live ? undefined : protections[r.id]
+                      const split = encoded?.indexOf('\0') ?? -1
+                      const protection =
+                        encoded && split >= 0
+                          ? { kind: encoded.slice(0, split), reason: encoded.slice(split + 1) }
+                          : undefined
+                      const unknownProtection =
+                        protection && isUnknownProtection(protection) ? protection : undefined
+                      const reason = unknownProtection ? undefined : protection?.reason
                       // Recorded but not spawned yet: there is no terminal to open.
                       const starting = live && !r.snapshot
                       const review = sessionView(r.metadata.componentId) === 'review'
@@ -372,10 +399,48 @@ function SessionList({
                               <>
                                 <MenuSeparator />
                                 <MenuItem
-                                  disabled={unavailable}
-                                  onClick={() => void perform(() => forgetSessionRecord(r.id))}
+                                  disabled={unavailable || !!reason}
+                                  title={reason ?? protection?.reason}
+                                  onClick={() =>
+                                    void perform(async () => {
+                                      if (
+                                        await confirmAction(
+                                          unknownProtection
+                                            ? {
+                                                title: 'Forget ' + r.metadata.name + '?',
+                                                message:
+                                                  (unknownProtection.reason.endsWith('.')
+                                                    ? unknownProtection.reason
+                                                    : unknownProtection.reason + '.') +
+                                                  ' Output and the option to resume will be lost.' +
+                                                  (review
+                                                    ? ' Fix needs the newest review session for this branch.'
+                                                    : ''),
+                                                detail:
+                                                  'If Chat, Auto, or a provider run still references this session, it will no longer be able to resume it.',
+                                                confirmLabel: 'Forget anyway',
+                                              }
+                                            : {
+                                                title: 'Forget ' + r.metadata.name + '?',
+                                                message:
+                                                  'Output and the option to resume will be lost.' +
+                                                  (review
+                                                    ? ' Fix needs the newest review session for this branch.'
+                                                    : ''),
+                                                confirmLabel: 'Forget',
+                                              },
+                                        )
+                                      ) {
+                                        await forgetFinished(r, {
+                                          allowUnknown: !!unknownProtection,
+                                        })
+                                        onForgotten(r.id)
+                                      }
+                                    })
+                                  }
                                 >
                                   Forget
+                                  {reason ? ' — ' + reason : unknownProtection ? '…' : ''}
                                 </MenuItem>
                               </>
                             )}
@@ -537,6 +602,7 @@ export default function SessionsPanel({
           busy={busy}
           perform={perform}
           closing={closing}
+          onForgotten={hidePreview}
           onClose={(record) => void closeRow(record)}
           onSelect={async (record, live) => {
             let unavailable = false

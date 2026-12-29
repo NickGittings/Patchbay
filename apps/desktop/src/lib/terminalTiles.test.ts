@@ -75,3 +75,27 @@ test('closing a tile drops every state that would bring it back', () => {
   expect(s.activeSession).toBeNull()
   // An exit after the close is no longer the watched run, so nothing keeps it again.
 })
+
+test('collapse keeps output listed and a new run clears expansion and collapse state', () => {
+  const s = useStore.getState()
+  s.setActiveSession(shell)
+  s.expandTerminalTile(shell)
+  s.collapseTerminalTile(shell)
+  expect(useStore.getState()).toMatchObject({
+    keptTerminals: [shell],
+    activeSession: null,
+    expandedTerminals: [],
+    collapsedTerminals: [shell],
+  })
+  s.expandTerminalTile(shell)
+  expect(useStore.getState().collapsedTerminals).toEqual([])
+  s.collapseTerminalTile(shell)
+  s.setSession(shell, { running: true })
+  expect(useStore.getState().collapsedTerminals).toEqual([])
+  s.expandTerminalTile(shell)
+  s.setSession(shell, { running: true })
+  expect(useStore.getState().expandedTerminals).toEqual([])
+  s.collapseTerminalTile(shell)
+  s.closeTerminalTile(shell)
+  expect(useStore.getState().collapsedTerminals).toEqual([])
+})

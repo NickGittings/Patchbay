@@ -8,8 +8,9 @@ import {
   TASK_ROOT_SCOPE,
   WORKER_SCOPE,
   type TerminalSpec,
+  type SessionState,
 } from '../types'
-import { retainedTerminal, taskTerminals, tileLabel } from './taskTerminals'
+import { foldsTile, retainedTerminal, taskTerminals, tileLabel } from './taskTerminals'
 
 const agent: TerminalSpec = { id: 'agent', name: 'Claude', command: 'claude', kind: 'agent' }
 const shell: TerminalSpec = { id: 'shell', name: 'Shell', command: 'zsh', kind: 'shell' }
@@ -108,4 +109,21 @@ test('planner, review and merge sessions never tile in Build, even when running 
     ])
     expect(entries).toEqual([])
   }
+})
+
+test('only unviewed, finished tiles fold and unseen failures stay visible', () => {
+  const entry = retained('api')
+  const exit = { running: false, exitCode: 0 }
+  const folds = (session?: SessionState) => foldsTile(entry, session, null, null, {}, [])
+  expect(folds(exit)).toBe(true)
+  expect(folds({ running: false, interrupted: true })).toBe(true)
+  expect(folds()).toBe(false)
+  expect(folds({ running: true })).toBe(false)
+  expect(folds({ running: false, disconnected: true })).toBe(false)
+  expect(folds({ running: false, exitedMs: 5 })).toBe(false)
+  expect(foldsTile(entry, exit, 'sid', null, {}, [])).toBe(false)
+  expect(foldsTile(entry, exit, null, 'sid', {}, [])).toBe(false)
+  expect(foldsTile(entry, exit, null, null, { sid: 'all' }, [])).toBe(false)
+  expect(foldsTile(entry, exit, null, null, {}, ['sid'])).toBe(false)
+  expect(foldsTile(entry, { running: false, exitedMs: 5 }, null, null, {}, [], ['sid'])).toBe(true)
 })
