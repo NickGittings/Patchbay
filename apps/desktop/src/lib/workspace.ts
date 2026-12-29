@@ -4,7 +4,7 @@ import { refreshProjectDrafts } from './simpleUi'
 import { projectTake, projectWindowOpen } from './ipc'
 import { AUTO_WAKE, type WakePreference } from './autoState'
 import { AUTO_DEFAULTS, normalizeAutoDefaults, type AutoDefaults } from './autoSettings'
-import { HISTORY_DAYS_SETTING } from './historySettings'
+import { HISTORY_DAYS_SETTING, confirmHistoryChange, historyDays } from './historySettings'
 import { UPDATE_CHECK_SETTING } from './updates'
 import { confirmQuitFlushes, guardAllEditorWindows } from './fileEditor'
 import { AUTO_WORKTREE_CLEANUP } from './worktreeCleanup'
@@ -126,6 +126,8 @@ export function workspaceSaveBlocked(): string | null {
   return null
 }
 export async function saveHistorySettings(days: number) {
+  const current = historyDays(useStore.getState().workspaceSettings)
+  if (!(await confirmHistoryChange(current, days))) return
   const changes = { [HISTORY_DAYS_SETTING]: days }
   await flushWorkspace(true, changes, () =>
     useStore.setState((s) => ({ workspaceSettings: { ...s.workspaceSettings, ...changes } })),

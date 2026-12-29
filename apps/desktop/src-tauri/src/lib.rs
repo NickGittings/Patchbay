@@ -4771,6 +4771,7 @@ pub fn run() {
                 read_only_lead_capabilities,
                 git_branch_action,
                 chat_teams::chat_teams,
+                chat_teams::preview_history,
                 chat_teams::chat_team_initialize,
                 chat_teams::chat_team_delegate_shared,
                 chat_teams::chat_team_control,

@@ -48,9 +48,58 @@ fn history_cleanup(state: &AppState, project: &str) -> Option<(u64, String)> {
     if !slot.lock().unwrap().cleanup_due(keep, Instant::now()) {
         return None;
     }
+    Some((
+        keep,
+        history_references(&workspace, &workspace.settings).ok()?,
+    ))
+}
+
+fn history_references(
+    workspace: &crate::Workspace,
+    settings: &serde_json::Value,
+) -> CmdResult<String> {
     let layouts: Vec<_> = workspace.projects.iter().map(|p| &p.layout).collect();
-    let references = serde_json::to_string(&(layouts, &workspace.settings)).ok()?;
-    Some((keep, references))
+    serde_json::to_string(&(layouts, settings)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn preview_history(
+    days: u64,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> CmdResult<orchestration::HistoryPreview> {
+    crate::workspace_window_only(&window)?;
+    if !state
+        .workspace_ready
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("Workspace is still loading".into());
+    }
+    let (keep, references) = {
+        let workspace = state.workspace.lock().unwrap();
+        let mut settings = workspace.settings.clone();
+        settings[orchestration::HISTORY_DAYS_SETTING] = days.into();
+        let keep = orchestration::history_retention_ms(&settings).ok_or("No history limit")?;
+        (keep, history_references(&workspace, &settings)?)
+    };
+    let ids: Vec<_> = state.projects.read().unwrap().keys().cloned().collect();
+    let mut projects = Vec::new();
+    for id in ids {
+        let (root, _) = task_repo(&state, &id)?;
+        projects.push((id, root));
+    }
+    blocking(move || {
+        let mut total = orchestration::HistoryPreview::default();
+        for (id, root) in projects {
+            let count =
+                orchestration::preview_history(&root, &id, keep, &|key| references.contains(key))
+                    .map_err(err)?;
+            total.messages += count.messages;
+            total.runs += count.runs;
+        }
+        Ok(total)
+    })
+    .await
 }
 
 #[tauri::command]

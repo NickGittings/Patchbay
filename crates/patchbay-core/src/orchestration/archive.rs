@@ -447,14 +447,25 @@ fn open_chat_task_run(teams: &BTreeMap<String, &chat::Team>, project: &str, run:
     })
 }
 
-pub(super) fn expire(
+/// What one cleanup would do. Building it changes nothing, so previews share cleanup's rules.
+struct Expiry {
+    path: PathBuf,
+    /// The rewritten archive, or `None` when it stays as it is.
+    bytes: Option<Vec<u8>>,
+    /// Tombstones for hot messages.
+    removed: Vec<Entry>,
+    messages: BTreeSet<(String, String)>,
+    runs: BTreeSet<String>,
+}
+
+fn plan_expiry(
     root: &Path,
-    s: &mut Store,
+    s: &Store,
     project: &str,
     keep_ms: u64,
     now: u64,
     needed: &dyn Fn(&str) -> bool,
-) -> Result<()> {
+) -> Result<Expiry> {
     let old = |time| now.saturating_sub(time) > keep_ms;
     let path = file(root)?.with_file_name(ARCHIVE);
     let original = match fs::read(&path) {
@@ -464,6 +475,8 @@ pub(super) fn expire(
     };
     let mut bytes = Vec::new();
     let mut removed = vec![];
+    let mut messages = BTreeSet::new();
+    let mut runs = BTreeSet::new();
     let teams: BTreeMap<_, _> = s
         .teams
         .iter()
@@ -480,6 +493,7 @@ pub(super) fn expire(
         let pinned = pins(t, s);
         for m in &t.messages {
             if m.settled_ms.is_some_and(old) && !pinned(m) {
+                messages.insert((team.clone(), m.id.clone()));
                 removed.push(Entry::RemovedMessage {
                     team: team.clone(),
                     id: m.id.clone(),
@@ -550,6 +564,15 @@ pub(super) fn expire(
             _ => None,
         };
         if let Some(entry) = replacement {
+            match &entry {
+                Entry::RemovedMessage { team, id, .. } => {
+                    messages.insert((team.clone(), id.clone()));
+                }
+                Entry::RemovedRun { id, .. } => {
+                    runs.insert(id.clone());
+                }
+                _ => {}
+            }
             serde_json::to_writer(&mut bytes, &entry)?;
             bytes.push(b'\n');
         } else {
@@ -563,8 +586,47 @@ pub(super) fn expire(
         serde_json::to_writer(&mut bytes, entry)?;
         bytes.push(b'\n');
     }
+    Ok(Expiry {
+        path,
+        bytes: (bytes != original).then_some(bytes),
+        removed,
+        messages,
+        runs,
+    })
+}
+
+/// Counts what [`expire`] would remove now, without writing or stamping anything.
+pub(super) fn preview(
+    root: &Path,
+    s: &Store,
+    project: &str,
+    keep_ms: u64,
+    now: u64,
+    needed: &dyn Fn(&str) -> bool,
+) -> Result<HistoryPreview> {
+    let plan = plan_expiry(root, s, project, keep_ms, now, needed)?;
+    Ok(HistoryPreview {
+        messages: plan.messages.len(),
+        runs: plan.runs.len(),
+    })
+}
+
+pub(super) fn expire(
+    root: &Path,
+    s: &mut Store,
+    project: &str,
+    keep_ms: u64,
+    now: u64,
+    needed: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    let Expiry {
+        path,
+        bytes,
+        removed,
+        ..
+    } = plan_expiry(root, s, project, keep_ms, now, needed)?;
     // Archive replacements have the same ledger keys. Only hot removals add keys.
-    if bytes != original {
+    if let Some(bytes) = bytes {
         crate::workspace::atomic_write(&path, &bytes)?;
     }
     stamp(s, project, now);

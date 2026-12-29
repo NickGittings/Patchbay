@@ -2531,6 +2531,40 @@ pub fn history_retention_ms(settings: &serde_json::Value) -> Option<u64> {
     }
 }
 
+/// How much [`expire_history`] would remove from one project.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPreview {
+    pub messages: usize,
+    pub runs: usize,
+}
+
+/// Count what [`expire_history`] would remove now, without changing the store or archive.
+///
+/// # Errors
+/// Returns an error if the store or archive cannot be read.
+pub fn preview_history(
+    root: &Path,
+    project_id: &str,
+    keep_ms: u64,
+    needed: &dyn Fn(&str) -> bool,
+) -> Result<HistoryPreview> {
+    let path = file(root)?;
+    if !path.try_exists()? {
+        return Ok(HistoryPreview::default());
+    }
+    let _guard = store_lock(root)?;
+    // Expiry only needs teams and runs. Loading for recovery can write damaged journals.
+    archive::preview(
+        root,
+        &read_store(&path)?,
+        project_id,
+        keep_ms,
+        now_ms(),
+        needed,
+    )
+}
+
 /// Remove old settled history while preserving IDs and workspace references.
 ///
 /// # Errors

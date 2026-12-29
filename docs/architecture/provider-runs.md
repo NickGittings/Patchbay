@@ -86,7 +86,12 @@ Older builds don't show archived items but leave the file alone.
 
 After the first Chat recovery pass, the desktop checks open projects hourly and when the
 machine's retention setting changes, even when polling is idle. The default is 30 days.
-Zero disables expiry. Messages age from the first pass that sees delivery, including those
+Zero disables expiry. Saving a shorter period (including leaving Keep forever) requires
+confirmation before the setting changes. The dialog previews the current cleanup plan
+across open projects, or reports unavailable counts if a project cannot be read.
+Previewing neither writes history nor starts legacy expiry clocks.
+
+Messages age from the first pass that sees delivery, including those
 still in the hot store. A return to an unsettled state clears the clock. Runs age from
 archiving. Legacy entries without a timestamp get a full period on first observation.
 

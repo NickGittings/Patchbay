@@ -6,6 +6,7 @@ import { setModel } from './agentModels'
 import { DEFAULT_USAGE } from '../types'
 import { SIMPLE_VERSION } from './simple'
 vi.mock('./ipc', () => ({ quitPatchbay: vi.fn(), workspaceLoad: vi.fn(), workspaceSave: vi.fn() }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ onCloseRequested: vi.fn() }),
@@ -395,6 +396,54 @@ test('history retention is saved locally and preserves unrelated settings', asyn
   )
   expect(workspaceDocument().settings).toMatchObject({ historyDays: 0, custom: 'kept' })
 })
+
+test.each([0, 30])(
+  'shortening from %i waits for confirmation before saving',
+  async (historyDays) => {
+    const { saveHistorySettings } = await import('./workspace')
+    const { workspaceSave } = await import('./ipc')
+    const core = await import('@tauri-apps/api/core')
+    const confirm = await import('./confirm')
+    useStore.setState({ restoring: false, workspaceSettings: { historyDays } })
+    vi.mocked(workspaceSave).mockClear()
+    const preview = vi.mocked(core.invoke).mockResolvedValue({ messages: 5, runs: 1 })
+    let decide!: (accepted: boolean) => void
+    const decision = new Promise<boolean>((resolve) => {
+      decide = resolve
+    })
+    const prompt = vi.spyOn(confirm, 'confirmAction').mockReturnValueOnce(decision)
+    try {
+      const saving = saveHistorySettings(7)
+      await vi.waitFor(() =>
+        expect(prompt).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining('5 Chat messages and 1 archived run'),
+          }),
+        ),
+      )
+      expect(preview).toHaveBeenCalledWith('preview_history', { days: 7 })
+      expect(workspaceSave).not.toHaveBeenCalled()
+      expect(workspaceDocument().settings?.historyDays).toBe(historyDays)
+      decide(false)
+      await saving
+      expect(workspaceSave).not.toHaveBeenCalled()
+      expect(workspaceDocument().settings?.historyDays).toBe(historyDays)
+
+      preview.mockRejectedValueOnce(new Error('unreadable'))
+      prompt.mockResolvedValueOnce(true)
+      await saveHistorySettings(7)
+      expect(prompt.mock.lastCall?.[0].message).toContain('Could not count')
+      expect(workspaceDocument().settings?.historyDays).toBe(7)
+      await saveHistorySettings(90)
+      await saveHistorySettings(0)
+      expect(prompt).toHaveBeenCalledTimes(2)
+      expect(preview).toHaveBeenCalledTimes(2)
+    } finally {
+      preview.mockRestore()
+      prompt.mockRestore()
+    }
+  },
+)
 
 test('Auto publishes local wake authorization only after a successful workspace save', async () => {
   const { saveAutoSettings } = await import('./workspace')

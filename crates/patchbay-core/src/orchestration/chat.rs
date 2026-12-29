@@ -6769,7 +6769,14 @@ mod tests {
             }
             legacy.push('\n');
         }
-        fs::write(&archive_path, legacy).unwrap();
+        fs::write(&archive_path, &legacy).unwrap();
+        let original = fs::read(&path).unwrap();
+        assert_eq!(
+            super::super::preview_history(&f.dir, "p", u64::MAX, &|_| false).unwrap(),
+            super::super::HistoryPreview::default()
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_to_string(&archive_path).unwrap(), legacy);
         modify(&f.dir, |s| {
             for m in &mut s.teams[0].messages {
                 m.settled_ms = None;
@@ -6787,6 +6794,17 @@ mod tests {
         };
         cleanup(110);
         let before = fs::read(&path).unwrap();
+        let archive_before = fs::read(&archive_path).unwrap();
+        let preview = |now| {
+            archive::preview(&f.dir, &load(&f.dir).unwrap(), "p", 10, now, &|id| {
+                matches!(id, "round2" | "job3")
+            })
+            .unwrap()
+        };
+        assert_eq!(preview(110), super::super::HistoryPreview::default());
+        let expected = preview(111);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read(&archive_path).unwrap(), archive_before);
         assert_eq!(f.state().messages.len(), 205);
         assert!(fs::read_to_string(&archive_path).unwrap().contains("hello"));
         assert!(super::super::find(&f.dir, "p", "round1").unwrap().is_some());
@@ -6795,6 +6813,10 @@ mod tests {
         let lines = fs::read_to_string(&archive_path).unwrap();
         assert!(lines.starts_with("{\"kind\":\n"));
         assert!(!lines.contains("hello"));
+        let removed = |kind: &str| lines.matches(&format!("{{\"kind\":\"{kind}\"")).count();
+        assert!(expected.messages > 0 && expected.runs > 0);
+        assert_eq!(expected.messages, removed("removedMessage"));
+        assert_eq!(expected.runs, removed("removedRun"));
         cleanup(112);
         assert_eq!(fs::read_to_string(&archive_path).unwrap(), lines);
         assert_eq!(fs::read(&path).unwrap(), after);
