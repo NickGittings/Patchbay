@@ -1612,6 +1612,7 @@
 /* A lone summary or reply uses the card's height; step lists stay one line each. */
 .agent-card-snippet p:only-child {
   display: -webkit-box;
+  overflow-wrap: anywhere;
   white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;

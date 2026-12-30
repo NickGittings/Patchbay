@@ -294,7 +294,7 @@ export function agentSnippet(
   return [reply ?? 'No activity yet']
 }
 
-export const AGENT_CARD_WIDTH = 340
+export const AGENT_CARD_WIDTH = 260
 export const AGENT_CARD_HEIGHT = 140
 /** Canvas kept clear around the cards; the left clears the 44px controls footprint and 16px spine offset. */
 export const AGENT_CANVAS_INSET = { top: 108, left: 64, right: 24, bottom: 32 }

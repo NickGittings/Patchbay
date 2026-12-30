@@ -961,21 +961,21 @@ test('clicks and programmatic reveals keep framing active until an actual pan or
 test('the minimap clears stacked cards with and without a notice and yields when panned', () => {
   const cards = [
     { x: 0, y: 0 },
-    { x: 396, y: 560 },
+    { x: 632, y: 560 },
   ]
   for (const top of [108, 150]) {
     const offset = agentMinimapOffset(cards, [24, top, 1], 902, 824, top, [])
     expect(offset).toBe(824 - 28 - 90 - top)
     expect(agentMinimapOffset(cards, [24, top, 0.7], 902, 824, top, [])).toBe(0)
     expect(
-      agentMinimapOffset([...cards, { x: 396, y: 0 }], [24, top, 1], 902, 824, top, []),
+      agentMinimapOffset([...cards, { x: 632, y: 0 }], [24, top, 1], 902, 824, top, []),
     ).toBeNull()
   }
 })
 
 test('the minimap clears lane labels even when their cards are below it', () => {
-  const cards = [{ x: 396, y: 700 }]
-  const lanes = [{ x: 396, y: 700 - AGENT_LANE_LABEL_HEIGHT, width: 304 }]
+  const cards = [{ x: 632, y: 700 }]
+  const lanes = [{ x: 632, y: 700 - AGENT_LANE_LABEL_HEIGHT, width: 224 }]
   expect(agentMinimapOffset(cards, [64, 108, 1], 902, 824, 108, [])).toBe(0)
   expect(agentMinimapOffset(cards, [64, 108, 1], 902, 824, 108, lanes)).toBe(598)
 })
@@ -990,12 +990,12 @@ test('Fit View shows every card from the top left, then returns to full size', (
   const { top, left, right, bottom } = AGENT_CANVAS_INSET
   const canvas = { width: 900, height: 824 }
   const anchor = agentViewport()
-  const lanes = (count: number) => Array.from({ length: count }, (_, i) => ({ x: i * 396, y: 232 }))
+  const lanes = (count: number) => Array.from({ length: count }, (_, i) => ({ x: i * 316, y: 232 }))
   const wide = [{ x: 0, y: 0 }, ...lanes(4)]
   const fit = agentFitToggle(anchor, wide, canvas)
   expect(fit).toMatchObject({ x: left, y: top })
   expect(fit.zoom).toBeLessThan(1)
-  expect(fit.x + (3 * 396 + AGENT_CARD_WIDTH) * fit.zoom).toBeCloseTo(canvas.width - right)
+  expect(fit.x + (3 * 316 + AGENT_CARD_WIDTH) * fit.zoom).toBeCloseTo(canvas.width - right)
   expect(agentFitToggle(fit, wide, canvas)).toEqual(anchor)
   // A pan, or a lane added since, fits again rather than returning.
   expect(agentFitToggle({ ...fit, x: fit.x - 50 }, wide, canvas)).toEqual(fit)
