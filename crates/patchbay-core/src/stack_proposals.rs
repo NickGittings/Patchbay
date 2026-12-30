@@ -738,7 +738,9 @@ pub fn stack_context_for(
          worktrees), PATCHBAY_INSTANCE_ID (`main` or the task id), PATCHBAY_PROJECT_ROOT (the \
          main checkout) and PATCHBAY_WORKTREE_ROOT (this checkout). List everything two \
          simultaneous copies would share: ports, database names, docker compose project names, \
-         container names, sockets, caches and lock files, simulators or emulators, and \
+         container names, sockets, caches and lock files (excluding a package manager's \
+         concurrency-safe global cache or content-addressed store, which needs neither \
+         isolating nor reporting as a blocker), simulators or emulators, and \
          anything else global. For each, either derive it from the instance variables in the \
          Development commands, checks or worktreeSetup, with shell defaults so the main \
          checkout behaves exactly as before (for example \
@@ -769,8 +771,9 @@ pub fn stack_context_for(
     );
     out.push_str(
         "\n## Worktree setup\n\nCheck dependency installation, gitignored environment files \
-         and generated assets a fresh worktree needs. Optionally propose worktreeSetup: \
-         {command, reason}, with file:line evidence. The command runs once from the worktree root \
+         and generated assets a fresh worktree needs. Propose worktreeSetup: {command, reason}, \
+         with file:line evidence, whenever a fresh worktree would lack dependencies or files its \
+         builds or checks need. The command runs once from the worktree root \
          before implementation; use PATCHBAY_PROJECT_ROOT and PATCHBAY_WORKTREE_ROOT for paths. \
          It may copy gitignored secret files from $PATCHBAY_PROJECT_ROOT without reading them \
          (`cp -n`, never symlinks). Put per-instance values in a generated override file the \
@@ -779,7 +782,37 @@ pub fn stack_context_for(
          rerun worktreeSetup. Keep services and native app launchers in terminals. Omit \
          worktreeSetup when no preparation change is needed. The user reviews the proposal; \
          detection another agent triggered is applied at once, and its worktree setup is \
-         approved and run in that agent's worktree.\n",
+         approved and run in that agent's worktree.\n\n\
+         For dependencies, here and in Development commands, assume no particular tool: work \
+         out each part's own package manager and toolchain, in any language, from its \
+         lockfiles, manifests, version pins and configuration. Never switch the project to \
+         another tool or change its lockfile or configuration; use the tool's locked or frozen \
+         install mode where it has one. Among the options that tool and version support, \
+         choose the one that adds the least disk use per worktree:\n\
+         1. A shared global cache or content-addressed store that the worktree uses directly \
+         or through links or copy-on-write clones. Links and clones usually need the store and \
+         worktree on the same volume. A tool that fetches into such a cache on demand during \
+         builds may need no setup command. When the store is concurrency-safe, it needs \
+         neither per-instance isolation nor reporting in `isolation.blockers`.\n\
+         2. A copy-on-write clone of the main checkout's dependency folder, only when \
+         `PATCHBAY_WORKTREE_ROOT` differs from `PATCHBAY_PROJECT_ROOT` (never self-clone in \
+         the main checkout), the platform and filesystem support it, the folder works from \
+         another path (a Python virtualenv doesn't), and the command first checks that both \
+         lockfiles match. Skip cloning when the target dependency folder already exists (and \
+         when a Development command re-runs, keep it up to date with the normal install). \
+         Because matching lockfiles don't prove the main checkout's folder is current, also \
+         verify it matches its lockfile with the tool's own check or run the tool's locked, \
+         offline-preferring install on the clone afterwards. If cloning isn't eligible or \
+         fails, remove only a partial copy created by that clone attempt (never an existing \
+         dependency folder or the main checkout's) and run the normal install.\n\
+         3. A normal install that prefers the local cache or offline packages. This saves \
+         downloads, not disk.\n\n\
+         Never symlink a mutable dependency folder between worktrees: an install in one would \
+         change the others. Don't share build output where concurrent worktrees would contend \
+         for it or corrupt it. Write the command for the user's platform, shell (`$SHELL -ilc` \
+         POSIX sh on Unix, `cmd.exe` on Windows) and filesystem, and record that scope in the \
+         reason. Also say in the reason why it is the most storage-efficient safe option for \
+         that tool.\n",
     );
     out.push_str(
         "\n## Verify before submitting\n\nCheck each command you propose with read-only \
@@ -803,7 +836,8 @@ pub fn stack_context_for(
         out,
         "\n## Submit\n\nOnly read; don't edit project files, install anything, start servers or \
          run checks. Use only the component and terminal ids above. Give each terminal a reason \
-         with file:line evidence. Every list may be empty.\n\n\
+         with file:line evidence. Every list may be empty. The values in the JSON below are \
+         illustrative, not defaults: use this project's own tools, commands and files.\n\n\
          Submit JSON {{\"version\":{VERSION},\"name\":\"Local stack\",\"orderedStartup\":true,\
          \"terminals\":[{{\"component\":\"api\",\"terminal\":\"dev\",\"readyWhen\":\"Listening on\",\
          \"reason\":\"api/package.json:7 runs the server\"}},{{\"component\":\"api\",\"name\":\"Postgres\",\
@@ -813,7 +847,8 @@ pub fn stack_context_for(
          \"checks\":[{{\"component\":\"api\",\"path\":\"api\",\"terminal\":null,\"name\":\"Tests\",\
          \"command\":\"npm test -- --run\",\"reason\":\"api/package.json:10\"}}],\
          \"missingChecks\":[{{\"component\":\"web\",\"reason\":\"no test or lint tooling configured\"}}],\
-         \"worktreeSetup\":{{\"command\":\"npm ci\",\"reason\":\"package-lock.json:1\"}},\
+         \"worktreeSetup\":{{\"command\":\"<this project's own locked install command>\",\
+         \"reason\":\"<lockfile:line, and why this is the most storage-efficient safe option>\"}},\
          \"isolation\":{{\"parallelSafe\":true,\"resources\":[{{\"name\":\"API port\",\"kind\":\"port\",\
          \"approach\":\"PORT=$((3000 + ${{PATCHBAY_INSTANCE:-0}}*10))\",\"evidence\":\"api/src/server.ts:4 reads PORT\"}}],\
          \"blockers\":[]}}}} by piping it to {} on \
@@ -1360,6 +1395,51 @@ mod tests {
             Some("docker compose stop db")
         );
         assert_eq!(example.terminals[1].ready_when, "db ready");
+        // Its setup command is a placeholder, so no package manager reads as the default.
+        assert_eq!(
+            example.worktree_setup.unwrap().command,
+            "<this project's own locked install command>"
+        );
+    }
+
+    #[test]
+    fn briefing_asks_for_stack_agnostic_storage_efficient_dependencies() {
+        let text = stack_context(&project());
+        let (_, parallel) = text.split_once("## Parallel instances").unwrap();
+        let (parallel, _) = parallel.split_once("## Worktree setup").unwrap();
+        assert!(parallel.contains("concurrency-safe global cache or content-addressed store"));
+        let (_, setup) = text.split_once("## Worktree setup").unwrap();
+        let (setup, submit) = setup.split_once("## Verify before submitting").unwrap();
+        let mut rest = setup;
+        // In order: the storage options are ranked by disk use.
+        for part in [
+            "whenever a fresh worktree would lack dependencies",
+            "here and in Development commands",
+            "assume no particular tool",
+            "Never switch the project to another tool or change its lockfile",
+            "1. A shared global cache or content-addressed store",
+            "neither per-instance isolation nor reporting in `isolation.blockers`",
+            "2. A copy-on-write clone",
+            "`PATCHBAY_WORKTREE_ROOT` differs from `PATCHBAY_PROJECT_ROOT`",
+            "both lockfiles match",
+            "Skip cloning when the target dependency folder already exists",
+            "matching lockfiles don't prove the main checkout's folder is current",
+            "partial copy created by that clone attempt",
+            "run the normal install",
+            "3. A normal install that prefers the local cache",
+            "saves downloads, not disk",
+            "Never symlink a mutable dependency folder between worktrees",
+            "Don't share build output",
+            "the user's platform, shell (`$SHELL -ilc` POSIX sh on Unix, `cmd.exe` on Windows)",
+            "the most storage-efficient safe option",
+        ] {
+            let Some((_, after)) = rest.split_once(part) else {
+                panic!("missing or out of order: {part}");
+            };
+            rest = after;
+        }
+        assert!(!setup.contains("npm"));
+        assert!(submit.contains("illustrative, not defaults"));
     }
 
     #[test]

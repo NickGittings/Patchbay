@@ -118,3 +118,20 @@ a gitignored `patchbay.json` never asks. A worktree whose setup hasn't succeeded
 project's current command on its next run. Agents in the worktree wait while setup runs or waits
 for you; a failed setup lets them start, with a warning in their briefing. A worktree made before
 the project had a setup command offers **Run** too, but its agents never wait for it.
+
+Detection proposes a command whenever a fresh worktree would lack dependencies or files its builds
+or checks need. For dependencies—both in `worktreeSetup` and in Development commands—the briefing
+assumes no particular stack: the agent works out the project's own package manager from its
+lockfiles, manifests and configuration, never switches it or changes the lockfile, and picks the
+option that adds the least disk use per worktree. That is a shared global cache or
+content-addressed store (used directly, or through links or copy-on-write clones; when
+concurrency-safe, it needs no per-instance isolation) first; then a copy-on-write clone of the
+main checkout's dependency folder when the platform and filesystem support it, the folder is
+relocatable (a Python virtualenv isn't), it runs in a separate worktree without the target folder
+already present, and both lockfiles match together with a check that the folder is current (or a
+locked, offline-preferring install on the clone afterwards), removing only a partial copy from a
+failed clone and falling back to a normal install; then a cache-first install, which saves
+downloads but not disk. Mutable dependency folders are never symlinked between worktrees, and
+build output isn't shared where worktrees would contend for it. The proposal's reason records the
+command's platform, shell and filesystem scope and why it is the most storage-efficient safe
+option.
