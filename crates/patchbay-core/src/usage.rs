@@ -1261,6 +1261,16 @@ fn prune_sessions(sessions: &mut Sessions, now_ms: u64) {
 }
 
 fn save_capture(dir: &Path, input: &Value, now_ms: u64) -> Result<Option<ProviderUsage>> {
+    save_capture_within(dir, input, now_ms, LOCK_WAIT)
+}
+
+/// [`save_capture`], waiting up to `lock_wait` for another capture to finish.
+fn save_capture_within(
+    dir: &Path,
+    input: &Value,
+    now_ms: u64,
+    lock_wait: std::time::Duration,
+) -> Result<Option<ProviderUsage>> {
     let Some(mut usage) = claude_input(input, now_ms) else {
         return Ok(None);
     };
@@ -1269,7 +1279,7 @@ fn save_capture(dir: &Path, input: &Value, now_ms: u64) -> Result<Option<Provide
     // A capture holds the lock for a few small reads and writes. Waiting briefly keeps a
     // contended reading from going unrecorded, which would make its later redraws look new;
     // a capture stuck longer than that is skipped, so no Claude session waits on another.
-    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    let deadline = std::time::Instant::now() + lock_wait;
     while lock.try_lock().is_err() {
         if std::time::Instant::now() >= deadline {
             return Ok(Some(usage));
@@ -2210,11 +2220,32 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
             drop(held);
         });
-        weekly_after(&fixture, "a", 60, 10);
+        // A loaded machine can release the lock well after `LOCK_WAIT`, so the limit here only
+        // stops a hang: the capture must outwait the holder, however late it is scheduled.
+        save_capture_within(
+            &fixture.0,
+            &session_input("a", 60),
+            10,
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap()
+        .unwrap();
         release.join().unwrap();
         // The contended reading was recorded, so its redraw later is still a redraw.
         assert!(read_sessions(&fixture.0).contains_key("a"));
         assert!(fixture.0.join("claude.json").exists());
+    }
+
+    #[test]
+    fn a_capture_skips_recording_when_another_stays_stuck() {
+        let fixture = Fixture::new();
+        crate::workspace::private_dir(&fixture.0).unwrap();
+        let held = crate::workspace::lock(&fixture.0.join("capture.lock")).unwrap();
+        held.try_lock().unwrap();
+        // The session still gets its own reading, but nothing is saved without the lock.
+        assert_eq!(weekly_after(&fixture, "a", 60, 10), 60.0);
+        assert!(!fixture.0.join("claude.json").exists());
+        assert!(read_sessions(&fixture.0).is_empty());
     }
 
     #[test]

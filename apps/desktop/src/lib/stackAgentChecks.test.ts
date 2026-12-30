@@ -20,12 +20,28 @@ vi.mock('./mapSave', () => ({
 }))
 vi.mock('./actions', () => ({ graphActionIn: vi.fn(async () => ({})) }))
 vi.mock('./rail', () => ({ selectPanel: vi.fn() }))
+vi.mock('./notifications', () => ({ notifyUser: vi.fn(async () => {}) }))
 const { applyStackProposal, autoApply, startAutoSetup, useStackProposals } =
   await import('./stackAgent')
 const { graphActionIn } = await import('./actions')
 const ipc = await import('./ipc')
 const { startDetectionAgent } = await import('./dependencies')
 const { flushMapSaves } = await import('./mapSave')
+const { notifyUser } = await import('./notifications')
+
+/**
+ * A needs-input message loads `notifications` lazily and nothing awaits it, so a test that shows
+ * one waits here; otherwise the import can outlive the test environment.
+ */
+async function expectReviewNotice(message: string) {
+  await vi.dynamicImportSettled()
+  expect(notifyUser).toHaveBeenCalledExactlyOnceWith(
+    'needsInput',
+    expect.objectContaining({ message, kind: 'warning' }),
+    expect.any(Function),
+    true,
+  )
+}
 
 const pending = (): PendingStack => ({
   id: `submission-${Math.random()}`,
@@ -154,6 +170,9 @@ test('an automatic setup for a project in the background waits for review', asyn
     reason: 'switch to P in Patchbay to review it',
   })
   expect(ipc.enableWorktreeSetup).not.toHaveBeenCalled()
+  await expectReviewNotice(
+    'Run & test detection for P needs review: switch to P in Patchbay to review it.',
+  )
 })
 
 test('a detection already running or waiting for review answers the agent at once', async () => {
@@ -180,6 +199,9 @@ test('an automatic apply that cannot be saved is taken back and kept for review'
   expect(useStore.getState().project?.instances).toBeUndefined()
   expect(ipc.stackProposalClear).not.toHaveBeenCalled()
   expect(ipc.autoSetupReport).toHaveBeenCalledWith('p', expect.objectContaining({ kind: 'review' }))
+  await expectReviewNotice(
+    'Run & test detection for P needs review: it could not be applied or the map could not be saved.',
+  )
 })
 
 test('undo puts back the preparation command that was enabled before', async () => {
