@@ -154,7 +154,8 @@ function Flow({ onDone }: { onDone: () => void }) {
           <h3>Chat mode</h3>
           <p className="hint">
             Talk to one lead agent: ask it to plan, build, review, fix or merge. The same stages run
-            in one conversation, and quick questions or one-off jobs fit here too.
+            in one conversation, and quick questions or one-off jobs fit here too. You can also ask
+            the lead to queue Auto runs, each covering plan, build, review and merge.
           </p>
           <ul>
             <li>

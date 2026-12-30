@@ -1147,7 +1147,7 @@ export interface SessionRecord {
   /** Launch request identities retained by the session service. */
   requestIds?: string[]
   /** Whether the session's standing instructions held the current Chat lead role when listed. */
-  roleBriefed?: boolean
+  leadRoleBriefed?: boolean
   /** The fix session that continued this reviewer's conversation, which it can't resume. */
   handedTo?: string | null
   /** Set on a resumed planner; `outdated` when it doesn't follow its latest launch's briefing. */

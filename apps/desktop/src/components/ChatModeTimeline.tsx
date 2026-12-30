@@ -44,6 +44,10 @@ const EMPTY_EXAMPLES: { label: string; prompt: string }[] = [
     label: 'Plan a feature or bug fix',
     prompt: 'Plan ',
   },
+  {
+    label: 'Queue Auto runs for several tasks',
+    prompt: 'Queue an Auto run for each of these, in its own worktree:\n1. ',
+  },
 ]
 
 export default function ChatModeTimeline({
@@ -136,7 +140,8 @@ export default function ChatModeTimeline({
           <div className="chat-empty-state">
             <h2 className="chat-empty-headline">What are we building?</h2>
             <p className="chat-empty-subtitle">
-              Your lead plans, delegates, and reviews across the repository.
+              Ask a question, request a change, or queue Auto runs. Each Auto run takes a task
+              through plan, build, review and merge.
             </p>
             {onPickExample && (
               <div className="chat-empty-examples">

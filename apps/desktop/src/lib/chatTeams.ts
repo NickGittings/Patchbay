@@ -11,7 +11,6 @@ import {
 import { LEAD_REDIRECT } from './autoSettings'
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { leadAutoCatalog, catalogKey, type AutoCatalog } from './leadAutoCatalog'
-import { chatWorkflowEnabled } from './chatWorkflowSettings'
 import {
   ensureConversationHistory,
   matchLeadConsent,
@@ -152,8 +151,6 @@ export interface ChatTeam {
   agentRoles?: Record<string, string[]>
   agentModels?: AgentModels
   council?: CouncilSettings
-  /** Patchbay workflow mode (`chatWorkflow` setting); Chat mode when false or missing. */
-  workflow?: boolean
   /** The `autoWorktreeCleanup` setting as the team last synced it. */
   autoWorktreeCleanup?: boolean
   /** The `readOnlyLead` setting as the team last synced it. */
@@ -243,7 +240,6 @@ export type TeamControl =
       roles: Record<string, string[]>
       models: AgentModels
       council?: CouncilSettings
-      workflow?: boolean
       autoWorktreeCleanup: boolean
       readOnlyLead?: boolean
       autoCatalog?: AutoCatalog
@@ -553,7 +549,6 @@ export async function initializeTeam(
           'Wait for the user’s next message before starting work. Inspect the worktree and durable team records when they ask.',
         validation: 'Not recorded',
       },
-      workflow: chatWorkflowEnabled(),
       readOnlyLead: readOnlyLeadEnabled(),
     },
   })
@@ -744,10 +739,8 @@ async function resolveChat(team: ChatTeam, interactive = true) {
     throw new ChatConnectionError(error.kind ?? 'connection', error.message ?? String(error))
   })
   cacheTeam(result.team)
-  // A Patchbay workflow toggle promises to apply with the user's next message, so sync it
-  // before the caller reads pending lead notes instead of waiting for the background poll.
+  // Sync lead settings before the caller reads pending notes for the next message.
   if (
-    !!result.team.workflow !== chatWorkflowEnabled() ||
     !!result.team.autoWorktreeCleanup !== autoWorktreeCleanupEnabled() ||
     !!result.team.readOnlyLead !== readOnlyLeadEnabled() ||
     !!result.team.autoCatalog?.allowAutonomous !==
@@ -1083,7 +1076,6 @@ async function syncTeamCatalog(team: ChatTeam) {
     council.members.length >= 2 && council.members.every((id) => available.some((p) => p.id === id))
   const roles = useStore.getState().agentRoles
   const models = savedAgentModels()
-  const workflow = chatWorkflowEnabled()
   const autoWorktreeCleanup = autoWorktreeCleanupEnabled()
   const readOnlyLead = readOnlyLeadEnabled()
   const autoCatalog = await leadAutoCatalog(
@@ -1100,7 +1092,6 @@ async function syncTeamCatalog(team: ChatTeam) {
   )
   if (
     JSON.stringify(team.council) !== JSON.stringify(council) ||
-    !!team.workflow !== workflow ||
     !!team.autoWorktreeCleanup !== autoWorktreeCleanup ||
     !!team.readOnlyLead !== readOnlyLead ||
     catalogKey(autoCatalog) !== catalogKey(team.autoCatalog) ||
@@ -1124,7 +1115,6 @@ async function syncTeamCatalog(team: ChatTeam) {
       roles,
       models,
       council,
-      workflow,
       autoWorktreeCleanup,
       readOnlyLead,
       ...(autoCatalog || team.autoCatalog ? { autoCatalog } : {}),

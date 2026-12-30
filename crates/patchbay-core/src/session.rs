@@ -522,6 +522,8 @@ pub struct Record {
     /// Computed by `Service::summaries()` before clearing `briefing_backup`; defaults to `false`
     /// from older services so handoffs safely fall back to the full role.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    // Older services used roleBriefed for the previous two-mode role.
+    #[serde(rename = "leadRoleBriefed")]
     pub role_briefed: bool,
     /// The briefing a resumed planner's conversation began with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -11377,7 +11379,6 @@ for line in sys.stdin:
                 preset,
                 paused: true,
                 checkpoint: crate::orchestration::chat::Checkpoint::default(),
-                workflow: false,
                 read_only_lead: false,
             },
             &listed,
@@ -11410,9 +11411,13 @@ for line in sys.stdin:
         );
         assert!(!handoff.text.contains("### How you work"));
 
-        // Older service JSON without `roleBriefed` defaults to false and falls back to full role.
+        // Older service JSON without `leadRoleBriefed` defaults to false and falls back to full role.
         let mut raw = serde_json::to_value(summary).unwrap();
-        raw.as_object_mut().unwrap().remove("roleBriefed");
+        assert_eq!(
+            raw.as_object_mut().unwrap().remove("leadRoleBriefed"),
+            Some(true.into())
+        );
+        raw["roleBriefed"] = true.into();
         let legacy: Record = serde_json::from_value(raw).unwrap();
         assert!(!legacy.role_briefed);
         assert!(legacy.briefing_backup.is_none());
@@ -11434,7 +11439,6 @@ for line in sys.stdin:
                 preset: legacy_preset,
                 paused: true,
                 checkpoint: crate::orchestration::chat::Checkpoint::default(),
-                workflow: false,
                 read_only_lead: false,
             },
             std::slice::from_ref(&legacy_record),

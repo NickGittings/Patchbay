@@ -17,11 +17,10 @@ Usage panels.
 
 Talk to a lead agent beside the component map and follow its replies. Alerts, queued messages
 and undo actions appear in one status tray above the composer. The composer holds the lead
-picker, the **Workflow** toggle, a **Terminal** button and a single
-Send/Queue/Stop button.
+picker, a **Terminal** button and a single Send/Queue/Stop button.
 Use the Changes tab to inspect the lead's work without leaving Chat.
 
-![Chat mode showing the Northstar component map beside a product-search conversation and the composer with its lead picker and Workflow toggle](docs/screenshots/chat.png)
+![Chat mode showing the Northstar component map beside a product-search conversation and the composer with its lead picker and Terminal button](docs/screenshots/chat.png)
 
 ### Navigation
 
@@ -202,8 +201,8 @@ research, implementation and review to workers. Their requests for input appear 
 Earlier conversations stay in Chat History: click the chat's title or press Cmd/Ctrl+K.
 
 Replies support Markdown, code blocks and links. Mention components with `@` to include their
-context. With **Workflow** on, the lead proposes stories and runs plan → build → review stages
-through agents, reporting each stage in its replies; turn it off for a regular chat. **Hand off
+context. Ask the lead for a plan, a single stage or a queue of Auto runs. Each Auto run takes
+one task through plan, build, review and merge in its own worktree. **Hand off
 to Auto…** in the chat menu lets [Auto mode](#auto-mode) coordinate those stages with its
 configured validation and merge approval gates.
 

@@ -16,7 +16,6 @@ import { loadModels, useModelLists } from '../lib/agentModels'
 import { AGENT_PROVIDERS } from '../lib/providers'
 import { defaultChatPreset } from '../lib/chatAgent'
 import { LEAD_HOME_TASK, useChatTeams } from '../lib/chatTeams'
-import { CHAT_WORKFLOW } from '../lib/chatWorkflowSettings'
 import {
   READ_ONLY_LEAD,
   loadReadOnlyLeadCapabilities,
@@ -49,7 +48,7 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
   const agents = agentDevices(devices)
   const councilAgents = agents.filter((a) => !!(a.adapter || commandProfile(a.command)))
   const council = councilSettings(settings.reviewCouncil, roles.review)
-  const { chatAgent, chatWorkflow, autoWorktreeCleanup: worktreeCleanup } = settings
+  const { chatAgent, autoWorktreeCleanup: worktreeCleanup } = settings
   const chatDefault = defaultChatPreset(devices, roles, chatAgent)
   const [readOnlyCaps, setReadOnlyCaps] = useState<Record<string, ReadOnlyLeadSupport> | null>(null)
   useEffect(() => {
@@ -167,18 +166,6 @@ export default function AgentRolesPanel({ onClose }: { onClose: () => void }) {
           </RoleModels>
           <p className="hint">
             To change a running lead’s model, reselect it in Chat’s lead picker.
-          </p>
-          <label className="settings-toggle">
-            <input
-              type="checkbox"
-              checked={chatWorkflow}
-              onChange={(e) => setSettings({ ...settings, [CHAT_WORKFLOW]: e.target.checked })}
-            />
-            Patchbay workflow
-          </label>
-          <p className="hint">
-            Let the lead coordinate planning, building and review. Turn off for direct answers and
-            delegated changes. Applies with your next message.
           </p>
           <label className="settings-toggle">
             <input

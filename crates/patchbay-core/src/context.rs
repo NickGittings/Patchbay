@@ -4052,7 +4052,7 @@ mod tests {
             assert!(text.contains("persistent Lead"));
             assert!(text.contains("Await the user's next message"));
             assert!(text.contains("## Lead role"));
-            assert!(text.contains("Agents do the work"));
+            assert!(text.contains("Work like an assistant in an ordinary chat"));
             assert!(text.contains("`\"$PATCHBAY_CLI\" agent <command>`") || cfg!(windows));
             assert!(!text.contains("After changing a component"));
             assert!(text.contains("**API**"));

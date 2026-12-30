@@ -1830,21 +1830,6 @@ p.simple-turn-time,
   color: var(--muted);
 }
 
-/* Workflow mode composer toggle chip. */
-.chat-workflow-chip {
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: var(--text-sm);
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted);
-}
-.chat-workflow-chip.active {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-
 /* Task outputs share the chat reply column. */
 .chat-output {
   margin-top: 0.75rem;

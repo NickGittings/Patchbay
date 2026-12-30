@@ -30,7 +30,6 @@ pub const PORTABLE_SETTINGS: &[&str] = &[
     "autoWorktreeCleanup",
     "continueReview",
     "reviewCouncil",
-    "chatWorkflow",
     "checkForUpdates",
     "autoDefaults",
     "readOnlyLead",
@@ -481,6 +480,14 @@ mod tests {
         assert!(merge_local_models(&mut elsewhere, back).is_empty());
         assert_eq!(elsewhere.len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_workflow_setting_is_ignored_on_import() {
+        let old = parse(br#"{"format":"patchbay-settings","version":1,"exportedAt":"","agentProfiles":[],"settings":{"chatWorkflow":true,"readOnlyLead":true}}"#).unwrap();
+        let settings = portable_settings(old.settings);
+        assert!(!settings.contains_key("chatWorkflow"));
+        assert_eq!(settings["readOnlyLead"], true);
     }
 
     #[test]

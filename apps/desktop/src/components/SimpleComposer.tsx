@@ -9,7 +9,6 @@ import { awaitsMessage, chatRecipient, chatAutoActive, limitStopped } from '../l
 import { useClockNow } from '../lib/clock'
 import { exhaustedWindows, useUsage } from '../lib/usage'
 import { startChatAgent } from '../lib/chatAgent'
-import { chatWorkflowEnabled, setChatWorkflow } from '../lib/chatWorkflowSettings'
 import {
   continueChat,
   leadDeliveryPending,
@@ -157,7 +156,6 @@ export default function SimpleComposer({
   const input = useRef<HTMLDivElement>(null)
   const { editor, insertMention } = useMentionEditor(input, scopeKey, ui, setCaret)
   const [attaching, setAttaching] = useState(0)
-  const workflow = useStore((s) => chatWorkflowEnabled(s.workspaceSettings))
   const [sendMenuAt, setSendMenuAt] = useState<{ x: number; y: number }>()
   const longPressTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const longPressResetTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -945,18 +943,6 @@ export default function SimpleComposer({
           <div className="simple-composer-controls">
             <div className="simple-composer-left">
               <ChatAgentPicker key={scopeKey} records={records} task={task} />
-              <button
-                type="button"
-                className={`chat-workflow-chip${workflow ? ' active' : ''}`}
-                aria-pressed={workflow}
-                title="Workflow mode: the lead proposes stories and runs plan → build → review stages through agents. Off: a regular chat. Applies with your next message."
-                onClick={() => {
-                  setChatWorkflow(!workflow)
-                  input.current?.focus()
-                }}
-              >
-                Workflow
-              </button>
               <button
                 type="button"
                 className="chat-terminal-toggle"
