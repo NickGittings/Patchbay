@@ -1338,6 +1338,29 @@ fn settle_pending_mode_notes(t: &mut Team) {
         }
     }
 }
+fn lead_knows_role(t: &Team, r: Option<&Record>) -> bool {
+    r.is_some_and(role_briefed)
+        || t.messages.iter().any(|m| {
+            m.recipient == LEAD_RECIPIENT
+                && m.state == DeliveryState::Delivered
+                && m.text.contains(LEAD_CONTRACT_MARKER)
+        })
+}
+fn has_pending_role_update(t: &Team) -> bool {
+    t.messages.iter().any(|m| {
+        m.recipient == LEAD_RECIPIENT
+            && m.state != DeliveryState::Delivered
+            && m.id.starts_with(ROLE_UPDATE_NOTE)
+            && m.text.contains(LEAD_CONTRACT_MARKER)
+    })
+}
+fn has_pending_role_handoff(t: &Team) -> bool {
+    t.messages.iter().any(|m| {
+        is_handoff(m)
+            && m.state != DeliveryState::Delivered
+            && m.text.contains(LEAD_CONTRACT_MARKER)
+    })
+}
 fn note_updated_role(t: &mut Team) -> Result<()> {
     let id = format!(
         "{ROLE_UPDATE_NOTE}{}",
@@ -3161,7 +3184,9 @@ pub fn control(
                         WorkflowState::Queued | WorkflowState::Waiting => true,
                         WorkflowState::Starting => state != WorkflowState::Starting,
                         WorkflowState::Running => {
-                            state == WorkflowState::Running || state.settled_label().is_some()
+                            state == WorkflowState::Running
+                                || state.settled_label().is_some()
+                                || (state == WorkflowState::Waiting && unstarted_auto(request))
                         }
                         WorkflowState::Held
                         | WorkflowState::Completed
@@ -3419,7 +3444,11 @@ pub fn control(
                 let launching: Vec<_> = t
                     .requests
                     .iter_mut()
-                    .filter(|r| !r.action.halts() && r.state == WorkflowState::Starting)
+                    .filter(|r| {
+                        !r.action.halts()
+                            && (r.state == WorkflowState::Starting
+                                || (r.state == WorkflowState::Running && unstarted_auto(r)))
+                    })
                     .map(|r| {
                         r.state = WorkflowState::Failed;
                         r.result = Some(STOPPED_BY_USER.into());
@@ -3843,7 +3872,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
   - Fix: fix review findings with `startFix`, only when the user asks.
   - Merge: merge with `startMerge`, only when the user asks for it. A clean review is not permission to merge.
   - A complete plan → build → review → merge pipeline goes to `startAuto`.
-  - When asked to queue Auto runs, follow the Backlog runs rule for board stories. For other work, request `createWorktree` for each item, then `startAuto` with its `goal`, the returned id as `worktree`, and `background: true`. Run at most 3 at a time unless the user says otherwise. Start the next when one settles. If the user paused or stopped a run, report it and ask before starting more. Each run covers plan, build, review and merge. Never approve a merge for the user.
+  - When asked to queue Auto runs, start named board stories by their own `story` id with `newWorktree: true` in the order given; use `next` (see the Backlog runs rule below) only when asked to work through the board. For other work, request `createWorktree` for each item, then `startAuto` with its `goal`, the returned id as `worktree`, `background: true`, `resumeOnUsageReset: true`, and `merge: {destinationBranch: <returned base>}` when the returned `base` is a local branch (not `HEAD`). Run at most 3 at a time unless the user says otherwise. Start the next when one settles. If the user paused or stopped a run, report it and ask before starting more. Each run covers plan, build, review and merge. Never approve a merge for the user.
 - Start a plan, stage or Auto run only for a request the user made in this conversation. Handoffs, notes and settled results are context, not requests. While work is paused or stopped (by the user, or by Patchbay after a restart), Patchbay holds the requests that hadn't started and refuses new ones except pauseAuto, stopAuto, cancelAutoResume, closeAgent and setWorktreeCleanup; tell the user and wait for them to continue the agent team (in Chat or the Agents tab). Never re-request held work: the user resumes or discards it in Chat.
 - For "what's next?", run `agent stories` and answer with its `next` item (its epic → feature, title and acceptance criteria), then offer to plan it or run Auto on it. Start work when the user asks and pass the item id as `story` to link and track it. Mention a linked worktree (`task`) when an item has one. Edit or reprioritize board items when asked. Patchbay saves story progress as stages run. Set status by hand only when the user asks or when recording work that happened outside Patchbay.
 - Chat shows no plan, review, merge or next-step cards: only your replies. After each stage result, tell the user what happened, summarized, and what the next step is.
@@ -3895,7 +3924,7 @@ Run each command below as {cli}.
   - `setWorktreeCleanup` settings: `{enabled: true or false, instruction: "<exact user message from this conversation>"}`. The user's "Automatically clean up worktrees after Auto and Chat lead merges" setting, shown as `autoWorktreeCleanup` in `agent team`. When enabled, let Patchbay handle cleanup after `startMerge` and Auto merges without asking the user about deletion. It deletes the worktree and merged local branch when safe, otherwise keeps them and reports why. Explicit Auto keep or delete choices still apply. When disabled, Patchbay asks after `startMerge` and respects the Auto run’s cleanup choice. Change it only when the user asks in this conversation, quoting their message in `instruction`, and confirm the new value from the result. It never approves or starts a merge.
   - `closeAgent` settings: `{session: session-id, reason: short-reason, instruction: optional-user-message}`. Closes one agent you started once it has stalled (such as on a usage limit) or finished; take `session` from `agent team`. Don't close an agent that is making progress or waiting for the user's answer unless the user asks. It refuses an agent the user started unless you pass `"instruction": "<exact user message from this conversation>"` quoting the user's request to close that agent. For an unfinished Auto run's agents use `pauseAuto` or `stopAuto`. Closing a stage's agent ends its request, so a replacement can start; the worktree, its commits and uncommitted changes stay. Afterwards tell the user which agent you closed, where and why, then start a replacement only if the original request still calls for one.
   - `instruction` quotes one exact message (including earlier standing permission) the user wrote in this conversation, or their answer to a question you asked them in Chat: the answer's text alone, exactly as you received it. Never quote your own question. If it is refused although the user agreed (for example they answered in your terminal), ask them to reply in chat and quote that reply.
-  - Backlog runs: when the user asks you to work through the board (for example "up to 6 stories, 3 at a time"; at most 3 at a time unless they say otherwise), read `agent stories` and start `next` with `startAuto` and `newWorktree: true`, under a new request id each time, until that many runs are active. Each settled result frees its slot: record it and start the next `next`, so a story that needs the user never holds up the rest. A run the user stopped or paused frees no slot: it ends the backlog run, so report and ask before starting more. A story whose Auto did not start returns to the backlog: skip it for the following story rather than retrying it, unless the user asks. Stop starting stories at the user's total or when `next` is empty. Never merge, approve merges or answer agents' questions for the user. Resume a paused story only after the user agrees. When the last run settles, summarize every story's worktree branch and state, those needing the user first.
+  - Backlog runs: when the user asks you to work through the board (for example "up to 6 stories, 3 at a time"; at most 3 at a time unless they say otherwise), read `agent stories` and start `next` with `startAuto` and `newWorktree: true`, under a new request id each time, until that many runs are active. When the user names specific stories, start those story ids in the order given instead of `next`. Each settled result frees its slot: record it and start the next queued story (or `next` when working through the board), so a story that needs the user never holds up the rest. A run the user stopped or paused frees no slot: it ends the backlog run, so report and ask before starting more. A story whose Auto did not start returns to the backlog: skip it for the following story rather than retrying it, unless the user asks. Stop starting stories at the user's total, when every named story has started, or when `next` is empty. Never merge, approve merges or answer agents' questions for the user. Resume a paused story only after the user agrees. When the last run settles, summarize every story's worktree branch and state, those needing the user first.
   - `startCouncilReview` settings: `{base: branch-name, focus: optional-review-focus, reviewers: optional-[preset-id | {agent, model?}]}`, only when `council.enabled` is true in `agent team`. Pass `reviewers` only when the user names them. Use only this workflow for a council and wait for its durable result. It uses additional model usage. Summarize its findings with reviewer attribution, consolidate duplicates, explain disagreements and incomplete coverage, and never discard findings by majority vote or treat failed/stale reviews as clean. Council review does not authorize fixes or merges.
 - `agent review-findings [--worktree <task>]`: inspect the current branch's numbered review findings (`#1`, `#2`, …), saved skip/note choices, and diff line comments tied to the reviewed commit.
 - `agent stories [--id <story-id>]`: the story board in priority order (each epic, its features and their stories, then unassigned stories), with `next`, the top Backlog story without linked work. Stories show their saved stage and epics and features show Active or Closed. `--id` adds that item's full briefing as `section`.
@@ -4011,6 +4040,14 @@ fn record_lead_deliveries(t: &mut Team, delivered_ids: &[String]) {
     {
         t.last_handoff = Some(pending.record.clone());
         t.pending_handoff = None;
+    }
+    if t.messages.iter().any(|m| {
+        m.recipient == LEAD_RECIPIENT
+            && m.state == DeliveryState::Delivered
+            && delivered_ids.contains(&m.id)
+            && m.text.contains(LEAD_CONTRACT_MARKER)
+    }) {
+        t.retired_workflow = false;
     }
 }
 fn handoff_hash(text: &str) -> String {
@@ -4360,6 +4397,19 @@ pub const REQUEST_HELD: &str = "This request is held from when work paused or st
 /// A lead stage's result when the user's Stop work ended its agent.
 pub const STOPPED_BY_USER: &str =
     "Stopped by the user with Stop work. Don't start it again unless they ask.";
+/// Whether a running `startAuto` request has not yet started an Auto run, so a busy-worktree
+/// refusal may move it back to `waiting` for retry or holding.
+fn unstarted_auto(request: &WorkflowRequest) -> bool {
+    request.action == WorkflowAction::StartAuto
+        && request
+            .result
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .is_some_and(|v| {
+                v.get("starting") == Some(&serde_json::Value::Bool(true))
+                    && v.get("runId").is_none()
+            })
+}
 /// Requests that hadn't started when work paused or stopped wait for the user's decision, so
 /// continuing work never replays them by itself. Only the project's lead has Leftover work in
 /// Chat: a worktree's lead from an earlier build has nowhere to show held work, so its requests
@@ -5085,6 +5135,9 @@ fn reconcile_inner(
                         if reset.clear_history {
                             t.active_chat = reset.chat.clone();
                         }
+                        if !resumed && role_briefed(r) {
+                            t.retired_workflow = false;
+                        }
                         t.reset = None;
                         t.recovery = true;
                         for run in s
@@ -5163,13 +5216,13 @@ fn reconcile_inner(
                     t.recovery = true;
                 }
                 settle_pending_mode_notes(&mut t);
-                let knows_role = role_briefed(r)
-                    || t.messages.iter().any(|m| {
-                        m.recipient == LEAD_RECIPIENT && m.text.contains(LEAD_CONTRACT_MARKER)
-                    });
-                if !t.recovery && (!knows_role || t.retired_workflow) {
+                let knows_role = lead_knows_role(&t, Some(r));
+                if !t.recovery
+                    && (!knows_role || t.retired_workflow)
+                    && !has_pending_role_update(&t)
+                    && !has_pending_role_handoff(&t)
+                {
                     note_updated_role(&mut t)?;
-                    t.retired_workflow = false;
                 }
             }
             let notices: Vec<_> = s
@@ -6000,15 +6053,22 @@ fn deliver_at(
                         && h.compaction_ms == t.last_compaction_ms
                 }),
             };
+            // A resumed Workflow-mode lead or one lacking the current role gets the full role in
+            // this handoff (even in an uncompacted conversation with unchanged open work), unless
+            // a current role-update note is already pending.
+            let needs_role =
+                !has_pending_role_update(&t) && (t.retired_workflow || !lead_knows_role(&t, lead));
             // A handoff wakes the lead only to follow work still running. Otherwise (a cleared
             // conversation, a relaunch, a restart, Continue work, or work paused or stopped) it
             // waits for the user's next message, so nothing starts without them.
             let passive = t.state != State::Running || !team_active(s, &t);
-            let unchanged = same_conv
+            let unchanged = !needs_role
+                && same_conv
                 && t.last_handoff
                     .as_ref()
                     .is_some_and(|h| !h.hash.is_empty() && h.hash == hash);
             let same_pending = !unchanged
+                && !needs_role
                 && t.pending_handoff.as_ref().is_some_and(|pending| {
                     pending.record.conversation == t.lead.conversation
                         && pending.record.generation == t.lead.generation
@@ -6024,10 +6084,10 @@ fn deliver_at(
                 // Replace any undelivered handoff instead of queuing a second one.
                 drop_pending_handoffs(&mut t);
                 if !unchanged {
-                    let text = if same_conv {
+                    let text = if same_conv && !needs_role {
                         delta
                     } else {
-                        recovery_text(s, &t, lead.is_some_and(role_briefed))?
+                        recovery_text(s, &t, !needs_role && lead.is_some_and(role_briefed))?
                     };
                     let msg_id = new_id();
                     if passive {
@@ -13427,6 +13487,97 @@ mod tests {
     }
 
     #[test]
+    fn unstarted_auto_moves_from_running_to_waiting_but_started_auto_cannot() {
+        let f = Fixture::new();
+        for id in ["unstarted", "started", "both"] {
+            f.cmd(Command::Request {
+                id: id.into(),
+                action: "startAuto".into(),
+                settings: serde_json::json!({"goal": "Ship it"}),
+            })
+            .unwrap();
+        }
+        claim(
+            &f,
+            "unstarted",
+            WorkflowState::Running,
+            Some(r#"{"task":"wt","starting":true,"plannedRunId":"p1"}"#),
+        )
+        .unwrap();
+        claim(
+            &f,
+            "unstarted",
+            WorkflowState::Waiting,
+            Some("This worktree is controlled by a merge agent."),
+        )
+        .unwrap();
+        assert_eq!(request_state(&f, "unstarted"), WorkflowState::Waiting);
+
+        // A started run (or one with both flags) cannot transition back to waiting.
+        claim(
+            &f,
+            "started",
+            WorkflowState::Running,
+            Some(r#"{"task":"wt","runId":"r1"}"#),
+        )
+        .unwrap();
+        assert!(
+            claim(&f, "started", WorkflowState::Waiting, Some("busy"))
+                .unwrap_err()
+                .to_string()
+                .contains("Request already claimed or finished")
+        );
+        claim(
+            &f,
+            "both",
+            WorkflowState::Running,
+            Some(r#"{"task":"wt","starting":true,"runId":"r1"}"#),
+        )
+        .unwrap();
+        assert!(
+            claim(&f, "both", WorkflowState::Waiting, Some("busy"))
+                .unwrap_err()
+                .to_string()
+                .contains("Request already claimed or finished")
+        );
+
+        // Non-startAuto actions cannot move from running back to waiting.
+        plan_request(&f, "plan");
+        claim(
+            &f,
+            "plan",
+            WorkflowState::Running,
+            Some(r#"{"sessionId":"planner","startedMs":1}"#),
+        )
+        .unwrap();
+        assert!(
+            claim(&f, "plan", WorkflowState::Waiting, Some("busy"))
+                .unwrap_err()
+                .to_string()
+                .contains("Request already claimed or finished")
+        );
+
+        // If work is paused while waiting (or when an unstarted Auto reports waiting), core holds it.
+        f.cmd(Command::Request {
+            id: "paused-wait".into(),
+            action: "startAuto".into(),
+            settings: serde_json::json!({"goal": "Ship it"}),
+        })
+        .unwrap();
+        claim(
+            &f,
+            "paused-wait",
+            WorkflowState::Running,
+            Some(r#"{"task":"wt","starting":true,"plannedRunId":"p2"}"#),
+        )
+        .unwrap();
+        ctl(&f, Control::Pause).unwrap();
+        assert_eq!(request_state(&f, "unstarted"), WorkflowState::Held);
+        claim(&f, "paused-wait", WorkflowState::Waiting, Some("busy")).unwrap();
+        assert_eq!(request_state(&f, "paused-wait"), WorkflowState::Held);
+    }
+
+    #[test]
     fn clearing_the_conversation_drops_its_held_requests() {
         let f = Fixture::new();
         plan_request(&f, "plan");
@@ -13888,15 +14039,29 @@ mod tests {
             reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
         }
         let t = f.state();
-        assert!(serde_json::to_value(&t).unwrap().get("workflow").is_none());
         assert_eq!(t.messages[0].id, "mode-1");
         assert_eq!(t.messages[0].state, DeliveryState::Delivered);
-        assert_eq!(
-            t.messages
-                .iter()
-                .filter(|m| m.id.starts_with(ROLE_UPDATE_NOTE))
-                .count(),
-            1
+        let updates: Vec<_> = t
+            .messages
+            .iter()
+            .filter(|m| m.id.starts_with(ROLE_UPDATE_NOTE))
+            .collect();
+        assert_eq!(updates.len(), 1);
+        // Stays set until the passive role update is actually delivered.
+        assert!(serde_json::to_value(&t).unwrap().get("workflow").is_some());
+        let update_id = updates[0].id.clone();
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![update_id],
+            },
+        )
+        .unwrap();
+        assert!(
+            serde_json::to_value(f.state())
+                .unwrap()
+                .get("workflow")
+                .is_none()
         );
     }
 
@@ -13993,6 +14158,316 @@ mod tests {
     }
 
     #[test]
+    fn saved_workflow_team_resuming_gets_full_role_in_handoff_without_duplicate_note() {
+        let mut f = Fixture::new();
+        f.lead.role_briefed = true;
+        // Same conversation with an unchanged handoff hash before the restart.
+        let same_hash = modify(&f.dir, |s| {
+            let t = &s.teams[0];
+            Ok(handoff_hash(&short_recovery_text(s, t)?))
+        })
+        .unwrap();
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            let mut raw = serde_json::to_value(&*t)?;
+            raw["workflow"] = true.into();
+            *t = serde_json::from_value(raw)?;
+            t.last_handoff = Some(HandoffRecord {
+                conversation: t.lead.conversation.clone(),
+                generation: t.lead.generation,
+                hash: same_hash,
+                compaction_ms: t.last_compaction_ms,
+            });
+            t.recovery = true;
+            Ok(())
+        })
+        .unwrap();
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        assert!(f.state().retired_workflow);
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| Ok(serde_json::Value::Null),
+        )
+        .unwrap();
+        let after_deliver = f.state();
+        assert!(!after_deliver.recovery);
+        // Stays set until the passive handoff carrying the role is actually delivered.
+        assert!(after_deliver.retired_workflow);
+        let handoff = after_deliver
+            .messages
+            .iter()
+            .find(|m| is_handoff(m))
+            .expect("handoff with full role");
+        assert!(handoff.passive);
+        assert!(handoff.text.contains(LEAD_CONTRACT_MARKER));
+        // Next reconcile must not queue a second full role-update note while the handoff waits.
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        assert!(
+            !f.state()
+                .messages
+                .iter()
+                .any(|m| m.id.starts_with(ROLE_UPDATE_NOTE))
+        );
+        // A second recovery before the user's next message keeps the full role update.
+        modify(&f.dir, |s| {
+            s.teams[0].recovery = true;
+            Ok(())
+        })
+        .unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| Ok(serde_json::Value::Null),
+        )
+        .unwrap();
+        let after_second = f.state();
+        assert!(after_second.retired_workflow);
+        let second_handoff = after_second
+            .messages
+            .iter()
+            .find(|m| is_handoff(m) && m.state == DeliveryState::Pending)
+            .expect("handoff keeps full role across repeated recovery");
+        assert!(second_handoff.text.contains(LEAD_CONTRACT_MARKER));
+        let handoff_id = second_handoff.id.clone();
+        // Once the user's message delivers the handoff, retired_workflow clears.
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![handoff_id],
+            },
+        )
+        .unwrap();
+        assert!(!f.state().retired_workflow);
+    }
+
+    #[test]
+    fn saved_workflow_team_with_full_recovery_handoff_does_not_repeat_role_update() {
+        let mut f = Fixture::new();
+        f.lead.role_briefed = true;
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            let mut raw = serde_json::to_value(&*t)?;
+            raw["workflow"] = true.into();
+            *t = serde_json::from_value(raw)?;
+            t.last_handoff = None;
+            t.recovery = true;
+            Ok(())
+        })
+        .unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| Ok(serde_json::Value::Null),
+        )
+        .unwrap();
+        assert!(f.state().retired_workflow);
+        reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+        let handoff_id = f
+            .state()
+            .messages
+            .iter()
+            .find(|m| m.text.contains(LEAD_CONTRACT_MARKER))
+            .map(|m| m.id.clone())
+            .unwrap();
+        assert_eq!(
+            f.state()
+                .messages
+                .iter()
+                .filter(|m| m.text.contains(LEAD_CONTRACT_MARKER))
+                .count(),
+            1
+        );
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![handoff_id],
+            },
+        )
+        .unwrap();
+        assert!(!f.state().retired_workflow);
+    }
+
+    #[test]
+    fn retired_workflow_with_undelivered_role_update_waits_without_duplicating() {
+        let mut f = Fixture::new();
+        f.lead.role_briefed = true;
+        for state in [
+            DeliveryState::Pending,
+            DeliveryState::Sending,
+            DeliveryState::Uncertain,
+        ] {
+            modify(&f.dir, |s| {
+                let t = &mut s.teams[0];
+                t.messages.clear();
+                t.recovery = false;
+                note_updated_role(t)?;
+                t.messages.last_mut().unwrap().state = state;
+                let mut raw = serde_json::to_value(&*t)?;
+                raw["workflow"] = true.into();
+                *t = serde_json::from_value(raw)?;
+                Ok(())
+            })
+            .unwrap();
+            reconcile(&f.dir, "p", std::slice::from_ref(&f.lead), false).unwrap();
+            let t = f.state();
+            assert!(t.retired_workflow, "kept while {state:?}");
+            assert_eq!(
+                t.messages
+                    .iter()
+                    .filter(|m| m.id.starts_with(ROLE_UPDATE_NOTE))
+                    .count(),
+                1,
+                "no duplicate while {state:?}"
+            );
+        }
+        modify(&f.dir, |s| {
+            s.teams[0].messages.last_mut().unwrap().state = DeliveryState::Pending;
+            Ok(())
+        })
+        .unwrap();
+        let note_id = f.state().messages.last().unwrap().id.clone();
+        ctl(&f, Control::NotesDelivered { ids: vec![note_id] }).unwrap();
+        assert!(!f.state().retired_workflow);
+    }
+
+    #[test]
+    fn stop_fails_running_unstarted_auto_but_not_started_auto() {
+        let f = Fixture::new();
+        for (id, payload) in [
+            (
+                "unstarted",
+                r#"{"task":"wt","starting":true,"plannedRunId":"p1"}"#,
+            ),
+            ("started", r#"{"task":"wt","runId":"r1"}"#),
+        ] {
+            f.cmd(Command::Request {
+                id: id.into(),
+                action: "startAuto".into(),
+                settings: serde_json::json!({"goal": "Ship it"}),
+            })
+            .unwrap();
+            claim(&f, id, WorkflowState::Running, Some(payload)).unwrap();
+        }
+        ctl(&f, Control::Stop).unwrap();
+        assert_eq!(request_state(&f, "unstarted"), WorkflowState::Failed);
+        assert_eq!(request_state(&f, "started"), WorkflowState::Running);
+    }
+
+    #[test]
+    fn replacement_lead_with_current_role_clears_retired_workflow() {
+        let f = Fixture::new();
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            t.retired_workflow = true;
+            t.reset = Some(Reset {
+                id: "reset-1".into(),
+                next_session: "lead-2".into(),
+                conversation: None,
+                phase: ResetPhase::Launching,
+                error: None,
+                clear_history: true,
+                complete_task: false,
+                interrupt_current: false,
+                chat: None,
+                launch: None,
+                resumed: false,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let mut replacement = f.lead.clone();
+        replacement.id = "lead-2".into();
+        replacement.role_briefed = true;
+        replacement.request_ids = vec!["reset-1".into()];
+        reconcile(&f.dir, "p", &[f.lead.clone(), replacement], false).unwrap();
+        assert!(!f.state().retired_workflow);
+    }
+
+    #[test]
+    fn repeated_recovery_keeps_full_role_for_unbriefed_lead_before_delivery() {
+        let mut f = Fixture::new();
+        f.lead.role_briefed = false;
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            t.messages.clear();
+            t.last_handoff = None;
+            t.retired_workflow = false;
+            t.recovery = true;
+            Ok(())
+        })
+        .unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| Ok(serde_json::Value::Null),
+        )
+        .unwrap();
+        let first_handoff = f
+            .state()
+            .messages
+            .iter()
+            .find(|m| is_handoff(m) && m.state == DeliveryState::Pending)
+            .cloned()
+            .expect("first recovery appends a pending full-role handoff");
+        assert!(first_handoff.text.contains(LEAD_CONTRACT_MARKER));
+        // Second passive recovery before delivery must not treat the pending handoff as delivered.
+        modify(&f.dir, |s| {
+            let t = &mut s.teams[0];
+            t.recovery = true;
+            t.last_handoff = Some(HandoffRecord {
+                conversation: t.lead.conversation.clone(),
+                generation: t.lead.generation,
+                hash: "other".into(),
+                compaction_ms: t.last_compaction_ms,
+            });
+            Ok(())
+        })
+        .unwrap();
+        deliver(
+            &f.dir,
+            "p",
+            &f.team.id,
+            std::slice::from_ref(&f.lead),
+            |_| Ok(serde_json::Value::Null),
+        )
+        .unwrap();
+        let second_handoff = f
+            .state()
+            .messages
+            .iter()
+            .find(|m| is_handoff(m) && m.state == DeliveryState::Pending)
+            .cloned()
+            .expect("second recovery keeps a pending full-role handoff");
+        assert!(second_handoff.text.contains(LEAD_CONTRACT_MARKER));
+        assert_eq!(
+            f.state()
+                .messages
+                .iter()
+                .filter(|m| is_handoff(m) && m.text.contains(LEAD_CONTRACT_MARKER))
+                .count(),
+            1
+        );
+        // Once delivered, lead_knows_role recognizes it.
+        ctl(
+            &f,
+            Control::NotesDelivered {
+                ids: vec![second_handoff.id],
+            },
+        )
+        .unwrap();
+        assert!(lead_knows_role(&f.state(), Some(&f.lead)));
+    }
+
+    #[test]
     fn lead_answers_directly_and_queues_auto_runs_on_request() {
         let instructions = lead_instructions();
         let section = |heading: &str| {
@@ -14008,6 +14483,8 @@ mod tests {
         assert!(!instructions.contains("Workflow mode"));
         assert!(!instructions.contains("Chat mode"));
         assert!(instructions.contains("queue Auto runs"));
+        assert!(instructions.contains("named board stories by their own `story` id"));
+        assert!(instructions.contains("`resumeOnUsageReset: true`"));
         assert!(instructions.contains("Never approve a merge for the user"));
     }
 

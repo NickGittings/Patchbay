@@ -10,10 +10,18 @@ import { AUTO_CONTROL } from './simple'
 import { projectStateOf, workspaceOf } from '../store'
 import type { ChatTeam } from './chatTeams'
 import { leadAutoControl } from './chatWork'
-import { savedAutoRun, savedFollow } from './leadAuto'
+import {
+  controlPendingStart,
+  pendingStartCommand,
+  pendingStartInTask,
+  pendingStartRequest,
+  savedAutoRun,
+  savedFollow,
+} from './leadAuto'
 import { autonomousRedirect, controlOptions } from './leadAutoCatalog'
 import {
   canOverrideValidation,
+  finished,
   overrideMessage,
   REDIRECT_STAGES,
   STAGE_LABELS,
@@ -47,24 +55,28 @@ export async function applyLeadControl(team: ChatTeam, task: string | null, requ
   const { projectId } = team
   const state = projectStateOf(projectId)
   const run = state && workspaceOf(state, task).auto
+  const command = pendingStartCommand(action, settings)
   if (settings.request != null) {
     const start = team.requests?.find((r) => r.id === settings.request && r.action === 'startAuto')
     const owner = savedFollow(start?.follow)?.ownershipId ?? savedAutoRun(start?.result)?.runId
+    if (!owner) {
+      const pending =
+        command && typeof settings.request === 'string'
+          ? pendingStartRequest(team, settings.request)
+          : null
+      if (pending && command) return controlPendingStart(team, pending, command)
+    }
     if (!owner || !run || (owner !== run.ownershipId && owner !== run.runId))
       throw new Error('The original Auto run was replaced or is unavailable. Inspect agent team.')
   }
   if (settings.runId !== undefined && settings.runId !== run?.runId)
     throw new Error('Auto changed. Check the current runId.')
-  if (
-    action === 'pauseAuto' ||
-    action === 'stopAuto' ||
-    (action === 'resumeAuto' && settings.device == null)
-  ) {
-    return leadAutoControl(
-      projectId,
-      task,
-      action === 'pauseAuto' ? 'pause' : action === 'stopAuto' ? 'stop' : 'continue',
-    )
+  if (command) {
+    if (settings.request == null && settings.runId == null && (!run || finished(run.status))) {
+      const pending = pendingStartInTask(team, task)
+      if (pending) return controlPendingStart(team, pending, command)
+    }
+    return leadAutoControl(projectId, task, command)
   }
   if (!run || settings.runId !== run.runId || run.stopPending || autoStopping(projectId, task))
     throw new Error('Check the current Auto run and wait for any Stop to finish.')

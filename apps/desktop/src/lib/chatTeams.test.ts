@@ -699,11 +699,17 @@ function mockRequestDriver(action: WorkflowAction, settings = {}) {
   })
   return saved
 }
-/** The mocked Auto start records a run, as the real one does. */
+/** The run id the lead's request allocated for its latest Auto start. */
+const startedRunId = () => {
+  const runId = vi.mocked(startAuto).mock.calls.at(-1)?.[2].runId
+  expect(runId).toEqual(expect.any(String))
+  return runId!
+}
+/** The mocked Auto start records a run under the id it was given, as the real one does. */
 function startsRun() {
-  vi.mocked(startAuto).mockImplementation(async (projectId, task) => {
+  vi.mocked(startAuto).mockImplementation(async (projectId, task, settings) => {
     useStore.getState().patchTask(projectId, task, {
-      auto: { runId: 'run', status: 'running', stage: 'plan' } as AutoRun,
+      auto: { runId: settings.runId ?? 'run', status: 'running', stage: 'plan' } as AutoRun,
     })
   })
 }
@@ -1201,8 +1207,10 @@ test('an overlapping Auto start remains waiting and can be retried after scope r
     new Error('An unfinished provider run controls this worktree'),
   )
   await refreshChatTeams('p')
-  expect(saved.requests![0].state).toBe('waiting')
+  await vi.waitFor(() => expect(saved.requests![0].state).toBe('waiting'))
   await refreshChatTeams('p')
+  await vi.waitFor(() => expect(startAuto).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() => expect(saved.requests![0].result).toContain('runId'))
   expect(saved.requests![0].state).toBe('running')
   expect(startAuto).toHaveBeenLastCalledWith(
     'p',
@@ -1278,7 +1286,11 @@ test.each([
     })
     await refreshChatTeams('p')
     expect(saved.requests![0].state).toBe('running')
+    await vi.waitFor(() => expect(startAuto).toHaveBeenCalledTimes(1))
+    const runId = startedRunId()
+    expect(runId).not.toBe(previous.runId)
     expect(startAuto).toHaveBeenCalledExactlyOnceWith('p', null, {
+      runId,
       goal: 'Goal',
       effort: expectedEffort,
       device: 'claude',
@@ -1310,9 +1322,10 @@ test('a lead Auto start for a story uses its text as the goal and links it once 
   const saved = mockRequestDriver('startAuto', { story: 's1', goal: 'Something else' })
   startsRun()
   await refreshChatTeams('p')
+  await vi.waitFor(() => expect(saved.requests![0].result).toContain('runId'))
   expect(saved.requests![0]).toMatchObject({
     state: 'running',
-    result: JSON.stringify({ task: null, runId: 'run', story: 's1' }),
+    result: JSON.stringify({ task: null, story: 's1', runId: startedRunId() }),
   })
   const settings = vi.mocked(startAuto).mock.calls[0][2]
   expect(settings.goal).toBe('Import\n\n- [ ] Works')
@@ -1346,7 +1359,12 @@ test('a lead Auto start in a new worktree creates it in the background and links
     kind: 'requestState',
     id: 'request',
     state: 'running',
-    result: JSON.stringify({ task: 'wt', story: 's1', branch: 'import-2' }),
+    result: JSON.stringify({
+      task: 'wt',
+      story: 's1',
+      branch: 'import-2',
+      plannedRunId: startedRunId(),
+    }),
   })
   expect(tasks.createBackgroundTask).toHaveBeenCalledExactlyOnceWith('p', {
     title: 'Import',
@@ -1363,7 +1381,7 @@ test('a lead Auto start in a new worktree creates it in the background and links
   expect(stories.linkAutoStory).toHaveBeenCalledExactlyOnceWith('p', 'wt', 's1')
   expect(saved.requests![0]).toMatchObject({
     state: 'running',
-    result: JSON.stringify({ task: 'wt', story: 's1', branch: 'import-2', runId: 'run' }),
+    result: JSON.stringify({ task: 'wt', story: 's1', branch: 'import-2', runId: startedRunId() }),
   })
 })
 
@@ -1441,7 +1459,7 @@ test('a new worktree start interrupted by a restart starts again in the same wor
   saved.requests![0].result = JSON.stringify({ task: 'wt', story: 's1', branch: 'import-2' })
   startsRun()
   await refreshChatTeams('p')
-  await vi.waitFor(() => expect(saved.requests![0].result).toContain('"runId":"run"'))
+  await vi.waitFor(() => expect(saved.requests![0].result).toContain(`"runId":"${startedRunId()}"`))
   expect(vi.mocked(startAuto).mock.calls[0][1]).toBe('wt')
   expect(tasks.createBackgroundTask).not.toHaveBeenCalled()
 })
@@ -1458,7 +1476,7 @@ test('a restart before the worktree was saved reuses the worktree made for its b
   saved.requests![0].result = JSON.stringify({ task: null, story: 's1', branch: 'import-2' })
   startsRun()
   await refreshChatTeams('p')
-  await vi.waitFor(() => expect(saved.requests![0].result).toContain('"runId":"run"'))
+  await vi.waitFor(() => expect(saved.requests![0].result).toContain(`"runId":"${startedRunId()}"`))
   expect(tasks.createBackgroundTask).not.toHaveBeenCalled()
   expect(vi.mocked(startAuto).mock.calls[0][1]).toBe('wt')
 })
@@ -1535,6 +1553,25 @@ test('pause controls the run of the startAuto request it names', async () => {
   })
   await refreshChatTeams('p')
   expect(leadAutoControl).toHaveBeenCalledExactlyOnceWith('p', 'wt', 'pause')
+})
+
+test('resumeAuto with device ignores a pending startAuto request', async () => {
+  const saved = mockRequestDriver('resumeAuto', { request: 'story-run', device: 'codex' })
+  saved.requests!.push({
+    id: 'story-run',
+    action: 'startAuto',
+    settings: { story: 's1', newWorktree: true },
+    state: 'running',
+    result: JSON.stringify({ task: null, story: 's1', branch: 's1', plannedRunId: 'p1' }),
+  })
+  await refreshChatTeams('p')
+  expect(saved.requests![0]).toMatchObject({
+    state: 'failed',
+    result: expect.stringContaining('no longer linked to its worktree'),
+  })
+  // The pending start itself goes on in the background; let it finish before the next test.
+  const stories = await import('./stories')
+  await vi.waitFor(() => expect(stories.linkAutoStory).toHaveBeenCalledOnce())
 })
 
 test('a new worktree needs a story', async () => {

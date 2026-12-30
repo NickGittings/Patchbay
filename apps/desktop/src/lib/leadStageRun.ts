@@ -87,6 +87,14 @@ export interface LeadAutoRun {
   branch?: string
   /** Verified user citation for `merge.cleanup: "delete"`, saved before creating the worktree. */
   cited?: string
+  /** Waiting to start Auto in an existing worktree, so a restart retries it. */
+  starting?: boolean
+  /** Pre-allocated runId for this request, so adoption never claims a user-started run. */
+  plannedRunId?: string
+  /** Prior run lineage in an existing worktree, kept only for reading older saved requests. */
+  previousRunId?: string
+  /** Set when pauseAuto or stopAuto arrives before startAuto settles, so launch honors it. */
+  pendingControl?: 'pause' | 'stop'
 }
 
 export function savedAutoRun(result: string | null | undefined): LeadAutoRun | null {
@@ -95,6 +103,12 @@ export function savedAutoRun(result: string | null | undefined): LeadAutoRun | n
     return run &&
       (run.runId === undefined || typeof run.runId === 'string') &&
       (run.cited === undefined || typeof run.cited === 'string') &&
+      (run.starting === undefined || typeof run.starting === 'boolean') &&
+      (run.plannedRunId === undefined || typeof run.plannedRunId === 'string') &&
+      (run.previousRunId === undefined || typeof run.previousRunId === 'string') &&
+      (run.pendingControl === undefined ||
+        run.pendingControl === 'pause' ||
+        run.pendingControl === 'stop') &&
       (typeof run.task === 'string' || run.task === null)
       ? (run as LeadAutoRun)
       : null

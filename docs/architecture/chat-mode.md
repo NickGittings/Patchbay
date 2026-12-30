@@ -269,15 +269,40 @@ fails, it explains the blocker. The role instructs the lead never to edit projec
 views have no persistent lead.
 
 The empty Chat offers a draft starter for queuing Auto runs. On request the lead starts a plan,
-a stage or Auto runs covering plan, build, review and merge. It uses the backlog rule for stories.
-For other queued items it requests `createWorktree` per item and passes the id and goal to
-`startAuto`. By default it runs up to three at once and starts another when one settles. After a
-user pause or stop it asks before starting more. Merge approval stays with the user.
+a stage or Auto runs covering plan, build, review and merge. It starts named board stories by their
+own `story` id with `newWorktree: true` in the order given, and uses the backlog rule (`next`) only
+when asked to work through the board. For other queued items it requests `createWorktree` per item
+and passes the id as `worktree`, `goal`, `background: true`, `resumeOnUsageReset: true`, and
+`merge.destinationBranch` set to the returned `base` when it is a local branch (not `HEAD`) to
+`startAuto`. `leadAuto.ts`'s `prepare` defaults `background: true` whenever the target worktree is
+off screen and `background` is omitted (overriding an earlier run's `background: false`, while
+preserving an explicit `background: false`), and defaults `resumeOnUsageReset: true` when no earlier
+run exists and the run is off screen or backgrounded (unless explicitly set or imported from a
+tracker). Existing-worktree `startAuto` launches run detached from the project poll, like story
+`newWorktree` launches, so waiting for worktree setup never blocks polling; the request saves
+`starting: true` and a pre-allocated `plannedRunId` before starting (and new-worktree launches also
+save `plannedRunId`) so restarts retry or adopt only the run this request started, never a
+user-started run. Busy-worktree start errors move an unstarted `startAuto` request from `running`
+back to `waiting` in core for retry (or holding when work pauses) with bounded messages and
+merge-agent guidance via the shared `requestFailure` helper.
+`pauseAuto`, `stopAuto` and `resumeAuto` acting on a start that has not settled yet record
+`pendingControl` on the request under a per-request lock shared with `launch` and `settleLeadAuto`
+(re-reading the latest request instead of overwriting stale JSON or stripping `pendingControl` on
+transient read failures) so `launch` (and restart recovery) cancels or pauses it instead of
+starting it anyway. By default it runs up to three at once and starts
+another when one settles. After a user pause or stop it asks before starting more. Merge approval
+stays with the user.
 
 Reconciliation retires pending legacy `mode-*` notes. An older lead receives the current role
 through recovery or a passive `role-update-*` note. A saved `workflow: true` forces one update
-even with a current briefing because the conversation may still contain an old mode instruction.
-Core then omits the flag on save. Old workspace settings are ignored and backups drop the key.
+even with a current briefing because the conversation may still contain an old mode instruction;
+recovery delivers the full role in the handoff (even in an uncompacted conversation with unchanged
+open work) without queuing a duplicate `role-update-*` note, and reconciliation checks for any
+undelivered (`Pending`, `Sending` or `Uncertain`) `role-update-*` note or full-role handoff before
+queuing another. `retired_workflow` stays set until `record_lead_deliveries` confirms delivery of a
+message carrying `LEAD_CONTRACT_MARKER`, so repeated recoveries before the user's next message
+keep the role update intact. Core then omits the flag on save. Old workspace settings are ignored
+and backups drop the key.
 
 The lead reads `team.autoWorktreeCleanup` from the catalog, changes it with `setWorktreeCleanup`
 only on request and hears each cleanup decision in a passive note (see [Worktrees](worktrees.md)).
