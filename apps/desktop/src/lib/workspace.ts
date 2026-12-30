@@ -3,7 +3,12 @@ import { returnedRuns, isMainWindow, PROJECT_PREFIX } from './mainWindow'
 import { refreshProjectDrafts } from './simpleUi'
 import { projectTake, projectWindowOpen } from './ipc'
 import { AUTO_WAKE, type WakePreference } from './autoState'
-import { AUTO_DEFAULTS, normalizeAutoDefaults, type AutoDefaults } from './autoSettings'
+import {
+  CHAT_AUTO_MERGE,
+  AUTO_DEFAULTS,
+  normalizeAutoDefaults,
+  type AutoDefaults,
+} from './autoSettings'
 import { HISTORY_DAYS_SETTING, confirmHistoryChange, historyDays } from './historySettings'
 import { UPDATE_CHECK_SETTING } from './updates'
 import { confirmQuitFlushes, guardAllEditorWindows } from './fileEditor'
@@ -147,8 +152,10 @@ export async function saveAutoSettings(
   preference: WakePreference,
   awake: boolean,
   defaults?: AutoDefaults,
+  chatAutoMerge?: boolean,
 ) {
   const changes: Record<string, unknown> = { [AUTO_WAKE]: preference, autoKeepAwake: awake }
+  if (chatAutoMerge !== undefined) changes[CHAT_AUTO_MERGE] = chatAutoMerge
   if (defaults !== undefined) changes[AUTO_DEFAULTS] = normalizeAutoDefaults(defaults)
   await flushWorkspace(true, changes, () =>
     useStore.setState((s) => ({ workspaceSettings: { ...s.workspaceSettings, ...changes } })),
@@ -462,6 +469,7 @@ export function initializeWorkspace() {
     const initialWake = useStore.getState().workspaceSettings[AUTO_WAKE]
     let savedWake: unknown
     const initialKeepAwake = useStore.getState().workspaceSettings.autoKeepAwake
+    const initialMerge = useStore.getState().workspaceSettings[CHAT_AUTO_MERGE]
     const initialAutoDefaults = useStore.getState().workspaceSettings[AUTO_DEFAULTS]
     const initialStopOnQuit = useStore.getState().workspaceSettings[STOP_SESSIONS_ON_QUIT]
     const initialCleanup = useStore.getState().workspaceSettings[AUTO_WORKTREE_CLEANUP]
@@ -569,6 +577,9 @@ export function initializeWorkspace() {
               : {}),
             ...(s.workspaceSettings.autoKeepAwake !== initialKeepAwake
               ? { autoKeepAwake: s.workspaceSettings.autoKeepAwake }
+              : {}),
+            ...(s.workspaceSettings[CHAT_AUTO_MERGE] !== initialMerge
+              ? { [CHAT_AUTO_MERGE]: s.workspaceSettings[CHAT_AUTO_MERGE] }
               : {}),
             ...(s.workspaceSettings[AUTO_DEFAULTS] !== initialAutoDefaults
               ? { [AUTO_DEFAULTS]: s.workspaceSettings[AUTO_DEFAULTS] }

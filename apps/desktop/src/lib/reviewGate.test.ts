@@ -170,9 +170,9 @@ test('merge readiness holds back every unfinished, stale or unclean review', () 
   // A severity floor lets lower findings through, as Auto's fix floor does.
   expect(
     mergeReadiness({
-      findings: findings({ verdict: { clean: false, counts: counts({ low: 3 }) } }),
+      findings: findings({ verdict: { clean: false, counts: counts({ low: 3, medium: 1 }) } }),
       source,
-      floor: 'medium',
+      floor: 'high',
     }).ready,
   ).toBe(true)
 })

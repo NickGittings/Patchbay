@@ -91,6 +91,38 @@ const PROMPT_SUBMIT_DELAY: Duration = Duration::from_millis(50);
 /// How long Claude gets to restore an interrupted prompt before its input is cleared.
 const INTERRUPT_CLEAR_DELAY: Duration = Duration::from_millis(150);
 
+/// Only the live PTY's end-of-turn evidence frees a merge destination. A team report
+/// alone does not end a turn, and a later prompt can put the same agent back to work.
+fn destination_blocker(status: &crate::status::SessionStatus) -> Option<&'static str> {
+    use crate::status::AgentState;
+    if status.stopped {
+        return Some("is still stopping");
+    }
+    let Some(agent) = &status.agent else {
+        return Some("has no confirmed turn status");
+    };
+    if agent.approval_pending {
+        return Some("is waiting for approval");
+    }
+    if agent.background_work {
+        return Some("has background work running");
+    }
+    match agent.state {
+        AgentState::Working => Some("is still working"),
+        AgentState::NeedsInput => Some("is waiting for input"),
+        // As for reviewer_busy, ignore the final prompt redraw after a legacy review.
+        AgentState::Review
+            if agent.authoritative
+                || status.last_output_ms.unwrap_or(0) <= agent.since_ms.saturating_add(2000) =>
+        {
+            None
+        }
+        AgentState::Review => Some("has produced output since reporting completion"),
+        AgentState::Idle | AgentState::Ended if agent.authoritative => None,
+        AgentState::Idle | AgentState::Ended => Some("has no confirmed end of turn"),
+    }
+}
+
 /// Chat sends only at a hook-confirmed end of turn.
 fn prompt_ready(status: &crate::status::SessionStatus) -> bool {
     status.agent.as_ref().is_some_and(|agent| {
@@ -2134,12 +2166,12 @@ impl Service {
                 .lock()
                 .unwrap()
                 .values()
-                .filter(|r| {
+                .filter_map(|r| {
                     if (mode.new_conversation() && r.id == id)
                         || !(spec.exclusive_cwd || r.spec.exclusive_cwd)
                         || !self.pty.is_running(&r.id)
                     {
-                        return false;
+                        return None;
                     }
                     // Chat's lead lives in the project folder and coordinates without editing
                     // files, so a merge into that checkout runs beside it.
@@ -2147,13 +2179,25 @@ impl Service {
                         && !r.spec.exclusive_cwd
                         && r.spec.purpose == crate::pty::LaunchPurpose::Chat
                     {
-                        return false;
+                        return None;
                     }
-                    folders_overlap(&cwd, &r.spec.cwd)
+                    if !folders_overlap(&cwd, &r.spec.cwd) {
+                        return None;
+                    }
+                    let reason = if !r.spec.exclusive_cwd && r.metadata.kind == TerminalKind::Agent
+                    {
+                        let live = self.pty.summary(&r.id);
+                        match live.as_ref().filter(|s| s.running) {
+                            Some(s) => destination_blocker(&s.status)?,
+                            None => "has no live status",
+                        }
+                    } else {
+                        "is running"
+                    };
+                    Some((r.metadata.name.clone(), r.spec.exclusive_cwd, reason))
                 })
-                // A merge agent's reservation is named first: it is what the refusal is about.
-                .max_by_key(|r| r.spec.exclusive_cwd)
-                .map(|r| (r.metadata.name.clone(), r.spec.exclusive_cwd))
+                // A merge agent's reservation is named first.
+                .max_by_key(|(_, exclusive, _)| *exclusive)
         };
         let blocker = blocker.or_else(|| {
             self.spawning
@@ -2166,15 +2210,15 @@ impl Service {
                         && (r.exclusive || r.purpose != crate::pty::LaunchPurpose::Chat)
                         && folders_overlap(&cwd, &r.cwd)
                 })
-                .map(|r| (r.name.clone(), r.exclusive))
+                .map(|r| (r.name.clone(), r.exclusive, "is starting"))
         });
-        if let Some((name, exclusive)) = blocker {
+        if let Some((name, exclusive, reason)) = blocker {
             if exclusive {
                 bail!("{WORKTREE_BUSY} by “{name}”; stop it there first");
             }
             // Only a merge agent's own launch gets here; `WORKTREE_BUSY` stays its reservation's.
             bail!(
-                "A merge needs its destination to itself, but “{name}” is running there; stop it first"
+                "A merge needs its destination to itself, but “{name}” {reason} there. Wait for it to finish or stop it first"
             );
         }
         if let (Some(adapter), Some(conversation)) = (metadata.adapter, &metadata.conversation_id) {
@@ -7142,6 +7186,41 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn a_claude_task_frees_the_destination_only_between_turns() {
+        use crate::status::{AgentState, SessionStatus};
+        let mut status = SessionStatus::default();
+        assert!(destination_blocker(&status).is_some());
+        status.agent = Some(
+            serde_json::from_value(serde_json::json!({
+                "provider":"claude", "state":"review", "sinceMs":10, "authoritative":true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(destination_blocker(&status), None);
+        for state in [AgentState::Working, AgentState::NeedsInput] {
+            status.agent.as_mut().unwrap().state = state;
+            assert!(destination_blocker(&status).is_some());
+        }
+        let agent = status.agent.as_mut().unwrap();
+        agent.state = AgentState::Review;
+        agent.background_work = true;
+        assert!(destination_blocker(&status).is_some());
+        let agent = status.agent.as_mut().unwrap();
+        agent.background_work = false;
+        agent.approval_pending = true;
+        assert!(destination_blocker(&status).is_some());
+        let agent = status.agent.as_mut().unwrap();
+        agent.approval_pending = false;
+        agent.authoritative = false;
+        status.last_output_ms = Some(3000);
+        assert!(destination_blocker(&status).is_some());
+        status.last_output_ms = Some(20);
+        assert_eq!(destination_blocker(&status), None);
+        status.stopped = true;
+        assert!(destination_blocker(&status).is_some());
+    }
+
     #[cfg(unix)]
     #[test]
     fn exclusive_sessions_serialize_directories_across_projects_and_allow_retries() {
@@ -7265,14 +7344,36 @@ mod tests {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
-        second.terminal_id = "replacement".into();
         let mut ordinary = spec.clone();
         ordinary.exclusive_cwd = false;
         ordinary.cwd = nested;
-        let replacement = service
-            .start("after-stop".into(), second.clone(), ordinary.clone())
+        second.kind = TerminalKind::Agent;
+        second.name = "Finished task".into();
+        second.terminal_id = "finished".into();
+        let mut finished = ordinary.clone();
+        finished.command = r#"echo review > "$PATCHBAY_STATUS_FILE"; sleep 30"#.into();
+        let finished_id = service
+            .start("reported".into(), second.clone(), finished)
             .unwrap();
-        // An idle-but-running task agent also prevents an exclusive launch, and is named.
+        wait_for("task report", || {
+            service
+                .pty
+                .summary(&finished_id)
+                .is_some_and(|s| destination_blocker(&s.status).is_none())
+        });
+        second.name = "Active task".into();
+        second.terminal_id = "replacement".into();
+        let mut active = ordinary.clone();
+        active.command = r#"echo working > "$PATCHBAY_STATUS_FILE"; sleep 30"#.into();
+        let replacement = service
+            .start("after-stop".into(), second.clone(), active)
+            .unwrap();
+        wait_for("active task", || {
+            service
+                .pty
+                .summary(&replacement)
+                .is_some_and(|s| s.status.agent.is_some())
+        });
         let refused = service
             .start("blocked-by-task".into(), metadata.clone(), spec.clone())
             .unwrap_err()
@@ -7282,6 +7383,10 @@ mod tests {
             "{refused}"
         );
         assert!(!refused.contains(WORKTREE_BUSY), "{refused}");
+        assert!(
+            refused.contains("“Active task” is still working"),
+            "{refused}"
+        );
         service.pty.stop(&replacement);
         let deadline = Instant::now() + Duration::from_secs(5);
         while service.pty.is_running(&replacement) {
@@ -7298,6 +7403,8 @@ mod tests {
             .start("beside-the-lead".into(), metadata, spec)
             .unwrap();
         service.pty.stop(&merge_id);
+        assert!(service.pty.is_running(&finished_id));
+        service.pty.stop(&finished_id);
         service.pty.stop(&lead_id);
         service.pty.stop(&other_id);
         std::fs::remove_dir_all(dir).unwrap();

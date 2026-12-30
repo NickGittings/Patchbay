@@ -22,6 +22,7 @@ import {
   mergeApprovalPrompt,
   autoOverrides,
   finished,
+  chatAutoMergeEnabled,
   resolveAutoDefaults,
   unfinished,
   validOverrides,
@@ -428,7 +429,7 @@ const CLEANUPS: readonly MergeCleanup[] = ['ask', 'keep', 'delete']
 const MERGE_KEYS = ['mode', 'destinationBranch', 'cleanup'] as const
 const MERGE_HELP = `merge takes mode (ask), destinationBranch and cleanup (${CLEANUPS.join('|')})`
 
-/** The merge fields the lead named: always merge approval, with optional destination and cleanup. */
+/** The merge fields the lead named: optional approval, with optional destination and cleanup. */
 function parseMerge(value: unknown): Partial<AutoRun['merge']> | undefined {
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'object' || Array.isArray(value))
@@ -602,7 +603,9 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
   const { cleanup: _cleanup, ...undecided } = safeInherited
   const keptByChoice = safeInherited.cleanup === 'keep' && safeInherited.keepChosen
   const baseMerge = decides && !keptByChoice ? undecided : safeInherited
-  const appDefaults = resolveAutoDefaults(useStore.getState().workspaceSettings, state.chatMode)
+  const workspace = useStore.getState().workspaceSettings
+  const automatic = chatAutoMergeEnabled(workspace) && explicitMerge?.mode !== 'ask'
+  const appDefaults = resolveAutoDefaults(workspace, state.chatMode)
   const prevDefaults = new Set(previous?.defaultOverrides ?? [])
   // A fresh story worktree never inherits the lead worktree's overrides; on the same worktree,
   // strip keys copied from older app-wide defaults so changing or clearing defaults takes effect.
@@ -616,7 +619,7 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
     : undefined
   const hasPrevOverrides = !!prevOverrides && Object.keys(prevOverrides).length > 0
   const hasAppOverrides = Object.keys(appDefaults.overrides).length > 0
-  const mergedOverrides =
+  let mergedOverrides =
     explicitOverrides || hasPrevOverrides || hasAppOverrides
       ? {
           ...prevOverrides,
@@ -624,27 +627,29 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
           ...explicitOverrides,
         }
       : undefined
-  const defaultOverrides = mergedOverrides
-    ? (Object.keys(appDefaults.overrides) as (keyof EffortSettings)[]).filter(
-        (k) => explicitOverrides?.[k] === undefined,
-      )
-    : []
+  const defaultOverrides = (Object.keys(appDefaults.overrides) as (keyof EffortSettings)[]).filter(
+    (k) => !(automatic && k === 'severityFloor') && explicitOverrides?.[k] === undefined,
+  )
+  if (automatic) {
+    // Later entries are stricter. A lead-selected effort cannot lower the user's floor.
+    const floor = appDefaults.effective.severityFloor
+    const selected = explicitOverrides?.severityFloor ?? prevOverrides?.severityFloor
+    const useFloor = !selected || SEVERITIES.indexOf(selected) < SEVERITIES.indexOf(floor)
+    mergedOverrides = { ...mergedOverrides, severityFloor: useFloor ? floor : selected }
+    if (useFloor) defaultOverrides.push('severityFloor')
+  }
   const view = useStore.getState()
   const offScreen = view.project?.id !== team.projectId || view.activeTask !== team.task
   const settings = {
     goal: team.checkpoint.goal,
     effort: appDefaults.effort,
-    // The lead's own run says nothing about where a new story worktree merges; otherwise a partial
-    // merge inherits the previous run's destination and cleanup, always under merge approval.
-    merge: explicitMerge
-      ? {
-          ...baseMerge,
-          ...explicitMerge,
-          mode: 'ask',
-          ...(decides && explicitMerge.cleanup === 'keep' && { keepChosen: true }),
-        }
-      : baseMerge,
-    // App-wide defaults override inherited defaults; explicit per-run overrides always win.
+    // Never inherit permission from another run.
+    merge: {
+      ...baseMerge,
+      ...explicitMerge,
+      mode: automatic ? 'auto' : 'ask',
+      ...(decides && explicitMerge?.cleanup === 'keep' && { keepChosen: true }),
+    },
     overrides: mergedOverrides,
     ...(defaultOverrides.length ? { defaultOverrides } : {}),
     autonomous: previous?.autonomous,
@@ -675,7 +680,6 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
     scanners: resolved.scanners,
     workers: resolved.workers,
   } as import('./auto').AutoSettings
-  if (settings.merge.mode !== 'ask') throw new Error('Lead-started Auto requires merge approval')
   const consent =
     settings.merge.cleanup === 'delete'
       ? options?.cited !== undefined

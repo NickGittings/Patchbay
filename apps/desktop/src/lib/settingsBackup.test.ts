@@ -27,6 +27,17 @@ const {
   missingPresets,
 } = await import('./settingsBackup')
 
+test('import cannot grant or revoke local Chat merge consent', async () => {
+  const { chatAutoMergeEnabled } = await import('./autoSettings')
+  for (const local of [true, false]) {
+    const imported = importedSettingsState(
+      { chatAutoMerge: !local, autoDefaults: { chatAutoMerge: !local } },
+      { workspaceSettings: { chatAutoMerge: local } },
+    )
+    expect(chatAutoMergeEnabled(imported.workspaceSettings)).toBe(local)
+  }
+})
+
 beforeEach(() => {
   messages.length = 0
   blocked = null

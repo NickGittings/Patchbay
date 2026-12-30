@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import type { Story } from '../types'
 import { decideWorktreeCleanup, openStories } from './worktreeCleanup'
 
-const job = { auto: true, task: 't', request: { source: '/feature' } }
+const job = { auto: true, openStories: [], task: 't', request: { source: '/feature' } }
 const decide = (
   patch: Partial<Parameters<typeof decideWorktreeCleanup>[0]> = {},
   enabled = true,
@@ -15,9 +15,14 @@ test('a finished worktree with nothing left in it is deleted', () => {
 })
 
 test('a run’s own keep or delete wins over the setting', () => {
-  for (const choice of ['keep', 'delete'] as const) {
-    expect(decide({ choice })).toEqual({ action: choice })
-    expect(decide({ choice }, false)).toEqual({ action: choice })
+  for (const enabled of [true, false]) {
+    expect(decide({ choice: 'keep' }, enabled)).toEqual({ action: 'keep' })
+    expect(decide({ choice: 'delete' }, enabled)).toEqual({ decided: true, action: 'delete' })
+    expect(decide({ choice: 'delete' }, enabled, null)).toMatchObject({
+      decided: true,
+      action: 'keep',
+    })
+    expect(decide({ choice: 'delete', task: undefined }, enabled)).toMatchObject({ action: 'keep' })
   }
 })
 

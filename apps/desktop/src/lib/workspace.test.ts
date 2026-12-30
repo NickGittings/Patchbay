@@ -450,17 +450,20 @@ test('Auto publishes local wake authorization only after a successful workspace 
   const { workspaceSave } = await import('./ipc')
   useStore.setState({ restoring: false, workspaceSettings: { custom: 'kept' } })
   vi.mocked(workspaceSave).mockRejectedValueOnce(new Error('disk full'))
-  const failed = saveAutoSettings('always', true)
+  const failed = saveAutoSettings('always', true, {}, true)
   expect(useStore.getState().workspaceSettings.autoWake).toBeUndefined()
   await expect(failed).rejects.toThrow('disk full')
   expect(useStore.getState().workspaceSettings.autoWake).toBeUndefined()
-  await saveAutoSettings('always', true)
+  expect(useStore.getState().workspaceSettings.chatAutoMerge).toBeUndefined()
+  await saveAutoSettings('always', true, {}, true)
+  expect(useStore.getState().workspaceSettings.chatAutoMerge).toBe(true)
   expect(workspaceSave).toHaveBeenLastCalledWith(
     expect.objectContaining({ settings: expect.objectContaining({ autoWake: 'always' }) }),
   )
 
   expect(workspaceDocument().settings).toMatchObject({
     autoKeepAwake: true,
+    chatAutoMerge: true,
     autoWake: 'always',
     custom: 'kept',
   })

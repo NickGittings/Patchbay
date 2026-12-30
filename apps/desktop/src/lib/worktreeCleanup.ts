@@ -39,14 +39,19 @@ export function openStories(
 }
 
 export type CleanupDecision =
-  /** `decided`: Patchbay chose because the setting is on, so it never prompts. */
+  /** `decided`: Patchbay handles cleanup unattended, so it never prompts. */
   | { decided?: false; action: 'ask' | 'keep' | 'delete' }
   | { decided: true; action: 'delete' }
   | { decided: true; action: 'keep'; reason: string }
 
-/** Whether a run or a failed delete already settled how `job` is cleaned up. */
-export const explicitCleanup = (job: { choice?: MergeCleanup; retry?: boolean }) =>
-  !!job.retry || job.choice === 'keep' || job.choice === 'delete'
+/** Explicit Auto deletion needs the same safeguards even with automatic cleanup off. */
+export const unattendedCleanup = (
+  job: { auto: boolean; lead?: boolean; choice?: MergeCleanup; retry?: boolean },
+  enabled: boolean,
+) =>
+  !job.retry &&
+  job.choice !== 'keep' &&
+  ((job.auto && job.choice === 'delete') || (enabled && (job.auto || job.lead)))
 
 /**
  * What to do with a confirmed merge's worktree. The checks only Git and the service can make
@@ -73,15 +78,15 @@ export function decideWorktreeCleanup(
   root: string | undefined,
 ): CleanupDecision {
   if (job.retry) return { action: 'ask' }
-  if (job.choice === 'keep' || job.choice === 'delete') return { action: job.choice }
-  if (!job.auto && !(enabled && job.lead === true)) return { action: 'ask' }
-  // A run that named no choice keeps its worktree while the setting is off.
-  if (!enabled) return { action: job.choice === 'ask' ? 'ask' : 'keep' }
+  if (!unattendedCleanup(job, enabled)) {
+    if (job.choice) return { action: job.choice }
+    return { action: job.auto ? 'keep' : 'ask' }
+  }
   const keep = (reason: string): CleanupDecision => ({ decided: true, action: 'keep', reason })
   if (job.task === null || job.request.source === root)
     return keep('the run worked in the project folder')
-  if (job.lead && !job.task) return keep('the source worktree could not be identified')
-  if (job.launchBoardUnreadable || (job.lead && !job.openStories))
+  if (!job.task) return keep('the source worktree could not be identified')
+  if (job.launchBoardUnreadable || !job.openStories)
     return keep('the story board could not be verified at merge launch')
   if (!linked) return keep('the story board couldn’t be read')
   // A Chat lead merge into `main` completes the single story linked to that worktree; keep it

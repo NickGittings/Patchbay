@@ -933,6 +933,36 @@ describe('prepare Advanced and merge settings', () => {
     })
   })
 
+  test('only saved consent enables merging and the lead can only tighten the floor', async () => {
+    project([], run({ merge: { mode: 'auto', destinationBranch: 'main' } }), 'lead', true)
+    for (const chatAutoMerge of [undefined, false, 'true', 1]) {
+      useStore.setState({ workspaceSettings: { chatAutoMerge } })
+      expect((await prepared({})).settings.merge.mode).toBe('ask')
+    }
+    useStore.setState({
+      workspaceSettings: { chatAutoMerge: true, autoDefaults: { severityFloor: 'medium' } },
+    })
+    expect(
+      (
+        await prepared({
+          background: true,
+          overrides: { severityFloor: 'critical' },
+          merge: { cleanup: 'keep' },
+        })
+      ).settings,
+    ).toMatchObject({
+      merge: { mode: 'auto', destinationBranch: 'main', cleanup: 'keep' },
+      overrides: { severityFloor: 'medium' },
+      defaultOverrides: ['severityFloor'],
+    })
+    expect((await prepared({ merge: { mode: 'ask' } })).settings.merge.mode).toBe('ask')
+    expect(
+      (await prepared({ overrides: { severityFloor: 'low' } })).settings.overrides?.severityFloor,
+    ).toBe('low')
+    await expect(prepared({ merge: { mode: 'auto' } })).rejects.toThrow()
+    useStore.setState({ workspaceSettings: {} })
+  })
+
   test('applies every override the lead names in Chat', async () => {
     project([], undefined, 'lead', true)
     const overrides = { maxRounds: 2, severityFloor: 'low', validate: false }
@@ -997,6 +1027,13 @@ describe('prepare Advanced and merge settings', () => {
     project([shipStory], explicitPrev, 'lead', true)
     const freshSettings = (await prepared({ story: 's1', newWorktree: true })).settings
     expect(freshSettings.overrides).toBeUndefined()
+    useStore.setState({ workspaceSettings: { chatAutoMerge: true } })
+    expect((await prepared({ story: 's1', newWorktree: true })).settings).toMatchObject({
+      merge: { mode: 'auto', destinationBranch: '' },
+      overrides: { severityFloor: 'high' },
+      defaultOverrides: ['severityFloor'],
+    })
+    useStore.setState({ workspaceSettings: {} })
   })
 
   test('rejects malformed overrides', async () => {

@@ -8,7 +8,11 @@ import type {
 } from '../types'
 import { SEVERITIES } from '../types'
 
-/** Workspace setting holding app-wide defaults for new Auto runs (`PORTABLE_SETTINGS`). */
+/** Local user consent, separate from portable Auto defaults. */
+export const CHAT_AUTO_MERGE = 'chatAutoMerge'
+export const chatAutoMergeEnabled = (settings: Record<string, unknown>) =>
+  settings[CHAT_AUTO_MERGE] === true
+
 export const AUTO_DEFAULTS = 'autoDefaults'
 export const AUTO_EFFORTS = ['light', 'standard', 'thorough'] as const
 export const EFFORT_LABELS: Record<AutoRun['effort'], string> = {

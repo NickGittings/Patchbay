@@ -20,6 +20,7 @@ import {
   EFFORT_LABELS,
   MAX_ROUNDS,
   formatEffectiveDefaults,
+  chatAutoMergeEnabled,
   readAutoDefaults,
   resolveAutoDefaults,
   sameAutoDefaults,
@@ -45,6 +46,7 @@ const options = [
 
 export default function AutoSettings({ onClose }: { onClose: () => void }) {
   const [original] = useState(() => useStore.getState().workspaceSettings)
+  const [merge, setMerge] = useState(chatAutoMergeEnabled(original))
   const initialDefaults = readAutoDefaults(original)
   const [preference, select] = useState<WakePreference>(wakePreference(original))
   const [awake, toggle] = useState(original.autoKeepAwake === true)
@@ -73,10 +75,11 @@ export default function AutoSettings({ onClose }: { onClose: () => void }) {
       dirty={
         preference !== wakePreference(original) ||
         awake !== (original.autoKeepAwake === true) ||
+        merge !== chatAutoMergeEnabled(original) ||
         !sameAutoDefaults(defaults, initialDefaults)
       }
       onClose={onClose}
-      onSave={() => saveAutoSettings(preference, awake, defaults)}
+      onSave={() => saveAutoSettings(preference, awake, defaults, merge)}
     >
       <SettingsSection title="Defaults for new runs">
         <div className="auto-defaults-grid">
@@ -153,6 +156,14 @@ export default function AutoSettings({ onClose }: { onClose: () => void }) {
             </select>
           </label>
         </div>
+        <label className="settings-toggle">
+          <input type="checkbox" checked={merge} onChange={(e) => setMerge(e.target.checked)} />
+          Automatically merge Auto runs started from Chat after review
+        </label>
+        <p className="hint">
+          Applies to new branch runs started by the Chat lead across all projects. With High as the
+          lowest severity to fix, medium and low findings can pass review.
+        </p>
         <div className="auto-defaults-summary" role="status">
           {effortChoice ? (
             <p>

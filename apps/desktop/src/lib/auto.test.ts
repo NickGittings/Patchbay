@@ -5675,6 +5675,27 @@ test.each([false, true])(
   },
 )
 
+test('High allows lower findings through only on a covered, current review', () => {
+  const settings = run({
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    overrides: { severityFloor: 'high', validate: false },
+  })
+  const reviewed = findings({ medium: 2, low: 1 })
+  const current = snapshot({ freshness: 'current', findings: reviewed })
+  expect(mergeableHead(current, settings)).toBe('abc')
+  expect(mergeableHead(current, { ...settings, validationFindings: 'failed' })).toBeUndefined()
+  for (const blocked of [
+    findings({ high: 1 }),
+    findings({ critical: 1 }),
+    { ...reviewed, truncated: true },
+    { ...reviewed, uncovered: true },
+    { ...reviewed, verdict: null },
+    { ...reviewed, reviewedHead: 'old' },
+  ]) {
+    expect(mergeableHead({ ...current, findings: blocked }, settings)).toBeUndefined()
+  }
+})
+
 test('failed or outdated validation cannot authorize an automatic merge', () => {
   const current = snapshot({ freshness: 'current', findings: findings() })
   const settings = run({ autonomous: true, merge: { mode: 'auto', destinationBranch: 'main' } })

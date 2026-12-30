@@ -676,6 +676,21 @@ test('an unknown cleanup outlives other merges until dismissed or merged again',
   expect(cleanupJobs().map((j) => j.id)).toEqual(['newer', 'third'])
 })
 
+test('explicit Auto deletion checks ownership even when automatic cleanup is off', async () => {
+  const job = await decidingJob()
+  useStore.setState({
+    workspaceSettings: {
+      autoWorktreeCleanup: false,
+      mergeCleanupJobs: [{ ...job, choice: 'delete' }],
+    },
+    tasks: [{ id: 'replacement', worktree: request.source } as Task],
+  })
+  vi.mocked(gitWorktrees).mockResolvedValue([{ path: request.source }] as never)
+  expect(await settle()).toContain('no longer belongs to the original task')
+  expect(mergeCleanup).not.toHaveBeenCalled()
+  expect(controlTeam).toHaveBeenCalledOnce()
+})
+
 test('a second story saved on the board keeps the worktree, even once it is done', async () => {
   const other = { id: 's2', title: 'Other', kind: 'story', task: 'task', status: 'planned' }
   vi.mocked(storyList).mockResolvedValueOnce([other as Story])

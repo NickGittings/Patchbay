@@ -21,7 +21,7 @@ import {
 import {
   autoWorktreeCleanupEnabled,
   decideWorktreeCleanup,
-  explicitCleanup,
+  unattendedCleanup,
   openStories,
   type CleanupDecision,
   type OpenStory,
@@ -312,7 +312,7 @@ export async function decideCleanup(job: CleanupJob): Promise<CleanupDecision> {
   const enabled = autoWorktreeCleanupEnabled()
   const task = sourceChat(job)
   let linked: OpenStory[] | null = []
-  if (enabled && (job.auto || job.lead) && task && !explicitCleanup(job)) {
+  if (task && unattendedCleanup(job, enabled)) {
     const run = cleanupRun(job)
     try {
       linked = openStories(await storyList(job.projectId), task, [job.autoOwnershipId, run?.runId])
@@ -434,6 +434,11 @@ export async function deleteMergedWork(job: CleanupJob, onlyIfUnused?: { spare: 
   try {
     const project = projectOf(job.projectId)
     if (!project) throw new Error('Project is no longer open')
+    if (
+      onlyIfUnused &&
+      (!job.task || sourceChatFor(job.projectId, job.request.source) !== job.task)
+    )
+      throw new Error('the source worktree no longer belongs to the original task')
     const cleared = await mergeCleanup(project, job.request, onlyIfUnused)
     cleaned = true
     if (cleared === false)
