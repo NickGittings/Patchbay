@@ -392,6 +392,55 @@ test('a started run is saved by its first runId, whatever runId it reached meanw
   })
 })
 
+test('startLeadAuto enables background for an off-screen worktree unless overridden', async () => {
+  const { startAuto } = await import('./auto')
+  const { project: prevProject, activeTask: prevTask } = useStore.getState()
+  const startMock = vi.mocked(startAuto)
+  const lead = (task = 'wt') =>
+    ({
+      ...team([]),
+      task,
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    }) as unknown as ChatTeam
+  try {
+    useStore.setState({ project: { id: 'p' } as never, activeTask: null })
+    project([], run({ background: false }), 'wt')
+    startMock.mockClear()
+    await startLeadAuto(lead('wt'), request({ settings: { goal: 'Queued work' } }))
+    expect(startMock).toHaveBeenCalledWith(
+      'p',
+      'wt',
+      expect.objectContaining({ goal: 'Queued work', background: true }),
+    )
+
+    // An explicit background: false is preserved.
+    startMock.mockClear()
+    await startLeadAuto(
+      lead('wt'),
+      request({ settings: { goal: 'Foreground only', background: false } }),
+    )
+    expect(startMock).toHaveBeenCalledWith(
+      'p',
+      'wt',
+      expect.objectContaining({ goal: 'Foreground only', background: false }),
+    )
+
+    // When the target worktree is on screen, background is not forced on.
+    useStore.setState({ project: { id: 'p' } as never, activeTask: 'wt' })
+    project([], undefined, 'wt')
+    startMock.mockClear()
+    await startLeadAuto(lead('wt'), request({ settings: { goal: 'Visible work' } }))
+    expect(startMock).toHaveBeenCalledWith(
+      'p',
+      'wt',
+      expect.objectContaining({ goal: 'Visible work', background: undefined }),
+    )
+  } finally {
+    useStore.setState({ project: prevProject, activeTask: prevTask })
+  }
+})
+
 describe('prepare agent role resolution', () => {
   const preset = (id: string): DeviceManifest => ({
     id,

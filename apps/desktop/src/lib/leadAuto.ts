@@ -461,6 +461,8 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
         (k) => explicitOverrides?.[k] === undefined,
       )
     : []
+  const view = useStore.getState()
+  const offScreen = view.project?.id !== team.projectId || view.activeTask !== team.task
   const settings = {
     goal: team.checkpoint.goal,
     effort: appDefaults.effort,
@@ -483,7 +485,7 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
     // A new worktree's run works unattended, beside whatever the user has on screen.
     ...(fresh ? { autonomous: true, resumeOnUsageReset: true } : {}),
     ...requested,
-    ...(fresh ? { background: true } : {}),
+    ...(fresh || (offScreen && requested.background === undefined) ? { background: true } : {}),
     // A story's own text is the goal, as in the Auto panel, even beside a requested goal.
     ...(story ? { goal: stories!.storyGoal(story, state.stories), storyId: story.id } : {}),
     // A tracker's text (on the story or any descendant) never runs unattended.
