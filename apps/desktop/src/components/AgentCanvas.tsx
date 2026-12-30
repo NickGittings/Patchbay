@@ -244,7 +244,11 @@ export const AgentNode = memo(function AgentNode({
         >
           {card.role}
         </button>
-        {card.detail && <span className="agent-card-detail">{card.detail}</span>}
+        {card.detail && (
+          <span className="agent-card-detail" title={card.detail}>
+            {card.detail}
+          </span>
+        )}
         {canStop && (
           <button
             type="button"
