@@ -12,7 +12,7 @@ import { profileHookProvider } from './agentProfiles'
 import { baseProvider, providerLabel as label } from './providers'
 import { matchesWorker } from './chatProgress'
 import { useChatTeams, type ChatTeam } from './chatTeams'
-import type { ProviderRun } from './orchestration'
+import type { ProviderJob, ProviderRun } from './orchestration'
 import { sessionRole } from './sessionList'
 
 /** A provider as shown to people. */
@@ -38,7 +38,7 @@ export const ROLE_LABELS: Record<ChatRoleKey, string> = {
   task: 'Task',
   planner: 'Planner',
   reviewer: 'Reviewer',
-  merge: 'Merge agent',
+  merge: 'Merge',
   agent: 'Agent',
 }
 
@@ -60,19 +60,32 @@ export function leadsActiveTeam(sid: string, teams: Record<string, readonly Chat
   )
 }
 
-/**
- * Whether `record` is a quick-task worker. Only Chat's quick tasks have `task` jobs and runs are
- * saved, so the job alone says so, even when its team isn't loaded.
- */
-export function teamTaskWorker(
-  record: SessionRecord | undefined,
-  runs: readonly ProviderRun[] = [],
+type RoleSession = {
+  id: string
+  metadata: Pick<
+    SessionRecord['metadata'],
+    'componentId' | 'terminalId' | 'kind' | 'projectId' | 'extensionId'
+  >
+  spec?: Pick<SessionRecord['spec'], 'purpose'>
+}
+
+// Display identity outlives dispatch. A recorded session always wins over a request ID.
+function displayJob(job: ProviderJob, record: RoleSession) {
+  return job.sessionId
+    ? job.sessionId === record.id
+    : !!job.requestId &&
+        record.metadata.componentId === WORKER_SCOPE &&
+        job.requestId === record.metadata.terminalId
+}
+
+/** Match the session for a displayed assignment without changing dispatch or result routing. */
+export function assignmentRecord(
+  job: ProviderJob,
+  records: readonly SessionRecord[],
+  projectId: string,
 ) {
-  return (
-    !!record &&
-    runs.some((r) =>
-      r.jobs.some((j) => j.resultKind === 'task' && matchesWorker(j, record, r.projectId)),
-    )
+  return records.find(
+    (record) => record.metadata.projectId === projectId && displayJob(job, record),
   )
 }
 
@@ -106,37 +119,41 @@ export function namedByRole(record: SessionRecord | undefined, roleKey: ChatRole
   )
 }
 
-/**
- * Roles come from durable membership, else the launch scope, never the workflow stage or selected
- * terminal, so an agent reads the same in Chat and the regular views.
- */
-function chatRoleKey(
-  record: SessionRecord | undefined,
+/** Messaging a workflow agent adds a team scope, but does not change its launch role. */
+export function chatRoleKey(
+  record: RoleSession | undefined,
   teams: readonly ChatTeam[] = [],
   runs: readonly ProviderRun[] = [],
+  job?: ProviderJob,
 ): ChatRoleKey {
-  return teams.some((t) => t.lead.sessionId === record?.id)
-    ? 'lead'
-    : teamTaskWorker(record, runs)
-      ? 'task'
-      : teamWorker(record, teams, runs) || record?.metadata.componentId === WORKER_SCOPE
-        ? 'subBuilder'
-        : record && Object.hasOwn(SCOPE_ROLES, record.metadata.componentId)
-          ? SCOPE_ROLES[record.metadata.componentId]
-          : // Build, Fix and coordinator sessions share the Builder role.
-            record &&
-              record.spec.purpose !== 'chat' &&
-              sessionRole(record.metadata).tone === 'implement'
-            ? 'builder'
-            : 'agent'
+  if (record && teams.some((t) => t.lead.sessionId === record.id)) return 'lead'
+  const scope = record?.metadata.componentId
+  if (scope && Object.hasOwn(SCOPE_ROLES, scope)) return SCOPE_ROLES[scope]
+  if (scope === COORDINATOR_SCOPE) return 'builder'
+  if (job) return job.resultKind === 'task' ? 'task' : 'subBuilder'
+  if (!record) return 'agent'
+  let worker = scope === WORKER_SCOPE
+  for (const run of runs) {
+    if (record.metadata.projectId !== run.projectId) continue
+    for (const candidate of run.jobs) {
+      if (!displayJob(candidate, record)) continue
+      if (candidate.resultKind === 'task') return 'task'
+      if (teams.some((t) => t.id === run.chatTeam)) worker = true
+    }
+  }
+  if (worker) return 'subBuilder'
+  return record.spec?.purpose !== 'chat' && sessionRole(record.metadata).tone === 'implement'
+    ? 'builder'
+    : 'agent'
 }
 
 export function chatIdentity(
   record: SessionRecord | undefined,
   teams: readonly ChatTeam[] = [],
   runs: readonly ProviderRun[] = [],
+  job?: ProviderJob,
 ) {
-  const roleKey = chatRoleKey(record, teams, runs)
+  const roleKey = chatRoleKey(record, teams, runs, job)
   const role = ROLE_LABELS[roleKey]
   const providerLabel = agentProviderLabel(record)
   const preset = record?.metadata.name

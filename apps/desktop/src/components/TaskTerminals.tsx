@@ -3,10 +3,8 @@ import FinishedTerminals from './FinishedTerminals'
 import DiscardTerminalsDialog from './DiscardTerminalsDialog'
 import { terminalSeen } from '../lib/ipc'
 import { isAutoOwned, isUnknownProtection, sessionProtection } from '../lib/sessionProtection'
-import { taskRuns } from '../lib/chatTeams'
 import { settledSessions } from '../lib/settledSessions'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { chatIdentity, namedByRole } from '../lib/chatIdentity'
 import { useChatTeams } from '../lib/chatTeams'
 import { describeTerminal, statusTitle, terminalStatus } from '../lib/display'
 import { openComponentWindow } from '../lib/windows'
@@ -109,14 +107,7 @@ export default function TaskTerminals({
     const status = terminalStatus(terminal.kind, session)
     const s = useStore.getState()
     const record = records.find((r) => r.id === sid)
-    const owner = record?.metadata.projectId ?? ''
-    const identity =
-      record && chatIdentity(record, coordination.teams[owner], taskRuns(owner, coordination))
-    const role =
-      identity && (identity.roleKey === 'lead' || namedByRole(record, identity.roleKey))
-        ? identity.role
-        : undefined
-    const prefix = tileLabel(entry, record, role)
+    const prefix = tileLabel(entry, record, coordination)
     // Detection runs for the project, so closing its tile reaches every worktree.
     const project = componentId === MAP_SCOPE
     const exited = finished(session)

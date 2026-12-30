@@ -1488,7 +1488,11 @@ test('a lead identified only after queuing is dropped at flush', async () => {
 test('a Chat Sub-builder names its role, name and provider, never its assignment', async () => {
   mock.chat = {
     teams: { other: [{ id: 'team', lead: { sessionId: 'lead' }, scopes: { one: {} } }] },
-    runs: {},
+    runs: {
+      other: [
+        { projectId: 'other', chatTeam: 'team', jobs: [{ sessionId: 'one', resultKind: 'code' }] },
+      ],
+    },
   }
   mock.state.sessionRecords[0] = record('one', {
     componentId: 'web',

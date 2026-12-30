@@ -415,6 +415,7 @@ export const useChatTeams = create<{
   teams: Record<string, ChatTeam[]>
   runs: Record<string, ProviderRun[]>
   archivedTasks: Record<string, ProviderRun[]>
+  awaitingArchive?: Record<string, ProviderRun[]>
 }>(() => ({ teams: {}, runs: {}, archivedTasks: {} }))
 
 const archiveReads = new Map<string, symbol>()
@@ -423,20 +424,26 @@ coordinationReset.add((id) => {
   else archiveReads.delete(id)
   useChatTeams.setState((s) => {
     const archivedTasks = { ...s.archivedTasks }
-    if (id !== undefined) delete archivedTasks[id]
-    return { archivedTasks: id === undefined ? {} : archivedTasks }
+    const awaitingArchive = { ...s.awaitingArchive }
+    if (id === undefined) return { archivedTasks: {}, awaitingArchive: {} }
+    delete archivedTasks[id]
+    delete awaitingArchive[id]
+    return { archivedTasks, awaitingArchive }
   })
 })
-function mergeRuns(archived: readonly ProviderRun[] = [], hot: readonly ProviderRun[] = []) {
-  return [...new Map([...archived, ...hot].map((r) => [r.id, r])).values()]
+function mergeRuns(...sources: (readonly ProviderRun[] | undefined)[]) {
+  const byId = new Map<string, ProviderRun>()
+  for (const runs of sources) for (const run of runs ?? []) byId.set(run.id, run)
+  return [...byId.values()]
 }
 export function taskRuns(id: string, state = useChatTeams.getState()) {
-  return mergeRuns(state.archivedTasks?.[id], state.runs[id])
+  return mergeRuns(state.awaitingArchive?.[id], state.archivedTasks?.[id], state.runs[id])
 }
 export function useTaskRuns(id: string) {
   const hot = useChatTeams((s) => s.runs[id])
   const archived = useChatTeams((s) => s.archivedTasks[id])
-  return useMemo(() => mergeRuns(archived, hot), [archived, hot])
+  const pending = useChatTeams((s) => s.awaitingArchive?.[id])
+  return useMemo(() => mergeRuns(pending, archived, hot), [pending, archived, hot])
 }
 function loadArchivedTasks(id: string, refresh = false) {
   if (!refresh && archiveReads.has(id)) return
@@ -446,10 +453,14 @@ function loadArchivedTasks(id: string, refresh = false) {
     .then((runs) => {
       if (archiveReads.get(id) !== token) return
       const s = useChatTeams.getState()
-      const known = new Set(taskRuns(id, s).map((r) => r.id))
+      const known = new Set(mergeRuns(s.archivedTasks[id], s.runs[id]).map((r) => r.id))
       const added = runs.filter((r) => !known.has(r.id))
       if (!added.length) return
       useChatTeams.setState({
+        awaitingArchive: {
+          ...s.awaitingArchive,
+          [id]: (s.awaitingArchive?.[id] ?? []).filter((r) => !added.some((a) => a.id === r.id)),
+        },
         archivedTasks: { ...s.archivedTasks, [id]: mergeRuns(added, s.archivedTasks[id]) },
       })
       return routeCompletedTaskResults(id, s.teams[id] ?? [], added)
@@ -465,16 +476,29 @@ export function setChatRuns(id: string, runs: ProviderRun[], teams?: ChatTeam[])
     (r) => !hot.has(r.id) && r.jobs.some((j) => j.resultKind === 'task'),
   )
   const carried = vanished.filter((r) => r.state !== 'running' && r.state !== 'paused')
-  const archivedActive = vanished.some((r) => r.state === 'running' || r.state === 'paused')
+  // Keep task identity through the archive read without advertising vanished work as running.
+  const pending: ProviderRun[] = vanished
+    .filter((r) => !carried.includes(r))
+    .map((r) => ({
+      ...r,
+      state: 'stopped',
+      jobs: r.jobs
+        .filter((j) => j.resultKind === 'task')
+        .map((j) => (j.state === 'complete' ? j : { ...j, state: 'failed', stopped: true })),
+    }))
+
   useChatTeams.setState({
     teams: teams ? { ...s.teams, [id]: teams } : s.teams,
     runs: { ...s.runs, [id]: runs },
+    awaitingArchive: pending.length
+      ? { ...s.awaitingArchive, [id]: mergeRuns(s.awaitingArchive?.[id], pending) }
+      : s.awaitingArchive,
     archivedTasks: carried.length
       ? { ...s.archivedTasks, [id]: mergeRuns(s.archivedTasks[id], carried) }
       : s.archivedTasks,
   })
   if (carried.length) void routeCompletedTaskResults(id, teams ?? s.teams[id] ?? [], carried)
-  if (archivedActive) loadArchivedTasks(id, true)
+  if (pending.length) loadArchivedTasks(id, true)
   else if (teams) loadArchivedTasks(id)
 }
 

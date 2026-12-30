@@ -45,7 +45,9 @@ history or conversation boundary follow the latest content with zero unread repl
 window, switching projects restores each conversation’s anchor and counts new replies received
 while away. Closing the project forgets its reading position. A shown panel renders immediately.
 Chat finishes finite entrance animations on mount so existing entries do not fade in again. Scrolling away preserves the visible message anchor
-when older history reconciles or a stage folds. **Jump to latest** counts unseen replies received
+when older history reconciles or a stage folds. **Jump to latest** floats over the bottom
+of the conversation while following is off. It sits outside the scroller, keeping the thread,
+status tray and composer in place as it appears and disappears. It counts unseen replies received
 since that scope was opened; restored history and duplicate replies add no unread count. Jumping
 or scrolling to the bottom clears the count and resumes following, including content resizing.
 The jump scrolls smoothly (instantly under reduced motion); scroll events on the way down don't
@@ -166,13 +168,15 @@ Chat history (`ChatHistory.tsx`) also shows unread badges (`SavedChat.unread`: c
 
 Chat reads archived task rounds after the first coordination poll and carries settled rounds
 forward when they leave the active list. `taskRuns` combines them for result cards, saved
-history and Task labels, preferring active copies. Retry and scheduling use active runs only.
+history and Task labels, preferring active copies. When a running or paused round disappears,
+its task identities remain available during the archive read. The archived round replaces that
+temporary copy and supplies the final result. Retry and scheduling use active runs only.
 
 One-off jobs that aren't feature work — code questions, screenshots, clips, PDFs, spreadsheets and exports — go through `WorkflowAction::StartTask`, without stages, planning, review or a checkpoint. This is **Chat-only by design**: regular views have no persistent lead.
 
 An explicit request to run a task, or to do something in a separate worktree, also goes to `startTask`, code changes included, with no story proposal or stages. For a separate worktree the lead requests `createWorktree` first and passes the returned id as `worktree`. Requests that name a stage (plan, build, review, fix, merge, Auto) still use it, and board items go through `startAuto` or `startPlan` to keep their story link. The lead checks for agents already changing code in an existing worktree first, since tasks skip the scope checks below. Afterwards it offers a review or merge against the worktree's base without starting either.
 
-- **Gating exemption and preset:** `startTask` delegates a shared assignment with `ResultKind::Task`, exempt from `sub_builders_enabled` (Sub-builders off by default), the team concurrency limit, shared code-scope reservations, and checkpoint requirements. It runs in the project folder or the worktree named by `settings.worktree`. `driveLeadRequests` picks `settings.preset`, else the global **Quick tasks** role (`agentRoles.task` in Settings → Agent roles, excluded from Auto stages), else the lead's own preset, checked with `requireTeamPreset`. `chatIdentity` labels these agents **Task** (`roleKey: 'task'`) from the saved `task` job alone, so the label holds after they finish, a restart or a lead reset, and before the team loads. Chat (the tray's waiting assignments included), the Agents canvas, Build tiles, notifications, the Sessions panel and the worktree picker's issue chips all use it (`namedByRole`), since their launch scope alone reads Sub-builder. They appear in the Agents canvas lane of their worktree and ask questions/approvals through Chat's existing `askers` chips.
+- **Gating exemption and preset:** `startTask` delegates a shared assignment with `ResultKind::Task`, exempt from `sub_builders_enabled` (Sub-builders off by default), the team concurrency limit, shared code-scope reservations, and checkpoint requirements. It runs in the project folder or the worktree named by `settings.worktree`. `driveLeadRequests` picks `settings.preset`, else the global **Quick tasks** role (`agentRoles.task` in Settings → Agent roles, excluded from Auto stages), else the lead's own preset, checked with `requireTeamPreset`. `chatIdentity` labels these agents **Task** (`roleKey: 'task'`) from the saved `task` job alone, so the label holds after they finish, a restart or a lead reset, and before the team loads. Chat (the tray's waiting assignments included), the Agents canvas, Build tiles, notifications, the Sessions panel and the worktree picker's issue chips all use it, since their launch scope alone reads Sub-builder. They appear in the Agents canvas lane of their worktree and ask questions/approvals through Chat's existing `askers` chips.
 - **Outputs folder and reporting:** Core creates `<git-common-dir>/patchbay/outputs/<request-id>/` (`orchestration::outputs_dir`), sets `PATCHBAY_OUTPUTS` in the task worker's environment, and grants it via `--add-dir` (plus `existing_outputs_root` on resume) so generated files never dirty the repo. Task workers receive a dedicated task briefing (including iOS simulator `xcrun simctl io booted screenshot|recordVideo` hints) and finish via `agent team-report --summary <text> [--output <path>]...`. Core validates every `--output` as an existing regular absolute file (rejecting missing or invalid paths) and records `Job.outputs` and `Job.reported_ms`.
 - **Task responses:** Completed tasks with outputs or a text-only summary appear as one chronological reply per task, independent of the lead’s relay. `leadThread.ts` places the `files` item at `reportedMs` and respects `clearBoundary`. It splits live and saved lead groups at task report times so later turns stay below the output, including on timestamp ties. History also orders task reports before simultaneous prompts and replies before grouping turns. `ChatModeTimeline.tsx` includes it in `useChatFollow` reply markers and `data-chat-entry` anchors. Saved chats keep paths and summary only, and may shorten the summary (see [Chat history](#chat-history)). Live Chat and History use `ChatFiles.tsx` (wrapped in `ChatMediaProvider`) to show the summary once and the files in reported order. Markdown uses the ordinary reply renderer, plain text wraps, and CSV, JSON and logs use monospace. Text beyond 40 lines or 4,000 characters expands in place. Two or more consecutive available media outputs (images, videos, PDFs) bundle into a compact grid (`groupOutputFiles`) supporting `←`/`→`/`Home`/`End` navigation inline; opening any image, video, or PDF opens a shared lightbox (`ChatMediaLightbox`) with `←`/`→`/`Home`/`End` and Previous/Next navigation across every media output in the chat. Other files appear as filename links. Each file’s disclosure offers Copy path and, for available files, Open, Reveal and macOS Quick Look.
 - **Output validation and asset scope:** `chat_output_files(projectId, paths)` checks canonical paths against trusted roots, task worktrees, the outputs folder and persisted `Job.outputs`. It verifies image signatures, returns complete text up to 64 KiB and grants only validated files to the initially empty asset protocol scope. Oversized text falls back to a file link. Quick Look remains restricted to previously allowed paths.
@@ -350,9 +354,12 @@ or reconstructs a conversation after missing history. Both paths run the same st
 ordinary session resumes keep their original purpose. A running legacy lead without readiness
 must be stopped once, then reconnected by sending again. Its saved history remains available.
 
-Chat identities use durable team membership and session scope. The team lead appears as Lead,
-assigned and adopted agents appear as Sub-builder, and root build agents and regular run
-coordinators appear as Builder. Headers, the drawer and the composer use `chatIdentity`'s
+Chat, Agents and both live and finished Build tiles share `chatRoleKey` and `ROLE_LABELS`.
+The lead appears as Lead. Messaging adds a team scope without changing an agent's launch role,
+including Planner, Reviewer, Builder and Merge, even when a merge session is reused.
+Worker assignments and worker sessions read as Sub-builder unless a quick task job identifies
+them as Task. Jobs match within the project by session ID or, when absent, by the request ID
+recorded as the worker terminal ID. Headers, the drawer and the composer use `chatIdentity`'s
 `title` (role · provider · preset), omitting a preset named after its provider. Opening a
 Sub-builder terminal changes the drawer identity while the composer continues to address its recipient.
 Build view terminal tiles share those role labels and include the component name when available.
@@ -465,8 +472,10 @@ full zoom below the measured tabs, toolbar and notices. A fixed left inset keeps
 column and its spine clear of the zoom controls at full size and when fitted. Pan right or down to reach extra columns
 or tall stacks, or use **Fit View** (`agentFitToggle`): it zooms out as far as `AGENT_MIN_ZOOM` to
 show every card with the lead still at the top left, and a second click returns to the anchor.
-Keyboard
-focus on a card outside the canvas insets, or behind the open details, pans just far enough to show
+While Agents is open, a new card triggers the same fit even after a pan or with details open.
+The fit leaves room for the minimap and details. Attaching a session to a job, changing status,
+moving lanes and removing cards do not trigger a fit. Keyboard focus on a card outside the canvas
+insets, or behind the open details, pans just far enough to show
 it (`agentReveal`) and, like a manual pan, stops automatic framing. The lead is joined to each agent whose work
 it started (`leadStageRun.ts` `leadLaunches`: its assignments, adopted sessions, stage and review
 agents, and the workflow agents of worktrees its Auto runs work in). A reviewer is linked by its
@@ -493,11 +502,11 @@ have no line. Only the team's own lead takes the lead row. Its card stays, reced
 ends while the team is running or paused, so the team keeps its shape; the tab's count leaves it out. Cards subscribe to their own sessions; the graph rebuilds only
 when membership or job state changes. After the initial framing, the view glides back to the
 anchor when the header height changes or details close, unless motion is reduced (instant).
-Opening details suspends automatic framing so the chosen card can slide clear of the panel.
+Opening details suspends automatic return to the anchor so the chosen card can slide clear of the panel.
 Restoring focus when details close skips the keyboard pan. Clicks within one pixel of the
 press leave framing active.
 Panning or zooming via the canvas, zoom buttons or minimap suspends framing, as does Fit
-View while zoomed out, until **Fit View** returns to the anchor.
+View while zoomed out, until **Fit View** returns to the anchor or another agent joins.
 Both canvases pan on two-finger scroll and zoom on pinch
 (`canvasGestures`). The minimap and
 its toggle are `CanvasMinimap`, sharing the Map's saved preference. In Agents the minimap moves

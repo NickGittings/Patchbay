@@ -2585,8 +2585,17 @@ test('a running or paused quick task that vanishes between polls reloads archive
   await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1))
   expect(call).toHaveBeenCalledWith('archived_task_runs', { projectId: id })
   // Next poll no longer contains the previously paused run; re-fetching picks up its archive copy.
-  call.mockResolvedValueOnce([archivedRun])
+  let finish!: (runs: unknown[]) => void
+  call.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve
+    }),
+  )
   setChatRuns(id, [])
+  expect(taskRuns(id)).toMatchObject([
+    { state: 'stopped', jobs: [{ resultKind: 'task', id: 'j' }] },
+  ])
+  finish([archivedRun])
   await vi.waitFor(() => expect(taskRuns(id)).toEqual([archivedRun]))
   expect(call).toHaveBeenCalledTimes(2)
 })

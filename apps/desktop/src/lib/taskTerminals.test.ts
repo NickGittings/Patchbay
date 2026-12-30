@@ -7,6 +7,8 @@ import {
   REVIEW_SCOPE,
   TASK_ROOT_SCOPE,
   WORKER_SCOPE,
+  sessionId,
+  type SessionRecord,
   type TerminalSpec,
   type SessionState,
 } from '../types'
@@ -15,60 +17,79 @@ import { foldsTile, retainedTerminal, taskTerminals, tileLabel } from './taskTer
 const agent: TerminalSpec = { id: 'agent', name: 'Claude', command: 'claude', kind: 'agent' }
 const shell: TerminalSpec = { id: 'shell', name: 'Shell', command: 'zsh', kind: 'shell' }
 const nodes = [{ id: 'api', data: { name: 'API', terminals: [agent] } }] as unknown as FlowNode[]
-const metadata = (componentId: string, branch?: string) => ({
-  metadata: {
-    projectId: 'p',
-    projectRoot: '/p',
-    projectName: 'P',
-    componentId,
-    terminalId: agent.id,
-    name: agent.name,
-    kind: agent.kind,
-    adapter: null,
-    branch,
-    conversationId: null,
-  },
-})
+const metadata = (componentId: string, branch?: string) =>
+  ({
+    id: 'sid',
+    spec: { command: 'claude', cwd: '/p' },
+    metadata: {
+      projectId: 'p',
+      projectRoot: '/p',
+      projectName: 'P',
+      componentId,
+      terminalId: agent.id,
+      name: agent.name,
+      kind: agent.kind,
+      adapter: null,
+      branch,
+      conversationId: null,
+    },
+  }) as SessionRecord
 const retained = (componentId: string, terminal = agent) =>
   retainedTerminal('sid', { componentId, terminal }, nodes)
 const root = (terminal: TerminalSpec) =>
   taskTerminals({ rootTerminals: [terminal], componentTerminals: [] }, nodes, {}, 'p', null)[0]
 
-test('a terminal on the map leads with its component', () => {
-  expect(tileLabel(retained('api'), metadata('api'))).toBe('API')
-})
-
-test('a root agent leads with its role, before and after it has a record', () => {
-  expect(tileLabel(root(agent))).toBe('Build')
-  expect(tileLabel(root(agent), metadata(TASK_ROOT_SCOPE))).toBe('Build')
-})
-
-test('a root agent with a reviewed branch is labeled Fix', () => {
-  expect(tileLabel(root(agent), metadata(TASK_ROOT_SCOPE, 'feature-x'))).toBe('Fix')
-})
-
 test.each([
-  [REVIEW_SCOPE, 'Review'],
+  [REVIEW_SCOPE, 'Reviewer'],
   [MERGE_SCOPE, 'Merge'],
-  ['deleted-component', 'Build'],
-])('a retained %s agent is labeled %s', (scope, role) => {
-  expect(tileLabel(retained(scope))).toBe(role)
+  [TASK_ROOT_SCOPE, 'Builder'],
+  ['api', 'Builder · API'],
+  [WORKER_SCOPE, 'Sub-builder'],
+])('a messaged %s agent keeps its role before and after the record arrives', (scope, role) => {
+  const entry = { ...retained(scope), sid: sessionId(scope, agent.id, null, 'p') }
+  const state = {
+    teams: { p: [{ lead: { sessionId: 'other' }, scopes: { [entry.sid]: {} } }] },
+    runs: {},
+    archivedTasks: {},
+  } as never
+  expect(tileLabel(entry, undefined, state)).toBe(role)
+  expect(tileLabel(entry, { ...metadata(scope), id: entry.sid }, state)).toBe(role)
 })
 
-test('a chat team role replaces the launch scope role', () => {
-  expect(tileLabel(root(agent), metadata(TASK_ROOT_SCOPE), 'Lead')).toBe('Lead')
-  expect(tileLabel(retained(WORKER_SCOPE), metadata(WORKER_SCOPE), 'Sub-builder')).toBe(
-    'Sub-builder',
-  )
-  expect(tileLabel(retained(WORKER_SCOPE), metadata(WORKER_SCOPE), 'Task')).toBe('Task')
+test.each(['launching', 'running', 'complete', 'stopped'])('task tile during %s', (state) => {
+  const entry = { ...retained(WORKER_SCOPE), sid: sessionId(WORKER_SCOPE, agent.id, null, 'p') }
+  const runs = {
+    p: [
+      {
+        projectId: 'p',
+        jobs: [
+          {
+            state,
+            resultKind: 'task',
+            requestId: agent.id,
+            sessionId: state === 'launching' ? null : entry.sid,
+          },
+        ],
+      },
+    ],
+  }
+  const coordination = {
+    teams: {},
+    runs: state === 'stopped' ? {} : runs,
+    archivedTasks: state === 'stopped' ? runs : {},
+  } as never
+  expect(tileLabel(entry, undefined, coordination)).toBe('Task')
+  expect(tileLabel(entry, { ...metadata(WORKER_SCOPE), id: entry.sid }, coordination)).toBe('Task')
 })
 
-test('a worker outside a chat team keeps its launch scope role', () => {
-  expect(tileLabel(retained(WORKER_SCOPE), metadata(WORKER_SCOPE))).toBe('Sub-builder')
-})
-
-test('an adopted Sub-builder shows both its role and component name', () => {
-  expect(tileLabel(retained('api'), metadata('api'), 'Sub-builder')).toBe('Sub-builder · API')
+test('the lead takes priority over the root launch role', () => {
+  const entry = root(agent)
+  const state = {
+    teams: { p: [{ lead: { sessionId: entry.sid } }] },
+    runs: {},
+    archivedTasks: {},
+  } as never
+  expect(tileLabel(entry, undefined, state)).toBe('Lead')
 })
 
 test('terminals that are not agents get no role label', () => {

@@ -3,9 +3,8 @@ import { useClockTick } from '../lib/clock'
 import { terminalStatus } from '../lib/display'
 import { ago } from '../lib/review'
 import { sessionRole } from '../lib/sessionList'
-import { taskRuns, useChatTeams } from '../lib/chatTeams'
-import { chatIdentity } from '../lib/chatIdentity'
-import type { TaskTerminal } from '../lib/taskTerminals'
+import { useChatTeams } from '../lib/chatTeams'
+import { tileLabel, type TaskTerminal } from '../lib/taskTerminals'
 
 export default function FinishedTerminals({
   entries,
@@ -21,15 +20,20 @@ export default function FinishedTerminals({
   return (
     <section className="finished-terminals">
       <strong>Finished ({entries.length})</strong>
-      {entries.map(({ sid, terminal, label, componentId }) => {
+      {entries.map((entry) => {
+        const { sid, terminal, label, componentId } = entry
         const record = records.find((r) => r.id === sid)
-        const owner = record?.metadata.projectId ?? ''
         const session = useStore.getState().sessions[sid]
         const status = terminalStatus(terminal.kind, session)
         const role =
-          record && terminal.kind === 'agent'
-            ? chatIdentity(record, coordination.teams[owner], taskRuns(owner, coordination)).role
-            : sessionRole({ componentId, terminalId: terminal.id, kind: terminal.kind }).role
+          terminal.kind === 'agent'
+            ? tileLabel(entry, record, coordination)
+            : [
+                sessionRole({ componentId, terminalId: terminal.id, kind: terminal.kind }).role,
+                label,
+              ]
+                .filter(Boolean)
+                .join(' · ')
         const time = session?.exitedMs ?? session?.startedMs
         return (
           <button
@@ -42,9 +46,7 @@ export default function FinishedTerminals({
               s.setActiveSession(sid)
             }}
           >
-            {[role, label, terminal.name, status.label, time && ago(time)]
-              .filter(Boolean)
-              .join(' · ')}
+            {[role, terminal.name, status.label, time && ago(time)].filter(Boolean).join(' · ')}
           </button>
         )
       })}
