@@ -492,7 +492,6 @@ pub(crate) fn inspect_payload(
     let compact_auto: Vec<_> = runs.iter().map(compact_auto_run).collect();
 
     let mut view = json!({
-        "mode": super::chat::mode_field(team.workflow),
         "state": team.state,
         "autoWorktreeCleanup": team.auto_worktree_cleanup,
         "agentRoles": team.agent_roles,

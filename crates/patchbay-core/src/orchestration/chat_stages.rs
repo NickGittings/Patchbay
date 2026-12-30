@@ -515,7 +515,6 @@ mod tests {
                 preset: preset.clone(),
                 paused: false,
                 checkpoint: Checkpoint::default(),
-                workflow: false,
                 read_only_lead: false,
             },
             std::slice::from_ref(&lead),

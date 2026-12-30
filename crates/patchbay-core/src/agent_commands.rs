@@ -1309,7 +1309,6 @@ mod tests {
                     })).unwrap(),
                     paused: false,
                     checkpoint: Checkpoint::default(),
-                    workflow: false,
                     read_only_lead: false,
                 },
                 &sessions,
@@ -1599,7 +1598,6 @@ mod tests {
             })).unwrap(),
             paused: false,
             checkpoint: Checkpoint::default(),
-            workflow: false,
             read_only_lead: false,
         }, &records).unwrap();
         let host = Fixture {

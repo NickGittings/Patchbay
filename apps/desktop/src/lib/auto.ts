@@ -1021,6 +1021,8 @@ export type AutoSettings = Pick<
   stage?: AutoStage
   /** Story being linked to this run once it starts, so the initial `auto.onDidChange` names it. */
   storyId?: string
+  /** Pre-allocated run id so a caller adopts only the run it started. */
+  runId?: string
 }
 /** The preset `stage` launches: its own, else the run's single preset. */
 export const agentFor = (run: Pick<AutoRun, 'device' | 'agents'>, stage: AgentRole) =>
@@ -1201,13 +1203,13 @@ export async function startAuto(projectId: string, task: string | null, settings
       if (device) await requireDeviceAuth(device, projectId, task)
     }
     await Promise.all(runAgents(settings).map(checkAutoHooks))
-    const runId = crypto.randomUUID()
+    const runId = settings.runId || crypto.randomUUID()
     // Extension checks active now run in this run's validation, before each review.
     const reviewChecks = useStore
       .getState()
       .extensions.extensions.filter((e) => e.enabled && !e.errors.length)
       .flatMap((e) => (e.manifest.contributes.reviewChecks ?? []).map((c) => `${e.id}:${c.id}`))
-    const { storyId, ...baseSettings } = settings
+    const { storyId, runId: _runId, ...baseSettings } = settings
     const run: AutoRun = {
       ...baseSettings,
       continueReview: continueReview(useStore.getState().workspaceSettings),

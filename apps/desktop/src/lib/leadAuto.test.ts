@@ -7,7 +7,14 @@ vi.mock('../store', async (original) => ({
   ...(await original<typeof import('../store')>()),
   projectStateOf: vi.fn(),
 }))
-vi.mock('./auto', () => ({ autoStopping: vi.fn(() => false), startAuto: vi.fn() }))
+vi.mock('./auto', () => ({
+  PAUSED_BY_LEAD: 'Paused by the lead',
+  autoStopping: vi.fn(() => false),
+  pauseAuto: vi.fn(async () => {}),
+  startAuto: vi.fn(),
+  stopAuto: vi.fn(async () => {}),
+}))
+vi.mock('./chatWork', () => ({ leadAutoControl: vi.fn(async () => 'Auto paused.') }))
 vi.mock('./chatTeams', async (original) => ({
   ...(await original<typeof import('./chatTeams')>()),
   controlTeam: vi.fn(),
@@ -19,10 +26,13 @@ import { controlTeam, type ChatTeam } from './chatTeams'
 import {
   FOLLOWED,
   autoOutcome,
+  controlPendingStart,
   followLeadAuto,
   freeBranch,
   leadAutoTask,
   newWorktreeSettings,
+  pendingStartInTask,
+  pendingStartRequest,
   prepare,
   savedAutoRun,
   savedFollow,
@@ -159,6 +169,28 @@ test('only a saved run with an identity is tracked', () => {
     branch: 'b',
     cited: 'Delete it',
   })
+  expect(
+    savedAutoRun(
+      JSON.stringify({
+        task: 'wt',
+        branch: 'b',
+        cited: 'Delete it',
+        starting: true,
+        plannedRunId: 'plan-1',
+        previousRunId: 'old',
+      }),
+    ),
+  ).toEqual({
+    task: 'wt',
+    branch: 'b',
+    cited: 'Delete it',
+    starting: true,
+    plannedRunId: 'plan-1',
+    previousRunId: 'old',
+  })
+  expect(savedAutoRun(JSON.stringify({ task: 'wt', starting: 'yes' }))).toBeNull()
+  expect(savedAutoRun(JSON.stringify({ task: 'wt', plannedRunId: 42 }))).toBeNull()
+  expect(savedAutoRun(JSON.stringify({ task: 'wt', previousRunId: 42 }))).toBeNull()
   expect(savedAutoRun(JSON.stringify({ task: 'wt', branch: 'b', cited: 123 }))).toBeNull()
   expect(savedAutoRun('null')).toBeNull()
 })
@@ -211,7 +243,9 @@ const project = (stories: Story[], auto?: AutoRun, task = 'wt', chatMode = false
   } as unknown as ReturnType<typeof projectStateOf>)
 
 beforeEach(() => {
-  vi.mocked(controlTeam).mockReset()
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
   useStore.setState({ devices: [], agentRoles: {} })
 })
 
@@ -350,7 +384,9 @@ test('a running request keeps its run through a resume, and adopts a run by its 
     result: 'The Auto run was stopped: Stopped.',
   })
   // A new run's ownership is its own.
-  vi.mocked(controlTeam).mockReset()
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
   project([], run({ runId: 'new', ownershipId: 'new', status: 'done', stage: 'done' }), 'lead')
   await settleLeadAuto(team([own]), own)
   expect(vi.mocked(controlTeam).mock.calls[0]?.[1]).toMatchObject({
@@ -359,8 +395,14 @@ test('a running request keeps its run through a resume, and adopts a run by its 
 })
 
 test('paused work still adopts a run that started, but launches nothing', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto } = await import('./auto')
+  vi.mocked(startAuto).mockClear()
   const own = request({ result: JSON.stringify({ task: 'wt', story: 's1', branch: 'import' }) })
   const paused = { ...team([own]), state: 'paused' } as ChatTeam
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams' ? { revision: '1', teams: [paused], runs: [] } : [],
+  )
   project([], run({ runId: 'run' }))
   await settleLeadAuto(paused, own)
   expect(vi.mocked(controlTeam).mock.calls[0]?.[1]).toMatchObject({
@@ -368,15 +410,28 @@ test('paused work still adopts a run that started, but launches nothing', async 
     state: 'running',
     result: JSON.stringify({ task: 'wt', story: 's1', branch: 'import', runId: 'run' }),
   })
-  vi.mocked(controlTeam).mockReset()
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
   project([])
   await settleLeadAuto(paused, own)
   expect(controlTeam).not.toHaveBeenCalled()
+  expect(startAuto).not.toHaveBeenCalled()
 })
 
 test('a started run is saved by its first runId, whatever runId it reached meanwhile', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams' ? { revision: '1', teams: [{ id: 't', state: 'running' }], runs: [] } : [],
+  )
+  const { startAuto } = await import('./auto')
+  let firstRunId: string | undefined
   // A skip while the start settled already moved the run on to run2.
-  project([], run({ runId: 'run2', ownershipId: 'run' }), 'lead')
+  vi.mocked(startAuto).mockImplementationOnce(async (_projectId, _task, settings) => {
+    firstRunId = settings.runId
+    project([], run({ runId: 'run2', ownershipId: firstRunId }), 'lead')
+  })
+  project([], undefined, 'lead')
   const own = request({ settings: {} })
   await startLeadAuto(
     {
@@ -386,10 +441,247 @@ test('a started run is saved by its first runId, whatever runId it reached meanw
     } as unknown as ChatTeam,
     own,
   )
-  expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
-    kind: 'requestState',
-    result: JSON.stringify({ task: 'lead', runId: 'run' }),
+  await vi.waitFor(() => expect(firstRunId).toEqual(expect.any(String)))
+  await vi.waitFor(() =>
+    expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+      kind: 'requestState',
+      result: JSON.stringify({ task: 'lead', runId: firstRunId }),
+    }),
+  )
+})
+
+test('startLeadAuto detaches existing-worktree Auto starts so setup cannot block polling', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto } = await import('./auto')
+  const startMock = vi.mocked(startAuto)
+  startMock.mockClear()
+  let releaseStart!: () => void
+  const gate = new Promise<void>((resolve) => {
+    releaseStart = resolve
   })
+  startMock.mockImplementationOnce(async () => {
+    await gate
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams' ? { revision: '1', teams: [{ id: 't', state: 'running' }], runs: [] } : [],
+  )
+  project([], run({ runId: 'old', status: 'done', stage: 'done' }), 'wt')
+  const own = request({ id: 'detached-1', settings: { goal: 'Queued work' } })
+  // Must resolve while startAuto (e.g. waitForSetup) is still pending.
+  await startLeadAuto(
+    {
+      ...team([own]),
+      task: 'wt',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    own,
+  )
+  const savedCall = vi.mocked(controlTeam).mock.calls[0]?.[1] as {
+    kind: string
+    state: string
+    result: string
+  }
+  const savedPayload = savedAutoRun(savedCall.result)
+  expect(savedCall).toMatchObject({ kind: 'requestState', state: 'running' })
+  expect(savedPayload).toMatchObject({
+    task: 'wt',
+    branch: 'import',
+    starting: true,
+    plannedRunId: expect.any(String),
+  })
+  expect(savedPayload?.previousRunId).toBeUndefined()
+  await vi.waitFor(() => expect(startMock).toHaveBeenCalledTimes(1))
+  expect(startMock.mock.calls[0]?.[2]).toMatchObject({ runId: savedPayload?.plannedRunId })
+  releaseStart()
+})
+
+test('settleLeadAuto retries interrupted existing-worktree starts and adopts only plannedRunId', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto, pauseAuto, stopAuto } = await import('./auto')
+  const startMock = vi.mocked(startAuto)
+  startMock.mockClear()
+  vi.mocked(pauseAuto).mockClear()
+  vi.mocked(stopAuto).mockClear()
+  const pendingPayload = { task: 'wt', starting: true, plannedRunId: 'planned-1' }
+  const pending = request({
+    id: 'restart-1',
+    settings: { goal: 'Queued work' },
+    result: JSON.stringify(pendingPayload),
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? {
+          revision: '1',
+          teams: [{ id: 't', state: 'running', requests: [pending] }],
+          runs: [],
+        }
+      : [],
+  )
+  // An unrelated user-started run in the same worktree must never be adopted.
+  project([], run({ runId: 'user-run', ownershipId: 'user-own', status: 'running' }), 'wt')
+  await settleLeadAuto(
+    {
+      ...team([pending]),
+      state: 'running',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    pending,
+  )
+  await vi.waitFor(() => expect(startMock).toHaveBeenCalledTimes(1))
+  expect(pauseAuto).not.toHaveBeenCalled()
+  expect(stopAuto).not.toHaveBeenCalled()
+
+  // A paused pending start must NOT pause or adopt a user-started run either.
+  const pausedPending = request({
+    id: 'restart-paused',
+    settings: { goal: 'Queued work' },
+    result: JSON.stringify({
+      task: 'wt',
+      starting: true,
+      plannedRunId: 'planned-paused',
+      pendingControl: 'pause',
+    }),
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? {
+          revision: '1',
+          teams: [{ id: 't', state: 'running', requests: [pausedPending] }],
+          runs: [],
+        }
+      : [],
+  )
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  startMock.mockClear()
+  await settleLeadAuto({ ...team([pausedPending]), state: 'running' } as ChatTeam, pausedPending)
+  expect(pauseAuto).not.toHaveBeenCalled()
+  expect(startMock).not.toHaveBeenCalled()
+  expect(controlTeam).not.toHaveBeenCalled()
+
+  // Once the run matching plannedRunId exists, settleLeadAuto adopts it and clears flags.
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  project([], run({ runId: 'new-run', ownershipId: 'planned-2' }), 'wt')
+  const pending2 = request({
+    id: 'restart-2',
+    settings: { goal: 'Queued work' },
+    result: JSON.stringify({ task: 'wt', starting: true, plannedRunId: 'planned-2' }),
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? {
+          revision: '1',
+          teams: [{ id: 't', state: 'running', requests: [pending2] }],
+          runs: [],
+        }
+      : [],
+  )
+  await settleLeadAuto({ ...team([pending2]), state: 'running' } as ChatTeam, pending2)
+  expect(controlTeam).toHaveBeenCalledWith(expect.anything(), {
+    kind: 'requestState',
+    id: 'restart-2',
+    state: 'running',
+    result: JSON.stringify({ task: 'wt', runId: 'planned-2' }),
+  })
+
+  // Stopping an adopted started run reports that it was stopped while starting.
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  vi.mocked(stopAuto).mockClear()
+  const runStop = run({ runId: 'run-stop', ownershipId: 'planned-stop' })
+  project([], runStop, 'wt')
+  const pendingStop = request({
+    id: 'restart-stop',
+    settings: { goal: 'Queued work' },
+    result: JSON.stringify({
+      task: 'wt',
+      starting: true,
+      plannedRunId: 'planned-stop',
+      pendingControl: 'stop',
+    }),
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? {
+          revision: '1',
+          teams: [{ id: 't', state: 'running', requests: [pendingStop] }],
+          runs: [],
+        }
+      : [],
+  )
+  await settleLeadAuto({ ...team([pendingStop]), state: 'running' } as ChatTeam, pendingStop)
+  expect(stopAuto).toHaveBeenCalledWith('p', 'wt', runStop, { by: 'lead' })
+  expect(controlTeam).toHaveBeenCalledWith(expect.anything(), {
+    kind: 'requestState',
+    id: 'restart-stop',
+    state: 'failed',
+    result: 'Stopped by the lead while the Auto run started; that run is stopped.',
+  })
+})
+
+test('startLeadAuto enables background for an off-screen worktree unless overridden', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto } = await import('./auto')
+  const { project: prevProject, activeTask: prevTask } = useStore.getState()
+  const startMock = vi.mocked(startAuto)
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams' ? { revision: '1', teams: [{ id: 't', state: 'running' }], runs: [] } : [],
+  )
+  const lead = (task = 'wt') =>
+    ({
+      ...team([]),
+      task,
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    }) as unknown as ChatTeam
+  try {
+    useStore.setState({ project: { id: 'p' } as never, activeTask: null })
+    project([], run({ background: false }), 'wt')
+    startMock.mockClear()
+    await startLeadAuto(lead('wt'), request({ id: 'bg-1', settings: { goal: 'Queued work' } }))
+    await vi.waitFor(() =>
+      expect(startMock).toHaveBeenCalledWith(
+        'p',
+        'wt',
+        expect.objectContaining({ goal: 'Queued work', background: true }),
+      ),
+    )
+
+    // An explicit background: false is preserved.
+    startMock.mockClear()
+    await startLeadAuto(
+      lead('wt'),
+      request({ id: 'bg-2', settings: { goal: 'Foreground only', background: false } }),
+    )
+    await vi.waitFor(() =>
+      expect(startMock).toHaveBeenCalledWith(
+        'p',
+        'wt',
+        expect.objectContaining({ goal: 'Foreground only', background: false }),
+      ),
+    )
+
+    // When the target worktree is on screen, background is not forced on.
+    useStore.setState({ project: { id: 'p' } as never, activeTask: 'wt' })
+    project([], undefined, 'wt')
+    startMock.mockClear()
+    await startLeadAuto(lead('wt'), request({ id: 'bg-3', settings: { goal: 'Visible work' } }))
+    await vi.waitFor(() =>
+      expect(startMock).toHaveBeenCalledWith(
+        'p',
+        'wt',
+        expect.objectContaining({ goal: 'Visible work', background: undefined }),
+      ),
+    )
+  } finally {
+    useStore.setState({ project: prevProject, activeTask: prevTask })
+  }
 })
 
 describe('prepare agent role resolution', () => {
@@ -901,6 +1193,7 @@ describe('prepare Advanced and merge settings', () => {
     await startLeadAuto(
       rootTeam(),
       request({
+        id: 'delete-in-place',
         settings: {
           instruction: 'Delete after merge',
           merge: { destinationBranch: 'main', cleanup: 'delete' },
@@ -910,17 +1203,21 @@ describe('prepare Advanced and merge settings', () => {
     expect(controlTeam).toHaveBeenCalledOnce()
 
     // Story worktree startAuto with delete saves its verified citation and prepare reuses it.
-    vi.mocked(controlTeam).mockReset()
+    vi.mocked(controlTeam)
+      .mockReset()
+      .mockResolvedValue(undefined as never)
     const deleteStory = story({ title: 'Delete story', description: '', acceptance: [] })
     project([deleteStory], undefined, '', true)
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'story_list') return [deleteStory]
       if (cmd === 'git_branches') return ['main', 'dev']
+      if (cmd === 'chat_teams') return { revision: '1', teams: [], runs: [] }
       return []
     })
     await startLeadAuto(
       rootTeam(),
       request({
+        id: 'delete-story',
         settings: {
           story: 's1',
           newWorktree: true,
@@ -965,11 +1262,372 @@ describe('prepare Advanced and merge settings', () => {
       return []
     })
     await expect(
-      startLeadAuto(rootTeam(), request({ settings: { goal: 'Check' } })),
+      startLeadAuto(rootTeam(), request({ id: 'in-place-check', settings: { goal: 'Check' } })),
     ).resolves.toBeUndefined()
     expect(logSpy).not.toHaveBeenCalled()
     logSpy.mockRestore()
   })
+})
+
+test('detached existing-worktree Auto start waits on busy errors with bounded merge-agent guidance', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto } = await import('./auto')
+  const { WORKTREE_BUSY } = await import('../types')
+  const startMock = vi.mocked(startAuto)
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams' ? { revision: '1', teams: [{ id: 't', state: 'running' }], runs: [] } : [],
+  )
+  project([], undefined, 'wt')
+  startMock.mockRejectedValueOnce(new Error(`${WORKTREE_BUSY}: ${'x'.repeat(70 * 1024)}`))
+  const own = request({ id: 'busy-1', settings: { goal: 'Queued work' } })
+  await startLeadAuto(
+    {
+      ...team([own]),
+      task: 'wt',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    own,
+  )
+  await vi.waitFor(() =>
+    expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+      kind: 'requestState',
+      id: 'busy-1',
+      state: 'waiting',
+    }),
+  )
+  const call = vi.mocked(controlTeam).mock.calls.at(-1)?.[1] as { result: string }
+  expect(new TextEncoder().encode(call.result).length).toBeLessThanOrEqual(60 * 1024)
+  expect(call.result).toContain('truncated')
+
+  // Normal merge-agent busy error keeps its guidance suffix.
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  startMock.mockRejectedValueOnce(new Error(`${WORKTREE_BUSY} by merge`))
+  const own2 = request({ id: 'busy-2', settings: { goal: 'Queued work' } })
+  await startLeadAuto(
+    {
+      ...team([own2]),
+      task: 'wt',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    own2,
+  )
+  await vi.waitFor(() =>
+    expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+      kind: 'requestState',
+      id: 'busy-2',
+      state: 'waiting',
+      result: expect.stringContaining('Ask the user whether to stop that merge agent'),
+    }),
+  )
+})
+
+test('linkAutoStory rejection inside detached launch still saves runId', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto } = await import('./auto')
+  const stories = await import('./stories')
+  const linkSpy = vi.spyOn(stories, 'linkAutoStory').mockRejectedValueOnce(new Error('link boom'))
+  const item = story({ title: 'Story', description: '', acceptance: [] })
+  let assignedRunId = ''
+  vi.mocked(startAuto).mockImplementationOnce(async (_p, _t, settings) => {
+    assignedRunId = settings.runId ?? ''
+    project([item], run({ runId: assignedRunId, ownershipId: assignedRunId }), 'wt')
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'chat_teams')
+      return { revision: '1', teams: [{ id: 't', state: 'running' }], runs: [] }
+    if (cmd === 'story_list') return [item]
+    return []
+  })
+  project([item], undefined, 'wt')
+  const own = request({ id: 'link-err-1', settings: { story: 's1' } })
+  await startLeadAuto(
+    {
+      ...team([own]),
+      task: 'wt',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    own,
+  )
+  await vi.waitFor(() =>
+    expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+      kind: 'requestState',
+      id: 'link-err-1',
+      state: 'running',
+      result: JSON.stringify({ task: 'wt', story: 's1', branch: 'import', runId: assignedRunId }),
+    }),
+  )
+  expect(assignedRunId).toBeTruthy()
+  linkSpy.mockRestore()
+})
+
+test('pause, resume and stop control a pending startAuto before it starts', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto, pauseAuto, stopAuto } = await import('./auto')
+  let stored = request({
+    id: 'pend-1',
+    state: 'running',
+    settings: { goal: 'Queued' },
+    result: JSON.stringify({ task: 'wt', starting: true, plannedRunId: 'plan-pend-1' }),
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? { revision: '1', teams: [{ id: 't', state: 'running', requests: [stored] }], runs: [] }
+      : [],
+  )
+  vi.mocked(controlTeam).mockImplementation(async (_t, control) => {
+    if (control.kind === 'requestState' && control.id === stored.id)
+      stored = { ...stored, state: control.state, result: control.result ?? null }
+    return undefined as never
+  })
+  const t = { ...team([stored]), task: 'wt' } as ChatTeam
+  expect(pendingStartRequest(t, 'pend-1')?.request.id).toBe('pend-1')
+  expect(pendingStartInTask(t, 'wt')?.request.id).toBe('pend-1')
+
+  await controlPendingStart(t, pendingStartRequest(t, 'pend-1')!, 'pause')
+  expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+    id: 'pend-1',
+    state: 'running',
+    result: JSON.stringify({
+      task: 'wt',
+      starting: true,
+      plannedRunId: 'plan-pend-1',
+      pendingControl: 'pause',
+    }),
+  })
+
+  // Resume clears pendingControl.
+  const paused = { ...t, requests: [stored] }
+  await controlPendingStart(paused, pendingStartRequest(paused, 'pend-1')!, 'continue')
+  expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+    id: 'pend-1',
+    state: 'running',
+    result: JSON.stringify({ task: 'wt', starting: true, plannedRunId: 'plan-pend-1' }),
+  })
+
+  // Stop arriving while startAuto is in flight stops the run once startAuto returns.
+  let releaseStart!: () => void
+  let stopRunId = ''
+  vi.mocked(startAuto).mockImplementationOnce(async (_p, _t, settings) => {
+    stopRunId = settings.runId ?? ''
+    await new Promise<void>((resolve) => {
+      releaseStart = resolve
+    })
+    project([], run({ runId: stopRunId, ownershipId: stopRunId }), 'wt')
+  })
+  vi.mocked(stopAuto).mockClear()
+  vi.mocked(pauseAuto).mockClear()
+  let checks = 0
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd !== 'chat_teams') return []
+    checks++
+    return {
+      revision: '1',
+      teams: [
+        {
+          id: 't',
+          state: 'running',
+          requests:
+            checks >= 2
+              ? [
+                  {
+                    ...stored,
+                    id: 'pend-stop',
+                    result: JSON.stringify({
+                      task: 'wt',
+                      starting: true,
+                      plannedRunId: stopRunId,
+                      pendingControl: 'stop',
+                    }),
+                  },
+                ]
+              : [],
+        },
+      ],
+      runs: [],
+    }
+  })
+  project([], undefined, 'wt')
+  const stopping = request({ id: 'pend-stop', settings: { goal: 'Queued' } })
+  await startLeadAuto(
+    {
+      ...team([stopping]),
+      task: 'wt',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    stopping,
+  )
+  await vi.waitFor(() => expect(releaseStart).toBeDefined())
+  releaseStart()
+  await vi.waitFor(() =>
+    expect(stopAuto).toHaveBeenCalledWith(
+      'p',
+      'wt',
+      expect.objectContaining({ runId: stopRunId, ownershipId: stopRunId }),
+      { by: 'lead' },
+    ),
+  )
+  await vi.waitFor(() =>
+    expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+      id: 'pend-stop',
+      state: 'failed',
+      result: expect.stringContaining('Stopped by the lead while the Auto run started'),
+    }),
+  )
+})
+
+test('busy-worktree error preserves pendingControl pause instead of waiting', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto } = await import('./auto')
+  const { WORKTREE_BUSY } = await import('../types')
+  let stored = request({ id: 'busy-pause', settings: { goal: 'Queued work' } })
+  vi.mocked(controlTeam).mockImplementation(async (_t, control) => {
+    if (control.kind === 'requestState' && control.id === stored.id)
+      stored = { ...stored, state: control.state, result: control.result ?? null }
+    return undefined as never
+  })
+  let rejectStart!: (error: Error) => void
+  vi.mocked(startAuto).mockImplementationOnce(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectStart = reject
+      }),
+  )
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? { revision: '1', teams: [{ id: 't', state: 'running', requests: [stored] }], runs: [] }
+      : [],
+  )
+  project([], undefined, 'wt')
+  const own = request({ id: 'busy-pause', settings: { goal: 'Queued work' } })
+  await startLeadAuto(
+    {
+      ...team([own]),
+      task: 'wt',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    own,
+  )
+  await vi.waitFor(() => expect(rejectStart).toBeDefined())
+  const pending = pendingStartRequest(team([stored]), 'busy-pause')!
+  await controlPendingStart(team([stored]), pending, 'pause')
+  rejectStart(new Error(`${WORKTREE_BUSY} by merge`))
+  await new Promise((r) => setTimeout(r, 20))
+  expect(stored.state).toBe('running')
+  expect(savedAutoRun(stored.result)?.pendingControl).toBe('pause')
+})
+
+test('transient read failure after startAuto does not strip pendingControl', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto, pauseAuto } = await import('./auto')
+  let stored = request({ id: 'read-fail', settings: { goal: 'Queued work' } })
+  vi.mocked(controlTeam).mockImplementation(async (_t, control) => {
+    if (control.kind === 'requestState' && control.id === stored.id)
+      stored = { ...stored, state: control.state, result: control.result ?? null }
+    return undefined as never
+  })
+  vi.mocked(pauseAuto).mockClear()
+  let readCalls = 0
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd !== 'chat_teams') return []
+    readCalls++
+    if (readCalls === 2) throw new Error('temporary read failure')
+    return { revision: '1', teams: [{ id: 't', state: 'running', requests: [stored] }], runs: [] }
+  })
+  let releaseStart!: () => void
+  vi.mocked(startAuto).mockImplementationOnce(async (_p, _t, settings) => {
+    await new Promise<void>((resolve) => {
+      releaseStart = resolve
+    })
+    project([], run({ runId: settings.runId, ownershipId: settings.runId }), 'wt')
+  })
+  project([], undefined, 'wt')
+  const own = request({ id: 'read-fail', settings: { goal: 'Queued work' } })
+  await startLeadAuto(
+    {
+      ...team([own]),
+      task: 'wt',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    own,
+  )
+  await vi.waitFor(() => expect(releaseStart).toBeDefined())
+  stored = {
+    ...stored,
+    result: JSON.stringify({ ...savedAutoRun(stored.result)!, pendingControl: 'pause' }),
+  }
+  releaseStart()
+  await vi.waitFor(() => expect(readCalls).toBeGreaterThanOrEqual(2))
+  await new Promise((r) => setTimeout(r, 20))
+  expect(savedAutoRun(stored.result)?.pendingControl).toBe('pause')
+  expect(savedAutoRun(stored.result)?.runId).toBeUndefined()
+  expect(pauseAuto).not.toHaveBeenCalled()
+})
+
+test('controlPendingStart does not clobber runId saved after pendingStartRequest ran', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { leadAutoControl } = await import('./chatWork')
+  vi.mocked(leadAutoControl).mockClear()
+  const stale = request({
+    id: 'clobber-1',
+    state: 'running',
+    settings: { goal: 'Queued' },
+    result: JSON.stringify({ task: 'wt', starting: true, plannedRunId: 'live-1' }),
+  })
+  const started = {
+    ...stale,
+    result: JSON.stringify({ task: 'wt', runId: 'live-1' }),
+  }
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? { revision: '1', teams: [{ id: 't', state: 'running', requests: [started] }], runs: [] }
+      : [],
+  )
+  vi.mocked(controlTeam).mockClear()
+  project([], run({ runId: 'live-1', ownershipId: 'live-1', status: 'running' }), 'wt')
+  const t = { ...team([stale]), task: 'wt' } as ChatTeam
+  const pending = pendingStartRequest(t, 'clobber-1')!
+  await expect(controlPendingStart(t, pending, 'pause')).resolves.toBe('Auto paused.')
+  expect(leadAutoControl).toHaveBeenCalledExactlyOnceWith('p', 'wt', 'pause')
+  // controlTeam must never overwrite `started` with the stale pending JSON.
+  expect(controlTeam).not.toHaveBeenCalled()
+})
+
+test('prepare defaults resumeOnUsageReset for fresh off-screen non-story runs unless overridden', async () => {
+  const { project: prevProject, activeTask: prevTask } = useStore.getState()
+  try {
+    useStore.setState({ project: { id: 'p' } as never, activeTask: null })
+    project([], undefined, 'wt')
+    const base = {
+      ...team([]),
+      task: 'wt',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam
+    const defaulted = await prepare(base, request({ settings: { goal: 'Queued' } }))
+    expect(defaulted.settings.resumeOnUsageReset).toBe(true)
+    expect(defaulted.settings.background).toBe(true)
+
+    const disabled = await prepare(
+      base,
+      request({ settings: { goal: 'Queued', resumeOnUsageReset: false } }),
+    )
+    expect(disabled.settings.resumeOnUsageReset).toBe(false)
+
+    // Existing run's choice is preserved.
+    project([], run({ resumeOnUsageReset: false }), 'wt')
+    const kept = await prepare(base, request({ settings: { goal: 'Queued' } }))
+    expect(kept.settings.resumeOnUsageReset).toBe(false)
+  } finally {
+    useStore.setState({ project: prevProject, activeTask: prevTask })
+  }
 })
 
 describe('a followed run', () => {
@@ -1163,4 +1821,245 @@ test('the completed merge approval outcome names incomplete checks', () => {
     validationChecks: [{ id: 'a:x', status: 'notRun' }],
   })
   expect(autoOutcome(gate, saved, 'req')?.text).toContain('a:x did not run')
+})
+
+test('settleLeadAuto preserves an already finished run when pendingControl is stop', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { stopAuto } = await import('./auto')
+  vi.mocked(stopAuto).mockClear()
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  const doneRun = run({
+    runId: 'done-1',
+    ownershipId: 'planned-done',
+    status: 'done',
+    stage: 'done',
+  })
+  project([], doneRun, 'wt')
+  const pendingStop = request({
+    id: 'stop-finished',
+    settings: { goal: 'Queued work' },
+    result: JSON.stringify({
+      task: 'wt',
+      starting: true,
+      plannedRunId: 'planned-done',
+      pendingControl: 'stop',
+    }),
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? {
+          revision: '1',
+          teams: [{ id: 't', state: 'running', requests: [pendingStop] }],
+          runs: [],
+        }
+      : [],
+  )
+  await settleLeadAuto({ ...team([pendingStop]), state: 'running' } as ChatTeam, pendingStop)
+  expect(stopAuto).not.toHaveBeenCalled()
+  expect(controlTeam).toHaveBeenCalledWith(expect.anything(), {
+    kind: 'requestState',
+    id: 'stop-finished',
+    state: 'running',
+    result: JSON.stringify({ task: 'wt', runId: 'planned-done' }),
+  })
+})
+
+test('settleLeadAuto cancels an interrupted unstarted request when the team is stopped', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto, stopAuto } = await import('./auto')
+  vi.mocked(startAuto).mockClear()
+  vi.mocked(stopAuto).mockClear()
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  const pending = request({
+    id: 'stopped-restart',
+    settings: { goal: 'Queued work' },
+    result: JSON.stringify({ task: 'wt', starting: true, plannedRunId: 'planned-stopped' }),
+  })
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? {
+          revision: '1',
+          teams: [{ id: 't', state: 'stopped', requests: [pending] }],
+          runs: [],
+        }
+      : [],
+  )
+  project([], undefined, 'wt')
+  await settleLeadAuto({ ...team([pending]), state: 'stopped' } as ChatTeam, pending)
+  expect(startAuto).not.toHaveBeenCalled()
+  expect(stopAuto).not.toHaveBeenCalled()
+  expect(controlTeam).toHaveBeenCalledWith(expect.anything(), {
+    kind: 'requestState',
+    id: 'stopped-restart',
+    state: 'failed',
+    result: 'Stopped by the user with Stop work before the Auto run started.',
+  })
+})
+
+test('launch does not claim a run stopped when stopAuto throws and the run stays running', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const { startAuto, stopAuto } = await import('./auto')
+  let releaseStart!: () => void
+  let stopRunId = ''
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  vi.mocked(stopAuto).mockReset().mockRejectedValueOnce(new Error('Stop failed'))
+  vi.mocked(startAuto).mockImplementationOnce(async (_p, _t, settings) => {
+    stopRunId = settings.runId ?? ''
+    await new Promise<void>((resolve) => {
+      releaseStart = resolve
+    })
+    project([], run({ runId: stopRunId, ownershipId: stopRunId, status: 'running' }), 'wt')
+  })
+  let checks = 0
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd !== 'chat_teams') return []
+    checks++
+    return {
+      revision: '1',
+      teams: [
+        {
+          id: 't',
+          state: 'running',
+          requests:
+            checks >= 2
+              ? [
+                  {
+                    id: 'pend-stop-fail',
+                    action: 'startAuto',
+                    state: 'running',
+                    settings: { goal: 'Queued' },
+                    result: JSON.stringify({
+                      task: 'wt',
+                      starting: true,
+                      plannedRunId: stopRunId,
+                      pendingControl: 'stop',
+                    }),
+                  },
+                ]
+              : [],
+        },
+      ],
+      runs: [],
+    }
+  })
+  project([], undefined, 'wt')
+  const stopping = request({ id: 'pend-stop-fail', settings: { goal: 'Queued' } })
+  await startLeadAuto(
+    {
+      ...team([stopping]),
+      task: 'wt',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    stopping,
+  )
+  await vi.waitFor(() => expect(releaseStart).toBeDefined())
+  releaseStart()
+  await vi.waitFor(() =>
+    expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+      id: 'pend-stop-fail',
+      state: 'failed',
+      result: expect.stringContaining('could not be stopped'),
+    }),
+  )
+  expect(
+    String((vi.mocked(controlTeam).mock.calls.at(-1)?.[1] as { result?: string })?.result ?? ''),
+  ).not.toContain('that run is stopped')
+})
+
+test('pending start helpers and controlPendingStart support queued and waiting starts', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const queued = request({
+    id: 'q-1',
+    state: 'queued',
+    settings: { goal: 'Work', worktree: 'wt' },
+    result: null,
+  })
+  const waiting = request({
+    id: 'w-1',
+    state: 'waiting',
+    settings: { goal: 'Work' },
+    result: 'This worktree is controlled by a merge agent.',
+  })
+  const freshQueued = request({
+    id: 'fq-1',
+    state: 'queued',
+    settings: { story: 's1', newWorktree: true },
+    result: null,
+  })
+  const t = { ...team([queued, waiting, freshQueued]), task: null } as ChatTeam
+  expect(pendingStartRequest(t, 'q-1')?.task).toBe('wt')
+  expect(pendingStartInTask(t, 'wt')?.request.id).toBe('q-1')
+  // A queued newWorktree start must not match the project folder (`null`).
+  expect(pendingStartInTask(t, null)?.request.id).toBe('w-1')
+
+  let stored = waiting
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockImplementation(async (_t, control) => {
+      if (control.kind === 'requestState' && control.id === stored.id)
+        stored = { ...stored, state: control.state, result: control.result ?? null }
+      return undefined as never
+    })
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? { revision: '1', teams: [{ id: 't', state: 'running', requests: [stored] }], runs: [] }
+      : [],
+  )
+  await expect(controlPendingStart(t, pendingStartRequest(t, 'w-1')!, 'stop')).resolves.toContain(
+    'canceled before it began',
+  )
+  expect(stored.state).toBe('failed')
+  expect(stored.result).toContain('Stopped by the lead before the Auto run started')
+})
+
+test('applyLeadControl ignores pending start when runId is explicit and targets pending start after a failed run', async () => {
+  const { applyLeadControl } = await import('./leadAutoControls')
+  const { leadAutoControl } = await import('./chatWork')
+  const { invoke } = await import('@tauri-apps/api/core')
+  vi.mocked(leadAutoControl).mockReset().mockResolvedValue('Auto stopped.')
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  const failedRun = run({ runId: 'failed-1', ownershipId: 'failed-1', status: 'failed' })
+  project([], failedRun, 'wt')
+  const pending = request({
+    id: 'pend-after-fail',
+    state: 'running',
+    settings: { goal: 'Retry' },
+    result: JSON.stringify({ task: 'wt', starting: true, plannedRunId: 'p2' }),
+  })
+  const t = { ...team([pending]), task: null } as ChatTeam
+  vi.mocked(invoke).mockImplementation(async (cmd) =>
+    cmd === 'chat_teams'
+      ? { revision: '1', teams: [{ id: 't', state: 'running', requests: [pending] }], runs: [] }
+      : [],
+  )
+  // Explicit runId targeting the failed run must not redirect to the pending start.
+  await applyLeadControl(t, 'wt', {
+    id: 'stop-explicit',
+    action: 'stopAuto',
+    settings: { runId: 'failed-1' },
+    state: 'starting',
+    result: null,
+  })
+  expect(leadAutoControl).toHaveBeenCalledWith('p', 'wt', 'stop')
+
+  // Without runId or request, stopping a worktree with a failed run targets the pending start.
+  vi.mocked(leadAutoControl).mockClear()
+  const message = await applyLeadControl(t, 'wt', {
+    id: 'stop-pending',
+    action: 'stopAuto',
+    settings: {},
+    state: 'starting',
+    result: null,
+  })
+  expect(leadAutoControl).not.toHaveBeenCalled()
+  expect(message).toContain('Auto start canceled')
 })

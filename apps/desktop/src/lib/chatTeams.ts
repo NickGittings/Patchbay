@@ -11,7 +11,6 @@ import {
 import { LEAD_REDIRECT } from './autoSettings'
 import { councilSettings, driveCouncil, type CouncilSettings } from './council'
 import { leadAutoCatalog, catalogKey, type AutoCatalog } from './leadAutoCatalog'
-import { chatWorkflowEnabled } from './chatWorkflowSettings'
 import {
   ensureConversationHistory,
   matchLeadConsent,
@@ -152,8 +151,6 @@ export interface ChatTeam {
   agentRoles?: Record<string, string[]>
   agentModels?: AgentModels
   council?: CouncilSettings
-  /** Patchbay workflow mode (`chatWorkflow` setting); Chat mode when false or missing. */
-  workflow?: boolean
   /** The `autoWorktreeCleanup` setting as the team last synced it. */
   autoWorktreeCleanup?: boolean
   /** The `readOnlyLead` setting as the team last synced it. */
@@ -243,7 +240,6 @@ export type TeamControl =
       roles: Record<string, string[]>
       models: AgentModels
       council?: CouncilSettings
-      workflow?: boolean
       autoWorktreeCleanup: boolean
       readOnlyLead?: boolean
       autoCatalog?: AutoCatalog
@@ -553,7 +549,6 @@ export async function initializeTeam(
           'Wait for the user’s next message before starting work. Inspect the worktree and durable team records when they ask.',
         validation: 'Not recorded',
       },
-      workflow: chatWorkflowEnabled(),
       readOnlyLead: readOnlyLeadEnabled(),
     },
   })
@@ -744,10 +739,8 @@ async function resolveChat(team: ChatTeam, interactive = true) {
     throw new ChatConnectionError(error.kind ?? 'connection', error.message ?? String(error))
   })
   cacheTeam(result.team)
-  // A Patchbay workflow toggle promises to apply with the user's next message, so sync it
-  // before the caller reads pending lead notes instead of waiting for the background poll.
+  // Sync lead settings before the caller reads pending notes for the next message.
   if (
-    !!result.team.workflow !== chatWorkflowEnabled() ||
     !!result.team.autoWorktreeCleanup !== autoWorktreeCleanupEnabled() ||
     !!result.team.readOnlyLead !== readOnlyLeadEnabled() ||
     !!result.team.autoCatalog?.allowAutonomous !==
@@ -1083,7 +1076,6 @@ async function syncTeamCatalog(team: ChatTeam) {
     council.members.length >= 2 && council.members.every((id) => available.some((p) => p.id === id))
   const roles = useStore.getState().agentRoles
   const models = savedAgentModels()
-  const workflow = chatWorkflowEnabled()
   const autoWorktreeCleanup = autoWorktreeCleanupEnabled()
   const readOnlyLead = readOnlyLeadEnabled()
   const autoCatalog = await leadAutoCatalog(
@@ -1100,7 +1092,6 @@ async function syncTeamCatalog(team: ChatTeam) {
   )
   if (
     JSON.stringify(team.council) !== JSON.stringify(council) ||
-    !!team.workflow !== workflow ||
     !!team.autoWorktreeCleanup !== autoWorktreeCleanup ||
     !!team.readOnlyLead !== readOnlyLead ||
     catalogKey(autoCatalog) !== catalogKey(team.autoCatalog) ||
@@ -1124,7 +1115,6 @@ async function syncTeamCatalog(team: ChatTeam) {
       roles,
       models,
       council,
-      workflow,
       autoWorktreeCleanup,
       readOnlyLead,
       ...(autoCatalog || team.autoCatalog ? { autoCatalog } : {}),
@@ -1442,7 +1432,7 @@ export async function answerLeadMerge(team: ChatTeam, id: string, approve: boole
 // Stay under core's 64 KiB `MESSAGE_LIMIT` in orchestration/chat.rs when recording request errors.
 const REQUEST_RESULT_LIMIT = 60 * 1024
 const resultEncoder = new TextEncoder()
-function boundRequestResult(text: string): string {
+export function boundRequestResult(text: string): string {
   if (resultEncoder.encode(text).length <= REQUEST_RESULT_LIMIT) return text
   const marker = '… (truncated)'
   const budget = REQUEST_RESULT_LIMIT - resultEncoder.encode(marker).length
@@ -1455,6 +1445,30 @@ function boundRequestResult(text: string): string {
     end += ch.length
   }
   return text.slice(0, end) + marker
+}
+
+const WAIT_REASONS = [
+  'An unfinished provider run controls this worktree',
+  'This worktree is controlled',
+  WORKTREE_BUSY,
+  LEGACY_WORKTREE_BUSY,
+] as const
+
+/** State and bounded message for a failed request; busy-worktree errors wait when safe to retry. */
+export function requestFailure(
+  error: unknown,
+  canWait: boolean,
+): { state: 'waiting' | 'failed'; result: string } {
+  const message = String(error)
+  const mergeBusy = [WORKTREE_BUSY, LEGACY_WORKTREE_BUSY].some((r) => message.includes(r))
+  return {
+    state: canWait && WAIT_REASONS.some((r) => message.includes(r)) ? 'waiting' : 'failed',
+    result: boundRequestResult(
+      mergeBusy
+        ? `${message}. Ask the user whether to stop that merge agent, then try again.`
+        : message,
+    ),
+  }
 }
 
 const historyReadNotified = new Set<string>()
@@ -1747,15 +1761,28 @@ async function driveLeadRequests(team: ChatTeam) {
       } else if (request.action === CREATE_WORKTREE) {
         controlled = await (await import('./leadAuto')).createLeadWorktree(team, request.settings)
       } else if (AUTO_CONTROLS.includes(request.action)) {
+        // Refresh the team so a startAuto claimed earlier in this poll is visible.
+        const latestTeam =
+          (await readChatTeams(team.projectId).catch(() => undefined))?.find(
+            (t) => t.id === team.id,
+          ) ?? team
         // `request` names the startAuto whose run to control, such as a story's own worktree.
         const target = request.settings.request
+        const leadAuto = await import('./leadAuto')
+        const pending =
+          typeof target === 'string' &&
+          leadAuto.pendingStartCommand(request.action, request.settings)
+            ? leadAuto.pendingStartRequest(latestTeam, target)
+            : null
         const task =
           typeof target === 'string'
-            ? (await import('./leadAuto')).leadAutoTask(team, target)
+            ? pending
+              ? pending.task
+              : leadAuto.leadAutoTask(latestTeam, target)
             : scoped.task
         controlled = await (
           await import('./leadAutoControls')
-        ).applyLeadControl(team, task, request)
+        ).applyLeadControl(latestTeam, task, request)
       } else if (request.action === 'closeAgent') {
         const { closeLeadAgent } = await import('./leadClose')
         controlled = await closeLeadAgent(team, request)
@@ -1792,32 +1819,23 @@ async function driveLeadRequests(team: ChatTeam) {
       const newWorktree =
         request.action === 'startAuto' &&
         !!(await import('./leadAuto')).newWorktreeSettings(request.settings.newWorktree)
+      // A stage's handoff has side effects, so it reports failure instead of retrying, and so
+      // does a startAuto that creates a worktree, which a retry would create again.
+      // A merge agent's reservation waits like Auto's pause does, until it finishes.
+      const failure = requestFailure(
+        error,
+        !leadStage &&
+          !AUTO_CONTROLS.includes(request.action) &&
+          request.action !== CREATE_WORKTREE &&
+          !newWorktree,
+      )
       // A request settled meanwhile (a merge that finished the task) rejects this; the others
       // still need driving.
       await controlTeam(team, {
         kind: 'requestState',
         id: request.id,
-        // A stage's handoff has side effects, so it reports failure instead of retrying, and so
-        // does a startAuto that creates a worktree, which a retry would create again.
-        // A merge agent's reservation waits like Auto's pause does, until it finishes.
-        state:
-          !leadStage &&
-          !AUTO_CONTROLS.includes(request.action) &&
-          request.action !== CREATE_WORKTREE &&
-          !newWorktree &&
-          [
-            'An unfinished provider run controls this worktree',
-            'This worktree is controlled',
-            WORKTREE_BUSY,
-            LEGACY_WORKTREE_BUSY,
-          ].some((reason) => String(error).includes(reason))
-            ? 'waiting'
-            : 'failed',
-        result: boundRequestResult(
-          [WORKTREE_BUSY, LEGACY_WORKTREE_BUSY].some((r) => String(error).includes(r))
-            ? `${String(error)}. Ask the user whether to stop that merge agent, then try again.`
-            : String(error),
-        ),
+        state: failure.state,
+        result: failure.result,
       }).catch(() => {})
     }
   }

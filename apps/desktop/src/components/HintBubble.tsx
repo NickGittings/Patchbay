@@ -32,9 +32,9 @@ const COPY: Record<HintId, { side: HintSide; body: ReactNode }> = {
     side: 'above',
     body: (
       <>
-        Ask the lead to plan, build, review, fix or merge. The Full views stay one key away (
-        <kbd>{shortcutKeys(SHORTCUT_IDS.viewNavigation)}</kbd>), and{' '}
-        <kbd>{shortcutKeys(SHORTCUT_IDS.chatHistory)}</kbd> switches chats.
+        Ask the lead to plan, build, review, fix or merge, or to queue Auto runs that do all of it.
+        The Full views stay one key away (<kbd>{shortcutKeys(SHORTCUT_IDS.viewNavigation)}</kbd>),
+        and <kbd>{shortcutKeys(SHORTCUT_IDS.chatHistory)}</kbd> switches chats.
       </>
     ),
   },

@@ -28,7 +28,6 @@ export const PORTABLE_SETTINGS = [
   CONTINUE_REVIEW,
   'mergeCleanup',
   'reviewCouncil',
-  'chatWorkflow',
   UPDATE_CHECK_SETTING,
   AUTO_DEFAULTS,
   READ_ONLY_LEAD,
