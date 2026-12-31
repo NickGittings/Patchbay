@@ -227,7 +227,7 @@ test('batches projects and worktrees into one native summary', async () => {
   expect(mock.send).toHaveBeenCalledWith('plugin:notification|notify', {
     options: {
       title: '3 agents finished',
-      body: expect.stringContaining('Review agent: Claude · auth-refactor · Patchbay'),
+      body: expect.stringContaining('Reviewer: Claude · auth-refactor · Patchbay'),
     },
   })
   expect(mock.message).not.toHaveBeenCalled()
@@ -241,12 +241,12 @@ test('an unfocused main window gets native delivery and sessions seen during deb
   expect(mock.send).toHaveBeenCalledOnce()
   expect(mock.granted).toHaveBeenCalledOnce()
   expect(mock.toast).toHaveBeenCalledWith({
-    message: expect.stringContaining('Review agent needs input — Claude · auth-refactor'),
+    message: expect.stringContaining('Reviewer needs input — Claude · auth-refactor'),
     sessions: [
       expect.objectContaining({
         sid: 'two',
-        label: 'Review agent · Claude · auth-refactor',
-        heading: 'Review agent needs input',
+        label: 'Reviewer · Claude · auth-refactor',
+        heading: 'Reviewer needs input',
         message: 'Claude · auth-refactor',
       }),
     ],
@@ -307,8 +307,8 @@ test('descriptions label special scopes and project folders without an active pr
     [TASK_ROOT_SCOPE, 'Builder'],
     [COORDINATOR_SCOPE, 'Builder'],
     [WORKER_SCOPE, 'Sub-builder'],
-    [REVIEW_SCOPE, 'Review agent'],
-    [MERGE_SCOPE, 'Merge agent'],
+    [REVIEW_SCOPE, 'Reviewer'],
+    [MERGE_SCOPE, 'Merge'],
   ]) {
     mock.state.sessionRecords = [record('one', { componentId, task: null, taskTitle: null })]
     expect(describe(mock.state, 'one', 'finished')).toEqual({
@@ -655,7 +655,7 @@ test('live events with no identity wait for records instead of being lost', asyn
   })
   await vi.advanceTimersByTimeAsync(750)
   expect(mock.send).toHaveBeenCalledOnce()
-  expect(mock.state.notificationToast?.message).toContain('Review agent failed')
+  expect(mock.state.notificationToast?.message).toContain('Reviewer failed')
 })
 
 test('an unidentified session acknowledged before reconciliation stays silent', async () => {
@@ -680,7 +680,7 @@ test('later batches retain earlier unread input requests even after native succe
   expect(mock.send).toHaveBeenCalledTimes(2)
   expect(mock.state.notificationToast?.sessions.map((s) => s.sid)).toEqual(['one', 'two'])
   expect(mock.state.notificationToast?.message).toContain('billing needs input')
-  expect(mock.state.notificationToast?.message).toContain('Review agent finished')
+  expect(mock.state.notificationToast?.message).toContain('Reviewer finished')
 })
 
 test('task-root kind lookup respects the active workspace and other-project shell presets', () => {
@@ -788,10 +788,10 @@ test('links of one owner name their terminal or lane, worktree and other project
   await vi.advanceTimersByTimeAsync(750)
   expect(mock.state.notificationToast?.sessions).toEqual([
     expect.objectContaining({
-      label: 'Review agent · Claude · auth-refactor',
+      label: 'Reviewer · Claude · auth-refactor',
       project: { id: 'other', name: 'Patchbay' },
     }),
-    expect.objectContaining({ label: 'Review agent · codex · Claude · Project folder' }),
+    expect.objectContaining({ label: 'Reviewer · codex · Claude · Project folder' }),
   ])
 })
 
@@ -1488,7 +1488,11 @@ test('a lead identified only after queuing is dropped at flush', async () => {
 test('a Chat Sub-builder names its role, name and provider, never its assignment', async () => {
   mock.chat = {
     teams: { other: [{ id: 'team', lead: { sessionId: 'lead' }, scopes: { one: {} } }] },
-    runs: {},
+    runs: {
+      other: [
+        { projectId: 'other', chatTeam: 'team', jobs: [{ sessionId: 'one', resultKind: 'code' }] },
+      ],
+    },
   }
   mock.state.sessionRecords[0] = record('one', {
     componentId: 'web',

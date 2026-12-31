@@ -20,6 +20,8 @@ import {
   AGENT_LANE_LABEL_HEIGHT,
   AGENT_MIN_ZOOM,
   agentDismissible,
+  agentAdded,
+  agentFit,
   agentFitToggle,
   agentLayout,
   agentManualMove,
@@ -99,6 +101,74 @@ const cards = (
     jobs,
     allJobs,
   })
+
+test('a reused merge, a messaged reviewer and a builder retain their roles on the canvas', () => {
+  const records = [
+    branchAgent('merge', MERGE_SCOPE, '/w'),
+    branchAgent('review', REVIEW_SCOPE, '/w'),
+    record('builder'),
+  ]
+  const scoped = {
+    ...team,
+    scopes: Object.fromEntries(records.map((r) => [r.id, { generation: 1, components: [] }])),
+  }
+  const result = chatAgentCards({
+    worktreeOf,
+    records,
+    sessions: { merge: running({ generation: 2 }), review: running(), builder: running() },
+    simple: null,
+    worktree,
+    team: scoped,
+    teams: [scoped],
+    runs: [],
+    jobs: [],
+    allJobs: [],
+    project: true,
+  })
+  expect(Object.fromEntries(result.map((c) => [c.sessionId, c.role]))).toEqual({
+    merge: 'Merge',
+    review: 'Reviewer',
+    builder: 'Builder',
+  })
+})
+
+test('task cards use the assignment before identity runs load and the archive after stop', () => {
+  const worker = record('worker', { componentId: WORKER_SCOPE, terminalId: 'launch' })
+  const task = job('task', 'complete', {
+    resultKind: 'task',
+    sessionId: worker.id,
+    summary: 'done',
+  })
+  const input = {
+    worktreeOf,
+    records: [worker],
+    sessions: { worker: running() },
+    simple: null,
+    worktree,
+    team,
+    teams: [team],
+    runs: [],
+    project: true,
+  }
+  for (const state of ['launching', 'running', 'complete'] as const) {
+    const jobs = [
+      { ...task, state, requestId: 'launch', sessionId: state === 'launching' ? null : worker.id },
+    ]
+    expect(
+      chatAgentCards({ ...input, jobs, allJobs: jobs, identityRuns: [] }).map((c) => c.role),
+    ).toEqual(['Task'])
+  }
+  const archived = {
+    projectId: 'p',
+    state: 'stopped',
+    jobs: [{ ...task, sessionId: null, requestId: 'launch' }],
+  } as ProviderRun
+  expect(
+    chatAgentCards({ ...input, jobs: [], allJobs: [], identityRuns: [archived] }).map(
+      (c) => c.role,
+    ),
+  ).toEqual(['Task'])
+})
 
 test('a quick task keeps one card when its worker arrives before the run refresh', () => {
   const pending = job('quick', 'pending', { resultKind: 'task', requestId: 'launch' })
@@ -996,6 +1066,8 @@ test('Fit View shows every card from the top left, then returns to full size', (
   expect(fit).toMatchObject({ x: left, y: top })
   expect(fit.zoom).toBeLessThan(1)
   expect(fit.x + (3 * 316 + AGENT_CARD_WIDTH) * fit.zoom).toBeCloseTo(canvas.width - right)
+  expect(agentFit(wide, canvas)).toEqual(fit)
+  expect(agentFit(wide, canvas, 384, 180)).toEqual(agentFitToggle(anchor, wide, canvas, 384, 180))
   expect(agentFitToggle(fit, wide, canvas)).toEqual(anchor)
   // A pan, or a lane added since, fits again rather than returning.
   expect(agentFitToggle({ ...fit, x: fit.x - 50 }, wide, canvas)).toEqual(fit)
@@ -1011,6 +1083,40 @@ test('Fit View shows every card from the top left, then returns to full size', (
   expect(agentFitToggle({ x: 5, y: 5, zoom: 0.5 }, lanes(1), canvas)).toEqual(anchor)
   expect(agentFitToggle(anchor, [], canvas)).toEqual(anchor)
   expect(agentFitToggle(anchor, lanes(20), canvas).zoom).toBe(AGENT_MIN_ZOOM)
+})
+
+test('only new agents trigger fitting, including a replacement at the same count', () => {
+  const a = card({ id: 'job:a' })
+  const live = card({ ...a, sessionId: 'live', working: true, detail: 'updated', worktree: 't' })
+  const session = card({ id: 'session:live', sessionId: 'live' })
+  const unmatchedJob = card({ id: 'job:req', job: job('req', 'running', { requestId: 'req-1' }) })
+  const workerSession = card({
+    id: 'session:worker',
+    sessionId: 'worker',
+    record: record('worker', { componentId: WORKER_SCOPE, terminalId: 'req-1' }),
+  })
+  const nonWorkerSession = card({
+    id: 'session:other',
+    sessionId: 'other',
+    record: record('other', { terminalId: 'req-1' }),
+  })
+  const recordedJob = card({
+    id: 'job:recorded',
+    sessionId: 'other-session',
+    job: job('recorded', 'running', { sessionId: 'other-session', requestId: 'req-1' }),
+  })
+  const b = card({ id: 'job:b' })
+  expect(agentAdded([a], [live])).toBe(false)
+  expect(agentAdded([live], [session])).toBe(false)
+  expect(agentAdded([session], [live])).toBe(false)
+  expect(agentAdded([unmatchedJob], [workerSession])).toBe(false)
+  expect(agentAdded([workerSession], [unmatchedJob])).toBe(false)
+  expect(agentAdded([unmatchedJob], [nonWorkerSession])).toBe(true)
+  expect(agentAdded([recordedJob], [workerSession])).toBe(true)
+  expect(agentAdded([a, b], [b, live])).toBe(false)
+  expect(agentAdded([a, b], [a])).toBe(false)
+  expect(agentAdded([a], [a, b])).toBe(true)
+  expect(agentAdded([a], [b])).toBe(true)
 })
 
 test('revealing a focused card pans only as far as needed', () => {

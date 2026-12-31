@@ -71,8 +71,8 @@ export function sessionOwner(componentId: string | undefined, nodes: Snapshot['n
   if (componentId === TASK_ROOT_SCOPE) return 'Task root'
   if (componentId === COORDINATOR_SCOPE) return 'Builder'
   if (componentId === WORKER_SCOPE) return 'Sub-builder'
-  if (componentId === REVIEW_SCOPE) return 'Review agent'
-  if (componentId === MERGE_SCOPE) return 'Merge agent'
+  if (componentId === REVIEW_SCOPE) return 'Reviewer'
+  if (componentId === MERGE_SCOPE) return 'Merge'
   if (componentId === MAP_SCOPE) return 'Map agent'
   return nodes.find((n) => n.id === componentId)?.data.name ?? componentId ?? 'Agent'
 }

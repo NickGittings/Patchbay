@@ -215,9 +215,7 @@ test('recorded merges ask for attention without becoming generic runtime termina
   const items = attentionItems(
     snapshot({ merge: needsInput(1), other: needsInput(1) }, { sessionRecords: records }),
   )
-  expect(items.map((item) => [item.sid, item.owner, item.task])).toEqual([
-    ['merge', 'Merge agent', null],
-  ])
+  expect(items.map((item) => [item.sid, item.owner, item.task])).toEqual([['merge', 'Merge', null]])
 })
 
 test('merge input is counted on its destination task, including the current task worktree', () => {
@@ -266,8 +264,8 @@ test('reviews appear beside merges and reveal without switching worktrees', asyn
     ),
   )
   expect(items.map((i) => [i.owner, i.task])).toEqual([
-    ['Review agent', 'abc'],
-    ['Merge agent', 'abc'],
+    ['Reviewer', 'abc'],
+    ['Merge', 'abc'],
   ])
   const { revealTerminal } = await import('./attention')
   revealTerminal(items[0])

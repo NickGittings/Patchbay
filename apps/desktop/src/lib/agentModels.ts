@@ -265,7 +265,6 @@ function addedByHand({ componentId, projectId, task, terminalId }: SessionRecord
 const REJECTED_ROLES: Record<string, string> = {
   Build: 'Builder',
   Fix: 'Fix agent',
-  Merge: 'Merge agent',
   Review: 'Reviewer',
   Scan: 'Scanner',
   Dependencies: 'Dependency detection',

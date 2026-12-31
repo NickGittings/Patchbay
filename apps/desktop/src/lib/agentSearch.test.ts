@@ -157,7 +157,7 @@ test('a Chat agent is placed in the worktree opening it reaches', () => {
       r.id === merge.id ? { ...r, spec: { ...r.spec, merge_source: '/worktrees/t1' } } : r,
     ),
   }))
-  expect(search('merge agent')[0].detail).toBe('Project here · Task t1 · branch-t1')
+  expect(search('merge')[0].detail).toBe('Project here · Task t1 · branch-t1')
 })
 
 test('workflow agents keep their own role', () => {

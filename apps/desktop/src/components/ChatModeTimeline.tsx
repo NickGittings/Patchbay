@@ -135,114 +135,118 @@ export default function ChatModeTimeline({
     .map((i) => `files:${i.taskId}`)
   return (
     <ChatMediaProvider key={key} order={fileOrder}>
-      <div className="simple-thread" ref={threadRef} onScroll={onScroll}>
-        {empty && (
-          <div className="chat-empty-state">
-            <h2 className="chat-empty-headline">What are we building?</h2>
-            <p className="chat-empty-subtitle">
-              Ask a question, request a change, or queue Auto runs. Each Auto run takes a task
-              through plan, build, review and merge.
-            </p>
-            {onPickExample && (
-              <div className="chat-empty-examples">
-                {EMPTY_EXAMPLES.map((example) => (
-                  <button
-                    key={example.label}
-                    type="button"
-                    className="chat-empty-example"
-                    onClick={() => onPickExample(example.prompt)}
-                  >
-                    <span>{example.label}</span>
-                  </button>
-                ))}
+      <div className="simple-conversation">
+        <div className="simple-thread" ref={threadRef} onScroll={onScroll}>
+          {empty && (
+            <div className="chat-empty-state">
+              <h2 className="chat-empty-headline">What are we building?</h2>
+              <p className="chat-empty-subtitle">
+                Ask a question, request a change, or queue Auto runs. Each Auto run takes a task
+                through plan, build, review and merge.
+              </p>
+              {onPickExample && (
+                <div className="chat-empty-examples">
+                  {EMPTY_EXAMPLES.map((example) => (
+                    <button
+                      key={example.label}
+                      type="button"
+                      className="chat-empty-example"
+                      onClick={() => onPickExample(example.prompt)}
+                    >
+                      <span>{example.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {grouped.map((section, sectionIndex) => {
+            const content = section.items.map((item) => {
+              if (item.kind === 'agent') {
+                const saved = item.id.startsWith(SAVED_ITEM_PREFIX)
+                const latest =
+                  !saved &&
+                  !items
+                    .slice(items.indexOf(item) + 1)
+                    .some((i) => i.kind === 'agent' && i.sessionId === item.sessionId)
+                return (
+                  <SimpleAgent
+                    key={item.id}
+                    record={item.record}
+                    sessionId={item.sessionId}
+                    entries={item.entries}
+                    latest={latest}
+                    working={!saved && busyAgent === item.sessionId}
+                    isLead={saved || leads.has(item.sessionId)}
+                    openFile={(file) => openDiff(file)}
+                  />
+                )
+              }
+              if (item.kind === 'files') {
+                return (
+                  <ChatFiles
+                    key={item.id}
+                    entryId={`files:${item.taskId}`}
+                    paths={item.paths}
+                    atMs={item.atMs}
+                    summary={item.summary}
+                  />
+                )
+              }
+              if (item.kind === 'line')
+                return (
+                  <p className="chat-auto-change" key={item.id}>
+                    {item.text}
+                    {item.cited ? (
+                      <span className="chat-action-cited"> — “{item.cited}”</span>
+                    ) : null}
+                  </p>
+                )
+              // Chat shows no stage cards; the lead reports plans, reviews and merges.
+              return null
+            })
+            return sectionIndex === grouped.length - 1 ? (
+              <div key={section.id}>{content}</div>
+            ) : (
+              <details className="simple-section" key={section.id}>
+                <summary>
+                  {[
+                    section.title,
+                    section.summary,
+                    new Date(section.atMs).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </summary>
+                {content}
+              </details>
+            )
+          })}
+          {questions.map((request) => {
+            const record = askers.find((r) => r.id === request.sessionId)
+            if (!record) return null
+            const label = questionLabel?.(record)
+            return (
+              <div key={`${request.sessionId}:${request.generation}:${request.sinceMs}`}>
+                {label && <span className="chat-worktree-chip">{label}</span>}
+                <ChatQuestion record={record} request={request} />
               </div>
-            )}
+            )
+          })}
+          {failure && <WorkFeedback error={failure} />}
+        </div>
+        {!following && (
+          <div className="simple-jump">
+            <button onClick={jump}>
+              Jump to latest
+              {unread > 0 ? ` (${unread} new ${unread === 1 ? 'reply' : 'replies'})` : ''}
+            </button>
           </div>
         )}
-        {grouped.map((section, sectionIndex) => {
-          const content = section.items.map((item) => {
-            if (item.kind === 'agent') {
-              const saved = item.id.startsWith(SAVED_ITEM_PREFIX)
-              const latest =
-                !saved &&
-                !items
-                  .slice(items.indexOf(item) + 1)
-                  .some((i) => i.kind === 'agent' && i.sessionId === item.sessionId)
-              return (
-                <SimpleAgent
-                  key={item.id}
-                  record={item.record}
-                  sessionId={item.sessionId}
-                  entries={item.entries}
-                  latest={latest}
-                  working={!saved && busyAgent === item.sessionId}
-                  isLead={saved || leads.has(item.sessionId)}
-                  openFile={(file) => openDiff(file)}
-                />
-              )
-            }
-            if (item.kind === 'files') {
-              return (
-                <ChatFiles
-                  key={item.id}
-                  entryId={`files:${item.taskId}`}
-                  paths={item.paths}
-                  atMs={item.atMs}
-                  summary={item.summary}
-                />
-              )
-            }
-            if (item.kind === 'line')
-              return (
-                <p className="chat-auto-change" key={item.id}>
-                  {item.text}
-                  {item.cited ? <span className="chat-action-cited"> — “{item.cited}”</span> : null}
-                </p>
-              )
-            // Chat shows no stage cards; the lead reports plans, reviews and merges.
-            return null
-          })
-          return sectionIndex === grouped.length - 1 ? (
-            <div key={section.id}>{content}</div>
-          ) : (
-            <details className="simple-section" key={section.id}>
-              <summary>
-                {[
-                  section.title,
-                  section.summary,
-                  new Date(section.atMs).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  }),
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </summary>
-              {content}
-            </details>
-          )
-        })}
-        {questions.map((request) => {
-          const record = askers.find((r) => r.id === request.sessionId)
-          if (!record) return null
-          const label = questionLabel?.(record)
-          return (
-            <div key={`${request.sessionId}:${request.generation}:${request.sinceMs}`}>
-              {label && <span className="chat-worktree-chip">{label}</span>}
-              <ChatQuestion record={record} request={request} />
-            </div>
-          )
-        })}
-        {failure && <WorkFeedback error={failure} />}
       </div>
-      {!following && (
-        <div className="simple-jump">
-          <button onClick={jump}>
-            Jump to latest
-            {unread > 0 ? ` (${unread} new ${unread === 1 ? 'reply' : 'replies'})` : ''}
-          </button>
-        </div>
-      )}
     </ChatMediaProvider>
   )
 }

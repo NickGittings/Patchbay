@@ -38,6 +38,8 @@ import {
   AGENT_LANE_LABEL_HEIGHT,
   AGENT_MIN_ZOOM,
   agentDismissible,
+  agentAdded,
+  agentFit,
   agentFitToggle,
   agentLayout,
   agentManualMove,
@@ -677,6 +679,7 @@ const graphKey = (cards: AgentCard[]) =>
         auto,
         led,
         sessionId,
+        job?.sessionId,
         job?.requestId,
         job?.state,
         job?.stopped,
@@ -685,6 +688,9 @@ const graphKey = (cards: AgentCard[]) =>
       ],
     ),
   )
+
+const detailsCover = (width: number) =>
+  Math.min(DETAILS_WIDTH, width - 2 * DETAILS_INSET) + 2 * DETAILS_INSET
 
 function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord) => void }) {
   const worktree = useContext(SimpleWorktreeContext)
@@ -791,25 +797,51 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
     })
     return () => cancelAnimationFrame(frame)
   }, [frameGraph, reducedMotion, detailsOpen])
-  // What the open details cover of the canvas's right side; undefined while they are closed.
-  const detailsCover = (width: number) =>
-    selectedRef.current === undefined
-      ? undefined
-      : Math.min(DETAILS_WIDTH, width - 2 * DETAILS_INSET) + 2 * DETAILS_INSET
-  const toggleFit = () => {
-    if (!canvas.current) return
-    const { clientWidth: width, clientHeight: height } = canvas.current
-    const view = agentFitToggle(
-      getViewport(),
-      positions,
-      { width, height },
-      detailsCover(width),
-      top,
-    )
-    // Zoomed out, the view stays put as agents and notices come and go.
-    userMoved.current = view.zoom < 1
-    void setViewport(view, { duration: 0 })
-  }
+  const fit = useCallback(
+    (toggle: boolean) => {
+      if (!canvas.current) return false
+      const { clientWidth: width, clientHeight: height } = canvas.current
+      if (!width || !height) return false
+      const args = [
+        positions,
+        { width, height },
+        detailsOpen ? detailsCover(width) : undefined,
+        top,
+      ] as const
+      const view = toggle ? agentFitToggle(getViewport(), ...args) : agentFit(...args)
+      userMoved.current = view.zoom < 1
+      void setViewport(view, { duration: 0 })
+      return true
+    },
+    [positions, detailsOpen, top, getViewport, setViewport],
+  )
+  const membership = useRef({ projectId, cards: shown.cards })
+  const syncMembership = useCallback(() => {
+    const previous = membership.current
+    if (
+      previous.projectId !== projectId ||
+      !agentAdded(previous.cards, shown.cards) ||
+      fit(false)
+    ) {
+      membership.current = { projectId, cards: shown.cards }
+    }
+  }, [projectId, shown.cards, fit])
+  const syncMembershipRef = useRef(syncMembership)
+  useEffect(() => {
+    syncMembershipRef.current = syncMembership
+  })
+  useEffect(() => {
+    syncMembership()
+  }, [syncMembership])
+  useEffect(() => {
+    const element = canvas.current
+    if (!element) return
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth && element.clientHeight) syncMembershipRef.current()
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
   const { dismissAssignment } = work
   const dismiss = useCallback(
     (card: AgentCard) => {
@@ -936,11 +968,11 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
             getViewport(),
             position,
             { width, height },
-            detailsCover(width),
+            selectedRef.current === undefined ? undefined : detailsCover(width),
             top,
           )
           if (!view) return
-          // Later arrivals leave the view on the focused card.
+          // Keep the focused card in view until the next addition or manual fit.
           userMoved.current = true
           void setViewport(view, { duration: reducedMotion ? 0 : 200 })
         }}
@@ -995,7 +1027,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
               className="react-flow__controls-fitview"
               title="Fit View (again for full size)"
               aria-label="Fit View"
-              onClick={toggleFit}
+              onClick={() => fit(true)}
             >
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 30" aria-hidden="true">
                 <path d="M3.692 4.63c0-.53.4-.938.939-.938h5.215V0H4.708C2.13 0 0 2.054 0 4.63v5.216h3.692V4.631zM27.354 0h-5.2v3.692h5.17c.53 0 .984.4.984.939v5.215H32V4.631A4.624 4.624 0 0027.354 0zm.954 24.83c0 .532-.4.94-.939.94h-5.215v3.768h5.215c2.577 0 4.631-2.13 4.631-4.707v-5.139h-3.692v5.139zm-23.677.94c-.531 0-.939-.4-.939-.94v-5.138H0v5.139c0 2.577 2.13 4.707 4.708 4.707h5.138V25.77H4.631z" />

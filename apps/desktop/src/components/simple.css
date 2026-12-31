@@ -87,6 +87,13 @@
   background: var(--hover);
   border-color: var(--border);
 }
+.simple-conversation {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .simple-thread {
   overflow: auto;
   flex: 1;
@@ -971,7 +978,7 @@
   resize: none;
 }
 .simple-chat[data-terminal-maximized]
-  > :is(.simple-thread, .simple-jump, .chat-coordination, .chat-status-tray) {
+  > :is(.simple-conversation, .chat-coordination, .chat-status-tray) {
   display: none;
 }
 
@@ -1101,11 +1108,31 @@
   background: var(--hover);
 }
 .simple-jump {
-  flex: none;
-  display: flex;
-  justify-content: center;
-  padding: 6px;
-  border-top: 1px solid var(--border);
+  position: absolute;
+  bottom: 0.75rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  width: max-content;
+  max-width: 95%;
+  pointer-events: none;
+}
+.simple-jump button {
+  pointer-events: auto;
+  padding: 0.4rem 0.8rem;
+  border: none;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 42%);
+}
+:root[data-theme='light'] .simple-jump button {
+  background: var(--panel);
+  box-shadow: var(--shadow-2);
+}
+.simple-jump button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 /* Unified status tray directly above the composer: one row per issue, spring-expanded overflow. */
 .chat-status-tray {
@@ -2090,8 +2117,7 @@ p.simple-turn-time,
   font-size: var(--text-sm);
 }
 /* Chat history fills Chat in place of the conversation, as a maximized terminal does. */
-.simple-chat[data-history-open]
-  > :is(.simple-thread, .simple-jump, .chat-coordination, .chat-status-tray) {
+.simple-chat[data-history-open] > :is(.simple-conversation, .chat-coordination, .chat-status-tray) {
   display: none;
 }
 .chat-history-attention {

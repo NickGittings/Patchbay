@@ -1,8 +1,11 @@
 import { terminalStatus } from './display'
 import type { TaskWorkspace, FlowNode } from '../store'
+import { chatRoleKey, ROLE_LABELS } from './chatIdentity'
 import { sessionRole } from './sessionList'
+import { taskRuns, type useChatTeams } from './chatTeams'
 import {
   MAP_SCOPE,
+  parseSessionId,
   TASK_ROOT_SCOPE,
   showsInBuild,
   sessionId,
@@ -89,24 +92,28 @@ export function retainedTerminal(
     retained: true,
   }
 }
-/**
- * What a tile's header leads with: its component, else the kind of agent it holds. The session's
- * record decides when there is one, since only it knows a root agent is fixing a review. A shared
- * workflow role comes first and includes the component name when available.
- */
+/** Live and finished Build tiles share Chat's launch and job identity, keeping detection and extension labels. */
 export function tileLabel(
-  { componentId, label, terminal }: Pick<TaskTerminal, 'componentId' | 'label' | 'terminal'>,
-  record?: Pick<SessionRecord, 'metadata'>,
-  workflowRole?: string,
-): string | undefined {
-  if (workflowRole) return label ? `${workflowRole} · ${label}` : workflowRole
-  if (label) return label
-  const metadata = record?.metadata ?? {
-    componentId,
-    kind: terminal.kind,
-    terminalId: terminal.id,
+  { sid, componentId, label, terminal }: TaskTerminal,
+  record?: SessionRecord,
+  coordination?: ReturnType<typeof useChatTeams.getState>,
+) {
+  if (terminal.kind !== 'agent') return label
+  const projectId = record?.metadata.projectId ?? parseSessionId(sid).projectId
+  const session = record ?? {
+    id: sid,
+    metadata: { projectId, componentId, kind: terminal.kind, terminalId: terminal.id },
   }
-  return metadata.kind === 'agent' ? sessionRole(metadata).role : undefined
+  const key = chatRoleKey(
+    session,
+    coordination?.teams[projectId],
+    coordination && taskRuns(projectId, coordination),
+  )
+  const role =
+    key === 'agent' && record?.spec?.purpose !== 'chat'
+      ? sessionRole(session.metadata).role
+      : ROLE_LABELS[key]
+  return label ? `${role} · ${label}` : role
 }
 
 export function finished(session?: SessionState) {

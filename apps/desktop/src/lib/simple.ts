@@ -27,7 +27,7 @@ export const SIMPLE_ROLE_LABEL: Record<SimpleStage, string> = {
   plan: 'Planner',
   build: 'Builder',
   review: 'Reviewer',
-  merge: 'Merge agent',
+  merge: 'Merge',
 }
 
 export const AUTO_CONTROL = 'autoControl'

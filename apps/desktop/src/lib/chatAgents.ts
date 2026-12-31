@@ -1,9 +1,9 @@
 import type { Viewport } from '@xyflow/react'
-import { REVIEW_SCOPE, type SessionRecord, type SessionState } from '../types'
+import { REVIEW_SCOPE, WORKER_SCOPE, type SessionRecord, type SessionState } from '../types'
 import { bootstrapFailureText } from './chat'
 import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
-import { abandonedJobs, failedJob, stoppedJob, workerSession, workerStatus } from './chatProgress'
-import { chatIdentity, ROLE_LABELS, type ChatRoleKey } from './chatIdentity'
+import { abandonedJobs, failedJob, stoppedJob, workerStatus } from './chatProgress'
+import { assignmentRecord, chatIdentity, type ChatRoleKey } from './chatIdentity'
 import { RESTART_NOTICE, type ChatTeam } from './chatTeams'
 import { autoJobSessions, autoSessions, leadLaunches, leadReview } from './leadStageRun'
 import type { ProviderJob, ProviderRun } from './orchestration'
@@ -115,7 +115,6 @@ export function chatAgentCards({
     const lead = isLead(record)
     const stopped = !lead && isStoppedCard(record)
     const auto = !lead && !stopped && isAutoSession(record, task)
-    // By scope, not role: a reviewer the lead messaged is adopted and reads as a Sub-builder.
     const review =
       record.metadata.componentId === REVIEW_SCOPE
         ? leadReview(record.id, team, launches.autoRuns, simples, launches.autoSince.get(task))
@@ -153,14 +152,14 @@ export function chatAgentCards({
     allJobs
       .filter((job) => !abandoned?.has(job))
       .flatMap((job) => {
-        const matched = workerSession(job, records, worktree.projectId)?.id
+        const matched = assignmentRecord(job, records, worktree.projectId)?.id
         return [job.sessionId, matched].filter((id): id is string => !!id)
       }),
   )
   const jobCards = jobs.map((job): AgentCard => {
-    const record = workerSession(job, records, worktree.projectId)
+    const record = assignmentRecord(job, records, worktree.projectId)
     if (record) jobSessions.add(record.id)
-    const known = record && identity(record)
+    const known = chatIdentity(record, teams, identityRuns, job)
     const task = (record && worktreeOf(record)) ?? job.task ?? null
     const session = record && sessions[record.id]
     const stopped = stoppedJob(job)
@@ -176,9 +175,9 @@ export function chatAgentCards({
       record,
       job,
       row: workerStatus(job, sessions) === 'complete' ? 'finished' : 'worker',
-      role: known?.role ?? (job.resultKind === 'task' ? ROLE_LABELS.task : ROLE_LABELS.subBuilder),
-      roleKey: known?.roleKey ?? (job.resultKind === 'task' ? 'task' : 'subBuilder'),
-      detail: known?.detail || job.terminal.name,
+      role: known.role,
+      roleKey: known.roleKey,
+      detail: known.detail || job.terminal.name,
     }
   })
   const sessionCards = records
@@ -605,13 +604,34 @@ export function agentViewport(top = AGENT_CANVAS_INSET.top): Viewport {
   return { x: AGENT_CANVAS_INSET.left, y: top, zoom: 1 }
 }
 
-/**
- * Where Fit View goes from `view`: zoomed out just far enough to show every card with the lead
- * still at the top left, or back to the full-size anchor when `view` already does that. `right` is
- * what covers the canvas's right side.
- */
-export function agentFitToggle(
-  view: Viewport,
+const unmatchedJobRequest = (card: AgentCard) =>
+  card.job && !card.job.sessionId ? card.job.requestId || undefined : undefined
+const workerSessionRequest = (card: AgentCard) =>
+  !card.job && card.record?.metadata.componentId === WORKER_SCOPE
+    ? card.record.metadata.terminalId || undefined
+    : undefined
+
+/** Job and session cards can trade places as the session catalog catches up. */
+export function agentAdded(previous: readonly AgentCard[], next: readonly AgentCard[]) {
+  const ids = new Set(previous.flatMap((c) => [c.id, c.sessionId, c.job?.sessionId]))
+  const jobRequests = new Set(previous.map(unmatchedJobRequest).filter((id): id is string => !!id))
+  const workerRequests = new Set(
+    previous.map(workerSessionRequest).filter((id): id is string => !!id),
+  )
+  return next.some((c) => {
+    const session = c.sessionId ?? c.job?.sessionId
+    const jobRequest = unmatchedJobRequest(c)
+    const workerRequest = workerSessionRequest(c)
+    return (
+      !ids.has(c.id) &&
+      (!session || !ids.has(session)) &&
+      (!jobRequest || !workerRequests.has(jobRequest)) &&
+      (!workerRequest || !jobRequests.has(workerRequest))
+    )
+  })
+}
+
+export function agentFit(
   cards: readonly { x: number; y: number }[],
   canvas: { width: number; height: number },
   right = AGENT_CANVAS_INSET.right,
@@ -629,6 +649,23 @@ export function agentFitToggle(
       (canvas.height - top - AGENT_CANVAS_INSET.bottom) / height,
     ),
   )
+  return { ...anchor, zoom }
+}
+
+/**
+ * Where Fit View goes from `view`: zoomed out just far enough to show every card with the lead
+ * still at the top left, or back to the full-size anchor when `view` already does that. `right` is
+ * what covers the canvas's right side.
+ */
+export function agentFitToggle(
+  view: Viewport,
+  cards: readonly { x: number; y: number }[],
+  canvas: { width: number; height: number },
+  right = AGENT_CANVAS_INSET.right,
+  top = AGENT_CANVAS_INSET.top,
+): Viewport {
+  const anchor = agentViewport(top)
+  const { zoom } = agentFit(cards, canvas, right, top)
   const fitted =
     Math.abs(view.zoom - zoom) < 0.001 &&
     Math.abs(view.x - anchor.x) < 1 &&

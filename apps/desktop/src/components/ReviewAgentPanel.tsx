@@ -72,12 +72,12 @@ export default function ReviewAgentPanel({
   return (
     <section
       className="review-merge-terminal"
-      aria-label={isReview ? 'Review agent terminal' : 'Merge agent terminal'}
+      aria-label={isReview ? 'Reviewer terminal' : 'Merge terminal'}
       data-session={selected.id}
     >
       <header className={`terminal-tile-header health-${status.health}`}>
         <span className="status-dot" title={statusTitle(status)} />
-        <strong>{isReview ? 'Review agent' : 'Merge agent'}</strong>
+        <strong>{isReview ? 'Reviewer' : 'Merge'}</strong>
         <select
           aria-label="Agent session"
           title={selected.spec.cwd}

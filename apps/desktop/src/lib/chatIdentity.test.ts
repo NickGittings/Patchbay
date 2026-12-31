@@ -52,7 +52,7 @@ test('role follows durable team membership; a preset named after its provider is
   })
   expect(chatIdentity(scoped('@review'), [team], [run]).role).toBe('Reviewer')
   expect(chatIdentity(scoped('@plan')).role).toBe('Planner')
-  expect(chatIdentity(scoped('@merge')).title).toBe('Merge agent · Codex · Thorough coding')
+  expect(chatIdentity(scoped('@merge')).title).toBe('Merge · Codex · Thorough coding')
   expect(chatIdentity(scoped('@merge')).roleKey).toBe('merge')
   expect(chatIdentity(record('worker'), [team], [{ ...run, chatTeam: 'other' }]).roleKey).toBe(
     'builder',
@@ -61,7 +61,7 @@ test('role follows durable team membership; a preset named after its provider is
     chatIdentity(record('adopted'), [
       { ...team, scopes: { adopted: { generation: 1, components: [] } } },
     ]).role,
-  ).toBe('Sub-builder')
+  ).toBe('Builder')
 })
 
 test('agents outside any team take their role from the launch scope', () => {
@@ -127,6 +127,14 @@ test('quick-task worker jobs are labelled Task', () => {
     role: 'Task',
     roleKey: 'task',
   })
+  for (const state of ['launching', 'complete', 'failed'] as const) {
+    const job = { ...pendingTaskRun.jobs[0], state }
+    expect(chatIdentity(pendingWorker, [], [{ ...run, jobs: [job] }]).role).toBe('Task')
+    expect(
+      chatIdentity(pendingWorker, [], [{ ...run, jobs: [{ ...job, sessionId: 'different' }] }])
+        .role,
+    ).toBe('Sub-builder')
+  }
   const otherProject: SessionRecord = {
     ...pendingWorker,
     metadata: { ...pendingWorker.metadata, projectId: 'other' },
