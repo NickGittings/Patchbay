@@ -5,7 +5,13 @@ vi.mock('./ipc', async (original) => ({
   agentModels: vi.fn(),
 }))
 import { useStore } from '../store'
-import { REVIEW_SCOPE, type DeviceManifest, type SessionRecord, type SessionState } from '../types'
+import {
+  MERGE_SCOPE,
+  REVIEW_SCOPE,
+  type DeviceManifest,
+  type SessionRecord,
+  type SessionState,
+} from '../types'
 import {
   listsModels,
   loadModels,
@@ -167,6 +173,12 @@ test('a rejection names the role, model and provider', () => {
   } as SessionRecord
   const session = { status: { modelRejected: 'It may not exist.' } } as SessionState
   expect(rejectionText(record, session)).toMatch(/^Reviewer can't use model ‘x’ \(Claude\): It may/)
+  expect(
+    rejectionText(
+      { ...record, metadata: { ...record.metadata, componentId: MERGE_SCOPE } },
+      session,
+    ),
+  ).toMatch(/^Merge can't use model ‘x’ \(Claude\): It may/)
   expect(
     rejectionText({ ...record, spec: { purpose: 'chat' } } as unknown as SessionRecord, session),
   ).toMatch(/^Lead can't/)

@@ -447,6 +447,8 @@ export function useTaskRuns(id: string) {
 }
 function loadArchivedTasks(id: string, refresh = false) {
   if (!refresh && archiveReads.has(id)) return
+  const pendingAtStart = useChatTeams.getState().awaitingArchive?.[id]
+  const requested = pendingAtStart?.length ? new Set(pendingAtStart.map((r) => r.id)) : undefined
   const token = Symbol()
   archiveReads.set(id, token)
   void invoke<ProviderRun[]>('archived_task_runs', { projectId: id })
@@ -455,15 +457,20 @@ function loadArchivedTasks(id: string, refresh = false) {
       const s = useChatTeams.getState()
       const known = new Set(mergeRuns(s.archivedTasks[id], s.runs[id]).map((r) => r.id))
       const added = runs.filter((r) => !known.has(r.id))
-      if (!added.length) return
+      const addedIds = new Set(added.map((r) => r.id))
+      const prevPending = s.awaitingArchive?.[id] ?? []
+      const nextPending = prevPending.filter(
+        (r) => !known.has(r.id) && !addedIds.has(r.id) && !requested?.has(r.id),
+      )
+      const pendingChanged = nextPending.length !== prevPending.length
+      if (!added.length && !pendingChanged) return
       useChatTeams.setState({
-        awaitingArchive: {
-          ...s.awaitingArchive,
-          [id]: (s.awaitingArchive?.[id] ?? []).filter((r) => !added.some((a) => a.id === r.id)),
-        },
-        archivedTasks: { ...s.archivedTasks, [id]: mergeRuns(added, s.archivedTasks[id]) },
+        ...(pendingChanged ? { awaitingArchive: { ...s.awaitingArchive, [id]: nextPending } } : {}),
+        ...(added.length
+          ? { archivedTasks: { ...s.archivedTasks, [id]: mergeRuns(added, s.archivedTasks[id]) } }
+          : {}),
       })
-      return routeCompletedTaskResults(id, s.teams[id] ?? [], added)
+      if (added.length) return routeCompletedTaskResults(id, s.teams[id] ?? [], added)
     })
     .catch(() => {
       if (archiveReads.get(id) === token) archiveReads.delete(id)
@@ -486,13 +493,18 @@ export function setChatRuns(id: string, runs: ProviderRun[], teams?: ChatTeam[])
         .filter((j) => j.resultKind === 'task')
         .map((j) => (j.state === 'complete' ? j : { ...j, state: 'failed', stopped: true })),
     }))
+  const prevPending = s.awaitingArchive?.[id]
+  const superseded = new Set([...hot, ...carried.map((r) => r.id)])
+  const keptPending = prevPending?.filter((r) => !superseded.has(r.id))
+  const pendingChanged = !!prevPending && keptPending!.length !== prevPending.length
 
   useChatTeams.setState({
     teams: teams ? { ...s.teams, [id]: teams } : s.teams,
     runs: { ...s.runs, [id]: runs },
-    awaitingArchive: pending.length
-      ? { ...s.awaitingArchive, [id]: mergeRuns(s.awaitingArchive?.[id], pending) }
-      : s.awaitingArchive,
+    awaitingArchive:
+      pending.length || pendingChanged
+        ? { ...s.awaitingArchive, [id]: mergeRuns(keptPending, pending) }
+        : s.awaitingArchive,
     archivedTasks: carried.length
       ? { ...s.archivedTasks, [id]: mergeRuns(s.archivedTasks[id], carried) }
       : s.archivedTasks,

@@ -799,8 +799,9 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   }, [frameGraph, reducedMotion, detailsOpen])
   const fit = useCallback(
     (toggle: boolean) => {
-      if (!canvas.current) return
+      if (!canvas.current) return false
       const { clientWidth: width, clientHeight: height } = canvas.current
+      if (!width || !height) return false
       const args = [
         positions,
         { width, height },
@@ -810,15 +811,37 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
       const view = toggle ? agentFitToggle(getViewport(), ...args) : agentFit(...args)
       userMoved.current = view.zoom < 1
       void setViewport(view, { duration: 0 })
+      return true
     },
     [positions, detailsOpen, top, getViewport, setViewport],
   )
   const membership = useRef({ projectId, cards: shown.cards })
-  useEffect(() => {
+  const syncMembership = useCallback(() => {
     const previous = membership.current
-    membership.current = { projectId, cards: shown.cards }
-    if (previous.projectId === projectId && agentAdded(previous.cards, shown.cards)) fit(false)
+    if (
+      previous.projectId !== projectId ||
+      !agentAdded(previous.cards, shown.cards) ||
+      fit(false)
+    ) {
+      membership.current = { projectId, cards: shown.cards }
+    }
   }, [projectId, shown.cards, fit])
+  const syncMembershipRef = useRef(syncMembership)
+  useEffect(() => {
+    syncMembershipRef.current = syncMembership
+  })
+  useEffect(() => {
+    syncMembership()
+  }, [syncMembership])
+  useEffect(() => {
+    const element = canvas.current
+    if (!element) return
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth && element.clientHeight) syncMembershipRef.current()
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
   const { dismissAssignment } = work
   const dismiss = useCallback(
     (card: AgentCard) => {

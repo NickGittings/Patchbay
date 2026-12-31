@@ -1,6 +1,7 @@
 import { terminalStatus } from './display'
 import type { TaskWorkspace, FlowNode } from '../store'
 import { chatRoleKey, ROLE_LABELS } from './chatIdentity'
+import { sessionRole } from './sessionList'
 import { taskRuns, type useChatTeams } from './chatTeams'
 import {
   MAP_SCOPE,
@@ -91,7 +92,7 @@ export function retainedTerminal(
     retained: true,
   }
 }
-/** Live and finished Build tiles share Chat's launch and job identity. */
+/** Live and finished Build tiles share Chat's launch and job identity, keeping detection and extension labels. */
 export function tileLabel(
   { sid, componentId, label, terminal }: TaskTerminal,
   record?: SessionRecord,
@@ -108,7 +109,11 @@ export function tileLabel(
     coordination?.teams[projectId],
     coordination && taskRuns(projectId, coordination),
   )
-  return label ? `${ROLE_LABELS[key]} · ${label}` : ROLE_LABELS[key]
+  const role =
+    key === 'agent' && record?.spec?.purpose !== 'chat'
+      ? sessionRole(session.metadata).role
+      : ROLE_LABELS[key]
+  return label ? `${role} · ${label}` : role
 }
 
 export function finished(session?: SessionState) {

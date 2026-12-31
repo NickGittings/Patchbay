@@ -5,6 +5,8 @@ import {
   MERGE_SCOPE,
   PLAN_SCOPE,
   REVIEW_SCOPE,
+  SCAN_SCOPE,
+  STACK_AGENT_TERMINAL,
   TASK_ROOT_SCOPE,
   WORKER_SCOPE,
   sessionId,
@@ -17,10 +19,14 @@ import { foldsTile, retainedTerminal, taskTerminals, tileLabel } from './taskTer
 const agent: TerminalSpec = { id: 'agent', name: 'Claude', command: 'claude', kind: 'agent' }
 const shell: TerminalSpec = { id: 'shell', name: 'Shell', command: 'zsh', kind: 'shell' }
 const nodes = [{ id: 'api', data: { name: 'API', terminals: [agent] } }] as unknown as FlowNode[]
-const metadata = (componentId: string, branch?: string) =>
+const metadata = (
+  componentId: string,
+  extra: Partial<SessionRecord['metadata']> = {},
+  spec: Partial<SessionRecord['spec']> = {},
+) =>
   ({
     id: 'sid',
-    spec: { command: 'claude', cwd: '/p' },
+    spec: { command: 'claude', cwd: '/p', ...spec },
     metadata: {
       projectId: 'p',
       projectRoot: '/p',
@@ -30,8 +36,8 @@ const metadata = (componentId: string, branch?: string) =>
       name: agent.name,
       kind: agent.kind,
       adapter: null,
-      branch,
       conversationId: null,
+      ...extra,
     },
   }) as SessionRecord
 const retained = (componentId: string, terminal = agent) =>
@@ -95,6 +101,37 @@ test('the lead takes priority over the root launch role', () => {
 test('terminals that are not agents get no role label', () => {
   expect(tileLabel(root(shell))).toBeUndefined()
   expect(tileLabel(retained(REVIEW_SCOPE, shell))).toBeUndefined()
+})
+
+test.each([
+  [MAP_SCOPE, 'deps', 'Dependencies'],
+  [MAP_SCOPE, STACK_AGENT_TERMINAL, 'Stack'],
+  [SCAN_SCOPE, 'scan', 'Scan'],
+])('non-implementing %s agent (%s) keeps its specific tile label %s', (scope, id, role) => {
+  const term = { ...agent, id }
+  const entry = { ...retained(scope, term), sid: sessionId(scope, id, null, 'p') }
+  expect(tileLabel(entry)).toBe(role)
+  expect(tileLabel(entry, { ...metadata(scope, { terminalId: id }), id: entry.sid })).toBe(role)
+})
+
+test('extension agents keep the Extension label, and plain chat agents stay Agent', () => {
+  const rootEntry = root(agent)
+  expect(
+    tileLabel(rootEntry, {
+      ...metadata(TASK_ROOT_SCOPE, { extensionId: 'docker' }),
+      id: rootEntry.sid,
+    }),
+  ).toBe('Extension')
+  const compEntry = retained('api')
+  expect(
+    tileLabel(compEntry, { ...metadata('api', { extensionId: 'docker' }), id: compEntry.sid }),
+  ).toBe('Extension · API')
+  expect(
+    tileLabel(rootEntry, {
+      ...metadata(TASK_ROOT_SCOPE, {}, { purpose: 'chat' }),
+      id: rootEntry.sid,
+    }),
+  ).toBe('Agent')
 })
 
 const runtime = (componentId: string, taskId: string | null = null) => ({

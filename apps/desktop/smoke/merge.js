@@ -231,7 +231,7 @@
     reviewForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     reviewForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     const reviewSid = await until('review session panel', () => {
-      const el = visible('[aria-label="Review agent terminal"]')
+      const el = visible('[aria-label="Reviewer terminal"]')
       return el?.dataset.session
     })
     await until('review findings written without modifying the worktree', () =>
@@ -451,7 +451,7 @@
     await mergeAnyway('integration')
     submit()
     submit() // Repeated submit must produce a single launch.
-    await until('merge terminal', () => visible('[aria-label="Merge agent terminal"]'))
+    await until('merge terminal', () => visible('[aria-label="Merge terminal"]'))
     assert(
       document
         .querySelector('select[aria-label="Agent session"]')

@@ -38,6 +38,7 @@ const render = () =>
   renderToStaticMarkup(createElement(FinishedTerminals, { entries: [entry], onDiscard: vi.fn() }))
 
 beforeEach(() => {
+  chat.teams = {}
   chat.runs = {}
   chat.archivedTasks = {}
   store.sessions = { worker: { running: false, exitCode: 0 } }

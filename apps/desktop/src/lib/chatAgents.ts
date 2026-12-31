@@ -1,5 +1,5 @@
 import type { Viewport } from '@xyflow/react'
-import { REVIEW_SCOPE, type SessionRecord, type SessionState } from '../types'
+import { REVIEW_SCOPE, WORKER_SCOPE, type SessionRecord, type SessionState } from '../types'
 import { bootstrapFailureText } from './chat'
 import { actionRows, planSummary, turnProgress, turnSteps } from './activity'
 import { abandonedJobs, failedJob, stoppedJob, workerStatus } from './chatProgress'
@@ -604,12 +604,30 @@ export function agentViewport(top = AGENT_CANVAS_INSET.top): Viewport {
   return { x: AGENT_CANVAS_INSET.left, y: top, zoom: 1 }
 }
 
+const unmatchedJobRequest = (card: AgentCard) =>
+  card.job && !card.job.sessionId ? card.job.requestId || undefined : undefined
+const workerSessionRequest = (card: AgentCard) =>
+  !card.job && card.record?.metadata.componentId === WORKER_SCOPE
+    ? card.record.metadata.terminalId || undefined
+    : undefined
+
 /** Job and session cards can trade places as the session catalog catches up. */
 export function agentAdded(previous: readonly AgentCard[], next: readonly AgentCard[]) {
   const ids = new Set(previous.flatMap((c) => [c.id, c.sessionId, c.job?.sessionId]))
+  const jobRequests = new Set(previous.map(unmatchedJobRequest).filter((id): id is string => !!id))
+  const workerRequests = new Set(
+    previous.map(workerSessionRequest).filter((id): id is string => !!id),
+  )
   return next.some((c) => {
     const session = c.sessionId ?? c.job?.sessionId
-    return !ids.has(c.id) && (!session || !ids.has(session))
+    const jobRequest = unmatchedJobRequest(c)
+    const workerRequest = workerSessionRequest(c)
+    return (
+      !ids.has(c.id) &&
+      (!session || !ids.has(session)) &&
+      (!jobRequest || !workerRequests.has(jobRequest)) &&
+      (!workerRequest || !jobRequests.has(workerRequest))
+    )
   })
 }
 

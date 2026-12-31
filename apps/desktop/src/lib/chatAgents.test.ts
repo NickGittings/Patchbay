@@ -1089,10 +1089,30 @@ test('only new agents trigger fitting, including a replacement at the same count
   const a = card({ id: 'job:a' })
   const live = card({ ...a, sessionId: 'live', working: true, detail: 'updated', worktree: 't' })
   const session = card({ id: 'session:live', sessionId: 'live' })
+  const unmatchedJob = card({ id: 'job:req', job: job('req', 'running', { requestId: 'req-1' }) })
+  const workerSession = card({
+    id: 'session:worker',
+    sessionId: 'worker',
+    record: record('worker', { componentId: WORKER_SCOPE, terminalId: 'req-1' }),
+  })
+  const nonWorkerSession = card({
+    id: 'session:other',
+    sessionId: 'other',
+    record: record('other', { terminalId: 'req-1' }),
+  })
+  const recordedJob = card({
+    id: 'job:recorded',
+    sessionId: 'other-session',
+    job: job('recorded', 'running', { sessionId: 'other-session', requestId: 'req-1' }),
+  })
   const b = card({ id: 'job:b' })
   expect(agentAdded([a], [live])).toBe(false)
   expect(agentAdded([live], [session])).toBe(false)
   expect(agentAdded([session], [live])).toBe(false)
+  expect(agentAdded([unmatchedJob], [workerSession])).toBe(false)
+  expect(agentAdded([workerSession], [unmatchedJob])).toBe(false)
+  expect(agentAdded([unmatchedJob], [nonWorkerSession])).toBe(true)
+  expect(agentAdded([recordedJob], [workerSession])).toBe(true)
   expect(agentAdded([a, b], [b, live])).toBe(false)
   expect(agentAdded([a, b], [a])).toBe(false)
   expect(agentAdded([a], [a, b])).toBe(true)

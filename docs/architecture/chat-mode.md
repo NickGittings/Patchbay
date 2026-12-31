@@ -362,7 +362,7 @@ them as Task. Jobs match within the project by session ID or, when absent, by th
 recorded as the worker terminal ID. Headers, the drawer and the composer use `chatIdentity`'s
 `title` (role · provider · preset), omitting a preset named after its provider. Opening a
 Sub-builder terminal changes the drawer identity while the composer continues to address its recipient.
-Build view terminal tiles share those role labels and include the component name when available.
+Build view terminal tiles share those role labels and include the component name when available; when `chatRoleKey` returns `agent` for a non-chat session, `tileLabel` (`taskTerminals.ts`) falls back to `sessionRole` so `Dependencies`, `Stack`, `Scan` and `Extension` keep their specific labels.
 
 The project folder has the one persistent chat team. Its saved `selectedAgent` becomes its lead when
 coordination is initialized; existing conversations migrate paused, preserving their history and
@@ -454,10 +454,11 @@ confirmed, raises a fixed notice with Open Sessions.
 **Agents** sits beside Map / Stories in Navigation and beside Map / Stories / Changes in Chat, and shows every worktree's agents (see One lead per project)
 (`AgentCanvas` has its own React Flow store and preserves the map's viewport).
 `chatAgents.ts` `chatAgentCards` lists the team's undismissed
-assignments and every other running agent of this chat. If a worker session arrives while its
-assignment still reads as pending, `matchesWorker` links it by the project's `@worker` terminal ID,
-which core sets to the launch request ID. The assignment keeps its card and role and shows Starting
-once the session runs. The recorded session ID takes precedence as soon as the run refreshes.
+assignments and every other running agent of this chat. `assignmentRecord` (`displayJob` in
+`chatIdentity.ts`) matches a job to a session in the same project by `sessionId` when recorded, or
+else by `requestId` against a `WORKER_SCOPE` record's `terminalId` regardless of `job.state`. The
+assignment keeps its card and role and shows Starting once the session runs. The recorded session ID
+takes precedence as soon as the run refreshes.
 `agentSnippet` picks each card's line (input
 wait, failure, recent steps, summary, instructions, last reply) and `agentLayout` places the lead at
 the top left. Worktree columns start directly below it and extend right in one row. Each column
@@ -473,7 +474,7 @@ column and its spine clear of the zoom controls at full size and when fitted. Pa
 or tall stacks, or use **Fit View** (`agentFitToggle`): it zooms out as far as `AGENT_MIN_ZOOM` to
 show every card with the lead still at the top left, and a second click returns to the anchor.
 While Agents is open, a new card triggers the same fit even after a pan or with details open.
-The fit leaves room for the minimap and details. Attaching a session to a job, changing status,
+The fit leaves room for the details panel and canvas insets, while the minimap dodges or hides via `agentMinimapOffset`. Attaching a session to a job, changing status,
 moving lanes and removing cards do not trigger a fit. Keyboard focus on a card outside the canvas
 insets, or behind the open details, pans just far enough to show
 it (`agentReveal`) and, like a manual pan, stops automatic framing. The lead is joined to each agent whose work

@@ -2599,3 +2599,94 @@ test('a running or paused quick task that vanishes between polls reloads archive
   await vi.waitFor(() => expect(taskRuns(id)).toEqual([archivedRun]))
   expect(call).toHaveBeenCalledTimes(2)
 })
+
+test('awaitingArchive drops entries omitted by a refresh read, superseded, or already known', async () => {
+  const { setChatRuns, taskRuns } = await import('./chatTeams')
+  const { forgetCoordination } = await import('./chatRevisions')
+  const id = 'compact-prune'
+  forgetCoordination(id)
+  const call = vi.mocked((await import('@tauri-apps/api/core')).invoke)
+  const run = (runId: string, state = 'running') =>
+    ({
+      id: runId,
+      state,
+      jobs: [{ id: 'j', resultKind: 'task', state: 'running' }],
+    }) as never
+
+  // Omitted by refresh read: the entry pending at read start is pruned, later entries stay.
+  let finishOmitted!: (runs: unknown[]) => void
+  call.mockReset().mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishOmitted = resolve
+    }),
+  )
+  setChatRuns(id, [run('vanished')])
+  setChatRuns(id, [])
+  expect(useChatTeams.getState().awaitingArchive?.[id]?.map((r) => r.id)).toEqual(['vanished'])
+  useChatTeams.setState((s) => ({
+    awaitingArchive: {
+      ...s.awaitingArchive,
+      [id]: [...(s.awaitingArchive?.[id] ?? []), run('added-mid-read', 'stopped')],
+    },
+  }))
+  finishOmitted([])
+  await vi.waitFor(() =>
+    expect(useChatTeams.getState().awaitingArchive?.[id]?.map((r) => r.id)).toEqual([
+      'added-mid-read',
+    ]),
+  )
+
+  // Already present in archivedTasks when archived_task_runs returns it: stale entry is pruned.
+  forgetCoordination(id)
+  let finishKnown!: (runs: unknown[]) => void
+  call.mockReset().mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishKnown = resolve
+    }),
+  )
+  const knownArchived = run('already-archived', 'complete')
+  setChatRuns(id, [run('already-archived')])
+  setChatRuns(id, [])
+  useChatTeams.setState((s) => ({
+    archivedTasks: { ...s.archivedTasks, [id]: [knownArchived] },
+  }))
+  finishKnown([knownArchived])
+  await vi.waitFor(() => expect(useChatTeams.getState().awaitingArchive?.[id]).toEqual([]))
+  expect(taskRuns(id)).toEqual([knownArchived])
+
+  // Reappearing in hot runs prunes awaitingArchive immediately.
+  forgetCoordination(id)
+  call.mockReset().mockReturnValueOnce(new Promise(() => {}))
+  setChatRuns(id, [run('back-again')])
+  setChatRuns(id, [])
+  expect(useChatTeams.getState().awaitingArchive?.[id]?.map((r) => r.id)).toEqual(['back-again'])
+  setChatRuns(id, [run('back-again')])
+  expect(useChatTeams.getState().awaitingArchive?.[id]).toEqual([])
+})
+
+test('a non-refresh archive read after a failed refresh prunes omitted awaitingArchive entries', async () => {
+  const { setChatRuns } = await import('./chatTeams')
+  const { forgetCoordination } = await import('./chatRevisions')
+  const id = 'compact-prune-retry'
+  forgetCoordination(id)
+  const call = vi.mocked((await import('@tauri-apps/api/core')).invoke)
+  const run = (runId: string) =>
+    ({
+      id: runId,
+      state: 'running',
+      jobs: [{ id: 'j', resultKind: 'task', state: 'running' }],
+    }) as never
+
+  call.mockReset().mockRejectedValueOnce(new Error('transient'))
+  setChatRuns(id, [run('vanished')])
+  setChatRuns(id, [])
+  expect(call).toHaveBeenCalledTimes(1)
+  expect(useChatTeams.getState().awaitingArchive?.[id]?.map((r) => r.id)).toEqual(['vanished'])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(useChatTeams.getState().awaitingArchive?.[id]?.map((r) => r.id)).toEqual(['vanished'])
+
+  call.mockResolvedValueOnce([])
+  setChatRuns(id, [], [])
+  expect(call).toHaveBeenCalledTimes(2)
+  await vi.waitFor(() => expect(useChatTeams.getState().awaitingArchive?.[id]).toEqual([]))
+})
