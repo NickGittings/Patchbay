@@ -216,6 +216,18 @@ test('the run panel exposes autonomous decisions and recovery attempts in Simple
   expect(html).toContain('relaunch the stage')
 })
 
+test('an imported autonomous run never claims automatic merge even if mode is still auto in memory', () => {
+  mock.state.auto = {
+    ...mock.state.auto!,
+    autonomous: true,
+    importedFrom: 'patchbay.github-issues',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+  }
+  const html = renderToStaticMarkup(createElement(AutoPanel, { onIntegrations: () => {} }))
+  expect(html).toContain('Merge approval required')
+  expect(html).not.toContain('Automatic merge after review')
+})
+
 test('the run’s stages read as Chat’s, with fixing as a pass inside Review', () => {
   mock.state.auto = { ...mock.state.auto!, stage: 'fix' }
   const html = renderToStaticMarkup(createElement(AutoPanel, { onIntegrations: () => {} }))

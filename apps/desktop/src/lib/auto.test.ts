@@ -7517,6 +7517,50 @@ test('auto.onDidChange reports storyId on startAuto and across resumeAuto before
   }
 })
 
+test('imported tracker runs never merge automatically on start, gate, or resume', async () => {
+  load()
+  const { nextStep } = await import('./auto')
+  const importedRun: AutoRun = {
+    runId: 'r-imported',
+    status: 'running',
+    stage: 'mergeGate',
+    goal: 'Imported story',
+    importedFrom: 'patchbay.github-issues',
+    effort: 'standard',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    device: 'codex',
+    round: 0,
+    log: [],
+    reviewedHead: 'head',
+  }
+  expect(nextStep(importedRun)).toMatchObject({
+    stage: 'mergeGate',
+    status: 'waitingOnYou',
+  })
+
+  await startAuto('p', 't', {
+    goal: 'Imported story',
+    importedFrom: 'patchbay.github-issues',
+    effort: 'light',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    device: 'codex',
+  })
+  expect(autoRun('p', 't')?.merge.mode).toBe('ask')
+
+  // Simulate an older in-memory imported run with merge.mode: 'auto' pausing at mergeGate, then resuming.
+  setRun({
+    stage: 'mergeGate',
+    status: 'paused',
+    pauseKind: 'restored',
+    importedFrom: 'patchbay.github-issues',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    reviewedHead: 'head',
+  })
+  await resumeAuto('p', 't')
+  expect(autoRun('p', 't')?.merge.mode).toBe('ask')
+  expect(autoRun('p', 't')?.stage).not.toBe('merge')
+})
+
 test.each([false, true])(
   'a refused model pauses without recovery, naming it (autonomous: %s)',
   async (autonomous) => {

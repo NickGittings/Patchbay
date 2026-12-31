@@ -136,6 +136,7 @@ import { reconcileFreshSessions, startTerminal } from './sessions'
 
 import {
   EFFORT,
+  automaticMerge,
   incompleteChecks,
   hasActionFailures,
   hasValidationFailures,
@@ -449,8 +450,8 @@ export function nextStep(
     case 'review':
       return reviewDecision(run, findings)
     case 'mergeGate':
-      // Automatic merge covers only a branch Auto saw reviewed.
-      return run.merge.mode === 'ask' || !run.reviewedHead
+      // Automatic merge covers only a branch Auto saw reviewed, never an imported tracker story.
+      return !automaticMerge(run) || !run.reviewedHead
         ? {
             stage: 'mergeGate',
             status: 'waitingOnYou',
@@ -483,7 +484,7 @@ export function nextStep(
  */
 function needsValidation(snapshot: AutoSnapshot, run: AutoRun) {
   return (
-    run.merge.mode === 'auto' &&
+    automaticMerge(run) &&
     validates(run) &&
     (run.validationHead !== snapshot.source.head ||
       !run.validation ||
@@ -1212,6 +1213,7 @@ export async function startAuto(projectId: string, task: string | null, settings
     const { storyId, runId: _runId, ...baseSettings } = settings
     const run: AutoRun = {
       ...baseSettings,
+      ...(baseSettings.importedFrom ? { merge: { ...baseSettings.merge, mode: 'ask' } } : {}),
       continueReview: continueReview(useStore.getState().workspaceSettings),
       fixChosen:
         settings.fixChosen ||
@@ -2210,6 +2212,9 @@ async function resume(
       reviewRound: kept.length ? run.reviewRound : undefined,
       // A run restored from before branches were recorded adopts its worktree's.
       branch: run.branch ?? snapshot.source.branch,
+      ...(run.importedFrom && run.merge.mode === 'auto'
+        ? { merge: { ...run.merge, mode: 'ask' } }
+        : {}),
       // Resume cannot grant approval that a skip or redirect deliberately withheld.
       reviewedHead:
         run.stage === 'mergeGate' && !run.reviewedHead ? undefined : mergeableHead(snapshot, run),
@@ -4266,7 +4271,7 @@ async function drive(projectId: string, task: string | null) {
       assertMergeDestination(run.merge.destinationBranch, snapshot.source, snapshot.branches)
     if (
       (run.stage === 'mergeGate' || run.stage === 'merge') &&
-      run.merge.mode === 'auto' &&
+      automaticMerge(run) &&
       needsValidation(snapshot, run)
     ) {
       patch(
@@ -4397,7 +4402,7 @@ async function drive(projectId: string, task: string | null) {
       const incomplete = missing.length
         ? `Validation incomplete: ${missing.join(', ')} did not run`
         : ''
-      if (incomplete && !failures && run.merge.mode === 'auto' && !inPlace(run)) {
+      if (incomplete && !failures && automaticMerge(run) && !inPlace(run)) {
         patch(projectId, task, validation)
         const reload = checks.some((check) => check.reloadRequired)
           ? ' Reload extensions before retrying.'

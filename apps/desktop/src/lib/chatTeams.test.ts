@@ -44,6 +44,10 @@ vi.mock('./stories', () => ({
     title: 'Import',
     components: [],
   })),
+  findStoryWithBoard: vi.fn(async (_project: string, id: string) => {
+    const story = { id, title: 'Import', components: [] }
+    return { story, board: [story] }
+  }),
   storyGoal: vi.fn(() => 'Import\n\n- [ ] Works'),
   importedSource: vi.fn((story: { source?: unknown }) => story.source),
   linkAutoStory: vi.fn(async () => {}),
@@ -1487,7 +1491,7 @@ test('a story whose Auto settings fail in the background still returns to the ba
   const saved = mockRequestDriver('startAuto', { story: 's1', newWorktree: true })
   saved.requests![0].state = 'running'
   saved.requests![0].result = JSON.stringify({ task: 'wt', story: 's1', branch: 'import-2' })
-  vi.mocked(stories.findStory).mockRejectedValue(new Error('Unknown story s1'))
+  vi.mocked(stories.findStoryWithBoard).mockRejectedValue(new Error('Unknown story s1'))
   await refreshChatTeams('p')
   await vi.waitFor(() => expect(saved.requests![0].state).toBe('failed'))
   expect(stories.updateStory).toHaveBeenLastCalledWith('p', 's1', { task: '' })

@@ -43,7 +43,7 @@ test('a blank goal or destination is inferred again rather than kept', () => {
   expect(savedAutoDraft({ ...draft, goal: ' Goal ' }).goal).toBe(' Goal ')
 })
 
-test('replacing a stopped imported-story run keeps its importedFrom taint', () => {
+test('replacing a stopped imported-story run keeps its importedFrom taint and asks before merging', () => {
   const replacement = replacementAutoDraft(
     {
       runId: 'r1',
@@ -52,7 +52,7 @@ test('replacing a stopped imported-story run keeps its importedFrom taint', () =
       goal: 'Tracker issue',
       importedFrom: 'patchbay.github-issues',
       effort: 'standard',
-      merge: { mode: 'ask', destinationBranch: 'main' },
+      merge: { mode: 'auto', destinationBranch: 'main' },
       device: 'claude',
       round: 0,
       log: [],
@@ -61,6 +61,7 @@ test('replacing a stopped imported-story run keeps its importedFrom taint', () =
     'r1',
   )
   expect(replacement.importedFrom).toBe('patchbay.github-issues')
+  expect(replacement.mode).toBe('ask')
 })
 
 test.each([

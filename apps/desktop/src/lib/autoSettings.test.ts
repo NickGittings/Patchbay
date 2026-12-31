@@ -2,6 +2,8 @@ import { expect, test } from 'vitest'
 import {
   AUTO_DEFAULTS,
   formatEffectiveDefaults,
+  keptMergeGateFields,
+  mergeImportedAutoDefaults,
   normalizeAutoDefaults,
   readAutoDefaults,
   resolveAutoDefaults,
@@ -52,4 +54,57 @@ test('explicit app-wide defaults resolve across both modes and ignore invalid en
     }),
   ).toEqual({})
   expect(normalizeAutoDefaults({ maxRounds: -1, validate: true })).toEqual({ validate: true })
+})
+
+test('imported auto defaults cannot weaken severity floor or validation for local auto-merge', () => {
+  expect(
+    mergeImportedAutoDefaults(
+      { severityFloor: 'low', validate: true },
+      { effort: 'light', maxRounds: 2, severityFloor: 'critical', validate: false },
+    ),
+  ).toEqual({ effort: 'light', maxRounds: 2, severityFloor: 'low', validate: true })
+  expect(
+    keptMergeGateFields(
+      { severityFloor: 'low', validate: true },
+      { effort: 'light', severityFloor: 'critical', validate: false },
+    ),
+  ).toEqual(['severityFloor', 'validate'])
+
+  // Lowering effort alone must not weaken inherited floor or validation.
+  expect(mergeImportedAutoDefaults({ effort: 'thorough' }, { effort: 'light' })).toEqual({
+    effort: 'light',
+    severityFloor: 'low',
+    validate: true,
+  })
+  // Empty/null imports cannot drop stricter local settings or Full view's stricter default.
+  expect(mergeImportedAutoDefaults({ severityFloor: 'medium', validate: true }, null)).toEqual({
+    severityFloor: 'medium',
+    validate: true,
+  })
+  expect(mergeImportedAutoDefaults({}, { effort: 'light' })).toEqual({
+    effort: 'light',
+    severityFloor: 'medium',
+    validate: true,
+  })
+  // Stricter or unrelated imports pass through without adding extra fields.
+  expect(mergeImportedAutoDefaults({}, { maxRounds: 2 })).toEqual({ maxRounds: 2 })
+  expect(
+    mergeImportedAutoDefaults(
+      { severityFloor: 'high', validate: false },
+      { severityFloor: 'medium', validate: true },
+    ),
+  ).toEqual({ severityFloor: 'medium', validate: true })
+  expect(
+    keptMergeGateFields(
+      { severityFloor: 'high', validate: false },
+      { severityFloor: 'medium', validate: true },
+    ),
+  ).toEqual([])
+  // Unknown keys inside autoDefaults (such as chatAutoMerge) are dropped.
+  expect(
+    mergeImportedAutoDefaults(
+      { severityFloor: 'high' },
+      { chatAutoMerge: false, severityFloor: 'critical' },
+    ),
+  ).toEqual({ severityFloor: 'high' })
 })

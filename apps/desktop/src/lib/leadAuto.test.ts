@@ -963,6 +963,79 @@ describe('prepare Advanced and merge settings', () => {
     useStore.setState({ workspaceSettings: {} })
   })
 
+  test('lead-started automatic-merge runs cannot disable validation from user defaults', async () => {
+    project([], run({ merge: { mode: 'auto', destinationBranch: 'main' } }), 'lead', true)
+    useStore.setState({
+      workspaceSettings: { chatAutoMerge: true, autoDefaults: { validate: true } },
+    })
+    expect((await prepared({ overrides: { validate: false } })).settings).toMatchObject({
+      merge: { mode: 'auto' },
+      overrides: { validate: true },
+      defaultOverrides: ['severityFloor', 'validate'],
+    })
+    expect((await prepared({ effort: 'light' })).settings).toMatchObject({
+      effort: 'light',
+      overrides: { validate: true, severityFloor: 'high' },
+      defaultOverrides: ['severityFloor', 'validate'],
+    })
+
+    // Implicit validation from default effort (standard/thorough in Chat, or Full view's default).
+    useStore.setState({
+      workspaceSettings: { chatAutoMerge: true, autoDefaults: { effort: 'standard' } },
+    })
+    expect((await prepared({ effort: 'light' })).settings).toMatchObject({
+      effort: 'light',
+      overrides: { severityFloor: 'medium', validate: true },
+      defaultOverrides: ['severityFloor', 'validate'],
+    })
+    expect((await prepared({ overrides: { validate: false } })).settings).toMatchObject({
+      overrides: { severityFloor: 'medium', validate: true },
+      defaultOverrides: ['severityFloor', 'validate'],
+    })
+
+    project([], run({ merge: { mode: 'auto', destinationBranch: 'main' } }), 'lead', false)
+    useStore.setState({ workspaceSettings: { chatAutoMerge: true } })
+    expect((await prepared({ effort: 'light' })).settings).toMatchObject({
+      effort: 'light',
+      overrides: { severityFloor: 'medium', validate: true },
+      defaultOverrides: ['severityFloor', 'validate'],
+    })
+    expect((await prepared({ overrides: { validate: false } })).settings).toMatchObject({
+      overrides: { severityFloor: 'medium', validate: true },
+      defaultOverrides: ['severityFloor', 'validate'],
+    })
+
+    // Lead may opt back out of automatic merge, or enable validation when user defaults turn it off.
+    expect(
+      (await prepared({ merge: { mode: 'ask' }, overrides: { validate: false } })).settings,
+    ).toMatchObject({
+      merge: { mode: 'ask' },
+      overrides: { validate: false },
+    })
+    useStore.setState({
+      workspaceSettings: { chatAutoMerge: true, autoDefaults: { validate: false } },
+    })
+    expect((await prepared({ overrides: { validate: true } })).settings).toMatchObject({
+      merge: { mode: 'auto' },
+      overrides: { severityFloor: 'medium', validate: true },
+      defaultOverrides: ['severityFloor'],
+    })
+    // A previous explicit `validate: true` stays explicit rather than being marked default-copied.
+    project(
+      [],
+      run({ overrides: { validate: true }, merge: { mode: 'ask', destinationBranch: 'main' } }),
+      'lead',
+      false,
+    )
+    useStore.setState({
+      workspaceSettings: { chatAutoMerge: true, autoDefaults: { validate: true } },
+    })
+    const kept = (await prepared({})).settings
+    expect(kept.overrides).toMatchObject({ validate: true, severityFloor: 'medium' })
+    expect(kept.defaultOverrides).not.toContain('validate')
+    useStore.setState({ workspaceSettings: {} })
+  })
+
   test('applies every override the lead names in Chat', async () => {
     project([], undefined, 'lead', true)
     const overrides = { maxRounds: 2, severityFloor: 'low', validate: false }
@@ -1033,6 +1106,83 @@ describe('prepare Advanced and merge settings', () => {
       overrides: { severityFloor: 'high' },
       defaultOverrides: ['severityFloor'],
     })
+    useStore.setState({ workspaceSettings: {} })
+  })
+
+  test('imported stories and stories with imported descendants never get automatic merge from chatAutoMerge', async () => {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const importedDirect = story({
+      id: 'imported-direct',
+      title: 'Imported issue',
+      description: '',
+      acceptance: [],
+      source: { extension: 'patchbay.github-issues', externalId: '1' },
+    })
+    const parentFeature = story({
+      id: 'parent-feature',
+      kind: 'feature',
+      title: 'Feature with imported child',
+      description: '',
+      acceptance: [],
+    })
+    const importedChild = story({
+      id: 'imported-child',
+      parent: 'parent-feature',
+      title: 'Imported child',
+      description: '',
+      acceptance: [],
+      source: { extension: 'patchbay.linear', externalId: 'LIN-2' },
+    })
+    const allStories = [importedDirect, parentFeature, importedChild]
+    vi.mocked(invoke).mockImplementation(async (cmd) => (cmd === 'story_list' ? allStories : []))
+    useStore.setState({ workspaceSettings: { chatAutoMerge: true } })
+
+    for (const [id, extension] of [
+      ['imported-direct', 'patchbay.github-issues'],
+      ['parent-feature', 'patchbay.linear'],
+    ] as const) {
+      project(allStories, undefined, 'lead', true)
+      const result = await prepared({ story: id, newWorktree: true })
+      expect(result.settings).toMatchObject({
+        importedFrom: extension,
+        autonomous: false,
+        resumeOnUsageReset: false,
+        merge: { mode: 'ask', destinationBranch: '' },
+      })
+      expect(result.settings.defaultOverrides).toBeUndefined()
+    }
+    // Stale store snapshot missing the imported descendant on disk still taints the run and
+    // supplies the fresh board's text to the goal.
+    project([parentFeature], undefined, 'lead', true)
+    const staleResult = await prepared({ story: 'parent-feature', newWorktree: true })
+    expect(staleResult.settings).toMatchObject({
+      importedFrom: 'patchbay.linear',
+      autonomous: false,
+      resumeOnUsageReset: false,
+      merge: { mode: 'ask', destinationBranch: '' },
+    })
+    expect(staleResult.settings.goal).toContain('Imported child')
+    expect(staleResult.settings.defaultOverrides).toBeUndefined()
+
+    // Replacement run in the same worktree without `story` preserves `previous.importedFrom`
+    // and refuses automatic merge and unattended flags.
+    project(
+      [],
+      run({
+        importedFrom: 'patchbay.github-issues',
+        merge: { mode: 'ask', destinationBranch: 'main' },
+      }),
+      'lead',
+      true,
+    )
+    const replacement = await prepared({ autonomous: true, resumeOnUsageReset: true })
+    expect(replacement.settings).toMatchObject({
+      importedFrom: 'patchbay.github-issues',
+      autonomous: false,
+      resumeOnUsageReset: false,
+      merge: { mode: 'ask', destinationBranch: 'main' },
+    })
+    expect(replacement.settings.defaultOverrides).toBeUndefined()
     useStore.setState({ workspaceSettings: {} })
   })
 

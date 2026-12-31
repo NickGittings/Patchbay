@@ -39,6 +39,7 @@ import {
 import Dialog from '../Dialog'
 import { autoDraftKey, autoDrafts, replacementAutoDraft } from '../../lib/autoDrafts'
 import {
+  automaticMerge,
   canContinueAuto,
   canOverrideValidation,
   overrideMessage,
@@ -355,7 +356,7 @@ export default function AutoPanel({
                 Autonomous execution ·{' '}
                 {inPlace(run)
                   ? 'In place, no merge'
-                  : run.merge.mode === 'auto'
+                  : automaticMerge(run)
                     ? 'Automatic merge after review'
                     : 'Merge approval required'}
               </small>

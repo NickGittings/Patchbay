@@ -528,6 +528,28 @@ test('deleting a merged worktree still completes its task context on the project
   )
 })
 
+test('onlyIfUnused rejection does not persist a replacement task onto a job without job.task', async () => {
+  vi.mocked(mergeCleanup).mockClear()
+  vi.mocked(gitWorktrees).mockResolvedValue([])
+  useStore.setState({ tasks: [{ id: 'wt-replacement', worktree: request.source } as Task] })
+  const untrackedJob = {
+    id: 'untracked-merge',
+    projectId: 'p',
+    request,
+    sessionId: 'session',
+    startedMs: 1,
+    auto: true,
+    task: undefined,
+    handled: false,
+  }
+  useStore.setState({ workspaceSettings: { mergeCleanupJobs: [untrackedJob] } })
+  await expect(deleteMergedWork(untrackedJob, { spare: [] })).rejects.toThrow(
+    'the source worktree no longer belongs to the original task',
+  )
+  expect(cleanupJobs()[0].task).toBeUndefined()
+  expect(mergeCleanup).not.toHaveBeenCalled()
+})
+
 const decidingJob = async (lead = false) => {
   useStore.setState({
     workspaceSettings: { autoWorktreeCleanup: true },
@@ -690,6 +712,70 @@ test('explicit Auto deletion checks ownership even when automatic cleanup is off
   expect(mergeCleanup).not.toHaveBeenCalled()
   expect(controlTeam).toHaveBeenCalledOnce()
 })
+
+test('decideCleanup keeps on ownership mismatch without reading replacement task stories', async () => {
+  const job = await decidingJob()
+  vi.mocked(storyList).mockClear()
+  vi.mocked(storyList).mockResolvedValue([
+    {
+      id: 's-other',
+      kind: 'story',
+      task: 'replacement',
+      title: 'Other',
+      status: 'planned',
+    } as Story,
+  ])
+  useStore.setState({
+    tasks: [{ id: 'replacement', worktree: request.source } as Task],
+  })
+  const decision = await decideCleanup(job)
+  expect(decision).toEqual({
+    decided: true,
+    action: 'keep',
+    reason: 'the source worktree no longer belongs to the original task',
+  })
+  expect(storyList).not.toHaveBeenCalled()
+})
+
+test('decideCleanup keeps when job.task is missing even if another task owns the source path', async () => {
+  const job = await decidingJob()
+  vi.mocked(storyList).mockClear()
+  useStore.setState({
+    workspaceSettings: {
+      autoWorktreeCleanup: true,
+      mergeCleanupJobs: [{ ...job, task: undefined }],
+    },
+    tasks: [{ id: 'replacement', worktree: request.source } as Task],
+  })
+  const decision = await decideCleanup(cleanupJobs()[0])
+  expect(decision).toEqual({
+    decided: true,
+    action: 'keep',
+    reason: 'the source worktree could not be identified',
+  })
+  expect(storyList).not.toHaveBeenCalled()
+})
+
+test.each(unlisted)(
+  'a TOCTOU ownership mismatch in settleDecidedCleanup is kept, never unverified, after %s gitWorktrees',
+  async (_case, listing) => {
+    const job = await decidingJob()
+    vi.mocked(gitWorktrees).mockImplementation(listing)
+    const decision = await decideCleanup(job)
+    expect(decision).toEqual({ decided: true, action: 'delete' })
+    // Worktree reassigned between decideCleanup and deleteMergedWork.
+    useStore.setState({
+      tasks: [{ id: 'replacement', worktree: request.source } as Task],
+    })
+    await settleDecidedCleanup(job, decision as Extract<typeof decision, { decided: true }>)
+    expect(useStore.getState().message).toBe(
+      'Kept worktree feature: the source worktree no longer belongs to the original task',
+    )
+    expect(cleanupJobs()[0].handled).toBe(true)
+    expect(cleanupJobs()[0].unverified).toBeUndefined()
+    expect(mergeCleanup).not.toHaveBeenCalled()
+  },
+)
 
 test('a second story saved on the board keeps the worktree, even once it is done', async () => {
   const other = { id: 's2', title: 'Other', kind: 'story', task: 'task', status: 'planned' }

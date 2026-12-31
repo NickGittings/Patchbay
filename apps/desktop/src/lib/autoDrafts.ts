@@ -85,7 +85,7 @@ export function replacementAutoDraft(run: AutoRun, stoppedRunId: string): AutoDr
         ([key]) => !run.defaultOverrides?.some((k) => k === key),
       ),
     ),
-    mode: run.merge.mode,
+    mode: run.importedFrom ? 'ask' : run.merge.mode,
     cleanup: defaultKeep ? undefined : cleanup,
     destination: run.merge.destinationBranch || undefined,
     picked: Object.fromEntries(

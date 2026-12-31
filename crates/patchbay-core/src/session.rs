@@ -110,17 +110,17 @@ fn destination_blocker(status: &crate::status::SessionStatus) -> Option<&'static
     match agent.state {
         AgentState::Working => Some("is still working"),
         AgentState::NeedsInput => Some("is waiting for input"),
-        // As for reviewer_busy, ignore the final prompt redraw after a legacy review.
-        AgentState::Review
-            if agent.authoritative
-                || status.last_output_ms.unwrap_or(0) <= agent.since_ms.saturating_add(2000) =>
-        {
-            None
+        AgentState::Review | AgentState::Idle | AgentState::Ended if agent.authoritative => None,
+        AgentState::Review | AgentState::Idle | AgentState::Ended => {
+            Some("has no confirmed end of turn")
         }
-        AgentState::Review => Some("has produced output since reporting completion"),
-        AgentState::Idle | AgentState::Ended if agent.authoritative => None,
-        AgentState::Idle | AgentState::Ended => Some("has no confirmed end of turn"),
     }
+}
+
+/// An agent that stopped between the running check and its status snapshot no longer blocks.
+fn agent_destination_blocker(live: Option<&crate::pty::Snapshot>) -> Option<&'static str> {
+    let live = live.filter(|s| s.running)?;
+    destination_blocker(&live.status)
 }
 
 /// Chat sends only at a hook-confirmed end of turn.
@@ -2187,9 +2187,10 @@ impl Service {
                     let reason = if !r.spec.exclusive_cwd && r.metadata.kind == TerminalKind::Agent
                     {
                         let live = self.pty.summary(&r.id);
-                        match live.as_ref().filter(|s| s.running) {
-                            Some(s) => destination_blocker(&s.status)?,
-                            None => "has no live status",
+                        if self.pending_submission(&r.id, live.as_ref()) {
+                            "is receiving a prompt"
+                        } else {
+                            agent_destination_blocker(live.as_ref())?
                         }
                     } else {
                         "is running"
@@ -2923,6 +2924,54 @@ impl Service {
             restart_context,
         )
     }
+    /// The running or starting exclusive session (merge agent) reserving a non-`Chat` session's
+    /// folder. Submitted prompts must wait so an open agent cannot resume editing while the merge
+    /// runs; raw manual terminal input (`Request::Write`) cannot be intercepted here.
+    fn destination_reservation(&self, id: &str) -> Option<String> {
+        let (cwd, running) = {
+            let records = self.records.lock().unwrap();
+            let target = records.get(id)?;
+            if target.spec.exclusive_cwd || target.spec.purpose == crate::pty::LaunchPurpose::Chat {
+                return None;
+            }
+            let cwd = target.spec.cwd.clone();
+            let running = records
+                .values()
+                .find(|r| {
+                    r.id != id
+                        && r.spec.exclusive_cwd
+                        && self.pty.is_running(&r.id)
+                        && folders_overlap(&cwd, &r.spec.cwd)
+                })
+                .map(|r| r.metadata.name.clone());
+            (cwd, running)
+        };
+        running.or_else(|| {
+            self.spawning
+                .lock()
+                .unwrap()
+                .values()
+                .find(|r| r.exclusive && folders_overlap(&cwd, &r.cwd))
+                .map(|r| r.name.clone())
+        })
+    }
+    fn pending_submission(&self, id: &str, live: Option<&crate::pty::Snapshot>) -> bool {
+        let Some(live) = live.filter(|s| s.running) else {
+            return false;
+        };
+        self.submissions
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|(g, since)| {
+                *g == live.generation
+                    && live
+                        .status
+                        .agent
+                        .as_ref()
+                        .is_none_or(|a| a.since_ms <= *since)
+            })
+    }
     fn submit_prompt(
         &self,
         client: &str,
@@ -2952,22 +3001,12 @@ impl Service {
                 snapshot.chat_startup != Some(crate::status::ChatStartup::Pending),
                 "Lead startup is pending; no message was sent"
             );
-            if !force
-                && !reserved
-                && self
-                    .submissions
-                    .lock()
-                    .unwrap()
-                    .get(&id)
-                    .is_some_and(|(g, since)| {
-                        *g == generation
-                            && snapshot
-                                .status
-                                .agent
-                                .as_ref()
-                                .is_none_or(|a| a.since_ms <= *since)
-                    })
-            {
+            if let Some(name) = self.destination_reservation(&id) {
+                bail!(
+                    "{WORKTREE_BUSY} by “{name}”; wait for it to finish or stop it before sending a prompt here"
+                );
+            }
+            if !force && !reserved && self.pending_submission(&id, Some(&snapshot)) {
                 bail!("A message already owns this ready prompt; wait for the next turn");
             }
             if force {
@@ -2991,15 +3030,28 @@ impl Service {
             .snapshot_with(&id, 0)
             .and_then(|s| s.status.agent.map(|a| a.since_ms))
             .unwrap_or(0);
-        self.submissions
+        let previous = self
+            .submissions
             .lock()
             .unwrap()
             .insert(id.clone(), (generation, since));
+        let restore = || {
+            let mut submissions = self.submissions.lock().unwrap();
+            if let Some(prev) = previous {
+                submissions.insert(id.clone(), prev);
+            } else {
+                submissions.remove(&id);
+            }
+        };
         std::thread::sleep(PROMPT_SUBMIT_DELAY);
-        check(true).map_err(PastedPrompt)?;
-        self.pty
-            .write_generation(&id, generation, b"\r")
-            .map_err(PastedPrompt)?;
+        // Serialize the final reservation check and Enter write with Service::start admission so
+        // a merge agent cannot claim the checkout between check(true) and sending `\r`.
+        let _admission = self.admission.lock().unwrap();
+        let result = check(true).and_then(|()| self.pty.write_generation(&id, generation, b"\r"));
+        if let Err(error) = result {
+            restore();
+            return Err(PastedPrompt(error).into());
+        }
         Ok(())
     }
     fn handle(self: &Arc<Self>, client: &str, request: Request) -> Result<serde_json::Value> {
@@ -7215,10 +7267,41 @@ mod tests {
         agent.authoritative = false;
         status.last_output_ms = Some(3000);
         assert!(destination_blocker(&status).is_some());
+        // Even within 2s of the report, an unconfirmed review cannot free a merge destination.
         status.last_output_ms = Some(20);
-        assert_eq!(destination_blocker(&status), None);
+        assert_eq!(
+            destination_blocker(&status),
+            Some("has no confirmed end of turn")
+        );
+        status.agent.as_mut().unwrap().authoritative = true;
         status.stopped = true;
         assert!(destination_blocker(&status).is_some());
+        // If an agent stops between `is_running` and `summary`, it no longer blocks a merge.
+        assert_eq!(agent_destination_blocker(None), None);
+        let stopped = crate::pty::Snapshot {
+            chat_startup: None,
+            launch_directory: None,
+            truncated: false,
+            data: Vec::new(),
+            end: 0,
+            generation: 1,
+            running: false,
+            exit_code: Some(0),
+            started_ms: 1,
+            exited_ms: Some(2),
+            status: SessionStatus::default(),
+            activity: Vec::new(),
+            progress: Vec::new(),
+            last_reply: None,
+            replies: Vec::new(),
+            notice: None,
+        };
+        assert_eq!(agent_destination_blocker(Some(&stopped)), None);
+        let running = crate::pty::Snapshot {
+            running: true,
+            ..stopped
+        };
+        assert!(agent_destination_blocker(Some(&running)).is_some());
     }
 
     #[cfg(unix)]
@@ -7347,11 +7430,47 @@ mod tests {
         let mut ordinary = spec.clone();
         ordinary.exclusive_cwd = false;
         ordinary.cwd = nested;
+        // An unconfirmed status-file `review` cannot free the destination.
         second.kind = TerminalKind::Agent;
+        second.name = "Unconfirmed task".into();
+        second.terminal_id = "unconfirmed".into();
+        let mut unconfirmed = ordinary.clone();
+        unconfirmed.command = r#"echo review > "$PATCHBAY_STATUS_FILE"; sleep 30"#.into();
+        let unconfirmed_id = service
+            .start("unconfirmed".into(), second.clone(), unconfirmed)
+            .unwrap();
+        wait_for("unconfirmed report", || {
+            service
+                .pty
+                .summary(&unconfirmed_id)
+                .is_some_and(|s| s.status.agent.is_some())
+        });
+        let refused_unconfirmed = service
+            .start(
+                "blocked-by-unconfirmed".into(),
+                metadata.clone(),
+                spec.clone(),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused_unconfirmed.contains("“Unconfirmed task” has no confirmed end of turn"),
+            "{refused_unconfirmed}"
+        );
+        service.pty.stop(&unconfirmed_id);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while service.pty.is_running(&unconfirmed_id) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // A hook-confirmed finished agent may stay open at the destination.
         second.name = "Finished task".into();
         second.terminal_id = "finished".into();
         let mut finished = ordinary.clone();
-        finished.command = r#"echo review > "$PATCHBAY_STATUS_FILE"; sleep 30"#.into();
+        finished
+            .env
+            .insert(crate::agent_hooks::PROVIDER_ENV.into(), "claude".into());
+        finished.command = r#"printf '{"session":"%s","generation":%s,"provider":"claude","sequence":1,"atMs":5,"event":"UserPromptSubmit","conversation":"12345678-1234-1234-1234-123456789012","turn":"t1"}' "$PATCHBAY_REPORT_SESSION" "$PATCHBAY_REPORT_GENERATION" > "$PATCHBAY_REPORT_DIR/00000000000000000001.json"; printf '{"session":"%s","generation":%s,"provider":"claude","sequence":2,"atMs":10,"event":"Stop","conversation":"12345678-1234-1234-1234-123456789012","turn":"t1","reply":"Done"}' "$PATCHBAY_REPORT_SESSION" "$PATCHBAY_REPORT_GENERATION" > "$PATCHBAY_REPORT_DIR/00000000000000000002.json"; sleep 30"#.into();
         let finished_id = service
             .start("reported".into(), second.clone(), finished)
             .unwrap();
@@ -7400,9 +7519,82 @@ mod tests {
         lead.purpose = crate::pty::LaunchPurpose::Chat;
         let lead_id = service.start("chat-lead".into(), second, lead).unwrap();
         let merge_id = service
-            .start("beside-the-lead".into(), metadata, spec)
+            .start("beside-the-lead".into(), metadata.clone(), spec.clone())
             .unwrap();
+        // While the merge reserves the destination, prompts cannot restart an open non-Chat agent
+        // there, whereas Chat's lead stays reachable (it only hits readiness, not the reservation).
+        let finished_gen = service.snapshot(&finished_id).unwrap().generation;
+        service.claim("client", finished_id.clone(), "viewer".into(), true);
+        let prompt_err = service
+            .submit_prompt(
+                "client",
+                finished_id.clone(),
+                "viewer".into(),
+                finished_gen,
+                "Keep editing".into(),
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            prompt_err.starts_with(WORKTREE_BUSY) && prompt_err.contains("“Exclusive”"),
+            "{prompt_err}"
+        );
+        let lead_gen = service.snapshot(&lead_id).unwrap().generation;
+        service.claim("client", lead_id.clone(), "viewer".into(), true);
+        let lead_err = service
+            .submit_prompt(
+                "client",
+                lead_id.clone(),
+                "viewer".into(),
+                lead_gen,
+                "Status?".into(),
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(!lead_err.starts_with(WORKTREE_BUSY), "{lead_err}");
+        // Failing check(true) under the reservation must not leave a stale submission entry.
+        assert!(
+            service
+                .submissions
+                .lock()
+                .unwrap()
+                .get(&finished_id)
+                .is_none()
+        );
         service.pty.stop(&merge_id);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while service.pty.is_running(&merge_id) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Submitting a prompt to an open non-Chat agent blocks a merge launch before the
+        // agent's UserPromptSubmit hook updates its status.
+        service
+            .submit_prompt(
+                "client",
+                finished_id.clone(),
+                "viewer".into(),
+                finished_gen,
+                "Keep editing".into(),
+                false,
+            )
+            .unwrap();
+        let blocked_by_prompt = service
+            .start("blocked-by-prompt".into(), metadata.clone(), spec.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            blocked_by_prompt.contains("“Finished task” is receiving a prompt"),
+            "{blocked_by_prompt}"
+        );
+        // Once the submission is cleared (or a new turn supersedes it), the merge can start.
+        service.submissions.lock().unwrap().remove(&finished_id);
+        let merge_after_clear = service
+            .start("after-prompt-clear".into(), metadata, spec)
+            .unwrap();
+        service.pty.stop(&merge_after_clear);
         assert!(service.pty.is_running(&finished_id));
         service.pty.stop(&finished_id);
         service.pty.stop(&lead_id);

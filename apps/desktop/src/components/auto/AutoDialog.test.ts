@@ -20,6 +20,9 @@ vi.mock('react', async (original) => ({
   useEffect: (effect: import('react').EffectCallback) => {
     hooks.effects.push(effect)
   },
+  useMemo: (fn: () => unknown) => fn(),
+  useId: () => 'test-id',
+  useContext: (ctx: { _currentValue?: unknown }) => ctx._currentValue,
 }))
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({ label: 'main' }),
@@ -48,7 +51,13 @@ vi.mock('../../lib/auto', async () => ({
   startAuto: vi.fn(),
 }))
 vi.mock('../../lib/autoWorktree', () => ({ seedAutoTask: vi.fn() }))
-vi.mock('../../lib/stories', () => ({ linkAutoStory: vi.fn() }))
+vi.mock('../../lib/ipc', () => ({
+  storyList: vi.fn(async () => []),
+}))
+vi.mock('../../lib/stories', async (original) => ({
+  ...(await original<typeof import('../../lib/stories')>()),
+  linkAutoStory: vi.fn(),
+}))
 vi.mock('../../lib/simpleActions', () => ({ logSimple: vi.fn() }))
 import { beforeEach, expect, test, vi } from 'vitest'
 import { createElement } from 'react'
@@ -200,4 +209,235 @@ test('Chat Auto dialog hides Advanced normally but keeps it when replacing a run
   expect(replacement).toContain(
     '<input type="checkbox" role="switch" checked=""/>Validate after implementation and fixes',
   )
+})
+
+test.each([false, true])(
+  'AutoDialog disables automatic merge for imported stories and imported descendants (simple=%s)',
+  (simple) => {
+    const parent = {
+      id: 'parent',
+      kind: 'feature' as const,
+      parent: null,
+      title: 'Parent',
+      description: '',
+      acceptance: [],
+      components: [],
+      task: null,
+      autoRunId: null,
+      status: 'backlog' as const,
+      createdMs: 1,
+      updatedMs: 1,
+      order: 0,
+    }
+    const child = {
+      ...parent,
+      id: 'child',
+      kind: 'story' as const,
+      parent: 'parent',
+      source: { extension: 'patchbay.github-issues', externalId: '42' },
+    }
+    useStore.setState({
+      stories: [parent, child],
+      extensions: useStore.getInitialState().extensions,
+    })
+    autoDrafts.set(autoDraftKey(undefined, null), {
+      ...emptyAutoDraft(),
+      story: 'parent',
+      mode: 'auto',
+    })
+    const html = renderToStaticMarkup(
+      createElement(AutoDialog, { simple, onIntegrations: () => {} }),
+    )
+    expect(html).toContain(
+      '<input type="checkbox" role="switch" disabled=""/>Merge automatically after review',
+    )
+    expect(html).toContain('Imported tracker stories always ask before merging.')
+  },
+)
+
+test('AutoDialog refreshes the saved board so a stale store snapshot cannot miss an imported descendant', async () => {
+  const { storyList } = await import('../../lib/ipc')
+  const parent = {
+    id: 'parent',
+    kind: 'feature' as const,
+    parent: null,
+    title: 'Parent',
+    description: '',
+    acceptance: [],
+    components: [],
+    task: null,
+    autoRunId: null,
+    status: 'backlog' as const,
+    createdMs: 1,
+    updatedMs: 1,
+    order: 0,
+  }
+  const child = {
+    ...parent,
+    id: 'child',
+    kind: 'story' as const,
+    parent: 'parent',
+    source: { extension: 'patchbay.github-issues', externalId: '99' },
+  }
+  useStore.getState().loadProject({
+    projectId: 'p',
+    root: '/p',
+    name: 'Project',
+    schemaVersion: 4,
+    components: [],
+    links: [],
+  })
+  useStore.setState({
+    stories: [parent],
+    extensions: useStore.getInitialState().extensions,
+  })
+  vi.mocked(storyList).mockResolvedValue([parent, child])
+  vi.mocked(autoSnapshot).mockResolvedValue({
+    source: { path: '/p', branch: 'feature', head: 'abc', current: true, main: true },
+    worktrees: [{ path: '/p', branch: 'feature', head: 'abc', current: true, main: true }],
+    branches: ['feature', 'main'],
+    base: 'main',
+    goal: 'Parent',
+    plan: '',
+    planMark: '',
+    proposal: false,
+    changedComponents: [],
+    hasChanges: true,
+    findings: null,
+    freshness: 'none',
+    outcome: 'notMerged',
+    agents: [],
+    inPlace: false,
+    baseInputs: '',
+  })
+  vi.mocked(inferStage).mockReturnValue({ stage: 'plan', status: 'running', reason: 'Plan' })
+  autoDrafts.set(autoDraftKey('p', null), {
+    ...emptyAutoDraft(),
+    story: 'parent',
+    mode: 'auto',
+    autonomous: true,
+  })
+  const render = () => {
+    hooks.cursor = 0
+    hooks.effects = []
+    return renderToStaticMarkup(createElement(AutoDialog, { onIntegrations: () => {} }))
+  }
+  render()
+  const cleanups = hooks.effects.map((effect) => effect())
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  cleanups.forEach((cleanup) => cleanup?.())
+  const html = render()
+  expect(html).toContain(
+    '<input type="checkbox" role="switch" disabled=""/>Merge automatically after review',
+  )
+  expect(html).toContain('Imported tracker stories always ask before merging.')
+  expect(html).toContain('I&#x27;ve read this goal and want agents to act on it without asking me')
+})
+
+test('in-place Start with a stale auto draft starts when a story is freshly discovered as imported', async () => {
+  const { startAuto, IN_PLACE_MERGE } = await import('../../lib/auto')
+  const { storyList } = await import('../../lib/ipc')
+  const parent = {
+    id: 'parent',
+    kind: 'feature' as const,
+    parent: null,
+    title: 'Parent',
+    description: '',
+    acceptance: [],
+    components: [],
+    task: null,
+    status: 'backlog' as const,
+    order: 0,
+    createdMs: 1,
+    updatedMs: 1,
+  }
+  const child = {
+    ...parent,
+    id: 'child',
+    kind: 'story' as const,
+    parent: 'parent',
+    title: 'Imported child',
+    source: { extension: 'patchbay.linear', externalId: 'LIN-9' },
+  }
+  useStore.getState().loadProject({
+    projectId: 'p',
+    root: '/p',
+    name: 'Project',
+    schemaVersion: 4,
+    components: [],
+    links: [],
+  })
+  useStore.setState({
+    stories: [parent],
+    extensions: useStore.getInitialState().extensions,
+  })
+  vi.mocked(storyList).mockResolvedValueOnce([parent]).mockResolvedValueOnce([parent, child])
+  vi.mocked(autoSnapshot).mockResolvedValue({
+    source: { path: '/p', branch: 'main', head: 'abc', current: true, main: true },
+    worktrees: [{ path: '/p', branch: 'main', head: 'abc', current: true, main: true }],
+    branches: ['main'],
+    base: 'main',
+    goal: 'Parent',
+    plan: '',
+    planMark: '',
+    proposal: false,
+    changedComponents: [],
+    hasChanges: true,
+    findings: null,
+    freshness: 'none',
+    outcome: 'notMerged',
+    agents: [],
+    inPlace: true,
+    baseInputs: '',
+  })
+  vi.mocked(inferStage).mockReturnValue({ stage: 'plan', status: 'running', reason: 'Plan' })
+  vi.mocked(startAuto).mockResolvedValue(undefined)
+  autoDrafts.set(autoDraftKey('p', null), {
+    ...emptyAutoDraft(),
+    story: 'parent',
+    mode: 'auto',
+    autonomous: false,
+  })
+  const render = () => {
+    hooks.cursor = 0
+    hooks.effects = []
+    return renderToStaticMarkup(createElement(AutoDialog, { onIntegrations: () => {} }))
+  }
+  render()
+  const cleanups = hooks.effects.map((effect) => effect())
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  cleanups.forEach((cleanup) => cleanup?.())
+
+  hooks.cursor = 0
+  hooks.effects = []
+  const tree = AutoDialog({ onIntegrations: () => {} }) as {
+    props: { children: unknown }
+  }
+  const findStart = (node: unknown): { props: { onClick?: () => void } } | undefined => {
+    if (!node || typeof node !== 'object') return undefined
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const found = findStart(item)
+        if (found) return found
+      }
+      return undefined
+    }
+    const el = node as { props?: { className?: string; onClick?: () => void; children?: unknown } }
+    if (el.props?.className === 'primary auto-start')
+      return el as { props: { onClick?: () => void } }
+    return findStart(el.props?.children)
+  }
+  const startButton = findStart(tree)
+  expect(startButton?.props.onClick).toBeTypeOf('function')
+  startButton!.props.onClick!()
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  expect(startAuto).toHaveBeenCalledWith(
+    'p',
+    null,
+    expect.objectContaining({
+      importedFrom: 'patchbay.linear',
+      merge: IN_PLACE_MERGE,
+    }),
+  )
+  expect(render()).not.toContain('always asks before merging')
 })

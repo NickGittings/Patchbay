@@ -429,7 +429,7 @@ const CLEANUPS: readonly MergeCleanup[] = ['ask', 'keep', 'delete']
 const MERGE_KEYS = ['mode', 'destinationBranch', 'cleanup'] as const
 const MERGE_HELP = `merge takes mode (ask), destinationBranch and cleanup (${CLEANUPS.join('|')})`
 
-/** The merge fields the lead named: optional approval, with optional destination and cleanup. */
+/** The merge fields the lead named: optional `mode: 'ask'`, `destinationBranch`, and `cleanup`. */
 function parseMerge(value: unknown): Partial<AutoRun['merge']> | undefined {
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'object' || Array.isArray(value))
@@ -538,10 +538,12 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
   if (fresh && typeof storyId !== 'string') throw new Error('newWorktree needs a story')
   // Loaded only for a story, the board's code and its imports aren't needed otherwise.
   const stories = typeof storyId === 'string' ? await import('./stories') : undefined
-  const story =
+  const foundStory =
     stories && typeof storyId === 'string'
-      ? await stories.findStory(team.projectId, storyId)
+      ? await stories.findStoryWithBoard(team.projectId, storyId)
       : undefined
+  const story = foundStory?.story
+  const savedStories = foundStory?.board
   const previous = workspaceOf(state, team.task).auto
   const { devices, agentRoles } = useStore.getState()
   if (requestedDevice !== undefined && !nonEmptyPreset(requestedDevice))
@@ -604,7 +606,13 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
   const keptByChoice = safeInherited.cleanup === 'keep' && safeInherited.keepChosen
   const baseMerge = decides && !keptByChoice ? undecided : safeInherited
   const workspace = useStore.getState().workspaceSettings
-  const automatic = chatAutoMergeEnabled(workspace) && explicitMerge?.mode !== 'ask'
+  // A tracker's text (on the story or any descendant, or carried over from a previous run on
+  // the same worktree) never runs unattended or merges automatically.
+  const importedFrom =
+    (story ? stories!.importedSource(story, savedStories)?.extension : undefined) ??
+    (!fresh ? previous?.importedFrom : undefined)
+  const automatic =
+    !importedFrom && chatAutoMergeEnabled(workspace) && explicitMerge?.mode !== 'ask'
   const appDefaults = resolveAutoDefaults(workspace, state.chatMode)
   const prevDefaults = new Set(previous?.defaultOverrides ?? [])
   // A fresh story worktree never inherits the lead worktree's overrides; on the same worktree,
@@ -628,15 +636,25 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
         }
       : undefined
   const defaultOverrides = (Object.keys(appDefaults.overrides) as (keyof EffortSettings)[]).filter(
-    (k) => !(automatic && k === 'severityFloor') && explicitOverrides?.[k] === undefined,
+    (k) =>
+      !(
+        automatic &&
+        (k === 'severityFloor' || (k === 'validate' && appDefaults.effective.validate))
+      ) && explicitOverrides?.[k] === undefined,
   )
   if (automatic) {
-    // Later entries are stricter. A lead-selected effort cannot lower the user's floor.
+    // Later entries are stricter. A lead-selected effort or override cannot weaken the user's floor
+    // or turn off validation enabled by the user's defaults.
     const floor = appDefaults.effective.severityFloor
     const selected = explicitOverrides?.severityFloor ?? prevOverrides?.severityFloor
     const useFloor = !selected || SEVERITIES.indexOf(selected) < SEVERITIES.indexOf(floor)
     mergedOverrides = { ...mergedOverrides, severityFloor: useFloor ? floor : selected }
     if (useFloor) defaultOverrides.push('severityFloor')
+    if (appDefaults.effective.validate) {
+      const selectedValidate = explicitOverrides?.validate ?? prevOverrides?.validate
+      mergedOverrides = { ...mergedOverrides, validate: true }
+      if (selectedValidate !== true) defaultOverrides.push('validate')
+    }
   }
   const view = useStore.getState()
   const offScreen = view.project?.id !== team.projectId || view.activeTask !== team.task
@@ -665,14 +683,9 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
       ? { resumeOnUsageReset: true }
       : {}),
     // A story's own text is the goal, as in the Auto panel, even beside a requested goal.
-    ...(story ? { goal: stories!.storyGoal(story, state.stories), storyId: story.id } : {}),
-    // A tracker's text (on the story or any descendant) never runs unattended.
-    ...(() => {
-      const imported = story ? stories!.importedSource(story, state.stories) : undefined
-      return imported
-        ? { importedFrom: imported.extension, autonomous: false, resumeOnUsageReset: false }
-        : {}
-    })(),
+    ...(story ? { goal: stories!.storyGoal(story, savedStories), storyId: story.id } : {}),
+    // A tracker's text (on the story or any descendant, or from the previous run) never runs unattended.
+    ...(importedFrom ? { importedFrom, autonomous: false, resumeOnUsageReset: false } : {}),
     device: resolved.device,
     agents: resolved.agents,
     ...(pickedAgents?.fix ? { fixChosen: true } : {}),
@@ -686,7 +699,7 @@ export async function prepare(team: ChatTeam, request: Workflow, options?: { cit
         ? { cited: options.cited }
         : verifyLeadConsent(team, instruction, 'Deleting the worktree after Auto merges')
       : undefined
-  return { state, fresh, story, stories, settings, explicitMerge, consent }
+  return { state, fresh, story, stories, savedStories, settings, explicitMerge, consent }
 }
 
 // Branches chosen for worktrees still being created, so concurrent starts never pick the same one.
@@ -840,14 +853,16 @@ async function storyBase(
 async function storyWorktree(team: ChatTeam, request: Workflow, run: LeadAutoRun) {
   const existing = projectStateOf(team.projectId)?.tasks.find((t) => t.branch === run.branch)
   if (existing) return existing.id
-  const { settings, story, stories, state } = await prepare(team, request, { cited: run.cited })
+  const { settings, story, stories, savedStories, state } = await prepare(team, request, {
+    cited: run.cited,
+  })
   const { createBackgroundTask } = await import('./tasks')
   try {
     const created = await createBackgroundTask(team.projectId, {
       title: story!.title,
       branch: run.branch!,
       base: await storyBase(team.projectId, request, settings.merge),
-      components: storyComponents(story!, state.stories, stories!.descendants),
+      components: storyComponents(story!, savedStories ?? state.stories, stories!.descendants),
     })
     return created.id
   } finally {

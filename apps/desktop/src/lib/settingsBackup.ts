@@ -9,7 +9,12 @@ import { READ_ONLY_LEAD } from './leadReadOnly'
 import { restoredNotifications } from './notificationSettings'
 import { restoredUsage } from './usageSettings'
 import { UPDATE_CHECK_SETTING } from './updates'
-import { AUTO_DEFAULTS } from './autoSettings'
+import {
+  AUTO_DEFAULTS,
+  chatAutoMergeEnabled,
+  keptMergeGateFields,
+  mergeImportedAutoDefaults,
+} from './autoSettings'
 import { listDevices } from './ipc'
 import { sharedChanged } from './sharedChanged'
 import { flushWorkspace, workspaceDocument, workspaceSaveBlocked } from './workspace'
@@ -55,16 +60,28 @@ interface SettingsState {
   workspaceSettings: Record<string, unknown>
 }
 
+const GATE_FIELD_LABELS = {
+  severityFloor: 'severity floor',
+  validate: 'validation default',
+} as const
+
 /** The store after importing `settings`: each preference in the file replaces the user's, and
- * everything else, including this machine's runtime state, stays as it is. */
+ * everything else, including this machine's runtime state, stays as it is. When automatic Chat
+ * merges are enabled locally, imported `autoDefaults` cannot weaken the local gate. */
 export function importedSettingsState(
   settings: Record<string, unknown>,
   current: Pick<SettingsState, 'workspaceSettings'>,
 ) {
   const has = (key: string) => Object.hasOwn(settings, key)
   const workspaceSettings = { ...current.workspaceSettings }
+  const autoMerge = chatAutoMergeEnabled(current.workspaceSettings)
   for (const key of PORTABLE_SETTINGS)
-    if (!STORE_FIELDS.has(key) && has(key)) workspaceSettings[key] = settings[key]
+    if (!STORE_FIELDS.has(key) && has(key)) {
+      workspaceSettings[key] =
+        key === AUTO_DEFAULTS && autoMerge
+          ? mergeImportedAutoDefaults(current.workspaceSettings[AUTO_DEFAULTS], settings[key])
+          : settings[key]
+    }
   return {
     workspaceSettings,
     ...(has('agentRoles') ? { agentRoles: restoredAgentRoles(settings.agentRoles) } : {}),
@@ -131,11 +148,20 @@ export async function importSettings() {
   const notes = importNotes(imported)
   const settings = imported.settings
   try {
+    const current = useStore.getState().workspaceSettings
+    const kept =
+      chatAutoMergeEnabled(current) && Object.hasOwn(settings, AUTO_DEFAULTS)
+        ? keptMergeGateFields(current[AUTO_DEFAULTS], settings[AUTO_DEFAULTS])
+        : []
     useStore.setState((s) => importedSettingsState(settings, s))
     const devices = await listDevices()
     useStore.getState().setDevices(devices)
     await flushWorkspace(true)
     sharedChanged(undefined)
+    if (kept.length)
+      notes.push(
+        `Kept stricter local ${kept.map((field) => GATE_FIELD_LABELS[field]).join(' and ')} for automatic Chat merges.`,
+      )
     const missing = missingPresets(useStore.getState(), devices)
     if (missing.length)
       notes.push(`Missing presets, reassign them in Agent roles: ${missing.join(', ')}.`)

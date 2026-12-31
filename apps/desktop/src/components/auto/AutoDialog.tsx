@@ -1,12 +1,19 @@
 import { WakePreferenceHint } from './UsageWake'
 import PanelSection, { PanelDetails } from '../PanelSection'
-import { importedSource, linkAutoStory, sourceName } from '../../lib/stories'
+import { findStoryWithBoard, importedSource, linkAutoStory, sourceName } from '../../lib/stories'
+import { storyList } from '../../lib/ipc'
 import { recordAutoControl } from '../../lib/stageRecord'
 import { useContext, useEffect, useId, useMemo, useState } from 'react'
 import ReviewerPicker from '../ReviewerPicker'
 import MergeFields from './MergeFields'
 import { useStore } from '../../store'
-import { AUTO_AGENT_ROLES, type AutoRun, type AutoStage, type Severity } from '../../types'
+import {
+  AUTO_AGENT_ROLES,
+  type AutoRun,
+  type AutoStage,
+  type Severity,
+  type Story,
+} from '../../types'
 import {
   autoSnapshot,
   AutoHooksRequired,
@@ -131,10 +138,35 @@ export default function AutoDialog({
   const [error, setError] = useState('')
   const stories = useStore((s) => s.stories)
   const extensions = useStore((s) => s.extensions)
+  const [savedBoard, setSavedBoard] = useState<{
+    projectId: string
+    storyId: string
+    board: Story[]
+  } | null>(null)
+  useEffect(() => {
+    if (!projectId || !draft.story) return
+    let cancelled = false
+    const storyId = draft.story
+    void storyList(projectId)
+      .then((board) => {
+        if (!cancelled) setSavedBoard({ projectId, storyId, board })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, draft.story])
   /** A goal from an imported story (or one with imported children, or a replaced imported run)
-   * came from the tracker. */
-  const selectedStory = draft.story ? stories.find((x) => x.id === draft.story) : undefined
-  const imported = selectedStory ? importedSource(selectedStory, stories) : undefined
+   * came from the tracker. Compare against the saved board so laggy polls never miss a taint. */
+  const board =
+    projectId &&
+    draft.story &&
+    savedBoard?.projectId === projectId &&
+    savedBoard.storyId === draft.story
+      ? savedBoard.board
+      : stories
+  const selectedStory = draft.story ? board.find((x) => x.id === draft.story) : undefined
+  const imported = selectedStory ? importedSource(selectedStory, board) : undefined
   const importedExtension = imported?.extension ?? draft.importedFrom
   const importKey = draft.story ?? (draft.importedFrom ? `imported:${draft.importedFrom}` : null)
   const [trustedKey, setTrustedKey] = useState<string | null>(null)
@@ -266,10 +298,11 @@ export default function AutoDialog({
       cancelled = true
     }
   }, [distinct, devices])
+  const effectiveMode = importedExtension ? 'ask' : mode
   const merge: AutoRun['merge'] = inPlaceSnapshot
     ? IN_PLACE_MERGE
     : {
-        mode,
+        mode: effectiveMode,
         destinationBranch: destination,
         ...(cleanupChoice && { cleanup: cleanupChoice }),
         ...(decidesCleanup && cleanupChoice === 'keep' && { keepChosen: true }),
@@ -455,7 +488,8 @@ export default function AutoDialog({
               head: inPlaceSnapshot.base,
             }
           }
-          mode={mode}
+          mode={effectiveMode}
+          autoDisabled={!!importedExtension}
           onMode={(mode) => edit({ mode })}
           cleanup={cleanupChoice ?? ''}
           decides={decidesCleanup}
@@ -592,30 +626,53 @@ export default function AutoDialog({
             Object.keys(appDefaults.overrides) as (keyof typeof appDefaults.overrides)[]
           ).filter((k) => autoOverrides(!showAdvanced, overrides)?.[k] === undefined)
           setStarting(true)
-          void startAuto(projectId, task, {
-            goal,
-            ...(pendingStory && task ? { storyId: pendingStory } : {}),
-            ...(importedExtension ? { importedFrom: importedExtension } : {}),
-            autonomous: draft.autonomous === true,
-            background: draft.background === true,
-            resumeOnUsageReset: draft.resumeOnUsageReset === true,
-            effort,
-            overrides: runOverrides,
-            ...(defaultOverrides.length ? { defaultOverrides } : {}),
-            merge,
-            device,
-            agents: runAgents,
-            fixChosen: !!picked.fix && picked.fix === runAgents.fix,
-            reviewers: reviewers.length > 1 ? reviewers : undefined,
-            scanners,
-            workers,
-            stage: stage || undefined,
-          })
-            .then(async () => {
-              await linkAutoStory(projectId, task, pendingStory)
-              autoDrafts.delete(draftKey)
-              void recordAutoControl(projectId, task, 'autopilot', null, simple ? 'chat' : 'manual')
+          void (async () => {
+            let launchImported = importedExtension
+            let launchMerge = merge
+            if (pendingStory) {
+              const { story: freshStory, board: freshBoard } = await findStoryWithBoard(
+                projectId,
+                pendingStory,
+              )
+              setSavedBoard({ projectId, storyId: pendingStory, board: freshBoard })
+              const freshImported = importedSource(freshStory, freshBoard)
+              if (freshImported) {
+                const alreadySeen = importedExtension === freshImported.extension
+                if (draft.autonomous === true && !(trustImported && alreadySeen))
+                  throw new Error(
+                    'This story includes tracker-imported content. Review the notice and confirm before running autonomously.',
+                  )
+                if (!inPlaceSnapshot && !alreadySeen && effectiveMode === 'auto')
+                  throw new Error(
+                    'This story includes tracker-imported content and always asks before merging. Review the notice and start again.',
+                  )
+                launchImported = freshImported.extension
+                launchMerge = inPlaceSnapshot ? IN_PLACE_MERGE : { ...merge, mode: 'ask' }
+              }
+            }
+            await startAuto(projectId, task, {
+              goal,
+              ...(pendingStory && task ? { storyId: pendingStory } : {}),
+              ...(launchImported ? { importedFrom: launchImported } : {}),
+              autonomous: draft.autonomous === true,
+              background: draft.background === true,
+              resumeOnUsageReset: draft.resumeOnUsageReset === true,
+              effort,
+              overrides: runOverrides,
+              ...(defaultOverrides.length ? { defaultOverrides } : {}),
+              merge: launchMerge,
+              device,
+              agents: runAgents,
+              fixChosen: !!picked.fix && picked.fix === runAgents.fix,
+              reviewers: reviewers.length > 1 ? reviewers : undefined,
+              scanners,
+              workers,
+              stage: stage || undefined,
             })
+            await linkAutoStory(projectId, task, pendingStory)
+            autoDrafts.delete(draftKey)
+            void recordAutoControl(projectId, task, 'autopilot', null, simple ? 'chat' : 'manual')
+          })()
             .catch((e) => setError(String(e)))
             .finally(() => setStarting(false))
         }}

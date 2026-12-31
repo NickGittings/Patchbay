@@ -13,6 +13,10 @@ export const CHAT_AUTO_MERGE = 'chatAutoMerge'
 export const chatAutoMergeEnabled = (settings: Record<string, unknown>) =>
   settings[CHAT_AUTO_MERGE] === true
 
+/** Whether a run may merge automatically without asking. Imported tracker stories never do. */
+export const automaticMerge = (run: Pick<AutoRun, 'merge' | 'importedFrom'>) =>
+  run.merge.mode === 'auto' && !run.importedFrom
+
 export const AUTO_DEFAULTS = 'autoDefaults'
 export const AUTO_EFFORTS = ['light', 'standard', 'thorough'] as const
 export const EFFORT_LABELS: Record<AutoRun['effort'], string> = {
@@ -181,6 +185,41 @@ export function resolveAutoDefaults(workspaceSettings: Record<string, unknown>, 
     overrides,
     effective: { ...EFFORT[effort], ...overrides },
   }
+}
+
+/** Preserve local severity floor and validation strictness when importing `autoDefaults`
+ * while automatic Chat merges are enabled, across both Chat and Full view baselines. */
+export function mergeImportedAutoDefaults(localRaw: unknown, importedRaw: unknown): AutoDefaults {
+  const local = readAutoDefaults({ [AUTO_DEFAULTS]: localRaw })
+  const imported = readAutoDefaults({ [AUTO_DEFAULTS]: importedRaw })
+  const out: AutoDefaults = { ...imported }
+  for (const simple of [false, true]) {
+    const localEffective = resolveAutoDefaults({ [AUTO_DEFAULTS]: local }, simple).effective
+    const nextEffective = resolveAutoDefaults({ [AUTO_DEFAULTS]: out }, simple).effective
+    if (
+      SEVERITIES.indexOf(nextEffective.severityFloor) <
+      SEVERITIES.indexOf(localEffective.severityFloor)
+    ) {
+      out.severityFloor = localEffective.severityFloor
+    }
+    if (localEffective.validate && !nextEffective.validate) {
+      out.validate = true
+    }
+  }
+  return out
+}
+
+/** Merge-gate fields kept stricter than the incoming `autoDefaults` on import. */
+export function keptMergeGateFields(
+  localRaw: unknown,
+  importedRaw: unknown,
+): ('severityFloor' | 'validate')[] {
+  const incoming = readAutoDefaults({ [AUTO_DEFAULTS]: importedRaw })
+  const applied = mergeImportedAutoDefaults(localRaw, importedRaw)
+  const kept: ('severityFloor' | 'validate')[] = []
+  if (applied.severityFloor !== incoming.severityFloor) kept.push('severityFloor')
+  if (applied.validate !== incoming.validate) kept.push('validate')
+  return kept
 }
 
 export function formatEffectiveDefaults(effort: AutoRun['effort'], effective: EffortSettings) {
