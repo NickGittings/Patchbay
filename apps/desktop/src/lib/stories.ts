@@ -18,7 +18,14 @@ import { roleDevice } from './agentRoles'
 import { autoDraftKey, autoDrafts, emptyAutoDraft } from './autoDrafts'
 import { autoRuns, autoWorkspace } from './autoState'
 import { finished, unfinished } from './autoSettings'
-import { storyCompleteAuto, storyList, storyReorder, storyUpdate, terminalSnapshot } from './ipc'
+import {
+  storyAutoLinks,
+  storyCompleteAuto,
+  storyList,
+  storyReorder,
+  storyUpdate,
+  terminalSnapshot,
+} from './ipc'
 import { stopAndWait } from './stopAndWait'
 import { startTerminal } from './sessions'
 import { recordPlannerStart } from './stageRecord'
@@ -668,8 +675,129 @@ export function newWorktreeForStory(projectId: string, story: Story) {
   })
 }
 
+export function autoSelection(board: Story[], ids: string[], projectId?: string) {
+  if (!ids.length || new Set(ids).size !== ids.length) throw new Error('Choose distinct stories')
+  const items = ids.map((id) => {
+    const item = board.find((s) => s.id === id)
+    if (!item || (ids.length > 1 && item.kind !== 'story')) throw new Error('Unknown story ' + id)
+    return item
+  })
+  const goal = items
+    .map((item, index) => (items.length > 1 ? `## ${index + 1}. ` : '') + storyGoal(item, board))
+    .join('\n\n')
+  const project = projectId ? projectOf(projectId) : null
+  const components = [...new Set(items.flatMap((item) => storyComponents(board, item)))].filter(
+    (id) => !project || project.components.some((c) => c.id === id),
+  )
+  const imported = items.map((item) => importedSource(item, board)).find(Boolean)
+  return { items, goal, components, imported }
+}
+
+export function assertAvailable(
+  projectId: string,
+  items: Story[],
+  task: string | null,
+  owner?: string,
+) {
+  const state = projectStateOf(projectId)
+  if (!state) throw new Error('Project unavailable')
+  for (const item of items) {
+    if (!item.task || (owner && item.autoRunId === owner && item.task === task)) continue
+    const open = state.tasks.find((t) => t.id === item.task && !t.missing)
+    const current = autoWorkspace(state, item.task)?.auto
+    const active = current && unfinished(current.status)
+    const pending =
+      item.autoRunId && open && !runOfStory(current, item.autoRunId) && item.status !== 'done'
+    const records = useStore.getState().sessionRecords
+    const busy =
+      (open && worktreeStage(open, projectId, records)) ||
+      records.some(
+        (r) =>
+          r.metadata.projectId === projectId &&
+          r.metadata.task === item.task &&
+          r.snapshot?.running &&
+          r.metadata.kind === 'agent' &&
+          r.spec.purpose !== 'chat',
+      )
+    if (
+      (open && item.task !== task) ||
+      busy ||
+      pending ||
+      active ||
+      autoRuns(state).some(({ run }) => unfinished(run.status) && runOfStory(run, item.autoRunId))
+    )
+      throw new Error(`Story “${item.title}” is already linked to active work`)
+  }
+}
+
+async function saveLinks(
+  projectId: string,
+  items: Story[],
+  change: Parameters<typeof storyAutoLinks>[2],
+) {
+  const changed = await storyAutoLinks(projectId, items, change)
+  requests.set(projectId, (requests.get(projectId) ?? 0) + 1)
+  const state = projectStateOf(projectId)
+  if (state)
+    useStore.getState().patchProject(projectId, {
+      stories: [
+        ...state.stories.map((item) => changed.find((s) => s.id === item.id) ?? item),
+        ...changed.filter((item) => !state.stories.some((s) => s.id === item.id)),
+      ],
+    })
+  return changed
+}
+
+export async function claimStories(
+  projectId: string,
+  task: string,
+  runId: string,
+  ids: string[],
+  stage?: AutoStage,
+  preview?: string,
+  source?: string,
+) {
+  const selection = autoSelection(await storyList(projectId), ids, projectId)
+  assertAvailable(projectId, selection.items, task, runId)
+  if (
+    preview !== undefined &&
+    (selection.goal !== preview || (selection.imported && selection.imported.extension !== source))
+  )
+    throw new Error('Story content changed. Review the goal and try again.')
+  const claimed = await saveLinks(projectId, selection.items, {
+    kind: 'claim',
+    task,
+    runId,
+    status: stage ? (AUTO_STORY_STATUS[stage] ?? 'planned') : null,
+  })
+  return {
+    components: selection.components,
+    rollback: () => saveLinks(projectId, claimed, { kind: 'restore', previous: selection.items }),
+  }
+}
+
+export async function restoreStories(
+  projectId: string,
+  task: string,
+  runId: string,
+  previous: Pick<Story, 'id' | 'task' | 'taskHead' | 'autoRunId'>[],
+) {
+  const board = await storyList(projectId)
+  const expected = board.filter(
+    (item) =>
+      item.task === task && item.autoRunId === runId && previous.some((old) => old.id === item.id),
+  )
+  if (!expected.length) return
+  // Early reservations only change links. Preserve all intervening edits and progress.
+  const prior = expected.map((item) => ({
+    ...item,
+    ...previous.find((old) => old.id === item.id)!,
+  }))
+  await saveLinks(projectId, expected, { kind: 'restore', previous: prior })
+}
+
 /** Opens the Auto panel for `story`; false when its project isn't the one shown. */
-export function autoStory(projectId: string, story: Story): boolean {
+export function autoStory(projectId: string, story: Story, items = [story]): boolean {
   const s = useStore.getState()
   if (s.project?.id !== projectId || !projectOf(projectId)) return false
   if (s.auto && !finished(s.auto.status)) {
@@ -682,36 +810,26 @@ export function autoStory(projectId: string, story: Story): boolean {
     s.showAutoPanel()
     return true
   }
+  const ids = items.map((item) => item.id)
+  const selection = autoSelection(
+    [...items, ...s.stories.filter((item) => !ids.includes(item.id))],
+    ids,
+    projectId,
+  )
   const key = autoDraftKey(projectId, s.activeTask)
   autoDrafts.set(key, {
     ...(autoDrafts.get(key) ?? emptyAutoDraft()),
-    goal: storyGoal(story, s.stories),
+    goal: selection.goal,
+    direction: undefined,
+    storyGoal: selection.goal,
+    stories: ids,
+    storyComponents: selection.components,
+    storyTitle: story.title,
     story: story.id,
   })
   useStore.setState({ autoDraftVersion: s.autoDraftVersion + 1 })
   s.showAutoPanel()
   return true
-}
-
-/** The run has already started; keep linkage errors separate from starting it. */
-export async function linkAutoStory(projectId: string, task: string | null, story?: string) {
-  if (!story || !task) return
-  try {
-    const item = await findStory(projectId, story)
-    const run = autoWorkspace(projectStateOf(projectId), task)?.auto
-    const patch = startedStatus(item, run?.stage && AUTO_STORY_STATUS[run.stage])
-    await updateStory(projectId, story, { ...patch, task, autoRunId: run?.runId ?? '' })
-    if (run?.status === 'done') await completeAutoStories(projectId, task, run.runId)
-  } catch (e) {
-    useStore
-      .getState()
-      .setMessage(
-        `Auto started, but its story could not be linked: ${String(e)}`,
-        undefined,
-        undefined,
-        'error',
-      )
-  }
 }
 
 /**
@@ -726,15 +844,10 @@ export async function relinkAutoStories(
 ) {
   if (!task || from === to) return
   const lineage = autoWorkspace(projectStateOf(projectId), task)?.auto?.ownershipId
-  const linked = (projectStateOf(projectId)?.stories ?? []).filter(
+  const linked = (await storyList(projectId)).filter(
     (s) => s.task === task && !!s.autoRunId && (s.autoRunId === from || s.autoRunId === lineage),
   )
-  // Every story is tried, so one failed save doesn't leave the rest on the old id.
-  const results = await Promise.allSettled(
-    linked.map((story) => updateStory(projectId, story.id, { autoRunId: to })),
-  )
-  const failed = results.flatMap((r) => (r.status === 'rejected' ? [String(r.reason)] : []))
-  if (failed.length) throw new Error(failed.join('\n'))
+  if (linked.length) await saveLinks(projectId, linked, { kind: 'relink', runId: to })
 }
 
 /** Only the run linked to this story can complete it; save before normal worktree cleanup. */

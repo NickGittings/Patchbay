@@ -144,6 +144,12 @@ test('TeamStatus shows inline status and Continue when paused or stopped', () =>
   expect(stopped).toContain('aria-label="Agent settings"')
 })
 
+test('busy team controls keep Stop disabled beside settings', () => {
+  const html = renderStatus({ team: team('running'), workBusy: true })
+  expect(html).toMatch(/<button[^>]*disabled[^>]*aria-label="Stop team…"/)
+  expect(html.indexOf('Stop team…')).toBeLessThan(html.indexOf('Agent settings'))
+})
+
 test('TeamStatus explains a team paused by recovery', () => {
   expect(renderStatus({ team: team('paused', { error: RECOVERY_NOTICE }) })).toContain(
     RECOVERY_NOTICE,

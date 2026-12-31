@@ -1156,6 +1156,14 @@ export const storyCreate = (projectId: string, draft: StoryDraft) =>
   invoke<Story>('story_create', { projectId, draft })
 export const storyUpdate = (projectId: string, id: string, patch: StoryPatch) =>
   invoke<Story>('story_update', { projectId, id, patch })
+export const storyAutoLinks = (
+  projectId: string,
+  expected: Story[],
+  change:
+    | { kind: 'claim'; task: string; runId: string; status: Story['status'] | null }
+    | { kind: 'restore'; previous: Story[] }
+    | { kind: 'relink'; runId: string },
+) => invoke<Story[]>('story_auto_links', { projectId, expected, change })
 /** Sets one complete sibling group's top-to-bottom priority. */
 export const storyReorder = (projectId: string, ids: string[]) =>
   invoke<void>('story_reorder', { projectId, ids })

@@ -1050,10 +1050,21 @@ test('the minimap clears lane labels even when their cards are below it', () => 
   expect(agentMinimapOffset(cards, [64, 108, 1], 902, 824, 108, lanes)).toBe(598)
 })
 
-test('framing anchors the lead below the measured header at full zoom', () => {
+test('framing uses the remaining graph height without counting the header twice', () => {
   const { left, top } = AGENT_CANVAS_INSET
+  expect(top).toBe(16)
   expect(agentViewport()).toEqual({ x: left, y: top, zoom: 1 })
   expect(agentViewport(180)).toEqual({ x: left, y: 180, zoom: 1 })
+})
+
+test('Fit View fits a column beside details in a narrow graph after the header wraps', () => {
+  const graph = { width: 410, height: 606 }
+  const right = graph.width * 0.55 + 24
+  const view = agentFit([{ x: 0, y: 560 }], graph, right)
+  expect(view.x + AGENT_CARD_WIDTH * view.zoom).toBeLessThanOrEqual(graph.width - right)
+  expect(view.y + (560 + AGENT_CARD_HEIGHT) * view.zoom).toBeLessThanOrEqual(
+    graph.height - AGENT_CANVAS_INSET.bottom,
+  )
 })
 
 test('Fit View shows every card from the top left, then returns to full size', () => {

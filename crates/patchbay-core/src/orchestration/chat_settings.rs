@@ -351,6 +351,10 @@ const START_AUTO_SCHEMA: &[SettingSpec] = &[
         kind: SettingKind::NonEmptyString,
     },
     SettingSpec {
+        key: "stories",
+        kind: SettingKind::NonEmptyStringArray,
+    },
+    SettingSpec {
         key: "newWorktree",
         kind: SettingKind::BoolOrObject(NEW_WORKTREE_FIELDS),
     },
@@ -809,6 +813,22 @@ pub(crate) fn validate_settings(
         }
         None
     })?;
+    if action == WorkflowAction::StartAuto
+        && let Some(ids) = normalized.get("stories")
+    {
+        ensure!(
+            normalized.get("story").is_none(),
+            "Use either story or stories"
+        );
+        let mut seen = std::collections::HashSet::new();
+        ensure!(
+            ids.as_array().is_some_and(|a| !a.is_empty()
+                && a.iter().all(|v| v
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty() && seen.insert(id)))),
+            "stories requires distinct nonempty story ids"
+        );
+    }
     // Enforce presence of consent citation `instruction` for actions that always require it.
     match action {
         WorkflowAction::SkipAutoStage => {

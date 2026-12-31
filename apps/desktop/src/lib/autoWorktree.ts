@@ -17,7 +17,7 @@ export function seedAutoTask(draftKey: string, goal: string, inferred = false) {
         if (saved || goal)
           autoDrafts.set(target, {
             ...(saved ?? emptyAutoDraft()),
-            goal: goal || undefined,
+            goal: saved?.story ? saved.goal : goal || undefined,
             destination: undefined,
             stage: '',
           })
@@ -26,7 +26,7 @@ export function seedAutoTask(draftKey: string, goal: string, inferred = false) {
       const s = useStore.getState()
       if (s.project?.id === projectId && s.activeTask === created.id) s.showAutoPanel()
     },
-    // The goal becomes the plan; the user names the worktree.
-    { goal: carried || undefined },
+    // A linked selection suggests its first title and the union of its components.
+    { title: saved?.storyTitle, goal: carried || undefined, components: saved?.storyComponents },
   )
 }

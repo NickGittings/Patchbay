@@ -15,7 +15,9 @@ const run = (extra: Partial<AutoRun>) =>
   ({ runId: 'resumed', ownershipId: 'first', status: 'paused', ...extra }) as AutoRun
 
 test('a run the lead follows after a pause for the user stays the lead’s until it ends', () => {
-  expect(followedAutoRuns([followed], () => run({}))).toEqual([{ task: 'wt', story: 'story' }])
+  expect(followedAutoRuns([followed], () => run({}))).toEqual([
+    { task: 'wt', story: 'story', stories: ['story'] },
+  ])
   const team = { requests: [followed], scopes: {} } as unknown as ChatTeam
   expect(leadLaunches(team, () => run({})).tasks.has('wt')).toBe(true)
   // Without the runs, or once the run ended or was replaced, it isn't the lead's any more.

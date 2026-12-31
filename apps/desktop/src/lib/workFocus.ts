@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { useStore } from '../store'
 import type { AutoRun, Task } from '../types'
-import { followedAutoRuns } from './leadStageRun'
+import { followedAutoRuns, requestStories } from './leadStageRun'
 import { UNSETTLED_REQUESTS, type ChatTeam } from './chatTeams'
 import { simpleKey, useSimpleUi } from './simpleUi'
 
@@ -69,12 +69,10 @@ export function leadStories(
 ) {
   return new Set([
     ...(requests ?? []).flatMap((r) =>
-      r.action === 'startAuto' &&
-      typeof r.settings.story === 'string' &&
-      UNSETTLED_REQUESTS.includes(r.state)
-        ? [r.settings.story]
+      r.action === 'startAuto' && UNSETTLED_REQUESTS.includes(r.state)
+        ? requestStories(r.settings)
         : [],
     ),
-    ...(runOf ? followedAutoRuns(requests, runOf) : []).flatMap((f) => (f.story ? [f.story] : [])),
+    ...(runOf ? followedAutoRuns(requests, runOf) : []).flatMap((f) => f.stories),
   ])
 }

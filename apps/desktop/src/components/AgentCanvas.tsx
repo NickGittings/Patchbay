@@ -119,7 +119,7 @@ function PlayTriangleIcon({ size = 12 }: { size?: number }) {
 const nameOf = ({ role, detail }: AgentCard) => (detail ? `${role} ${detail}` : role)
 
 /** Matches `.agent-details`: its width and its inset from the canvas edge. */
-const DETAILS_WIDTH = 360
+const detailsWidth = (width: number) => Math.min(360, width * 0.55)
 const DETAILS_INSET = 12
 
 const JOB_HEALTH: Record<string, Health> = {
@@ -689,8 +689,7 @@ const graphKey = (cards: AgentCard[]) =>
     ),
   )
 
-const detailsCover = (width: number) =>
-  Math.min(DETAILS_WIDTH, width - 2 * DETAILS_INSET) + 2 * DETAILS_INSET
+const detailsCover = (width: number) => detailsWidth(width) + 2 * DETAILS_INSET
 
 function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord) => void }) {
   const worktree = useContext(SimpleWorktreeContext)
@@ -712,18 +711,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   const [shown, setShown] = useState(() => ({ key, cards, order: laneOrder(cards) }))
   if (shown.key !== key) setShown({ key, cards, order: laneOrder(cards, shown.order) })
   const canvas = useRef<HTMLDivElement>(null)
-  const header = useRef<HTMLDivElement>(null)
-  const [top, setTop] = useState(AGENT_CANVAS_INSET.top)
-  useEffect(() => {
-    const element = header.current
-    if (!element) return
-    const measure = () =>
-      setTop(Math.max(AGENT_CANVAS_INSET.top, element.offsetTop + element.offsetHeight + 12))
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
+  const top = AGENT_CANVAS_INSET.top
   const reducedMotion = useReducedMotion()
   const { positions, lanes, edges } = useMemo(() => {
     const layout = agentLayout(shown.cards, shown.order)
@@ -894,7 +882,7 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
         const width = canvas.current?.clientWidth
         if (!position || !width) return
         const { x, y, zoom } = getViewport()
-        const panelLeft = width - Math.min(DETAILS_WIDTH, width - 2 * DETAILS_INSET) - DETAILS_INSET
+        const panelLeft = width - detailsWidth(width) - DETAILS_INSET
         const left = x + position.x * zoom
         const overlap = left + AGENT_CARD_WIDTH * zoom + DETAILS_INSET - panelLeft
         const shift = Math.min(overlap, left - DETAILS_INSET)
@@ -954,105 +942,8 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
   }
   return (
     <AgentActions value={actions}>
-      <div
-        className="agent-canvas"
-        ref={canvas}
-        // Keyboard focus on an off-screen card pans it into view; a click needs no pan.
-        onFocus={(e) => {
-          if (restoringFocus.current) return
-          const id = (e.target as Element).closest<HTMLElement>('[data-card]')?.dataset.card
-          const position = positions.find(({ card }) => card.id === id)
-          if (!position || !canvas.current || !e.target.matches(':focus-visible')) return
-          const { clientWidth: width, clientHeight: height } = canvas.current
-          const view = agentReveal(
-            getViewport(),
-            position,
-            { width, height },
-            selectedRef.current === undefined ? undefined : detailsCover(width),
-            top,
-          )
-          if (!view) return
-          // Keep the focused card in view until the next addition or manual fit.
-          userMoved.current = true
-          void setViewport(view, { duration: reducedMotion ? 0 : 200 })
-        }}
-      >
-        <ReactFlow
-          proOptions={{ hideAttribution: true }}
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={nodeTypes}
-          edgeTypes={edgeTypes}
-          colorMode="dark"
-          {...CANVAS_GESTURES}
-          onMoveStart={trackMove}
-          onMove={trackMove}
-          minZoom={AGENT_MIN_ZOOM}
-          nodesDraggable={false}
-          nodesConnectable={false}
-          elementsSelectable={false}
-          nodesFocusable={false}
-          edgesFocusable={false}
-          deleteKeyCode={null}
-          defaultEdgeOptions={{ style: { strokeWidth: 2 } }}
-          onNodeClick={(_, node) => {
-            if (node.type === 'agent') actions.select(node.id)
-            else if (selectedRef.current !== undefined) closeSelection()
-          }}
-          onPaneClick={() => {
-            if (selectedRef.current !== undefined) closeSelection()
-            // A card that left the graph keeps no selection to reopen on its return.
-            else setSelected(undefined)
-          }}
-        >
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={20}
-            size={1}
-            color="color-mix(in srgb, var(--border) 55%, transparent)"
-          />
-          <Controls
-            showInteractive={false}
-            className="canvas-controls"
-            // Its own button: React Flow's fit centres the graph.
-            showFitView={false}
-            onZoomIn={() => {
-              userMoved.current = true
-            }}
-            onZoomOut={() => {
-              userMoved.current = true
-            }}
-          >
-            <ControlButton
-              className="react-flow__controls-fitview"
-              title="Fit View (again for full size)"
-              aria-label="Fit View"
-              onClick={() => fit(true)}
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 30" aria-hidden="true">
-                <path d="M3.692 4.63c0-.53.4-.938.939-.938h5.215V0H4.708C2.13 0 0 2.054 0 4.63v5.216h3.692V4.631zM27.354 0h-5.2v3.692h5.17c.53 0 .984.4.984.939v5.215H32V4.631A4.624 4.624 0 0027.354 0zm.954 24.83c0 .532-.4.94-.939.94h-5.215v3.768h5.215c2.577 0 4.631-2.13 4.631-4.707v-5.139h-3.692v5.139zm-23.677.94c-.531 0-.939-.4-.939-.94v-5.138H0v5.139c0 2.577 2.13 4.707 4.708 4.707h5.138V25.77H4.631z" />
-              </svg>
-            </ControlButton>
-            <MinimapToggle />
-          </Controls>
-          <AgentMinimap
-            positions={positions}
-            lanes={lanes}
-            top={top}
-            onMove={() => {
-              // Minimap pans and zooms reach d3 without a source event.
-              userMoved.current = true
-            }}
-          />
-          {cards.length === 0 && (
-            <Panel position="top-center" className="canvas-empty">
-              <EmptyState icon="◇" title="No active agents">
-                Agents working in this worktree appear here.
-              </EmptyState>
-            </Panel>
-          )}
-        </ReactFlow>
-        <div ref={header} className="agent-canvas-top">
+      <div className="agent-canvas">
+        <div className="agent-canvas-top">
           <StoryViewTabs />
           <TeamStatus
             team={team}
@@ -1071,25 +962,124 @@ function AgentGraph({ onOpenTerminal }: { onOpenTerminal: (record: SessionRecord
             }
           />
         </div>
-        {confirmStop && (
-          <StopTeamDialog
-            projectId={projectId}
-            team={confirmStop.team}
-            disabled={pendingWorkflow}
-            branchChanged={confirmBranchChanged}
-            onCancel={() => setConfirmStop(undefined)}
-            onConfirm={() => runTeamWork('stop', confirmStop.team, confirmStop.tree)}
-          />
-        )}
-        {details && (
-          <AgentDetails
-            key={details.id}
-            card={details}
-            team={team}
-            close={closeDetails}
-            dismiss={dismiss}
-          />
-        )}
+        <div
+          className="agent-graph"
+          ref={canvas}
+          // Keyboard focus on an off-screen card pans it into view; a click needs no pan.
+          onFocus={(e) => {
+            if (restoringFocus.current) return
+            const id = (e.target as Element).closest<HTMLElement>('[data-card]')?.dataset.card
+            const position = positions.find(({ card }) => card.id === id)
+            if (!position || !canvas.current || !e.target.matches(':focus-visible')) return
+            const { clientWidth: width, clientHeight: height } = canvas.current
+            const view = agentReveal(
+              getViewport(),
+              position,
+              { width, height },
+              selectedRef.current === undefined ? undefined : detailsCover(width),
+              top,
+            )
+            if (!view) return
+            // Keep the focused card in view until the next addition or manual fit.
+            userMoved.current = true
+            void setViewport(view, { duration: reducedMotion ? 0 : 200 })
+          }}
+        >
+          <ReactFlow
+            proOptions={{ hideAttribution: true }}
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
+            colorMode="dark"
+            {...CANVAS_GESTURES}
+            onMoveStart={trackMove}
+            onMove={trackMove}
+            minZoom={AGENT_MIN_ZOOM}
+            nodesDraggable={false}
+            nodesConnectable={false}
+            elementsSelectable={false}
+            nodesFocusable={false}
+            edgesFocusable={false}
+            deleteKeyCode={null}
+            defaultEdgeOptions={{ style: { strokeWidth: 2 } }}
+            onNodeClick={(_, node) => {
+              if (node.type === 'agent') actions.select(node.id)
+              else if (selectedRef.current !== undefined) closeSelection()
+            }}
+            onPaneClick={() => {
+              if (selectedRef.current !== undefined) closeSelection()
+              // A card that left the graph keeps no selection to reopen on its return.
+              else setSelected(undefined)
+            }}
+          >
+            <Background
+              variant={BackgroundVariant.Dots}
+              gap={20}
+              size={1}
+              color="color-mix(in srgb, var(--border) 55%, transparent)"
+            />
+            <Controls
+              showInteractive={false}
+              className="canvas-controls"
+              // Its own button: React Flow's fit centres the graph.
+              showFitView={false}
+              onZoomIn={() => {
+                userMoved.current = true
+              }}
+              onZoomOut={() => {
+                userMoved.current = true
+              }}
+            >
+              <ControlButton
+                className="react-flow__controls-fitview"
+                title="Fit View (again for full size)"
+                aria-label="Fit View"
+                onClick={() => fit(true)}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 30" aria-hidden="true">
+                  <path d="M3.692 4.63c0-.53.4-.938.939-.938h5.215V0H4.708C2.13 0 0 2.054 0 4.63v5.216h3.692V4.631zM27.354 0h-5.2v3.692h5.17c.53 0 .984.4.984.939v5.215H32V4.631A4.624 4.624 0 0027.354 0zm.954 24.83c0 .532-.4.94-.939.94h-5.215v3.768h5.215c2.577 0 4.631-2.13 4.631-4.707v-5.139h-3.692v5.139zm-23.677.94c-.531 0-.939-.4-.939-.94v-5.138H0v5.139c0 2.577 2.13 4.707 4.708 4.707h5.138V25.77H4.631z" />
+                </svg>
+              </ControlButton>
+              <MinimapToggle />
+            </Controls>
+            <AgentMinimap
+              positions={positions}
+              lanes={lanes}
+              top={top}
+              onMove={() => {
+                // Minimap pans and zooms reach d3 without a source event.
+                userMoved.current = true
+              }}
+            />
+            {cards.length === 0 && (
+              <Panel position="top-center" className="canvas-empty">
+                <EmptyState icon="◇" title="No active agents">
+                  Agents working in this worktree appear here.
+                </EmptyState>
+              </Panel>
+            )}
+          </ReactFlow>
+          {confirmStop && (
+            <StopTeamDialog
+              projectId={projectId}
+              team={confirmStop.team}
+              disabled={pendingWorkflow}
+              branchChanged={confirmBranchChanged}
+              onCancel={() => setConfirmStop(undefined)}
+              onConfirm={() => runTeamWork('stop', confirmStop.team, confirmStop.tree)}
+            />
+          )}
+          {details && (
+            <AgentDetails
+              key={details.id}
+              card={details}
+              team={team}
+              close={closeDetails}
+              dismiss={dismiss}
+            />
+          )}
+        </div>
       </div>
     </AgentActions>
   )

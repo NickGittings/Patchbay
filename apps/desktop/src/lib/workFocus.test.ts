@@ -24,10 +24,11 @@ test('the lead’s stories are those its unsettled startAuto requests name', () 
   const requests = [
     request('running', 'running'),
     request('queued', 'queued'),
+    { ...request('group', 'running'), settings: { stories: ['a', 'b'] } },
     request('done', 'completed'),
     request('plan', 'running', 'startPlan'),
   ] as NonNullable<ChatTeam['requests']>
-  expect([...leadStories(requests)].sort()).toEqual(['queued', 'running'])
+  expect([...leadStories(requests)].sort()).toEqual(['a', 'b', 'queued', 'running'])
   expect(leadStories(undefined).size).toBe(0)
 })
 

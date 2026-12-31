@@ -13,6 +13,7 @@ import type { StoryFilter } from './stories'
 import { confirmAction } from './confirm'
 vi.mock('./ipc', () => ({
   storyList: vi.fn(),
+  storyAutoLinks: vi.fn(async (_p: string, items: Story[]) => items),
   storyUpdate: vi.fn(),
   storyReorder: vi.fn(async () => {}),
   storyCompleteAuto: vi.fn(async () => []),
@@ -35,7 +36,8 @@ const {
   storyGoal,
   planStory,
   autoStory,
-  linkAutoStory,
+  claimStories,
+  autoSelection,
   refreshStories,
   relinkAutoStories,
   updateStory,
@@ -333,6 +335,22 @@ test('Reopen requests an atomic backend reset and refresh skips the released Aut
     'planned',
   )
 })
+test('every grouped card follows its run through merge approval and only a successful finish shows Done', () => {
+  const members = ['one', 'two'].map((id) => ({ ...story(id), task: task.id, autoRunId: 'group' }))
+  for (const item of members) {
+    for (const [stage, status, value] of [
+      ['plan', 'running', 'planned'],
+      ['implement', 'running', 'building'],
+      ['review', 'running', 'reviewing'],
+      ['mergeGate', 'waitingOnYou', 'merging'],
+      ['merge', 'running', 'merging'],
+      ['merge', 'failed', 'backlog'],
+      ['merge', 'stopped', 'backlog'],
+      ['done', 'done', 'done'],
+    ] as const)
+      expect(statusOf(item, [task], { task: { runId: 'group', stage, status } }, 'p')).toBe(value)
+  }
+})
 test('a resumed run keeps the stories linked to it, and only those', async () => {
   useStore.setState({
     stories: [
@@ -342,10 +360,12 @@ test('a resumed run keeps the stories linked to it, and only those', async () =>
     ],
   })
   await relinkAutoStories('p', 'task', 'old', 'new')
-  expect(ipc.storyUpdate).toHaveBeenCalledOnce()
-  expect(ipc.storyUpdate).toHaveBeenCalledWith('p', 'a', { autoRunId: 'new' })
+  expect(ipc.storyAutoLinks).toHaveBeenCalledWith('p', [expect.objectContaining({ id: 'a' })], {
+    kind: 'relink',
+    runId: 'new',
+  })
   await relinkAutoStories('p', 'task', 'new', 'new')
-  expect(ipc.storyUpdate).toHaveBeenCalledOnce()
+  expect(ipc.storyAutoLinks).toHaveBeenCalledOnce()
 })
 test('Reopen preserves the matching unfinished Auto run, including in a background worktree', async () => {
   const completed = { ...story('s'), task: 'task', autoRunId: 'run', status: 'done' as const }
@@ -438,37 +458,38 @@ test('Auto drafts carry story goals; linkage is recorded only once a run has a t
   })
   expect(useStore.getState().utilityPanel).toBe('auto')
   expect(ipc.storyUpdate).not.toHaveBeenCalled()
-  await linkAutoStory('p', null, 's')
-  expect(ipc.storyUpdate).not.toHaveBeenCalled()
-  useStore.getState().patchTask('p', 'task', { auto: run({ stage: 'review' }) })
-  await linkAutoStory('p', 'task', 's')
-  expect(ipc.storyUpdate).toHaveBeenCalledWith('p', 's', {
+  await claimStories('p', 'task', 'run', ['s'], 'review')
+  expect(ipc.storyAutoLinks).toHaveBeenCalledWith('p', [item], {
+    kind: 'claim',
+    runId: 'run',
     task: 'task',
-    autoRunId: 'run',
     status: 'reviewing',
-    expectedProgress: { status: 'backlog', task: null },
   })
-  expect(useStore.getState().stories[0].status).toBe('reviewing')
 })
-test('Auto links completed stories and parents without saving a stage', async () => {
-  useStore.setState({ stories: [{ ...story('s'), status: 'done' }, story('e', 'epic')] })
-  useStore.getState().patchTask('p', 'task', { auto: run({ stage: 'review' }) })
-  await linkAutoStory('p', 'task', 's')
-  expect(ipc.storyUpdate).toHaveBeenLastCalledWith('p', 's', { task: 'task', autoRunId: 'run' })
-  await linkAutoStory('p', 'task', 'e')
-  expect(ipc.storyUpdate).toHaveBeenLastCalledWith('p', 'e', { task: 'task', autoRunId: 'run' })
-})
-test('Auto guards its stage with the saved board, which an agent may have advanced', async () => {
-  useStore.setState({ stories: [story('s')] })
-  vi.mocked(ipc.storyList).mockResolvedValueOnce([{ ...story('s'), status: 'planned' }])
-  useStore.getState().patchTask('p', 'task', { auto: run({ stage: 'review' }) })
-  await linkAutoStory('p', 'task', 's')
-  expect(ipc.storyUpdate).toHaveBeenCalledWith('p', 's', {
-    task: 'task',
-    autoRunId: 'run',
-    status: 'reviewing',
-    expectedProgress: { status: 'planned', task: null },
+test('grouped drafts keep board order and preflight fails before writing a conflicting member', async () => {
+  const first = story('first')
+  const second = { ...story('second'), components: ['web'], task: 'task' }
+  useStore.setState({ stories: [first, second], tasks: [task] })
+  autoStory('p', first, [first, second])
+  expect(autoDrafts.get(autoDraftKey('p', null))).toMatchObject({
+    stories: ['first', 'second'],
+    storyComponents: ['api', 'web'],
+    goal: '## 1. ' + storyGoal(first) + '\n\n## 2. ' + storyGoal(second),
   })
+  expect(autoSelection([first, second], ['second', 'first']).goal).toMatch(/^## 1. second/)
+  await expect(claimStories('p', 'other', 'run', ['first', 'second'], 'plan')).rejects.toThrow(
+    'second',
+  )
+  expect(ipc.storyAutoLinks).not.toHaveBeenCalled()
+})
+test('paused work and changed previews block an entire claim', async () => {
+  useStore.setState({ stories: [story('a'), { ...story('b'), task: 'task', autoRunId: 'old' }] })
+  useStore.getState().patchTask('p', 'task', { auto: run({ status: 'paused' }) })
+  await expect(claimStories('p', 'task', 'new', ['a', 'b'], 'plan')).rejects.toThrow('b')
+  await expect(claimStories('p', 'task', 'new', ['a'], 'plan', 'old goal')).rejects.toThrow(
+    'changed',
+  )
+  expect(ipc.storyAutoLinks).not.toHaveBeenCalled()
 })
 test('an inactive project receives story updates and stale loads cannot overwrite them', async () => {
   const item = story('s')

@@ -268,3 +268,8 @@ Disabling a popover trigger also closes its menu, including Change stage during 
 A one-use live mark lets `restoredAuto` preserve status, waits, pause timestamp and pending control flags during a project transfer. Ordinary restart or crash reload still applies the recovery pause. Each workspace window schedules only the projects it holds. See [project windows](component-windows.md#project-windows).
 
 A visible run returning to a background tab may keep driving until the user selects that tab. This exception is scoped to the same run ID and never changes its saved background preference.
+
+
+### Linked Auto starts
+
+A board or Chat selection shares a worktree, goal and preallocated run ID. The dialog offers New worktree from the project folder. Before publishing the run, Auto checks the saved board for changed content and competing work, then claims the whole selection. The first linked item represents the run in the singular extension event. Resume and stage changes relink all matching stories together. See [Story board](story-board.md).

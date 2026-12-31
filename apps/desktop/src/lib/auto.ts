@@ -546,7 +546,7 @@ function pauseDefaults(update: Partial<AutoRun>): Partial<AutoRun> {
   return update
 }
 /** The story linked to `run`, including across a resume before `relinkAutoStories` finishes
- * or right at start before `linkAutoStory` saves. */
+ * or immediately after a grouped claim. */
 function linkedStoryId(
   projectId: string,
   run: AutoRun,
@@ -1022,6 +1022,8 @@ export type AutoSettings = Pick<
   stage?: AutoStage
   /** Story being linked to this run once it starts, so the initial `auto.onDidChange` names it. */
   storyId?: string
+  storyIds?: string[]
+  storyGoal?: string
   /** Pre-allocated run id so a caller adopts only the run it started. */
   runId?: string
 }
@@ -1210,7 +1212,13 @@ export async function startAuto(projectId: string, task: string | null, settings
       .getState()
       .extensions.extensions.filter((e) => e.enabled && !e.errors.length)
       .flatMap((e) => (e.manifest.contributes.reviewChecks ?? []).map((c) => `${e.id}:${c.id}`))
-    const { storyId, runId: _runId, ...baseSettings } = settings
+    const {
+      storyId,
+      storyIds = storyId ? [storyId] : undefined,
+      storyGoal,
+      runId: _runId,
+      ...baseSettings
+    } = settings
     const run: AutoRun = {
       ...baseSettings,
       ...(baseSettings.importedFrom ? { merge: { ...baseSettings.merge, mode: 'ask' } } : {}),
@@ -1261,7 +1269,6 @@ export async function startAuto(projectId: string, task: string | null, settings
     if ((settings.stage ?? decision.stage) === 'plan' && !run.goal.trim())
       throw new Error('Describe the task first')
     if (!driveable(projectId, task, run)) throw new Error('The task changed')
-    await autoOwnership(projectId, task, true, run.ownershipId)
     const reviewedHead = snapshot.inPlace ? undefined : mergeableHead(snapshot, run)
     // Starting at Merge skips the gate, so a branch not reviewed clean still waits for approval.
     const started: AutoRun = {
@@ -1275,7 +1282,41 @@ export async function startAuto(projectId: string, task: string | null, settings
       plannerTurn: decision.stage === 'plan' && !!decision.sessionId,
       log: [{ atMs: Date.now(), text: decision.reason }],
     }
-    useStore.getState().patchTask(projectId, task, { auto: started })
+    if (storyIds && !task) throw new Error('Create a worktree to run linked stories')
+    await autoOwnership(projectId, task, true, run.ownershipId)
+    let claim: Awaited<ReturnType<typeof import('./stories').claimStories>> | undefined
+    try {
+      if (storyIds && task) {
+        const { claimStories } = await import('./stories')
+        claim = await claimStories(
+          projectId,
+          task,
+          runId,
+          storyIds,
+          started.stage,
+          storyGoal,
+          run.importedFrom,
+        )
+      }
+      if (!driveable(projectId, task, run)) throw new Error('The task changed')
+      const scope = storyIds && storyIds.length > 1 ? claim?.components : undefined
+      useStore.getState().patchTask(projectId, task, {
+        auto: started,
+        ...(scope?.length
+          ? {
+              highlighted: scope,
+              implementationComponents: scope.map((id) => ({ id, visible: true })),
+            }
+          : {}),
+      })
+    } catch (error) {
+      try {
+        await claim?.rollback()
+      } finally {
+        await autoOwnership(projectId, task, false, run.ownershipId)
+      }
+      throw error
+    }
     emitAutoChange({
       projectId,
       taskId: task,

@@ -1,6 +1,8 @@
 import { WakePreferenceHint } from './UsageWake'
 import PanelSection, { PanelDetails } from '../PanelSection'
-import { findStoryWithBoard, importedSource, linkAutoStory, sourceName } from '../../lib/stories'
+import { autoSelection, assertAvailable, importedSource, sourceName } from '../../lib/stories'
+import { useChatTeams } from '../../lib/chatTeams'
+import { assertNoPendingStories } from '../../lib/leadAuto'
 import { storyList } from '../../lib/ipc'
 import { recordAutoControl } from '../../lib/stageRecord'
 import { useContext, useEffect, useId, useMemo, useState } from 'react'
@@ -165,10 +167,37 @@ export default function AutoDialog({
     savedBoard.storyId === draft.story
       ? savedBoard.board
       : stories
-  const selectedStory = draft.story ? board.find((x) => x.id === draft.story) : undefined
-  const imported = selectedStory ? importedSource(selectedStory, board) : undefined
+  const ids = draft.stories ?? (draft.story ? [draft.story] : [])
+  const imported = ids
+    .map((id) => board.find((item) => item.id === id))
+    .map((item) => item && importedSource(item, board))
+    .find(Boolean)
+  const grouped = ids.length > 1
+  const readSelection = async () => {
+    if (!projectId) throw new Error('Project unavailable')
+    const freshBoard = await storyList(projectId)
+    const fresh = autoSelection(freshBoard, ids, projectId)
+    for (const team of useChatTeams.getState().teams[projectId] ?? [])
+      assertNoPendingStories(team, fresh.items)
+    assertAvailable(projectId, fresh.items, task)
+    setSavedBoard({ projectId, storyId: ids[0], board: freshBoard })
+    if (
+      draft.storyGoal &&
+      (draft.storyGoal !== fresh.goal ||
+        JSON.stringify(draft.storyComponents) !== JSON.stringify(fresh.components))
+    ) {
+      edit({ storyGoal: fresh.goal, goal: fresh.goal, storyComponents: fresh.components })
+      setTrustedKey(null)
+      throw new Error('Stories changed. Review the updated goal before continuing.')
+    }
+    return fresh
+  }
   const importedExtension = imported?.extension ?? draft.importedFrom
-  const importKey = draft.story ?? (draft.importedFrom ? `imported:${draft.importedFrom}` : null)
+  const importKey = ids.length
+    ? JSON.stringify([ids, draft.storyGoal])
+    : draft.importedFrom
+      ? `imported:${draft.importedFrom}`
+      : null
   const [trustedKey, setTrustedKey] = useState<string | null>(null)
   const trustImported = !!importKey && trustedKey === importKey
   const importedBlocked = !!importedExtension && draft.autonomous === true && !trustImported
@@ -351,12 +380,22 @@ export default function AutoDialog({
           Task goal
           <textarea
             autoFocus={focusGoal}
+            readOnly={grouped}
             value={goal}
             onChange={(e) => edit({ goal: e.target.value })}
             rows={4}
             aria-describedby={detectedId}
           />
         </label>
+        {grouped && (
+          <label>
+            Additional direction
+            <textarea
+              value={draft.direction ?? ''}
+              onChange={(e) => edit({ direction: e.target.value })}
+            />
+          </label>
+        )}
         {/* Described by, not part of the label, so the field's name stays "Task goal". */}
         <small id={detectedId} className="auto-hint" title={detected}>
           {decision ? (
@@ -498,14 +537,17 @@ export default function AutoDialog({
           destinations={destinations}
           onDestination={(destination) => edit({ destination })}
         />
-        {inPlaceSnapshot && (
+        {(inPlaceSnapshot || (draft.story && !task)) && (
           <button
             className="auto-inline-action"
             onClick={() => {
               // Close the popover first, as the worktree picker does, so activating the new worktree
               // can't remount this dialog under the New worktree dialog before its draft moves.
-              closeMenu()
-              seedAutoTask(draftKey, goal, goal === filled.goal)
+              void (async () => {
+                if (draft.story) await readSelection()
+                closeMenu()
+                seedAutoTask(draftKey, goal, goal === filled.goal)
+              })().catch((e) => setError(String(e)))
             }}
           >
             New worktree…
@@ -612,6 +654,7 @@ export default function AutoDialog({
         disabled={
           loading ||
           starting ||
+          (!!draft.story && !task) ||
           roundsEmpty ||
           !integration ||
           (!inPlaceSnapshot && !destinations.some(({ branch }) => branch === destination)) ||
@@ -630,12 +673,7 @@ export default function AutoDialog({
             let launchImported = importedExtension
             let launchMerge = merge
             if (pendingStory) {
-              const { story: freshStory, board: freshBoard } = await findStoryWithBoard(
-                projectId,
-                pendingStory,
-              )
-              setSavedBoard({ projectId, storyId: pendingStory, board: freshBoard })
-              const freshImported = importedSource(freshStory, freshBoard)
+              const freshImported = (await readSelection()).imported
               if (freshImported) {
                 const alreadySeen = importedExtension === freshImported.extension
                 if (draft.autonomous === true && !(trustImported && alreadySeen))
@@ -651,8 +689,10 @@ export default function AutoDialog({
               }
             }
             await startAuto(projectId, task, {
-              goal,
-              ...(pendingStory && task ? { storyId: pendingStory } : {}),
+              goal: grouped && draft.direction?.trim() ? goal + '\n\n' + draft.direction : goal,
+              ...(pendingStory
+                ? { storyId: pendingStory, storyIds: ids, storyGoal: draft.storyGoal }
+                : {}),
               ...(launchImported ? { importedFrom: launchImported } : {}),
               autonomous: draft.autonomous === true,
               background: draft.background === true,
@@ -669,7 +709,6 @@ export default function AutoDialog({
               workers,
               stage: stage || undefined,
             })
-            await linkAutoStory(projectId, task, pendingStory)
             autoDrafts.delete(draftKey)
             void recordAutoControl(projectId, task, 'autopilot', null, simple ? 'chat' : 'manual')
           })()

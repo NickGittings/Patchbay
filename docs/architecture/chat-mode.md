@@ -272,6 +272,8 @@ changes to `startTask` or, when enabled, code sub-builders, then checks the resu
 fails, it explains the blocker. The role instructs the lead never to edit project files. Regular
 views have no persistent lead.
 
+For an explicitly grouped Auto run the lead sends one `startAuto` with `stories`, an ordered nonempty array of distinct story IDs, and an existing or new worktree. The singular `story` still supports parents. Only one form may be supplied. Imported content anywhere in the selection restricts autonomy and requires merge approval. The launch and follow records retain the group while the request has one outcome. Worktree summaries expose all linked `stories` plus the first `story`.
+
 The empty Chat offers a draft starter for queuing Auto runs. On request the lead starts a plan,
 a stage or Auto runs covering plan, build, review and merge. It starts named board stories by their
 own `story` id with `newWorktree: true` in the order given, and uses the backlog rule (`next`) only
@@ -471,7 +473,7 @@ append again. Agents in each lane stack in workflow order (planner,
 builder, sub-builders, reviewer, merge, other agents, finished work last). An agent's lane comes from
 `attention.ts` `recordWorktree`: reviewers and merge agents are placed by the folder they run in, so a
 merge agent sits under its destination. `agentViewport` anchors the graph at
-full zoom below the measured tabs, toolbar and notices. A fixed left inset keeps the first
+full zoom in the graph area below the tabs, toolbar and notices. The header stays outside React Flow and wraps the tabs below the controls when space is tight. A fixed left inset keeps the first
 column and its spine clear of the zoom controls at full size and when fitted. Pan right or down to reach extra columns
 or tall stacks, or use **Fit View** (`agentFitToggle`): it zooms out as far as `AGENT_MIN_ZOOM` to
 show every card with the lead still at the top left, and a second click returns to the anchor.
@@ -521,7 +523,7 @@ opens the session in Chat's drawer. Outside Chat, it opens in its role's
 view (Build, Review or Plan). Chat shows no other terminals: its dock holds only extension views, as in Navigation, and launches started
 from Chat tile in Build with a **View in Build** toast (`announceLaunch`). Selecting a card opens details: steps or
 the last reply, and for assignments the instructions, summary, report, retry and settings actions.
-Under the tabs, the compact toolbar (`AgentCanvas.tsx` `TeamStatus`) holds symbol buttons for
+At the top right opposite the tabs, the compact toolbar (`AgentCanvas.tsx` `TeamStatus`) holds symbol buttons for
 **Continue** (when paused or stopped), **Stop team…** (when running or paused), and **Agent
 settings**, prefixing an inline status indicator (`chatAgents.ts` `teamStatusIndicator`) only when
 paused, stopped, or restoring context, with transient restart and error notices stacked below it.

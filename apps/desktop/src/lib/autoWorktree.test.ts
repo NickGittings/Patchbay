@@ -165,10 +165,19 @@ test('the Auto panel opens only while the new worktree is still the active one',
 })
 
 test('a story draft keeps its pending link while moving into a new Auto worktree', async () => {
-  autoDrafts.set(folder, { ...emptyAutoDraft(), goal: 'Story goal', story: 'story1' })
+  autoDrafts.set(folder, {
+    ...emptyAutoDraft(),
+    goal: 'Story goal',
+    story: 'story1',
+    stories: ['story1', 'story2'],
+  })
   seedAutoTask(folder, 'Story goal')
   await createTask({ title: 'N', branch: 'n', components: [] })
-  expect(autoDrafts.get(target)).toMatchObject({ goal: 'Story goal', story: 'story1' })
+  expect(autoDrafts.get(target)).toMatchObject({
+    goal: 'Story goal',
+    story: 'story1',
+    stories: ['story1', 'story2'],
+  })
   expect(autoDrafts.has(folder)).toBe(false)
 })
 
