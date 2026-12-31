@@ -180,6 +180,7 @@ export default function AutoPanel({
     finished &&
     (newRunFor === JSON.stringify([projectId, task, run.runId]) ||
       !!savedDraft?.story ||
+      !!savedDraft?.stories?.length ||
       savedDraft?.replacementFor === run.runId)
   // Run controls whose call is in flight, so a second press can't send one twice. Controls that
   // advance the run (merge, resume, skip) exclude each other; Pause and Stop stay available so

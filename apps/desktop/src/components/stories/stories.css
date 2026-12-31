@@ -571,3 +571,24 @@
   font-size: var(--text-xs);
   white-space: nowrap;
 }
+
+.story-card-row,
+.story-selection {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-shrink: 0;
+}
+.story-card-row .story-card,
+.story-selection span {
+  flex: 1;
+  min-width: 0;
+}
+.story-selection {
+  padding: 6px 10px;
+}
+.story-selection span {
+  max-height: 4em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}

@@ -1190,16 +1190,18 @@ fn read_lead_worktrees(root: &Path) -> Result<LeadWorktrees> {
         .into_iter()
         .filter(|t| !t.missing)
         .map(|t| {
-            let story = stories
+            let linked: Vec<_> = stories
                 .iter()
-                .find(|s| s.task.as_deref() == Some(t.id.as_str()))
-                .map(|s| serde_json::json!({"id": s.id, "title": s.title}));
+                .filter(|s| s.task.as_deref() == Some(t.id.as_str()))
+                .map(|s| serde_json::json!({"id": s.id, "title": s.title}))
+                .collect();
             serde_json::json!({
                 "id": t.id,
                 "title": t.title,
                 "branch": t.branch,
                 "worktree": t.worktree,
-                "story": story,
+                "story": linked.first(),
+                "stories": linked,
             })
         })
         .collect();
@@ -2002,44 +2004,56 @@ fn command_inner(
                     }
                     // A story id is checked once, when the request is made, so a replay of
                     // the same request survives the story's later deletion.
-                    if let Some(story) = settings.get("story").filter(|v| !v.is_null()) {
-                        ensure!(
-                            matches!(
-                                action,
-                                WorkflowAction::StartPlan | WorkflowAction::StartAuto
-                            ),
-                            "Only startPlan and startAuto take a story"
-                        );
-                        // Auto links its story to the run's worktree; the project checkout has
-                        // none unless the request creates one.
-                        ensure!(
-                            action != WorkflowAction::StartAuto
-                                || request_worktree(&t, &settings).is_some()
-                                || new_worktree(&settings),
-                            "Auto can take a story only in a worktree. Use newWorktree: true or ask the user to start one."
-                        );
-                        let story = story.as_str().unwrap_or_default();
+                    let ids = settings
+                        .get("stories")
+                        .and_then(serde_json::Value::as_array);
+                    let selected = settings
+                        .get("story")
+                        .filter(|v| !v.is_null())
+                        .into_iter()
+                        .chain(ids.into_iter().flatten());
+                    if selected.clone().next().is_some() {
                         let stories = crate::stories::load(root)?;
-                        let found = stories.iter().find(|s| s.id == story);
-                        ensure!(
-                            found.is_some(),
-                            "Unknown story {story:?}. Run `agent stories` for the board's ids."
-                        );
-                        // A tracker's text (on the story or any descendant) can't start
-                        // unattended work: the person answers the run's questions.
-                        ensure!(
-                            action != WorkflowAction::StartAuto
-                                || crate::stories::imported_source(&stories, story).is_none()
-                                || settings.get("autonomous")
-                                    != Some(&serde_json::Value::Bool(true)),
-                            "Story {story:?} was imported from a tracker, so its Auto run can't be autonomous. \
+                        for story in selected {
+                            ensure!(
+                                matches!(
+                                    action,
+                                    WorkflowAction::StartPlan | WorkflowAction::StartAuto
+                                ),
+                                "Only startPlan and startAuto take a story"
+                            );
+                            // Auto links its story to the run's worktree; the project checkout has
+                            // none unless the request creates one.
+                            ensure!(
+                                action != WorkflowAction::StartAuto
+                                    || request_worktree(&t, &settings).is_some()
+                                    || new_worktree(&settings),
+                                "Auto can take a story only in a worktree. Use newWorktree: true or ask the user to start one."
+                            );
+                            let story = story.as_str().unwrap_or_default();
+                            let found = stories.iter().find(|s| s.id == story);
+                            ensure!(
+                                found
+                                    .is_some_and(|s| ids.is_none()
+                                        || s.kind == crate::stories::StoryKind::Story),
+                                "Unknown story {story:?}. Run `agent stories` for the board's ids."
+                            );
+                            // A tracker's text (on the story or any descendant) can't start
+                            // unattended work: the person answers the run's questions.
+                            ensure!(
+                                action != WorkflowAction::StartAuto
+                                    || crate::stories::imported_source(&stories, story).is_none()
+                                    || settings.get("autonomous")
+                                        != Some(&serde_json::Value::Bool(true)),
+                                "Story {story:?} was imported from a tracker, so its Auto run can't be autonomous. \
                              Start it without autonomous: true; the user answers its questions."
-                        );
+                            );
+                        }
                     }
                     ensure!(
                         !new_worktree(&settings)
                             || (action == WorkflowAction::StartAuto
-                                && settings["story"].is_string()),
+                                && (settings["story"].is_string() || ids.is_some())),
                         "newWorktree is only for startAuto with a story"
                     );
                     // Pause, resume and stop may target the run of an earlier startAuto, such as
@@ -3891,7 +3905,7 @@ const INSTRUCTIONS: &str = r#"You are this project's persistent Patchbay lead, t
 
 ### Worktrees
 
-- `agent team` lists the project's open `worktrees` (`id`, `title`, `branch`, `worktree` path, the `story` linked to it) and every agent session in them. The project folder is shown as `main` in the summary. Omit `worktree` for it in requests.
+- `agent team` lists the project's open `worktrees` (`id`, `title`, `branch`, `worktree` path, all linked `stories` and the first `story`) and every agent session in them. The project folder is shown as `main` in the summary. Omit `worktree` for it in requests.
 - `worktreesNotAdded` in the same output lists the repo's other worktrees (`path`, `branch`), such as ones the user made with `git worktree add`. They have no id, so stages can't use them yet. When the user asks to work in one, run `agent worktree-add --path <path>` and use the `id` it returns. Add only the one they asked for: others may be temporary worktrees of agents or test runs, and every added one appears in the user's worktree picker.
 - When the user asks about a worktree or branch you can't find in `worktrees`, check `worktreesNotAdded` before saying it doesn't exist, tell them which ones aren't added yet, and offer to add the one they mean. If `worktreesError` is present, the lists couldn't be read: tell the user that error instead of saying there are no worktrees.
 - Stages and Auto take `worktree: <id>` to work in that worktree instead of the project folder. Choose it from what the user said ("the login branch", a story, the worktree on screen). When it is unclear which worktree they mean, ask. Use `newWorktree` to start a story in a fresh worktree.
@@ -3915,7 +3929,8 @@ Run each command below as {cli}.
   - `startMerge` settings: `{destination: optional-branch-name, commitSource: optional-change-list, mergeAnyway: optional-true, instruction: required-user-message, agent: optional-preset-id, model: optional-model-id}`. Starts a merge agent for this worktree's branch into `destination`, else the default merge destination. Every merge requires `instruction`. Quote standing permission such as "merge when both are clean" from the message that gave it only when its conditions hold. For uncommitted changes pass exactly the reported entries as `commitSource`. For a review blocker prefer `startReview`, or use `mergeAnyway: true` if requested. Patchbay asks the user to confirm either exception; a newer stage request in that worktree supersedes an unanswered confirmation. Do not ask twice or retry after a decline unless the user asks. Pass `agent` or `model` only when the user names one. A confirmed merge arrives as a note with the next message rather than waking you: mention it in your next reply.
   - `startPlan`, `startBuild`, `startReview`, `startFix`, `startMerge`, `startCouncilReview` and `startAuto` also take `worktree` (a worktree id from `agent team`) to run in that worktree. Without it they run in the project folder.
   - Only one `startPlan`, `startBuild`, `startFix`, `startReview`, `startCouncilReview` or `startMerge` can be active at a time in each worktree.
-  - `startAuto` requires `instruction` quoting a user message from this conversation for `merge.cleanup: "delete"`. It accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode?: "ask", destinationBranch?, cleanup?}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge. Name it only when the user asks: keep always wins and delete requests safe cleanup, while `autoWorktreeCleanup` decides for ask or none), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` only: creates a worktree for that story, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background, except for a story imported from a tracker (`importedFrom` in `agent stories`), whose run is never autonomous and asks the user its questions); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Omit merge.mode to follow the user's saved Auto merge setting. Only the user can enable automatic merging. You may require approval with mode: ask, and must never approve a waiting merge. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or `needs user` (a paused run waits for the user; it is not a failure). Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
+  - Only when explicitly asked to group stories into one run, pass `stories` (ordered distinct story ids) instead of `story` to `startAuto`, with one worktree or newWorktree. For separate queued runs keep one request per story.
+  - `startAuto` requires `instruction` quoting a user message from this conversation for `merge.cleanup: "delete"`. It accepts `goal`, `story` (a story id: the story's text becomes the goal and the story is linked to the run), `effort` (light/standard/thorough), `device`, `agents`, `reviewers`, `scanners`, `workers`, `merge` (`{mode?: "ask", destinationBranch?, cleanup?}`, `cleanup` ask/keep/delete: what happens to the worktree after its merge. Name it only when the user asks: keep always wins and delete requests safe cleanup, while `autoWorktreeCleanup` decides for ask or none), `overrides` (`{maxRounds, severityFloor, validate}`: fix rounds 0–100, the lowest review severity that gets fixed (critical/high/medium/low) and whether to run validation; each overrides the effort's own value), `stage`, `autonomous`, `background`, `resumeOnUsageReset` and `newWorktree` (`true` or `{branch, base}`, with `story` or `stories`: creates one worktree for the selection, off `base` else the merge destination, without switching the user to it, and runs Auto there autonomously in the background, except for a story imported from a tracker (`importedFrom` in `agent stories`), whose run is never autonomous and asks the user its questions); omit fields to use app defaults. Omitted `device`, `agents`, `reviewers`, `scanners` and `workers` follow `agentRoles` (falling back to your own preset when unassigned); an explicit `device` fills single-agent stages (`plan`, `implement`, `fix`, `merge`, plus `review` only when no review role is configured) without overriding configured reviewers, scanners or workers. Omit merge.mode to follow the user's saved Auto merge setting. Only the user can enable automatic merging. You may require approval with mode: ask, and must never approve a waiting merge. Its result arrives when the run settles: done, waiting for the user's merge approval, failed or stopped, or `needs user` (a paused run waits for the user; it is not a failure). Waits that resume by themselves (a usage reset, a scheduled resume, an autonomous restart) keep it running; any other pause counts as needing the user. For a run Patchbay paused (not the user) or that waits on the user for anything but an agent's question or merge approval, tell the user why and ask whether to resume it; use `resumeAuto` only after they agree. Leave a run the user paused until they ask, and an agent's question for the user to answer before offering a resume. A run that needed the user or was paused by them goes on after its result: a later note says how it ended, or that it paused again.
   - Read `autoCatalog.runs` via `agent team --section auto` (`team.autoCatalog.runs` in `--full`) or `autoRuns` in `agent team` for live Auto stages, blockers, agents, findings, budgets and schedules. Use the current runId for new controls. Never act on a replacement. All Auto controls take either worktree or request as below.
   - `setAutoStage` takes {runId, stage, reason, instruction} where stage is scan, plan, implement (Build), validate, review, fix or mergeGate (approval only). Selecting the same stage restarts it. It interrupts owned work. `skipAutoStage` advances one step. For both quote a user message from this conversation verbatim in `instruction`. Only when `allowAutonomous` in `agent team` (or `autoCatalog.allowAutonomous` in `--section auto`) and the run is autonomous may you instead send autonomous:true for setAutoStage. Never override a user pause, answer user questions, or approve a merge. Never start Auto at merge or done.
   - On explicit user request, use `retryAuto` after resolving failure, `resumeAuto` with device for a usage-limited preset swap, `scheduleAutoResume` with atMs (future Unix milliseconds, one time, app must stay open), `cancelAutoResume`, or `setAutoUsageResume` with enabled (boolean). Include runId. Report the actual outcome.
@@ -4600,13 +4615,20 @@ fn workflow_worktree(
         {
             return Some(task);
         }
-        if let Some(story_id) = r.settings.get("story").and_then(serde_json::Value::as_str)
-            && let Some(task) = stories
+        for story_id in r
+            .settings
+            .get("story")
+            .into_iter()
+            .chain(r.settings["stories"].as_array().into_iter().flatten())
+            .filter_map(serde_json::Value::as_str)
+        {
+            if let Some(task) = stories
                 .iter()
                 .find(|s| s.id == story_id)
                 .and_then(|s| s.task.as_deref())
-        {
-            return Some(task.to_string());
+            {
+                return Some(task.to_string());
+            }
         }
         return None;
     }
@@ -8412,6 +8434,25 @@ mod tests {
             serde_json::json!({"story": imported.id, "newWorktree": true}),
         ))
         .unwrap();
+        for invalid in [
+            serde_json::json!({"stories":[],"newWorktree":true}),
+            serde_json::json!({"stories":[story.id,story.id],"newWorktree":true}),
+            serde_json::json!({"stories":[story.id,42],"newWorktree":true}),
+            serde_json::json!({"stories":[story.id,"missing"],"newWorktree":true}),
+            serde_json::json!({"stories":[story.id],"story":story.id,"newWorktree":true}),
+            serde_json::json!({"stories":[story.id,imported.id],"newWorktree":true,"autonomous":true}),
+            serde_json::json!({"stories":[story.id,imported.id]}),
+        ] {
+            assert!(f.cmd(request("group", "startAuto", invalid)).is_err());
+        }
+        for _ in 0..2 {
+            f.cmd(request(
+                "group",
+                "startAuto",
+                serde_json::json!({"stories":[story.id,imported.id],"newWorktree":true}),
+            ))
+            .unwrap();
+        }
         for (action, settings, expected) in [
             (
                 "startAuto",

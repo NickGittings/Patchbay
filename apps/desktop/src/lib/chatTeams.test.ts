@@ -50,7 +50,10 @@ vi.mock('./stories', () => ({
   }),
   storyGoal: vi.fn(() => 'Import\n\n- [ ] Works'),
   importedSource: vi.fn((story: { source?: unknown }) => story.source),
-  linkAutoStory: vi.fn(async () => {}),
+  autoSelection: (items: unknown[]) => ({ items, goal: 'Import\n\n- [ ] Works', components: [] }),
+  assertAvailable: vi.fn(),
+  claimStories: vi.fn(async () => ({ components: [], rollback: async () => [] })),
+  restoreStories: vi.fn(async () => {}),
   updateStory: vi.fn(async () => {}),
   descendants: vi.fn(() => []),
 }))
@@ -1295,6 +1298,7 @@ test.each([
     expect(runId).not.toBe(previous.runId)
     expect(startAuto).toHaveBeenCalledExactlyOnceWith('p', null, {
       runId,
+      leadRequestId: 'request',
       goal: 'Goal',
       effort: expectedEffort,
       device: 'claude',
@@ -1334,10 +1338,8 @@ test('a lead Auto start for a story uses its text as the goal and links it once 
   const settings = vi.mocked(startAuto).mock.calls[0][2]
   expect(settings.goal).toBe('Import\n\n- [ ] Works')
   expect(settings).not.toHaveProperty('story')
-  expect(stories.linkAutoStory).toHaveBeenCalledExactlyOnceWith('p', null, 's1')
-  expect(vi.mocked(startAuto).mock.invocationCallOrder[0]).toBeLessThan(
-    vi.mocked(stories.linkAutoStory).mock.invocationCallOrder[0],
-  )
+  expect(settings.storyIds).toEqual(['s1'])
+  expect(stories.assertAvailable).toHaveBeenCalled()
 })
 
 test('a lead Auto start in a new worktree creates it in the background and links its story first', async () => {
@@ -1366,6 +1368,7 @@ test('a lead Auto start in a new worktree creates it in the background and links
     result: JSON.stringify({
       task: 'wt',
       story: 's1',
+      previousStories: [{ id: 's1' }],
       branch: 'import-2',
       plannedRunId: startedRunId(),
     }),
@@ -1376,13 +1379,22 @@ test('a lead Auto start in a new worktree creates it in the background and links
     base: 'main',
     components: [],
   })
-  expect(stories.updateStory).toHaveBeenCalledExactlyOnceWith('p', 's1', { task: 'wt' })
+  expect(stories.claimStories).toHaveBeenCalledExactlyOnceWith(
+    'p',
+    'wt',
+    expect.any(String),
+    ['s1'],
+    undefined,
+    undefined,
+    undefined,
+    'request',
+  )
   const settings = vi.mocked(startAuto).mock.calls[0][2]
   expect(vi.mocked(startAuto).mock.calls[0][1]).toBe('wt')
   // The lead may turn autonomy off, but a run beside the user's screen keeps driving.
   expect(settings).toMatchObject({ autonomous: false, background: true, resumeOnUsageReset: true })
   expect(settings).not.toHaveProperty('newWorktree')
-  expect(stories.linkAutoStory).toHaveBeenCalledExactlyOnceWith('p', 'wt', 's1')
+  expect(settings.storyIds).toEqual(['s1'])
   expect(saved.requests![0]).toMatchObject({
     state: 'running',
     result: JSON.stringify({ task: 'wt', story: 's1', branch: 'import-2', runId: startedRunId() }),
@@ -1422,7 +1434,7 @@ test('a story whose Auto does not start in its new worktree fails once and retur
   expect(saved.requests![0].result).toContain(
     'Worktree branch import-2 was created for story s1, but Auto did not start',
   )
-  expect(stories.updateStory).toHaveBeenLastCalledWith('p', 's1', { task: '' })
+  expect(stories.restoreStories).toHaveBeenCalled()
   // An ownership error never makes it wait for a retry that would create another worktree.
   await refreshChatTeams('p')
   expect(tasks.createBackgroundTask).toHaveBeenCalledOnce()
@@ -1444,7 +1456,7 @@ test('a worktree creation failure is never retried', async () => {
 test('a story the board could not link to its new worktree fails, naming the branch', async () => {
   const stories = await import('./stories')
   const saved = mockRequestDriver('startAuto', { story: 's1', newWorktree: true })
-  vi.mocked(stories.updateStory).mockRejectedValue(new Error('store locked'))
+  vi.mocked(stories.claimStories).mockRejectedValueOnce(new Error('store locked'))
   await refreshChatTeams('p')
   await vi.waitFor(() => expect(saved.requests![0].state).toBe('failed'))
   expect(saved.requests![0]).toMatchObject({
@@ -1490,12 +1502,18 @@ test('a story whose Auto settings fail in the background still returns to the ba
   useStore.setState({ stories: [{ id: 's1', task: 'wt' } as Story] })
   const saved = mockRequestDriver('startAuto', { story: 's1', newWorktree: true })
   saved.requests![0].state = 'running'
-  saved.requests![0].result = JSON.stringify({ task: 'wt', story: 's1', branch: 'import-2' })
+  saved.requests![0].result = JSON.stringify({
+    task: 'wt',
+    story: 's1',
+    branch: 'import-2',
+    plannedRunId: 'attempt',
+    previousStories: [{ id: 's1', task: null }],
+  })
   vi.mocked(stories.findStoryWithBoard).mockRejectedValue(new Error('Unknown story s1'))
   await refreshChatTeams('p')
   await vi.waitFor(() => expect(saved.requests![0].state).toBe('failed'))
-  expect(stories.updateStory).toHaveBeenLastCalledWith('p', 's1', { task: '' })
-  expect(saved.requests![0].result).toContain('The story is in the backlog again')
+  expect(stories.restoreStories).toHaveBeenCalled()
+  expect(saved.requests![0].result).toContain('The story is back in its previous state')
 })
 
 test('a story started while another worktree is still being created gets its own branch', async () => {
@@ -1575,7 +1593,7 @@ test('resumeAuto with device ignores a pending startAuto request', async () => {
   })
   // The pending start itself goes on in the background; let it finish before the next test.
   const stories = await import('./stories')
-  await vi.waitFor(() => expect(stories.linkAutoStory).toHaveBeenCalledOnce())
+  await vi.waitFor(() => expect(stories.claimStories).toHaveBeenCalledOnce())
 })
 
 test('a new worktree needs a story', async () => {

@@ -58,7 +58,7 @@ import {
   WORKTREE_BUSY,
 } from '../types'
 import type { ProviderRun } from './orchestration'
-import { LEAD_STAGE_ACTIONS, savedStage } from './leadStageRun'
+import { LEAD_STAGE_ACTIONS, requestStories, savedStage } from './leadStageRun'
 import { AUTO_CONTROL, clearedSimple, type SimpleEntry } from './simple'
 import {
   appendTaskResultToChat,
@@ -378,7 +378,7 @@ export function requestWorktree(
       // A settled request's result is its outcome text.
     }
     const story = projectStateOf(team.projectId)?.stories.find(
-      (s) => s.id === request.settings.story,
+      (s) => requestStories(request.settings).includes(s.id) && s.task,
     )
     return story?.task ?? undefined
   }

@@ -33,6 +33,7 @@ import {
   newWorktreeSettings,
   pendingStartInTask,
   pendingStartRequest,
+  assertNoPendingStories,
   prepare,
   savedAutoRun,
   savedFollow,
@@ -249,6 +250,43 @@ beforeEach(() => {
   useStore.setState({ devices: [], agentRoles: {} })
 })
 
+test('a paused grouped start protects every member during worktree creation', () => {
+  const pending = request({
+    settings: { stories: ['one', 'two'], newWorktree: true },
+    result: JSON.stringify({
+      task: null,
+      story: 'one',
+      stories: ['one', 'two'],
+      plannedRunId: 'start',
+      pendingControl: 'pause',
+    }),
+  })
+  const items = [{ id: 'two', title: 'Second' }]
+  expect(() => assertNoPendingStories(team([pending]), items)).toThrow('Second')
+  expect(() => assertNoPendingStories(team([pending]), items, pending.id)).not.toThrow()
+})
+
+test('assertNoPendingStories checks waiting and starting requests even with ownRequest', () => {
+  const items = [{ id: 's1', title: 'First' }]
+  for (const state of ['waiting', 'starting', 'running'] as const) {
+    const other = request({
+      id: 'other',
+      state,
+      settings: { story: 's1', newWorktree: true },
+      result:
+        state === 'running' ? JSON.stringify({ task: null, story: 's1', plannedRunId: 'p' }) : null,
+    })
+    expect(() => assertNoPendingStories(team([other]), items, 'own')).toThrow('First')
+  }
+  const queued = request({
+    id: 'later',
+    state: 'queued',
+    settings: { story: 's1', newWorktree: true },
+    result: null,
+  })
+  expect(() => assertNoPendingStories(team([queued]), items)).toThrow('First')
+  expect(() => assertNoPendingStories(team([queued]), items, 'own')).not.toThrow()
+})
 test('pause, resume and stop find the worktree of the startAuto request they name', () => {
   project([story({})])
   const saved = JSON.stringify({ task: 'wt', runId: 'run' })
@@ -1091,7 +1129,7 @@ describe('prepare Advanced and merge settings', () => {
     expect((await prepared({})).settings.overrides).toBeUndefined()
 
     const { invoke } = await import('@tauri-apps/api/core')
-    const shipStory = story({ title: 'Ship', description: '', acceptance: [] })
+    const shipStory = story({ task: null, title: 'Ship', description: '', acceptance: [] })
     vi.mocked(invoke).mockImplementation(async (cmd) => (cmd === 'story_list' ? [shipStory] : []))
     const explicitPrev = run({
       overrides: { maxRounds: 6, severityFloor: 'critical', validate: false },
@@ -1107,6 +1145,42 @@ describe('prepare Advanced and merge settings', () => {
       defaultOverrides: ['severityFloor'],
     })
     useStore.setState({ workspaceSettings: {} })
+  })
+
+  test('a grouped request respects supplied order, added direction and a tracker on the second story', async () => {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const first = story({
+      id: 'first',
+      kind: 'story',
+      task: null,
+      title: 'First',
+      description: 'Detail',
+      acceptance: ['Works'],
+      components: ['api'],
+    })
+    const second = {
+      ...first,
+      id: 'second',
+      title: 'Second',
+      components: ['ui'],
+      source: { extension: 'tracker', externalId: 'issue' },
+    }
+    project([second, first], undefined, 'lead', true)
+    vi.mocked(invoke).mockImplementation(async (cmd) =>
+      cmd === 'story_list' ? [second, first] : [],
+    )
+    const result = await prepared({
+      stories: ['first', 'second'],
+      newWorktree: true,
+      goal: 'Extra',
+    })
+    expect(result.settings).toMatchObject({
+      goal: '## 1. First\n\nDetail\n\n- [ ] Works\n\n## 2. Second\n\nDetail\n\n- [ ] Works\n\nExtra',
+      autonomous: false,
+      merge: { mode: 'ask' },
+      storyIds: ['first', 'second'],
+    })
+    expect(result.selection?.components).toEqual(['api', 'ui'])
   })
 
   test('imported stories and stories with imported descendants never get automatic merge from chatAutoMerge', async () => {
@@ -1296,7 +1370,7 @@ describe('prepare Advanced and merge settings', () => {
     })
     // A new worktree does not inherit the lead worktree's previous merge fields.
     const { invoke } = await import('@tauri-apps/api/core')
-    const shipStory = story({ title: 'Ship', description: '', acceptance: [] })
+    const shipStory = story({ task: null, title: 'Ship', description: '', acceptance: [] })
     vi.mocked(invoke).mockImplementation(async (cmd) => (cmd === 'story_list' ? [shipStory] : []))
     project([shipStory], previous, 'lead', true)
     expect(
@@ -1333,7 +1407,7 @@ describe('prepare Advanced and merge settings', () => {
         task: null,
       }) as unknown as ChatTeam
     // Unknown destination branch fails before reserving a branch or saving the request.
-    const shipStory = story({ title: 'Ship', description: '', acceptance: [] })
+    const shipStory = story({ task: null, title: 'Ship', description: '', acceptance: [] })
     project([shipStory], undefined, '', true)
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'story_list') return [shipStory]
@@ -1393,7 +1467,12 @@ describe('prepare Advanced and merge settings', () => {
     vi.mocked(controlTeam)
       .mockReset()
       .mockResolvedValue(undefined as never)
-    const deleteStory = story({ title: 'Delete story', description: '', acceptance: [] })
+    const deleteStory = story({
+      task: null,
+      title: 'Delete story',
+      description: '',
+      acceptance: [],
+    })
     project([deleteStory], undefined, '', true)
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'story_list') return [deleteStory]
@@ -1512,11 +1591,9 @@ test('detached existing-worktree Auto start waits on busy errors with bounded me
   )
 })
 
-test('linkAutoStory rejection inside detached launch still saves runId', async () => {
+test('a linked detached launch saves its allocated runId', async () => {
   const { invoke } = await import('@tauri-apps/api/core')
   const { startAuto } = await import('./auto')
-  const stories = await import('./stories')
-  const linkSpy = vi.spyOn(stories, 'linkAutoStory').mockRejectedValueOnce(new Error('link boom'))
   const item = story({ title: 'Story', description: '', acceptance: [] })
   let assignedRunId = ''
   vi.mocked(startAuto).mockImplementationOnce(async (_p, _t, settings) => {
@@ -1549,7 +1626,6 @@ test('linkAutoStory rejection inside detached launch still saves runId', async (
     }),
   )
   expect(assignedRunId).toBeTruthy()
-  linkSpy.mockRestore()
 })
 
 test('pause, resume and stop control a pending startAuto before it starts', async () => {
@@ -2249,4 +2325,92 @@ test('applyLeadControl ignores pending start when runId is explicit and targets 
   })
   expect(leadAutoControl).not.toHaveBeenCalled()
   expect(message).toContain('Auto start canceled')
+})
+
+test('storyWorktree checks pending starts across teams before creating a worktree', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const tasks = await import('./tasks')
+  const createSpy = vi
+    .spyOn(tasks, 'createBackgroundTask')
+    .mockRejectedValue(new Error('should not run'))
+  const s1 = story({
+    id: 's1',
+    kind: 'story',
+    task: null,
+    title: 'One',
+    description: '',
+    acceptance: [],
+  })
+  const s2 = story({
+    id: 's2',
+    kind: 'story',
+    task: null,
+    title: 'Two',
+    description: '',
+    acceptance: [],
+  })
+  let calls = 0
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'story_list') return [s1, s2]
+    if (cmd === 'git_branches') return ['main']
+    if (cmd === 'chat_teams') {
+      calls++
+      // Second check runs inside storyWorktree after startLeadAuto passed.
+      return {
+        revision: String(calls),
+        teams:
+          calls >= 2
+            ? [
+                {
+                  id: 't',
+                  state: 'running',
+                  requests: [
+                    {
+                      id: 'other-req',
+                      action: 'startAuto',
+                      state: 'waiting',
+                      settings: { stories: ['s1', 's2'], newWorktree: true },
+                      result: null,
+                    },
+                  ],
+                },
+              ]
+            : [{ id: 't', state: 'running', requests: [] }],
+        runs: [],
+      }
+    }
+    return []
+  })
+  project([s1, s2], undefined, 'lead', true)
+  const own = request({
+    id: 'grouped-fail',
+    settings: { stories: ['s1', 's2'], newWorktree: true },
+  })
+  await startLeadAuto(
+    {
+      ...team([own]),
+      task: 'lead',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    own,
+  )
+  await vi.waitFor(() =>
+    expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+      kind: 'requestState',
+      id: 'grouped-fail',
+      state: 'failed',
+    }),
+  )
+  const result = String(
+    (vi.mocked(controlTeam).mock.calls.at(-1)?.[1] as { result?: string })?.result ?? '',
+  )
+  expect(result).toContain('Worktree for stories s1, s2 could not be created')
+  expect(result).toContain('The stories are back in their previous state')
+  expect(result).not.toContain('backlog again')
+  expect(createSpy).not.toHaveBeenCalled()
+  createSpy.mockRestore()
 })

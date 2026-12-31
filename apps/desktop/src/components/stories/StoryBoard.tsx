@@ -12,6 +12,7 @@ import type { AutoRun, Story, StoryDraft, StoryKind } from '../../types'
 import { STAGE_LABELS, STATUS_LABELS, unfinished } from '../../lib/autoSettings'
 import {
   ACTIVE_STAGE_FILTERS,
+  autoStory,
   boardScope,
   moveStory,
   progressLabel,
@@ -179,8 +180,10 @@ export default function StoryBoard() {
   const searching = !!query.trim()
   const tabRefs = useRef<Partial<Record<StoryBoardTab, HTMLButtonElement | null>>>({})
   // Reset to Active when switching projects without dirtying the map.
+  const [checked, setChecked] = useState<string[]>([])
   const [shownProject, setShownProject] = useState(projectId)
   if (shownProject !== projectId) {
+    setChecked([])
     setShownProject(projectId)
     setTab('active')
     setActiveStage('all')
@@ -326,6 +329,11 @@ export default function StoryBoard() {
     }
     if (item.kind === 'feature') setFeature(item.id)
   }
+  const picked = [
+    ...hierarchy.epics.flatMap((e) => e.features.flatMap((f) => f.stories)),
+    ...hierarchy.unassigned,
+  ].filter((item) => checked.includes(item.id))
+  if (picked.length !== checked.length) setChecked(picked.map((item) => item.id))
   const item = stories.find((s) => s.id === selected)
   const emptyHint = (kind: StoryKind, title: string) => {
     if (searching) return `No matches for “${query.trim()}”`
@@ -383,6 +391,7 @@ export default function StoryBoard() {
             + Add
           </button>
         </header>
+
         <div className="story-cards">
           {items.map((item) => {
             const worktree = tasks.find((t) => t.id === item.task)
@@ -391,114 +400,129 @@ export default function StoryBoard() {
             const run = worktree && runs[worktree.id]
             const stage = run && (runOfStory(run, item.autoRunId) || unfinished(run.status)) && run
             return (
-              <button
-                key={item.id}
-                className={[
-                  'story-card',
-                  selected === item.id && 'selected',
-                  (item.id === scope.path?.id || item.id === selectedFeature) && 'scoping',
-                  dragging === item.id && 'dragging',
-                  dropAt?.id === item.id && (dropAt.after ? 'drop-after' : 'drop-before'),
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-                aria-pressed={selected === item.id}
-                aria-keyshortcuts={sortable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
-                title={sortable ? 'Drag, or Alt+↑/↓, to change priority' : undefined}
-                draggable={sortable}
-                onClick={() => choose(item)}
-                onKeyDown={(e) => {
-                  if (!sortable || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown'))
-                    return
-                  e.preventDefault()
-                  const group = visibleGroup(item)
-                  const at = group.findIndex((s) => s.id === item.id)
-                  if (at < 0) return
-                  if (e.key === 'ArrowUp') {
-                    if (at > 0) move(item.id, group[at - 1].id)
-                    return
-                  }
-                  if (at >= group.length - 1) return
-                  const next = group[at + 1]
-                  const before = group[at + 2]?.id ?? nextFullSibling(item, next.id)
-                  move(item.id, before)
-                }}
-                onDragStart={(e) => {
-                  e.dataTransfer.effectAllowed = 'move'
-                  e.dataTransfer.setData('text/plain', item.title)
-                  setDragging(item.id)
-                }}
-                onDragEnd={() => {
-                  setDragging(null)
-                  setDropAt(null)
-                }}
-                onDragOver={(e) => {
-                  const box = e.currentTarget.getBoundingClientRect()
-                  const after = e.clientY > box.top + box.height / 2
-                  if (landing(item, after) === undefined) {
+              <div key={item.id} className="story-card-row">
+                {item.kind === 'story' && (
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${item.title} for Auto`}
+                    checked={checked.includes(item.id)}
+                    onChange={(e) =>
+                      setChecked(
+                        e.target.checked
+                          ? [...checked, item.id]
+                          : checked.filter((id) => id !== item.id),
+                      )
+                    }
+                  />
+                )}
+                <button
+                  className={[
+                    'story-card',
+                    selected === item.id && 'selected',
+                    (item.id === scope.path?.id || item.id === selectedFeature) && 'scoping',
+                    dragging === item.id && 'dragging',
+                    dropAt?.id === item.id && (dropAt.after ? 'drop-after' : 'drop-before'),
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  aria-pressed={selected === item.id}
+                  aria-keyshortcuts={sortable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                  title={sortable ? 'Drag, or Alt+↑/↓, to change priority' : undefined}
+                  draggable={sortable}
+                  onClick={() => choose(item)}
+                  onKeyDown={(e) => {
+                    if (!sortable || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown'))
+                      return
+                    e.preventDefault()
+                    const group = visibleGroup(item)
+                    const at = group.findIndex((s) => s.id === item.id)
+                    if (at < 0) return
+                    if (e.key === 'ArrowUp') {
+                      if (at > 0) move(item.id, group[at - 1].id)
+                      return
+                    }
+                    if (at >= group.length - 1) return
+                    const next = group[at + 1]
+                    const before = group[at + 2]?.id ?? nextFullSibling(item, next.id)
+                    move(item.id, before)
+                  }}
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = 'move'
+                    e.dataTransfer.setData('text/plain', item.title)
+                    setDragging(item.id)
+                  }}
+                  onDragEnd={() => {
+                    setDragging(null)
+                    setDropAt(null)
+                  }}
+                  onDragOver={(e) => {
+                    const box = e.currentTarget.getBoundingClientRect()
+                    const after = e.clientY > box.top + box.height / 2
+                    if (landing(item, after) === undefined) {
+                      if (dropAt?.id === item.id) setDropAt(null)
+                      return
+                    }
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                    if (dropAt?.id !== item.id || dropAt.after !== after)
+                      setDropAt({ id: item.id, after })
+                  }}
+                  onDragLeave={(e) => {
+                    // Moving onto the card's own title or chips isn't leaving it.
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
                     if (dropAt?.id === item.id) setDropAt(null)
-                    return
-                  }
-                  e.preventDefault()
-                  e.dataTransfer.dropEffect = 'move'
-                  if (dropAt?.id !== item.id || dropAt.after !== after)
-                    setDropAt({ id: item.id, after })
-                }}
-                onDragLeave={(e) => {
-                  // Moving onto the card's own title or chips isn't leaving it.
-                  if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
-                  if (dropAt?.id === item.id) setDropAt(null)
-                }}
-                onDrop={(e) => {
-                  e.preventDefault()
-                  // From the event, not the last render's marker, which may not have caught up.
-                  const box = e.currentTarget.getBoundingClientRect()
-                  const before = landing(item, e.clientY > box.top + box.height / 2)
-                  if (dragging && before !== undefined) move(dragging, before)
-                  setDragging(null)
-                  setDropAt(null)
-                }}
-              >
-                <span className="story-card-title">
-                  <i className={`story-dot ${kind}`} />
-                  {item.title}
-                </span>
-                <span className="story-card-meta">
-                  <span className={`chip story-status ${value}`}>{progressLabel(value)}</span>
-                  {leading.has(item.id) && (
-                    <span className="chip story-lead" title="The lead is running this story">
-                      Lead
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    // From the event, not the last render's marker, which may not have caught up.
+                    const box = e.currentTarget.getBoundingClientRect()
+                    const before = landing(item, e.clientY > box.top + box.height / 2)
+                    if (dragging && before !== undefined) move(dragging, before)
+                    setDragging(null)
+                    setDropAt(null)
+                  }}
+                >
+                  <span className="story-card-title">
+                    <i className={`story-dot ${kind}`} />
+                    {item.title}
+                  </span>
+                  <span className="story-card-meta">
+                    <span className={`chip story-status ${value}`}>{progressLabel(value)}</span>
+                    {leading.has(item.id) && (
+                      <span className="chip story-lead" title="The lead is running this story">
+                        Lead
+                      </span>
+                    )}
+                    <span>{plural(item.components.length, 'component')}</span>
+                    {item.source && (
+                      <span
+                        className="chip story-imported"
+                        title={`Imported from ${sourceName(item.source, registry)}`}
+                      >
+                        {/* Tracker ids end in the distinctive part, such as owner/repo#12. */}
+                        {item.source.externalId.length > 18
+                          ? `…${item.source.externalId.slice(-17)}`
+                          : item.source.externalId}
+                      </span>
+                    )}
+                  </span>
+                  {worktree && (
+                    <span className="story-worktree" title={worktree.worktree}>
+                      {shortTitle(worktree.title)}
+                      {worktree.branch ? ` · ${worktree.branch}` : ''}
+                      {worktree.missing ? ' · missing' : ''}
                     </span>
                   )}
-                  <span>{plural(item.components.length, 'component')}</span>
-                  {item.source && (
-                    <span
-                      className="chip story-imported"
-                      title={`Imported from ${sourceName(item.source, registry)}`}
-                    >
-                      {/* Tracker ids end in the distinctive part, such as owner/repo#12. */}
-                      {item.source.externalId.length > 18
-                        ? `…${item.source.externalId.slice(-17)}`
-                        : item.source.externalId}
+                  {stage && (
+                    <span className={`story-stage ${stage.status}`}>
+                      {/* The done stage says nothing its status doesn't. */}
+                      {stage.stage === 'done'
+                        ? STATUS_LABELS[stage.status]
+                        : `${STAGE_LABELS[stage.stage]} · ${STATUS_LABELS[stage.status]}`}
                     </span>
                   )}
-                </span>
-                {worktree && (
-                  <span className="story-worktree" title={worktree.worktree}>
-                    {shortTitle(worktree.title)}
-                    {worktree.branch ? ` · ${worktree.branch}` : ''}
-                    {worktree.missing ? ' · missing' : ''}
-                  </span>
-                )}
-                {stage && (
-                  <span className={`story-stage ${stage.status}`}>
-                    {/* The done stage says nothing its status doesn't. */}
-                    {stage.stage === 'done'
-                      ? STATUS_LABELS[stage.status]
-                      : `${STAGE_LABELS[stage.stage]} · ${STATUS_LABELS[stage.status]}`}
-                  </span>
-                )}
-              </button>
+                </button>
+              </div>
             )
           })}
           {!items.length && !emptyShown && (
@@ -609,6 +633,19 @@ export default function StoryBoard() {
           <ExtensionMenu slot="stories/toolbar" />
         </div>
       </header>
+      {picked.length > 0 && (
+        <div className="story-selection">
+          <strong>{picked.length} selected</strong>
+          <span>{picked.map((item) => item.title).join(' · ')}</span>
+          <button onClick={() => setChecked([])}>Clear</button>
+          <button
+            className="primary"
+            onClick={() => projectId && autoStory(projectId, picked[0], picked)}
+          >
+            Auto…
+          </button>
+        </div>
+      )}
       <div className="story-tabs" role="tablist" aria-label="Story board tabs">
         {STORY_BOARD_TABS.map(({ id, label }, index) => {
           const active = tab === id

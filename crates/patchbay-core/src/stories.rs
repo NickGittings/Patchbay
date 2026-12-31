@@ -752,21 +752,166 @@ pub fn reorder(root: &Path, ids: &[String]) -> Result<()> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AutoLinks {
+    Claim {
+        task: String,
+        run_id: String,
+        status: Option<StoryStatus>,
+    },
+    Relink {
+        run_id: String,
+    },
+    Restore {
+        previous: Vec<Story>,
+    },
+}
+
+/// Compare the entire selection before saving any Auto links. Rollback only touches
+/// workflow fields still owned by the interrupted start.
+/// # Errors
+/// Returns an error for stale claims, invalid tasks or board I/O failures.
+pub fn auto_links(root: &Path, expected: Vec<Story>, change: AutoLinks) -> Result<Vec<Story>> {
+    modify(root, |board| {
+        let mut seen = HashSet::new();
+        ensure!(
+            !expected.is_empty() && expected.iter().all(|e| seen.insert(&e.id)),
+            "Expected distinct stories"
+        );
+        // Recheck other worktrees under the board lock. Another window may have
+        // created one after the caller last refreshed its task list.
+        let mut baseline = None;
+        if let AutoLinks::Claim { task, .. } = &change {
+            let tasks = tasks::list(root)?;
+            for old in &expected {
+                ensure!(
+                    !tasks
+                        .iter()
+                        .any(|t| !t.missing && t.id != *task && old.task.as_ref() == Some(&t.id)),
+                    "Story {} belongs to another open worktree",
+                    old.title
+                );
+            }
+            let target = tasks
+                .iter()
+                .find(|t| t.id == *task && !t.missing)
+                .context("Auto worktree unavailable")?;
+            if expected.iter().any(|s| s.task.as_ref() != Some(task)) {
+                baseline = Some(git::run(
+                    git::git(Path::new(&target.worktree)).args(["rev-parse", "HEAD"]),
+                )?);
+            }
+        }
+        let mut changed = Vec::new();
+        for old in &expected {
+            let current = board.iter().find(|s| s.id == old.id);
+            if let AutoLinks::Restore { previous } = &change {
+                let Some(item) = current.filter(|s| {
+                    s.task == old.task
+                        && s.auto_run_id == old.auto_run_id
+                        && s.auto_run_id.is_some()
+                }) else {
+                    continue;
+                };
+                let before = previous
+                    .iter()
+                    .find(|s| s.id == old.id)
+                    .context("Missing previous link")?;
+                let mut next = item.clone();
+                next.task.clone_from(&before.task);
+                next.task_head.clone_from(&before.task_head);
+                next.auto_run_id.clone_from(&before.auto_run_id);
+                if item.status == old.status {
+                    next.status = before.status;
+                    next.previous_status = before.previous_status;
+                    next.completed_head.clone_from(&before.completed_head);
+                }
+                changed.push(next);
+                continue;
+            }
+            let item = current.with_context(|| format!("Missing story {}", old.title))?;
+            ensure!(
+                item == old,
+                "Story {} changed or was claimed by other work",
+                item.title
+            );
+            let mut next = item.clone();
+            match &change {
+                AutoLinks::Claim {
+                    task,
+                    run_id,
+                    status,
+                } => {
+                    ensure!(
+                        !run_id.is_empty() && *status != Some(StoryStatus::Done),
+                        "Invalid Auto claim"
+                    );
+                    if item.task.as_ref() != Some(task) {
+                        next.task_head.clone_from(&baseline);
+                        next.task = Some(task.clone());
+                    }
+                    next.auto_run_id = Some(run_id.clone());
+                    if item.kind == StoryKind::Story
+                        && (expected.len() > 1 || item.status != StoryStatus::Done)
+                        && let Some(stage) = status
+                    {
+                        next.status = *stage;
+                        next.previous_status = None;
+                        next.completed_head = None;
+                    }
+                }
+                AutoLinks::Relink { run_id } => {
+                    ensure!(
+                        item.auto_run_id.is_some() && !run_id.is_empty(),
+                        "Invalid Auto relink"
+                    );
+                    next.auto_run_id = Some(run_id.clone());
+                }
+                AutoLinks::Restore { .. } => unreachable!(),
+            }
+            changed.push(next);
+        }
+        for item in board.iter_mut() {
+            if let Some(next) = changed.iter().find(|s| s.id == item.id) {
+                item.clone_from(next);
+            }
+        }
+        Ok(changed)
+    })
+}
+
 /// Remember a confirmed merge only for stories whose work advanced after linkage.
 /// Old integrated work on a reused worktree cannot complete a newly linked story.
 /// # Errors
 /// Fails if the task/story store or source HEAD cannot be read or saved.
 pub fn complete_merge(root: &Path, source: &Path) -> Result<()> {
+    record_merge(root, source, true)
+}
+
+/// Passive polling must never settle a stopped, failed or superseded Auto run.
+/// # Errors
+/// Fails if the task, board or source HEAD cannot be read or saved.
+pub fn poll_merge(root: &Path, source: &Path) -> Result<()> {
+    record_merge(root, source, false)
+}
+
+fn record_merge(root: &Path, source: &Path, confirmed: bool) -> Result<()> {
     let source = source.canonicalize()?;
     let Some(task) = tasks::stored_at(root, &source)? else {
         return Ok(());
     };
     let head = git::run(git::git(&source).args(["rev-parse", "HEAD"]))?;
     modify(root, |stories| {
-        for story in stories
-            .iter_mut()
-            .filter(|s| s.kind == StoryKind::Story && s.task.as_deref() == Some(&task.id))
-        {
+        for story in stories.iter_mut().filter(|s| {
+            (confirmed || s.auto_run_id.is_none())
+                && s.kind == StoryKind::Story
+                && s.task.as_deref() == Some(&task.id)
+        }) {
             if story
                 .task_head
                 .as_ref()
@@ -1552,6 +1697,49 @@ mod tests {
             ],
         );
         let task = tasks::attach(&root, worktree.to_str().unwrap(), None, vec![]).unwrap();
+        let first = create(&root, draft(StoryKind::Story, None, "First")).unwrap();
+        let second = create(&root, draft(StoryKind::Story, None, "Second")).unwrap();
+        let before = vec![first.clone(), second.clone()];
+        let claim = |id: &str| AutoLinks::Claim {
+            task: task.id.clone(),
+            run_id: id.into(),
+            status: Some(StoryStatus::Building),
+        };
+        let claimed = auto_links(&root, before.clone(), claim("group")).unwrap();
+        let mut stale = claimed.clone();
+        stale[1] = second.clone();
+        assert!(auto_links(&root, stale, claim("competing")).is_err());
+        assert_eq!(complete_auto(&root, &task.id, "group").unwrap().len(), 2);
+        let newer = auto_links(&root, load(&root).unwrap(), claim("newer")).unwrap();
+        assert!(
+            newer
+                .iter()
+                .all(|item| item.status == StoryStatus::Building)
+        );
+        assert!(
+            auto_links(
+                &root,
+                claimed,
+                AutoLinks::Restore {
+                    previous: before.clone()
+                }
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            auto_links(
+                &root,
+                newer,
+                AutoLinks::Restore {
+                    previous: before.clone()
+                }
+            )
+            .unwrap(),
+            before
+        );
+        remove(&root, &first.id, false).unwrap();
+        remove(&root, &second.id, false).unwrap();
         let item = create(&root, draft(StoryKind::Story, None, "Story")).unwrap();
         update(
             &root,
@@ -1581,6 +1769,8 @@ mod tests {
             },
         )
         .unwrap();
+        poll_merge(&root, &worktree).unwrap();
+        assert_eq!(load(&root).unwrap()[0].status, StoryStatus::Merging);
         complete_merge(&root, &worktree).unwrap();
         assert_eq!(load(&root).unwrap()[0].status, StoryStatus::Done);
         assert_eq!(

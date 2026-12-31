@@ -83,6 +83,8 @@ export interface LeadAutoRun {
    */
   runId?: string
   story?: string
+  stories?: string[]
+  previousStories?: Pick<import('../types').Story, 'id' | 'task' | 'taskHead' | 'autoRunId'>[]
   /** The branch of a worktree the request created, which the lead names to the user. */
   branch?: string
   /** Verified user citation for `merge.cleanup: "delete"`, saved before creating the worktree. */
@@ -97,10 +99,18 @@ export interface LeadAutoRun {
   pendingControl?: 'pause' | 'stop'
 }
 
+export function requestStories(settings: Record<string, unknown>): string[] {
+  if (Array.isArray(settings.stories))
+    return settings.stories.filter((id): id is string => typeof id === 'string')
+  return typeof settings.story === 'string' ? [settings.story] : []
+}
+
 export function savedAutoRun(result: string | null | undefined): LeadAutoRun | null {
   try {
     const run = JSON.parse(result ?? '') as Partial<LeadAutoRun> | null
     return run &&
+      (run.stories === undefined ||
+        (Array.isArray(run.stories) && run.stories.every((id) => typeof id === 'string'))) &&
       (run.runId === undefined || typeof run.runId === 'string') &&
       (run.cited === undefined || typeof run.cited === 'string') &&
       (run.starting === undefined || typeof run.starting === 'boolean') &&
@@ -143,7 +153,8 @@ export function followedAutoRuns(
       ? [
           {
             task,
-            story: typeof request.settings.story === 'string' ? request.settings.story : undefined,
+            story: requestStories(request.settings)[0],
+            stories: requestStories(request.settings),
           },
         ]
       : []

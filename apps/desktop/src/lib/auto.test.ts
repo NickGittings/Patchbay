@@ -3,6 +3,7 @@ vi.mock('./chatTeams', () => ({
   projectTeam: vi.fn(),
   autoOwnership: vi.fn(async () => {}),
   completeAutoTask: vi.fn(async () => {}),
+  readChatTeams: vi.fn(async () => []),
 }))
 vi.mock('./providerAuth', () => ({
   authenticateInvocation: vi.fn(async () => {}),
@@ -66,7 +67,11 @@ vi.mock('./ipc', () => ({
   taskList: vi.fn(),
   terminalStop: vi.fn(),
   terminalSnapshot: vi.fn(),
-  storyUpdate: vi.fn(async (_p: string, id: string, patch: object) => ({ id, ...patch })),
+  storyList: vi.fn(async () => useStore.getState().stories),
+  storyAutoLinks: vi.fn(
+    async (_p: string, items: import('../types').Story[], change: { runId: string }) =>
+      items.map((item) => ({ ...item, autoRunId: change.runId })),
+  ),
   storyCompleteAuto: vi.fn(async () => []),
   terminalPrompt: vi.fn(),
   terminalAttach: vi.fn(),
@@ -1025,7 +1030,7 @@ test('skipping a stage moves its linked story onto the run’s new id', async ()
   await flush()
   const after = autoRun('p', 't')!.runId
   expect(after).not.toBe(before)
-  expect(ipc.storyUpdate).toHaveBeenCalledWith('p', 'st', { autoRunId: after })
+  expect(ipc.storyAutoLinks).toHaveBeenCalledWith('p', [linked], { kind: 'relink', runId: after })
 })
 
 test('skipping straight to Done completes the linked story once, under the run’s new id', async () => {
@@ -1034,9 +1039,6 @@ test('skipping straight to Done completes the linked story once, under the run�
   const before = autoRun('p', 't')!.runId
   const linked = { id: 'st', kind: 'story', task: 't', autoRunId: before, status: 'building' }
   useStore.getState().patchProject('p', { stories: [linked] } as never)
-  vi.mocked(ipc.storyUpdate).mockImplementation(
-    async (_p, id, patch) => ({ ...linked, id, ...patch }) as never,
-  )
   vi.mocked(ipc.storyCompleteAuto).mockImplementation(
     async (_p, _t, runId) => [{ ...linked, autoRunId: runId, status: 'done' }] as never,
   )
@@ -1087,7 +1089,10 @@ test('a forced Stop moves the run’s story onto the stopped run’s id', async 
   await flush()
   const after = autoRun('p', 't')!
   expect(after).toMatchObject({ status: 'stopped', ownershipId: before })
-  expect(ipc.storyUpdate).toHaveBeenCalledWith('p', 'st', { autoRunId: after.runId })
+  expect(ipc.storyAutoLinks).toHaveBeenCalledWith('p', [linked], {
+    kind: 'relink',
+    runId: after.runId,
+  })
 })
 
 test('a relink that failed is retried from the story’s old id, so Done still completes it', async () => {
@@ -1096,9 +1101,7 @@ test('a relink that failed is retried from the story’s old id, so Done still c
   const first = autoRun('p', 't')!.runId
   const linked = { id: 'st', kind: 'story', task: 't', autoRunId: first, status: 'building' }
   useStore.getState().patchProject('p', { stories: [linked] } as never)
-  vi.mocked(ipc.storyUpdate)
-    .mockRejectedValueOnce(new Error('disk busy'))
-    .mockImplementation(async (_p, id, patch) => ({ ...linked, id, ...patch }) as never)
+  vi.mocked(ipc.storyAutoLinks).mockRejectedValueOnce(new Error('disk busy'))
   vi.mocked(ipc.storyCompleteAuto).mockImplementation(
     async (_p, _t, runId) => [{ ...linked, autoRunId: runId, status: 'done' }] as never,
   )
@@ -1118,7 +1121,10 @@ test('a relink that failed is retried from the story’s old id, so Done still c
   await flush()
   const last = autoRun('p', 't')!
   expect(last).toMatchObject({ stage: 'done', status: 'done' })
-  expect(ipc.storyUpdate).toHaveBeenLastCalledWith('p', 'st', { autoRunId: last.runId })
+  expect(ipc.storyAutoLinks).toHaveBeenLastCalledWith('p', [linked], {
+    kind: 'relink',
+    runId: last.runId,
+  })
   expect(ipc.storyCompleteAuto).toHaveBeenCalledWith('p', 't', last.runId)
 })
 
@@ -7504,7 +7510,7 @@ test('auto.onDidChange reports storyId on startAuto and across resumeAuto before
     expect(events[0]).toMatchObject({ status: 'running', storyId: 'story-1' })
 
     const startedRunId = autoRun('p', 't')!.runId
-    // Simulate linkAutoStory having saved the original runId, then pause and resume.
+    expect(useStore.getState().stories[0].autoRunId).toBe(startedRunId)
     useStore.getState().patchProject('p', {
       stories: [{ ...story, autoRunId: startedRunId }],
     })

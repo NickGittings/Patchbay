@@ -1915,6 +1915,17 @@ async fn story_update(
 }
 
 #[tauri::command]
+async fn story_auto_links(
+    project_id: String,
+    state: State<'_, AppState>,
+    expected: Vec<stories::Story>,
+    change: stories::AutoLinks,
+) -> CmdResult<Vec<stories::Story>> {
+    let (root, _) = task_repo(&state, &project_id)?;
+    blocking(move || stories::auto_links(&root, expected, change).map_err(err)).await
+}
+
+#[tauri::command]
 async fn story_reorder(
     project_id: String,
     state: State<'_, AppState>,
@@ -3107,7 +3118,7 @@ fn record_merge_outcome(
         outcome,
         MergeOutcome::Merged | MergeOutcome::AlreadyIntegrated
     ) {
-        stories::complete_merge(root, Path::new(source)).map_err(err)?;
+        stories::poll_merge(root, Path::new(source)).map_err(err)?;
     }
     Ok(outcome)
 }
@@ -3185,8 +3196,11 @@ async fn merge_cleanup(
             if preview.agent_running(&request, &trees, &records, &unused.spare) {
                 return Err("an agent is still open there".into());
             }
+            // Automatic cleanup completes only the run's own stories via complete_auto.
+            stories::poll_merge(&root, Path::new(&request.source)).map_err(err)?;
+        } else {
+            stories::complete_merge(&root, Path::new(&request.source)).map_err(err)?;
         }
-        stories::complete_merge(&root, Path::new(&request.source)).map_err(err)?;
         let known = tasks::list(&root).map_err(err)?;
         // Restoring keeps the source folder, but its feature branch and that work are finished.
         // Its chat is its task's, or the project's own; any other checkout has none.
@@ -4747,6 +4761,7 @@ pub fn run() {
                 story_list,
                 story_create,
                 story_update,
+                story_auto_links,
                 story_reorder,
                 story_remove,
                 story_complete_auto,

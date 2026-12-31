@@ -296,7 +296,7 @@ export function agentSnippet(
 export const AGENT_CARD_WIDTH = 260
 export const AGENT_CARD_HEIGHT = 140
 /** Canvas kept clear around the cards; the left clears the 44px controls footprint and 16px spine offset. */
-export const AGENT_CANVAS_INSET = { top: 108, left: 64, right: 24, bottom: 32 }
+export const AGENT_CANVAS_INSET = { top: 16, left: 64, right: 24, bottom: 32 }
 /** The furthest the canvas zooms out, by hand or to fit every card. */
 export const AGENT_MIN_ZOOM = 0.3
 /** Room left of a stacked lane's cards for the spine its lines run down. */
