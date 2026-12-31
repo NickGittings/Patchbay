@@ -1323,7 +1323,7 @@
 .agent-canvas-top {
   display: flex;
   flex-wrap: wrap-reverse;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 6px;
   padding: 12px 12px 0;
 }

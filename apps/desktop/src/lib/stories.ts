@@ -756,8 +756,11 @@ export async function claimStories(
   stage?: AutoStage,
   preview?: string,
   source?: string,
+  ownRequest?: string,
 ) {
   const selection = autoSelection(await storyList(projectId), ids, projectId)
+  const { assertNoPendingInProject } = await import('./leadAuto')
+  await assertNoPendingInProject(projectId, selection.items, ownRequest)
   assertAvailable(projectId, selection.items, task, runId)
   if (
     preview !== undefined &&

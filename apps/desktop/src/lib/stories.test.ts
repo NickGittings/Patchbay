@@ -23,6 +23,7 @@ vi.mock('./ipc', () => ({
 }))
 vi.mock('./sessions', () => ({ startTerminal: vi.fn() }))
 vi.mock('./confirm', () => ({ confirmAction: vi.fn() }))
+vi.mock('./chatTeams', () => ({ readChatTeams: vi.fn(async () => []) }))
 const {
   tree,
   filterStories,
@@ -999,4 +1000,49 @@ test('status transitions move stories cleanly between tabs including live Auto r
   expect(tabHierarchy(tree([s]), live, 'active', 'reviewing').unassigned.map((x) => x.id)).toEqual([
     's1',
   ])
+})
+
+test('claimStories re-checks pending lead starts and lets the owning request through', async () => {
+  const { readChatTeams } = await import('./chatTeams')
+  const item = story('s1')
+  useStore.setState({ stories: [item] })
+  vi.mocked(readChatTeams).mockResolvedValueOnce([
+    {
+      projectId: 'p',
+      id: 't',
+      task: null,
+      requests: [
+        {
+          id: 'lead-1',
+          action: 'startAuto',
+          state: 'waiting',
+          settings: { story: 's1', newWorktree: true },
+          result: null,
+        },
+      ],
+    } as never,
+  ])
+  await expect(claimStories('p', 'task', 'run', ['s1'], 'plan')).rejects.toThrow(
+    'pending Auto start',
+  )
+  expect(ipc.storyAutoLinks).not.toHaveBeenCalled()
+
+  vi.mocked(readChatTeams).mockResolvedValueOnce([
+    {
+      projectId: 'p',
+      id: 't',
+      task: null,
+      requests: [
+        {
+          id: 'lead-1',
+          action: 'startAuto',
+          state: 'running',
+          settings: { story: 's1', newWorktree: true },
+          result: JSON.stringify({ task: 'task', story: 's1', plannedRunId: 'run' }),
+        },
+      ],
+    } as never,
+  ])
+  await claimStories('p', 'task', 'run', ['s1'], 'plan', undefined, undefined, 'lead-1')
+  expect(ipc.storyAutoLinks).toHaveBeenCalledOnce()
 })

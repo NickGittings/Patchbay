@@ -54,10 +54,6 @@ vi.mock('../../lib/autoWorktree', () => ({ seedAutoTask: vi.fn() }))
 vi.mock('../../lib/ipc', () => ({
   storyList: vi.fn(async () => []),
 }))
-vi.mock('../../lib/stories', async (original) => ({
-  ...(await original<typeof import('../../lib/stories')>()),
-  linkAutoStory: vi.fn(),
-}))
 vi.mock('../../lib/simpleActions', () => ({ logSimple: vi.fn() }))
 import { beforeEach, expect, test, vi } from 'vitest'
 import { createElement } from 'react'
@@ -440,4 +436,95 @@ test('in-place Start with a stale auto draft starts when a story is freshly disc
     }),
   )
   expect(render()).not.toContain('always asks before merging')
+})
+
+test('AutoDialog refetches savedBoard when grouped selection changes under the same first story', async () => {
+  const { storyList } = await import('../../lib/ipc')
+  const base = {
+    kind: 'story' as const,
+    parent: null,
+    description: '',
+    acceptance: [],
+    components: [],
+    task: null,
+    autoRunId: null,
+    status: 'backlog' as const,
+    createdMs: 1,
+    updatedMs: 1,
+    order: 0,
+  }
+  const s1 = { ...base, id: 's1', title: 'One' }
+  const s2 = { ...base, id: 's2', title: 'Two' }
+  const s3 = {
+    ...base,
+    id: 's3',
+    title: 'Three',
+    source: { extension: 'patchbay.github-issues', externalId: '7' },
+  }
+  useStore.getState().loadProject({
+    projectId: 'p',
+    root: '/p',
+    name: 'Project',
+    schemaVersion: 4,
+    components: [],
+    links: [],
+  })
+  useStore.setState({
+    stories: [s1, s2],
+    extensions: useStore.getInitialState().extensions,
+  })
+  vi.mocked(storyList).mockResolvedValueOnce([s1, s2]).mockResolvedValueOnce([s1, s2, s3])
+  vi.mocked(autoSnapshot).mockResolvedValue({
+    source: { path: '/p', branch: 'feature', head: 'abc', current: true, main: true },
+    worktrees: [{ path: '/p', branch: 'feature', head: 'abc', current: true, main: true }],
+    branches: ['feature', 'main'],
+    base: 'main',
+    goal: 'One',
+    plan: '',
+    planMark: '',
+    proposal: false,
+    changedComponents: [],
+    hasChanges: true,
+    findings: null,
+    freshness: 'none',
+    outcome: 'notMerged',
+    agents: [],
+    inPlace: false,
+    baseInputs: '',
+  })
+  vi.mocked(inferStage).mockReturnValue({ stage: 'plan', status: 'running', reason: 'Plan' })
+  const key = autoDraftKey('p', null)
+  const render = () => {
+    hooks.cursor = 0
+    hooks.effects = []
+    return renderToStaticMarkup(createElement(AutoDialog, { onIntegrations: () => {} }))
+  }
+  autoDrafts.set(key, {
+    ...emptyAutoDraft(),
+    story: 's1',
+    stories: ['s1', 's2'],
+    mode: 'auto',
+    autonomous: true,
+  })
+  render()
+  let cleanups = hooks.effects.map((effect) => effect())
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  cleanups.forEach((cleanup) => cleanup?.())
+  expect(render()).not.toContain('Imported tracker stories always ask before merging.')
+
+  // Changing the second story while keeping `s1` first must refetch and show the import notice.
+  autoDrafts.set(key, {
+    ...emptyAutoDraft(),
+    story: 's1',
+    stories: ['s1', 's3'],
+    mode: 'auto',
+    autonomous: true,
+  })
+  render()
+  cleanups = hooks.effects.map((effect) => effect())
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  cleanups.forEach((cleanup) => cleanup?.())
+  const html = render()
+  expect(storyList).toHaveBeenCalledTimes(2)
+  expect(html).toContain('Imported tracker stories always ask before merging.')
 })

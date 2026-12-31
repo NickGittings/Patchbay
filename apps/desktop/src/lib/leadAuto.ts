@@ -100,6 +100,14 @@ export function savedFollow(value: unknown): LeadAutoFollow | null {
 /** The id a run keeps through resumes, skips and stops, which a request saves to follow it. */
 const lineage = (run: AutoRun | null | undefined) => run?.ownershipId ?? run?.runId
 
+function storyRunLabel(run: Pick<LeadAutoRun, 'story' | 'stories'>) {
+  return run.stories?.length
+    ? `Stories ${run.stories.join(', ')}`
+    : run.story
+      ? `Story ${run.story}`
+      : 'The Auto run'
+}
+
 /**
  * What settles a lead's Auto request, or null while the run still works or waits on something
  * that resumes by itself.
@@ -109,11 +117,7 @@ export function autoOutcome(
   saved: LeadAutoRun,
   request: string,
 ): { state: 'completed' | 'failed' | 'needsUser'; text: string } | null {
-  const label = saved.stories?.length
-    ? 'Stories ' + saved.stories.join(', ')
-    : saved.story
-      ? `Story ${saved.story}`
-      : 'The Auto run'
+  const label = storyRunLabel(saved)
   const where = saved.branch ? ` (worktree branch ${saved.branch})` : ''
   // A run that waits on the user is followed after it settles (`followLeadAuto`).
   const followed = ` ${FOLLOWED}`
@@ -253,7 +257,7 @@ export function assertNoPendingStories(
     if (
       other.id === ownRequest ||
       other.action !== 'startAuto' ||
-      (ownRequest && other.state !== 'running') ||
+      (ownRequest && other.state === 'queued') ||
       !pendingStartRequest(team, other.id)
     )
       continue
@@ -261,6 +265,19 @@ export function assertNoPendingStories(
     const busy = items.find((item) => ids.includes(item.id))
     if (busy) throw new Error(`Story “${busy.title}” already has a pending Auto start`)
   }
+}
+
+/** Check every team in `projectId` for pending lead Auto starts touching `items`. */
+export async function assertNoPendingInProject(
+  projectId: string,
+  items: Pick<import('../types').Story, 'id' | 'title'>[],
+  ownRequest?: string,
+  fallbackTeam?: ChatTeam,
+) {
+  const teams = await readChatTeams(projectId)
+  const all =
+    fallbackTeam && !teams.some((t) => t.id === fallbackTeam.id) ? [...teams, fallbackTeam] : teams
+  for (const team of all) assertNoPendingStories(team, items, ownRequest)
 }
 
 /** The sole `startAuto` request still waiting to start in `task`, if there is one. */
@@ -839,7 +856,7 @@ export async function startLeadAuto(team: ChatTeam, request: Workflow) {
   const prepared = await prepare(team, request)
   const { state, fresh, story, stories, settings, explicitMerge, consent } = prepared
   if (prepared.selection) {
-    assertNoPendingStories(team, prepared.selection.items, request.id)
+    await assertNoPendingInProject(team.projectId, prepared.selection.items, request.id, team)
     stories!.assertAvailable(team.projectId, prepared.selection.items, fresh ? null : team.task)
   }
   const group = request.settings.stories ? { stories: settings.storyIds } : {}
@@ -910,6 +927,7 @@ async function storyWorktree(team: ChatTeam, request: Workflow, run: LeadAutoRun
   const { settings, story, selection, stories } = await prepare(team, request, {
     cited: run.cited,
   })
+  await assertNoPendingInProject(team.projectId, selection!.items, request.id, team)
   stories!.assertAvailable(team.projectId, selection!.items, null)
   const { createBackgroundTask } = await import('./tasks')
   try {
@@ -1060,15 +1078,23 @@ function launch(
     }
     const stoppedText = (by: 'user' | 'lead', started: boolean) =>
       autoStoppedText(run, createsWorktree, by, started)
+    const grouped = (run.stories?.length ?? 0) > 1
+    const storyIds = run.stories?.length ? run.stories : run.story ? [run.story] : []
+    const storyTarget = grouped ? `stories ${storyIds.join(', ')}` : `story ${storyIds[0]}`
     const fail = (what: string, error: unknown) => {
       const message = requestFailure(error, false).result
+      const restored = grouped
+        ? "The stories are back in their previous state: don't start them again in this backlog run unless the user asks."
+        : "The story is back in its previous state: don't start it again in this backlog run unless the user asks."
       return settle(
         createsWorktree
           ? `${
               run.task
-                ? `Worktree branch ${run.branch} was created for story ${run.story}, but ${what}`
-                : `Story ${run.story}'s worktree could not be created`
-            }: ${message}. The story is in the backlog again: don't start it again in this backlog run unless the user asks.`
+                ? `Worktree branch ${run.branch} was created for ${storyTarget}, but ${what}`
+                : grouped
+                  ? `Worktree for ${storyTarget} could not be created`
+                  : `Story ${storyIds[0]}'s worktree could not be created`
+            }: ${message}. ${restored}`
           : `${what}${where}: ${message}.`,
       )
     }
@@ -1107,6 +1133,10 @@ function launch(
               run.task,
               run.plannedRunId,
               run.stories ?? [run.story],
+              undefined,
+              undefined,
+              undefined,
+              request.id,
             )
         }
         if (!run.task) {
@@ -1134,7 +1164,7 @@ function launch(
                 useStore
                   .getState()
                   .setMessage(
-                    `Worktree branch ${run.branch} was created for story ${run.story}, but its paused request could not be saved: ${String(error)}`,
+                    `Worktree branch ${run.branch} was created for ${storyTarget}, but its paused request could not be saved: ${String(error)}`,
                     undefined,
                     undefined,
                     'warning',
@@ -1162,7 +1192,12 @@ function launch(
           // Linked at once, so `agent stories` no longer offers it as next while Auto starts.
           await reserveStories()
         } catch (error) {
-          return await fail('the story could not be linked to it', error)
+          return await fail(
+            grouped
+              ? 'the stories could not be linked to it'
+              : 'the story could not be linked to it',
+            error,
+          )
         }
       }
       if (!run.plannedRunId) {
@@ -1190,7 +1225,11 @@ function launch(
         const { settings, consent } =
           !createsWorktree && initial ? initial : await prepare(team, request, { cited: run.cited })
         const { startAuto } = await import('./auto')
-        await startAuto(team.projectId, run.task, { ...settings, runId: run.plannedRunId })
+        await startAuto(team.projectId, run.task, {
+          ...settings,
+          runId: run.plannedRunId,
+          leadRequestId: request.id,
+        })
         if (consent) logDelete(team, consent.cited)
       } catch (error) {
         if (!createsWorktree) {

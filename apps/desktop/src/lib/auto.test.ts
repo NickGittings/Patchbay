@@ -3,6 +3,7 @@ vi.mock('./chatTeams', () => ({
   projectTeam: vi.fn(),
   autoOwnership: vi.fn(async () => {}),
   completeAutoTask: vi.fn(async () => {}),
+  readChatTeams: vi.fn(async () => []),
 }))
 vi.mock('./providerAuth', () => ({
   authenticateInvocation: vi.fn(async () => {}),

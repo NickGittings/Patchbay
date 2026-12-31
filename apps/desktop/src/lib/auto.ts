@@ -1026,6 +1026,8 @@ export type AutoSettings = Pick<
   storyGoal?: string
   /** Pre-allocated run id so a caller adopts only the run it started. */
   runId?: string
+  /** Lead `startAuto` request driving this launch, excluded from pending-start conflict checks. */
+  leadRequestId?: string
 }
 /** The preset `stage` launches: its own, else the run's single preset. */
 export const agentFor = (run: Pick<AutoRun, 'device' | 'agents'>, stage: AgentRole) =>
@@ -1217,6 +1219,7 @@ export async function startAuto(projectId: string, task: string | null, settings
       storyIds = storyId ? [storyId] : undefined,
       storyGoal,
       runId: _runId,
+      leadRequestId,
       ...baseSettings
     } = settings
     const run: AutoRun = {
@@ -1296,6 +1299,7 @@ export async function startAuto(projectId: string, task: string | null, settings
           started.stage,
           storyGoal,
           run.importedFrom,
+          leadRequestId,
         )
       }
       if (!driveable(projectId, task, run)) throw new Error('The task changed')

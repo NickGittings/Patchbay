@@ -140,34 +140,34 @@ export default function AutoDialog({
   const [error, setError] = useState('')
   const stories = useStore((s) => s.stories)
   const extensions = useStore((s) => s.extensions)
+  const ids = draft.stories ?? (draft.story ? [draft.story] : [])
+  const selectionKey = ids.length ? JSON.stringify(ids) : ''
   const [savedBoard, setSavedBoard] = useState<{
     projectId: string
-    storyId: string
+    selectionKey: string
     board: Story[]
   } | null>(null)
   useEffect(() => {
-    if (!projectId || !draft.story) return
+    if (!projectId || !selectionKey) return
     let cancelled = false
-    const storyId = draft.story
     void storyList(projectId)
       .then((board) => {
-        if (!cancelled) setSavedBoard({ projectId, storyId, board })
+        if (!cancelled) setSavedBoard({ projectId, selectionKey, board })
       })
       .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [projectId, draft.story])
+  }, [projectId, selectionKey])
   /** A goal from an imported story (or one with imported children, or a replaced imported run)
    * came from the tracker. Compare against the saved board so laggy polls never miss a taint. */
   const board =
     projectId &&
-    draft.story &&
+    selectionKey &&
     savedBoard?.projectId === projectId &&
-    savedBoard.storyId === draft.story
+    savedBoard.selectionKey === selectionKey
       ? savedBoard.board
       : stories
-  const ids = draft.stories ?? (draft.story ? [draft.story] : [])
   const imported = ids
     .map((id) => board.find((item) => item.id === id))
     .map((item) => item && importedSource(item, board))
@@ -180,7 +180,7 @@ export default function AutoDialog({
     for (const team of useChatTeams.getState().teams[projectId] ?? [])
       assertNoPendingStories(team, fresh.items)
     assertAvailable(projectId, fresh.items, task)
-    setSavedBoard({ projectId, storyId: ids[0], board: freshBoard })
+    setSavedBoard({ projectId, selectionKey, board: freshBoard })
     if (
       draft.storyGoal &&
       (draft.storyGoal !== fresh.goal ||

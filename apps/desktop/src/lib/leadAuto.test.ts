@@ -265,6 +265,28 @@ test('a paused grouped start protects every member during worktree creation', ()
   expect(() => assertNoPendingStories(team([pending]), items)).toThrow('Second')
   expect(() => assertNoPendingStories(team([pending]), items, pending.id)).not.toThrow()
 })
+
+test('assertNoPendingStories checks waiting and starting requests even with ownRequest', () => {
+  const items = [{ id: 's1', title: 'First' }]
+  for (const state of ['waiting', 'starting', 'running'] as const) {
+    const other = request({
+      id: 'other',
+      state,
+      settings: { story: 's1', newWorktree: true },
+      result:
+        state === 'running' ? JSON.stringify({ task: null, story: 's1', plannedRunId: 'p' }) : null,
+    })
+    expect(() => assertNoPendingStories(team([other]), items, 'own')).toThrow('First')
+  }
+  const queued = request({
+    id: 'later',
+    state: 'queued',
+    settings: { story: 's1', newWorktree: true },
+    result: null,
+  })
+  expect(() => assertNoPendingStories(team([queued]), items)).toThrow('First')
+  expect(() => assertNoPendingStories(team([queued]), items, 'own')).not.toThrow()
+})
 test('pause, resume and stop find the worktree of the startAuto request they name', () => {
   project([story({})])
   const saved = JSON.stringify({ task: 'wt', runId: 'run' })
@@ -2303,4 +2325,78 @@ test('applyLeadControl ignores pending start when runId is explicit and targets 
   })
   expect(leadAutoControl).not.toHaveBeenCalled()
   expect(message).toContain('Auto start canceled')
+})
+
+test('storyWorktree checks pending starts across teams before creating a worktree', async () => {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const tasks = await import('./tasks')
+  const createSpy = vi
+    .spyOn(tasks, 'createBackgroundTask')
+    .mockRejectedValue(new Error('should not run'))
+  const s1 = story({ id: 's1', task: null, title: 'One', description: '', acceptance: [] })
+  const s2 = story({ id: 's2', task: null, title: 'Two', description: '', acceptance: [] })
+  let calls = 0
+  vi.mocked(controlTeam)
+    .mockReset()
+    .mockResolvedValue(undefined as never)
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'story_list') return [s1, s2]
+    if (cmd === 'git_branches') return ['main']
+    if (cmd === 'chat_teams') {
+      calls++
+      // Second check runs inside storyWorktree after startLeadAuto passed.
+      return {
+        revision: String(calls),
+        teams:
+          calls >= 2
+            ? [
+                {
+                  id: 't',
+                  state: 'running',
+                  requests: [
+                    {
+                      id: 'other-req',
+                      action: 'startAuto',
+                      state: 'waiting',
+                      settings: { stories: ['s1', 's2'], newWorktree: true },
+                      result: null,
+                    },
+                  ],
+                },
+              ]
+            : [{ id: 't', state: 'running', requests: [] }],
+        runs: [],
+      }
+    }
+    return []
+  })
+  project([s1, s2], undefined, 'lead', true)
+  const own = request({
+    id: 'grouped-fail',
+    settings: { stories: ['s1', 's2'], newWorktree: true },
+  })
+  await startLeadAuto(
+    {
+      ...team([own]),
+      task: 'lead',
+      checkpoint: { goal: 'Ship it' },
+      lead: { preset: { id: 'claude' } },
+    } as unknown as ChatTeam,
+    own,
+  )
+  await vi.waitFor(() =>
+    expect(vi.mocked(controlTeam).mock.calls.at(-1)?.[1]).toMatchObject({
+      kind: 'requestState',
+      id: 'grouped-fail',
+      state: 'failed',
+    }),
+  )
+  const result = String(
+    (vi.mocked(controlTeam).mock.calls.at(-1)?.[1] as { result?: string })?.result ?? '',
+  )
+  expect(result).toContain('Worktree for stories s1, s2 could not be created')
+  expect(result).toContain('The stories are back in their previous state')
+  expect(result).not.toContain('backlog again')
+  expect(createSpy).not.toHaveBeenCalled()
+  createSpy.mockRestore()
 })
