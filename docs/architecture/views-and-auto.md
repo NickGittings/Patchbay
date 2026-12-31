@@ -25,11 +25,20 @@ dialog; an older run's default Keep goes back to deciding. Its `overrides` (`max
 `validate`, checked by `leadAuto.ts` `parseOverrides`) apply in full, like the regular views'
 Advanced settings, over the previous run's inherited fix budget; its `merge` layers named
 `destinationBranch` and `cleanup` fields over the previous run (when not creating a worktree),
-always under `mode: ask` (`parseMerge`), rejects unknown keys or missing branches before worktree
+rejects unknown keys or missing branches before worktree
 creation, and refuses explicit `merge` settings for in-place project-folder runs
 (`validateLeadMerge`). `AutoPanel` shows the effective fix limit, severity floor and validation
 setting in Activity and details in both modes, and `AutoDialog` reveals Advanced in Chat when
 replacing a stopped run that had `severityFloor` or `validate` overrides.
+
+The local workspace setting `chatAutoMerge` enables automatic merge after review for new
+lead-started branch runs across projects. Only literal true enables it. Auto settings saves it
+separately from portable `autoDefaults`. When it is enabled, importing portable `autoDefaults`
+keeps a stricter local severity floor or validation default (across both Chat and Full view
+baselines) and reports what stayed local. Each run snapshots the user’s severity floor (or the
+default effort’s floor) and can tighten it, and keeps validation on when enabled by the user’s
+defaults (explicitly or through the default effort). High lets medium and low findings through.
+Manual Auto runs still choose their own merge mode, except runs with an imported tracker source (on the story or any descendant), which never merge automatically.
 
 The existing controller serializes autonomous recovery with launching and scheduling. It recovers
 missing plans, unreadable review artifacts, incomplete stages and interrupted owned sessions.

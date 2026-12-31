@@ -629,10 +629,15 @@ export async function launchStoryPlanner(
  * by a poll, and workflow guards must compare against the file. Read it directly rather than
  * through refreshStories, whose result a concurrent refresh or move can discard.
  */
-export async function findStory(projectId: string, id: string) {
-  const story = (await storyList(projectId)).find((s) => s.id === id)
+export async function findStoryWithBoard(projectId: string, id: string) {
+  const board = await storyList(projectId)
+  const story = board.find((s) => s.id === id)
   if (!story) throw new Error(`Unknown story ${id}. Run \`agent stories\` for the board's ids.`)
-  return story
+  return { story, board }
+}
+
+export async function findStory(projectId: string, id: string) {
+  return (await findStoryWithBoard(projectId, id)).story
 }
 
 export async function linkStory(projectId: string, story: string, task: string) {

@@ -35,7 +35,10 @@
   regular views and Chat UI) allows autonomous runs on imported stories only after an explicit
   human confirmation checkbox; the Chat lead has no human confirmation step, so `orchestration/chat`
   refuses `autonomous: true` for imported stories or descendants (`stories::imported_source`) and
-  `leadAuto.prepare` never makes one autonomous.
+  `leadAuto.prepare` never makes one autonomous. Imported tracker stories also never merge
+  automatically: `leadAuto.prepare`, `autoDrafts.replacementAutoDraft`, `autoRestore.restoredAuto`,
+  `auto.startAuto`, `auto.resumeAuto`, `auto.ts` `automaticMerge` gates, and `AutoDialog` keep
+  `merge.mode` at `ask` regardless of `chatAutoMerge`.
 - Reviewed writes: `files.write` (UTF-8 byte length capped at 2 MiB in both host and core) →
   `extension_file_preview` (permission and `check_write_in` on a blocking worker, resolving
   symlinks inside the project root and checking both requested and canonical paths against

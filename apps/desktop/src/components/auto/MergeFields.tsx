@@ -7,6 +7,7 @@ import type { AutoRun } from '../../types'
 export default function MergeFields({
   inPlaceBase,
   mode,
+  autoDisabled = false,
   onMode,
   cleanup,
   decides = false,
@@ -17,6 +18,7 @@ export default function MergeFields({
 }: {
   inPlaceBase: { branch: string; head: string } | null
   mode: AutoRun['merge']['mode']
+  autoDisabled?: boolean
   onMode: (mode: AutoRun['merge']['mode']) => void
   /** The select's value; empty leaves it to Patchbay, offered when `decides`. */
   cleanup: string
@@ -40,11 +42,15 @@ export default function MergeFields({
         <input
           type="checkbox"
           role="switch"
-          checked={mode === 'auto'}
+          disabled={autoDisabled}
+          checked={!autoDisabled && mode === 'auto'}
           onChange={(e) => onMode(e.target.checked ? 'auto' : 'ask')}
         />
         Merge automatically after review
       </label>
+      {autoDisabled && (
+        <small className="auto-hint">Imported tracker stories always ask before merging.</small>
+      )}
       <label>
         After merge
         <select

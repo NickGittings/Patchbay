@@ -294,8 +294,10 @@ merge-agent guidance via the shared `requestFailure` helper.
 (re-reading the latest request instead of overwriting stale JSON or stripping `pendingControl` on
 transient read failures) so `launch` (and restart recovery) cancels or pauses it instead of
 starting it anyway. By default it runs up to three at once and starts
-another when one settles. After a user pause or stop it asks before starting more. Merge approval
-stays with the user.
+another when one settles. After a user pause or stop it asks before starting more. The lead omits `merge.mode` to follow the user's local
+Auto setting (approval by default), or requests `ask` for a specific run. It cannot request
+automatic merging, inherit it from a previous run or approve a waiting merge. Direct
+`startMerge` still requires separate consent.
 
 Reconciliation retires pending legacy `mode-*` notes. An older lead receives the current role
 through recovery or a passive `role-update-*` note. A saved `workflow: true` forces one update

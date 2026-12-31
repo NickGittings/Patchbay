@@ -27,6 +27,53 @@ const {
   missingPresets,
 } = await import('./settingsBackup')
 
+test('import cannot grant or revoke local Chat merge consent', async () => {
+  const { chatAutoMergeEnabled } = await import('./autoSettings')
+  for (const local of [true, false]) {
+    const imported = importedSettingsState(
+      { chatAutoMerge: !local, autoDefaults: { chatAutoMerge: !local } },
+      { workspaceSettings: { chatAutoMerge: local } },
+    )
+    expect(chatAutoMergeEnabled(imported.workspaceSettings)).toBe(local)
+  }
+})
+
+test('import cannot weaken local autoDefaults gate when Chat auto-merge is enabled', async () => {
+  const looser = { severityFloor: 'critical', validate: false, maxRounds: 2 }
+  const local = {
+    chatAutoMerge: true,
+    autoDefaults: { severityFloor: 'low', validate: true, maxRounds: 5 },
+  }
+  const guarded = importedSettingsState({ autoDefaults: looser }, { workspaceSettings: local })
+  expect(guarded.workspaceSettings.autoDefaults).toEqual({
+    severityFloor: 'low',
+    validate: true,
+    maxRounds: 2,
+  })
+  // With Chat auto-merge off, portable autoDefaults still replace local defaults whole.
+  const replaced = importedSettingsState(
+    { autoDefaults: looser },
+    { workspaceSettings: { ...local, chatAutoMerge: false } },
+  )
+  expect(replaced.workspaceSettings.autoDefaults).toEqual(looser)
+
+  store.setState({ workspaceSettings: local })
+  invoke.mockResolvedValueOnce({
+    settings: { autoDefaults: looser },
+    profilesNeedingKeys: [],
+    profilesMissingPrograms: [],
+    profilesRelocated: [],
+  })
+  await importSettings()
+  expect(store.getState().workspaceSettings).toMatchObject({
+    chatAutoMerge: true,
+    autoDefaults: { severityFloor: 'low', validate: true, maxRounds: 2 },
+  })
+  expect(messages[0].text).toContain(
+    'Kept stricter local severity floor and validation default for automatic Chat merges.',
+  )
+})
+
 beforeEach(() => {
   messages.length = 0
   blocked = null

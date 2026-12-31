@@ -21,7 +21,7 @@ import {
 import {
   autoWorktreeCleanupEnabled,
   decideWorktreeCleanup,
-  explicitCleanup,
+  unattendedCleanup,
   openStories,
   type CleanupDecision,
   type OpenStory,
@@ -307,12 +307,27 @@ function sourceChat(job: CleanupJob) {
   return saved
 }
 
+const OWNERSHIP_MISMATCH = 'the source worktree no longer belongs to the original task'
+
+/** Rejection raised before `mergeCleanup` mutates Git or stops sessions. */
+class CleanupNotStartedError extends Error {}
+
 /** Ask, keep or delete, reading the setting and the story board as they are now. */
 export async function decideCleanup(job: CleanupJob): Promise<CleanupDecision> {
   const enabled = autoWorktreeCleanupEnabled()
-  const task = sourceChat(job)
+  const unattended = unattendedCleanup(job, enabled)
+  const root = projectOf(job.projectId)?.root
+  const task = unattended ? job.task : sourceChat(job)
+  if (
+    unattended &&
+    task !== null &&
+    job.request.source !== root &&
+    task &&
+    sourceChatFor(job.projectId, job.request.source) !== task
+  )
+    return { decided: true, action: 'keep', reason: OWNERSHIP_MISMATCH }
   let linked: OpenStory[] | null = []
-  if (enabled && (job.auto || job.lead) && task && !explicitCleanup(job)) {
+  if (task && unattended && job.request.source !== root) {
     const run = cleanupRun(job)
     try {
       linked = openStories(await storyList(job.projectId), task, [job.autoOwnershipId, run?.runId])
@@ -324,7 +339,7 @@ export async function decideCleanup(job: CleanupJob): Promise<CleanupDecision> {
     { ...job, task, intoMain: mergeEndsTask(job.request) },
     enabled,
     linked,
-    projectOf(job.projectId)?.root,
+    root,
   )
 }
 
@@ -348,9 +363,13 @@ export async function settleDecidedCleanup(
       await deleteMergedWork(job, { spare })
       message = `Deleted worktree ${branch}: merged into ${job.request.destinationBranch} with nothing left in it`
     } catch (e) {
-      const failed = await failedCleanup(job, e)
-      message = failed.message
-      if (failed.unknown) patchCleanup(job.id, { unverified: String(e) })
+      if (e instanceof CleanupNotStartedError) {
+        message = `Kept worktree ${branch}: ${e.message}`
+      } else {
+        const failed = await failedCleanup(job, e)
+        message = failed.message
+        if (failed.unknown) patchCleanup(job.id, { unverified: String(e) })
+      }
     }
   }
   // After the task's completion, so a merge into main doesn't bury the note in a cleared chat.
@@ -427,13 +446,19 @@ export async function reportWorktreeCleanup(projectId: string, key: string, mess
 
 /** `onlyIfUnused` refuses, before stopping anything, a worktree something else is using. */
 export async function deleteMergedWork(job: CleanupJob, onlyIfUnused?: { spare: string[] }) {
-  // Read and persist first: the deleted worktree's task is about to disappear.
-  const chat = sourceChat(job)
-  if (chat !== undefined && job.task === undefined) patchCleanup(job.id, { task: chat })
+  let chat: string | null | undefined
   let cleaned = false
   try {
     const project = projectOf(job.projectId)
-    if (!project) throw new Error('Project is no longer open')
+    if (!project) throw new CleanupNotStartedError('Project is no longer open')
+    if (
+      onlyIfUnused &&
+      (!job.task || sourceChatFor(job.projectId, job.request.source) !== job.task)
+    )
+      throw new CleanupNotStartedError(OWNERSHIP_MISMATCH)
+    // Read and persist before deletion: the deleted worktree's task is about to disappear.
+    chat = sourceChat(job)
+    if (chat !== undefined && job.task === undefined) patchCleanup(job.id, { task: chat })
     const cleared = await mergeCleanup(project, job.request, onlyIfUnused)
     cleaned = true
     if (cleared === false)

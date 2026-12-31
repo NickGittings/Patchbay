@@ -5675,6 +5675,27 @@ test.each([false, true])(
   },
 )
 
+test('High allows lower findings through only on a covered, current review', () => {
+  const settings = run({
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    overrides: { severityFloor: 'high', validate: false },
+  })
+  const reviewed = findings({ medium: 2, low: 1 })
+  const current = snapshot({ freshness: 'current', findings: reviewed })
+  expect(mergeableHead(current, settings)).toBe('abc')
+  expect(mergeableHead(current, { ...settings, validationFindings: 'failed' })).toBeUndefined()
+  for (const blocked of [
+    findings({ high: 1 }),
+    findings({ critical: 1 }),
+    { ...reviewed, truncated: true },
+    { ...reviewed, uncovered: true },
+    { ...reviewed, verdict: null },
+    { ...reviewed, reviewedHead: 'old' },
+  ]) {
+    expect(mergeableHead({ ...current, findings: blocked }, settings)).toBeUndefined()
+  }
+})
+
 test('failed or outdated validation cannot authorize an automatic merge', () => {
   const current = snapshot({ freshness: 'current', findings: findings() })
   const settings = run({ autonomous: true, merge: { mode: 'auto', destinationBranch: 'main' } })
@@ -7494,6 +7515,50 @@ test('auto.onDidChange reports storyId on startAuto and across resumeAuto before
   } finally {
     stop()
   }
+})
+
+test('imported tracker runs never merge automatically on start, gate, or resume', async () => {
+  load()
+  const { nextStep } = await import('./auto')
+  const importedRun: AutoRun = {
+    runId: 'r-imported',
+    status: 'running',
+    stage: 'mergeGate',
+    goal: 'Imported story',
+    importedFrom: 'patchbay.github-issues',
+    effort: 'standard',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    device: 'codex',
+    round: 0,
+    log: [],
+    reviewedHead: 'head',
+  }
+  expect(nextStep(importedRun)).toMatchObject({
+    stage: 'mergeGate',
+    status: 'waitingOnYou',
+  })
+
+  await startAuto('p', 't', {
+    goal: 'Imported story',
+    importedFrom: 'patchbay.github-issues',
+    effort: 'light',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    device: 'codex',
+  })
+  expect(autoRun('p', 't')?.merge.mode).toBe('ask')
+
+  // Simulate an older in-memory imported run with merge.mode: 'auto' pausing at mergeGate, then resuming.
+  setRun({
+    stage: 'mergeGate',
+    status: 'paused',
+    pauseKind: 'restored',
+    importedFrom: 'patchbay.github-issues',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+    reviewedHead: 'head',
+  })
+  await resumeAuto('p', 't')
+  expect(autoRun('p', 't')?.merge.mode).toBe('ask')
+  expect(autoRun('p', 't')?.stage).not.toBe('merge')
 })
 
 test.each([false, true])(

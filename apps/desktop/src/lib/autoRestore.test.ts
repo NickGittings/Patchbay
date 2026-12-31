@@ -428,3 +428,22 @@ test('live transfers preserve usageWait.keep, backup and taskDoneAtMs', () => {
     555,
   )
 })
+
+test('restore and live transfer force merge.mode to ask for imported tracker runs', () => {
+  const autoImported = {
+    ...saved,
+    importedFrom: 'patchbay.github-issues',
+    merge: { mode: 'auto', destinationBranch: 'main' },
+  }
+  expect(restoredAuto(autoImported)).toMatchObject({
+    importedFrom: 'patchbay.github-issues',
+    merge: { mode: 'ask', destinationBranch: 'main' },
+  })
+  expect(restoredAuto(autoImported, true)).toMatchObject({
+    importedFrom: 'patchbay.github-issues',
+    merge: { mode: 'ask', destinationBranch: 'main' },
+  })
+  expect(
+    restoredAuto({ ...saved, merge: { mode: 'auto', destinationBranch: 'main' } })?.merge.mode,
+  ).toBe('auto')
+})

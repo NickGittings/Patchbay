@@ -308,6 +308,7 @@ mod tests {
             "agentRoles": { "review": ["codex"] },
             "notifications": { "sound": false },
             "dangerouslyApprovePermissions": true,
+            "chatAutoMerge": true,
             "hookSources": { "claude": "/Users/someone/.claude" },
             "implementSubagents": true,
             "mergeCleanupJobs": [{ "id": "job" }],
@@ -329,6 +330,7 @@ mod tests {
         assert_eq!(bundle.agent_profiles[0].config_dir, "~/.patchbay/agents/x");
         for key in [
             "dangerouslyApprovePermissions",
+            "chatAutoMerge",
             "hookSources",
             "implementSubagents",
             "mergeCleanupJobs",

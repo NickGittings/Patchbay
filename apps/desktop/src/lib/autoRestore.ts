@@ -159,6 +159,7 @@ export function restoredAuto(value: unknown, live = false): AutoRun | null {
       (r.pauseKind === 'scheduled' && scheduled))
       ? r.pauseKind
       : pauseKind
+  const importedFrom = typeof r.importedFrom === 'string' ? r.importedFrom : undefined
   return {
     autonomous: r.autonomous === true,
     restartPending:
@@ -200,7 +201,7 @@ export function restoredAuto(value: unknown, live = false): AutoRun | null {
     handoffPlanner: r.stage === 'implement' ? restoredPlanner(r.handoffPlanner) : undefined,
     stage: r.stage,
     goal: r.goal,
-    ...(typeof r.importedFrom === 'string' ? { importedFrom: r.importedFrom } : {}),
+    ...(importedFrom !== undefined ? { importedFrom } : {}),
     ...(r.revalidate === true ? { revalidate: true } : {}),
     ...(Array.isArray(r.reviewChecks) && r.reviewChecks.every((c) => typeof c === 'string')
       ? { reviewChecks: r.reviewChecks }
@@ -210,6 +211,7 @@ export function restoredAuto(value: unknown, live = false): AutoRun | null {
     defaultOverrides: Array.isArray(r.defaultOverrides) ? r.defaultOverrides : undefined,
     merge: {
       ...r.merge,
+      mode: importedFrom ? 'ask' : r.merge.mode,
       // A run that named no cleanup stays that way, for the setting to decide.
       cleanup: (['ask', 'keep', 'delete'] as const).find((c) => c === r.merge.cleanup),
     },
