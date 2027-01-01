@@ -1242,7 +1242,34 @@ export const gitSyncStatus = (
   worktree?: string,
   projectId = useStore.getState().project?.id,
 ) => invoke<SyncStatus>('git_sync_status', { components, worktree, repo, projectId })
-/** Fetch, fast-forward pull, or push a `gitHistory` repository's current branch. */
+export const gitUncommitted = (
+  components: { id: string; path: string }[],
+  repo: string,
+  worktree?: string,
+  projectId = useStore.getState().project?.id,
+) => invoke<ChangedFile[]>('git_uncommitted', { components, worktree, repo, projectId })
+
+// A repository on the map can be outside the project folder.
+const writesProject = (projectId: string | undefined, repo: string, worktree?: string) =>
+  inProjectFolder(projectId, worktree) && inProjectFolder(projectId, repo)
+
+export const gitCommit = (
+  components: { id: string; path: string }[],
+  repo: string,
+  files: ChangedFile[],
+  message: string,
+  worktree?: string,
+  projectId = useStore.getState().project?.id,
+) => {
+  const writes = writesProject(projectId, repo, worktree)
+  return invoke<void>('git_commit', { components, worktree, repo, files, message, projectId }).then(
+    () => {
+      if (writes) recordProjectWrite(projectId)
+    },
+  )
+}
+
+/** Fetch, pull, or push a `gitHistory` repository's current branch. */
 export const gitSync = (
   components: { id: string; path: string }[],
   repo: string,
@@ -1251,11 +1278,7 @@ export const gitSync = (
   projectId = useStore.getState().project?.id,
 ) => {
   // Read first: the open worktree may change while Git runs.
-  const writes =
-    action === 'pull' &&
-    inProjectFolder(projectId, worktree) &&
-    // Another repository on the map is outside the folder.
-    inProjectFolder(projectId, repo)
+  const writes = action === 'pull' && writesProject(projectId, repo, worktree)
   return invoke<SyncStatus>('git_sync', { components, worktree, repo, action, projectId }).then(
     (result) => {
       if (writes) recordProjectWrite(projectId)

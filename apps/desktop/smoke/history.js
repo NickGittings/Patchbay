@@ -31,6 +31,8 @@
       const view = await until(scope, () => document.querySelector(scope))
       const panel = await gitPanel()
       await until('sync status', () => panel.querySelector('.git-sync-counts'))
+      const commit = await until('commit changes', () => panel.querySelector('.git-commit button'))
+      if (!commit.disabled) throw new Error('Commit enabled without selected changes')
       const toggle = await until('history header', () =>
         panel.querySelector('.commit-history header button'),
       )

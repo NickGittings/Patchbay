@@ -1522,6 +1522,24 @@ fn changed_paths(repo: &Path) -> Option<Vec<String>> {
     )
 }
 
+/// Whole-file changes in granted folders, relative to the repository root.
+///
+/// # Errors
+/// Returns an error if Git cannot read the status.
+pub fn uncommitted(group: &RepoGroup) -> Result<Vec<ChangedFile>> {
+    let specs = group.pathspecs();
+    let entries = changed_entries(&group.root, &specs).context("git status failed")?;
+    let counts = line_counts(&group.root, &specs);
+    let allowed = |path: &str| owner_of(path, &group.members).is_some();
+    let mut files: Vec<_> = entries
+        .into_iter()
+        .filter(|e| allowed(&e.path) && e.old_path.as_deref().is_none_or(allowed))
+        .map(|e| e.into_changed(&group.root, &group.root, &counts))
+        .collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
 /// Uncommitted changes, relative to `repo`, limited to `pathspecs` (none for
 /// the whole repo). Nested repos and submodules are skipped: they are counted
 /// as their own repo. Like `git status` in a terminal this still honours the

@@ -39,7 +39,7 @@ import NotificationsPanel from './NotificationsPanel'
 import AppearancePanel from './AppearancePanel'
 import PanelContent from './PanelContent'
 import GitPanel from './git/GitPanel'
-import { useSyncEntry, useSyncTracking } from '../lib/gitSync'
+import { BUSY, useSyncEntry, useSyncTracking } from '../lib/gitSync'
 import { ExtensionView } from '../extensions/views'
 import { useExtensionViews } from '../extensions/useExtensionViews'
 import type { ViewContribution } from '../types'
@@ -175,7 +175,7 @@ export default function WorkspaceRail() {
         : id === 'auto' && auto
           ? `${STAGE_LABELS[auto.stage]} · ${STATUS_LABELS[auto.status]}`
           : id === 'git' && sync.busy
-            ? `${sync.busy === 'fetch' ? 'Fetching' : sync.busy === 'pull' ? 'Pulling' : 'Pushing'}…`
+            ? BUSY[sync.busy]
             : busy && id === 'stack'
               ? action?.kind === 'startGroup'
                 ? 'Starting stack…'

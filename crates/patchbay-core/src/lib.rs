@@ -14,6 +14,7 @@ pub mod build;
 pub mod chat_history;
 mod codex;
 mod codex_config;
+pub mod commit;
 pub mod config;
 pub mod container_runtime;
 pub mod context;

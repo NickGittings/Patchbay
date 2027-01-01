@@ -178,8 +178,8 @@ cargo test --workspace                 # or: cargo nextest run --workspace
 
 The top bar searches files and commands. The icon rail switches between Navigation, Plan,
 Build and Review, and opens one resizable utility panel at a time: Project, Worktree, Git, Auto
-mode, Stack, Sessions or Usage. The Git panel fetches, pulls and pushes, and lists recent
-commits. Click a selected utility icon again to close its panel. Panel width is
+mode, Stack, Sessions or Usage. The Git panel lets you commit selected files, fetch, pull, push and
+browse recent commits. Click a selected utility icon again to close its panel. Panel width is
 remembered locally, and panels stay open while switching workspace views.
 
 Use the Chat toggle in the rail, or Cmd/Ctrl+5, to enable Chat mode for the current project. In Chat mode,

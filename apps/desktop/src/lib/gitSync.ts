@@ -2,11 +2,11 @@ import { listen } from '@tauri-apps/api/event'
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { useStore } from '../store'
-import type { SyncAction, SyncStatus } from '../types'
+import type { ChangedFile, SyncAction, SyncStatus } from '../types'
 import { confirmAction } from './confirm'
 import { componentPaths, requestGitRefresh } from './git'
 import { historyRequest, type HistorySelection } from './history'
-import { BRANCHES_CHANGED_EVENT, gitSync, gitSyncStatus } from './ipc'
+import { BRANCHES_CHANGED_EVENT, gitCommit, gitSync, gitSyncStatus } from './ipc'
 import { simpleKey, useSimpleUi } from './simpleUi'
 import { sessionLive } from './sessionList'
 import { activeWorktree, refreshTasks } from './tasks'
@@ -24,7 +24,8 @@ export interface SyncScope {
 
 export interface SyncEntry {
   status?: SyncStatus
-  busy?: SyncAction
+  busy?: GitAction
+  commitError?: string
   /** The last action's failure, kept until the next action so status refreshes don't hide it. */
   error?: string
   /** The last status read's failure, cleared by the next successful read. */
@@ -125,8 +126,64 @@ const DONE: Record<SyncAction, string> = {
   push: 'Pushed',
 }
 
+export type GitAction = SyncAction | 'commit'
+export const BUSY: Record<GitAction, string> = {
+  fetch: 'Fetching…',
+  pull: 'Pulling…',
+  push: 'Pushing…',
+  commit: 'Committing…',
+}
+
+type Draft = { message: string; paths: string[] }
+export const useCommitDrafts = create<Record<string, Draft>>(() => ({}))
+
+function confirmRunning(scope: SyncScope, action: 'pull' | 'commit') {
+  const running = runningInScope(scope)
+  if (!running) return true
+  const label = action === 'pull' ? 'Pull' : 'Commit'
+  const warning =
+    action === 'pull'
+      ? `Pulling can change files under ${running === 1 ? 'it' : 'them'}.`
+      : 'The chosen files may still be changing.'
+  return confirmAction({
+    title: `${label} while agents run`,
+    message: `${running} terminal${running === 1 ? ' is' : 's are'} running in this ${otherRepo(scope) ? 'repository' : 'worktree'}. ${warning} ${label} anyway?`,
+    detail: scope.worktree ?? scope.repo,
+    confirmLabel: label,
+    destructive: false,
+  })
+}
+
+export async function runCommit(scope: SyncScope, files: ChangedFile[], message: string) {
+  const key = syncKey(scope)
+  const ready = () => isOpen(scope) && !useGitSync.getState()[key]?.busy
+  if (!files.length || !message.trim() || !ready()) return false
+  if (!(await confirmRunning(scope, 'commit')) || !ready()) return false
+  patch(key, { busy: 'commit', commitError: undefined })
+  try {
+    await gitCommit(componentPaths(), scope.repo, files, message, scope.worktree, scope.projectId)
+    if (useCommitDrafts.getState()[key]?.message === message)
+      useCommitDrafts.setState({ [key]: { message: '', paths: [] } })
+    useStore
+      .getState()
+      .setMessage(`Committed ${files.length} file${files.length === 1 ? '' : 's'}`, true)
+    await refreshSyncStatus(scope)
+    return true
+  } catch (e) {
+    patch(key, {
+      commitError: String(e).trim()
+        ? String(e)
+        : 'Git rejected the commit without a message. Check your commit hooks.',
+    })
+    return false
+  } finally {
+    patch(key, { busy: undefined })
+    await Promise.all([refreshTasks(scope.projectId), requestGitRefresh(scope.projectId)])
+  }
+}
+
 /**
- * Fetch, fast-forward pull, or push the scope's current branch. A pull that would change files
+ * Fetch, pull, or push the scope's current branch. A pull that would change files
  * under running terminals or agents asks first. Returns whether the action ran and succeeded.
  */
 export async function runSync(
@@ -138,19 +195,8 @@ export async function runSync(
   const busy = () => !!useGitSync.getState()[key]?.busy
   if (busy() || !isOpen(scope)) return false
   if (action === 'pull') {
-    const running = runningInScope(scope)
-    if (
-      running > 0 &&
-      !(await confirmAction({
-        title: 'Pull while agents run',
-        message: `${running} terminal${running === 1 ? ' is' : 's are'} running in this ${otherRepo(scope) ? 'repository' : 'worktree'}. Pulling can change files under ${running === 1 ? 'it' : 'them'}. Pull anyway?`,
-        detail: scope.worktree ?? scope.repo,
-        confirmLabel: 'Pull',
-        destructive: false,
-      }))
-    )
-      return false
-    // Another action may have started, or the project closed, while the dialog was open.
+    if (!(await confirmRunning(scope, action))) return false
+    // The project or busy state may have changed during confirmation.
     if (busy() || !isOpen(scope)) return false
   }
   const id = nextRequest(key)
