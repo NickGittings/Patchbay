@@ -898,6 +898,69 @@ mod tests {
     }
 
     #[test]
+    fn rename_refuses_ignored_file_recreated_at_old_path() {
+        let f = Fixture::new();
+        fs::write(f.path("a/.env"), "old").unwrap();
+        f.git("a", &["add", ".env"]);
+        f.git("a", &["commit", "-q", "-m", "env"]);
+        let head = f.git("a", &["rev-parse", "HEAD"]);
+        f.git("a", &["mv", ".env", ".env.example"]);
+        fs::write(f.path("a/.git/info/exclude"), ".env\n").unwrap();
+        fs::write(f.path("a/.env"), "secret").unwrap();
+        let group = f.group();
+        let files = uncommitted(&group).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].old_path.as_deref(), Some(".env"));
+        let error = commit(&group, &files, "rename").unwrap_err().to_string();
+        assert!(
+            error.contains(".env") && error.contains("still exists"),
+            "{error}"
+        );
+        assert_eq!(f.git("a", &["rev-parse", "HEAD"]), head);
+        assert_eq!(f.git("a", &["show", "HEAD:.env"]), "old");
+        assert_eq!(fs::read_to_string(f.path("a/.env")).unwrap(), "secret");
+
+        // On case-insensitive filesystems, a case-variant ignored file at the
+        // old path would also be re-added by Git unless refused.
+        f.git("a", &["reset", "-q", "--hard", "HEAD"]);
+        fs::write(f.path("a/Foo.txt"), "old").unwrap();
+        f.git("a", &["add", "Foo.txt"]);
+        f.git("a", &["commit", "-q", "-m", "foo"]);
+        let head = f.git("a", &["rev-parse", "HEAD"]);
+        f.git("a", &["mv", "Foo.txt", "bar.txt"]);
+        fs::write(f.path("a/.git/info/exclude"), ".env\nfoo.txt\n").unwrap();
+        fs::write(f.path("a/foo.txt"), "secret").unwrap();
+        let files = uncommitted(&group).unwrap();
+        if f.path("a/Foo.txt").symlink_metadata().is_ok() {
+            let error = commit(&group, &files, "rename").unwrap_err().to_string();
+            assert!(
+                error.contains("Foo.txt") && error.contains("still exists"),
+                "{error}"
+            );
+            assert_eq!(f.git("a", &["rev-parse", "HEAD"]), head);
+            assert_eq!(f.git("a", &["show", "HEAD:Foo.txt"]), "old");
+        } else {
+            commit(&group, &files, "rename").unwrap();
+            assert_eq!(f.git("a", &["show", "HEAD:bar.txt"]), "old");
+            assert!(run(git(&group.root).args(["cat-file", "-e", "HEAD:Foo.txt"])).is_err());
+        }
+        assert_eq!(fs::read_to_string(f.path("a/foo.txt")).unwrap(), "secret");
+
+        // A case-only rename must not be misreported as `old_path` still existing.
+        f.git("a", &["reset", "-q", "--hard", "HEAD"]);
+        f.git("a", &["mv", "Foo.txt", "foo2.txt"]);
+        f.git("a", &["commit", "-q", "-m", "rename back"]);
+        f.git("a", &["mv", "foo2.txt", "Foo2.txt"]);
+        let files = uncommitted(&group).unwrap();
+        if let Err(error) = commit(&group, &files, "case rename") {
+            let message = error.to_string();
+            assert!(!message.contains("still exists"), "{message}");
+        } else {
+            assert_eq!(f.git("a", &["show", "HEAD:Foo2.txt"]), "old");
+        }
+    }
+
+    #[test]
     fn stale_and_index_only_deletions_are_refused() {
         let f = Fixture::new();
         let group = f.group();

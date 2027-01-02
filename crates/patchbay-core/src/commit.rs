@@ -24,6 +24,30 @@ fn with_paths(repo: &Path, args: &[&str], paths: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Whether `old` resolves to `new` on a case-insensitive filesystem, so a
+/// case-only rename does not look like a separate file left at `old`.
+fn same_case_alias(root: &Path, old: &str, new: &str) -> bool {
+    if old.to_lowercase() != new.to_lowercase() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(left), Ok(right)) = (
+            root.join(old).symlink_metadata(),
+            root.join(new).symlink_metadata(),
+        ) else {
+            return false;
+        };
+        left.dev() == right.dev() && left.ino() == right.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        true
+    }
+}
+
 /// Commit only the selected working-tree files, preserving other staged changes.
 ///
 /// # Errors
@@ -82,6 +106,14 @@ pub fn commit(group: &RepoGroup, files: &[ChangedFile], message: &str) -> Result
                 "{path} overlaps another change. Commit from a terminal."
             );
             paths.push(path.as_str());
+        }
+        // Check after `overlaps` so recreated untracked/tracked sources keep
+        // the overlap error, while ignored files at `old_path` are still refused.
+        if let Some(old) = &file.old_path
+            && group.root.join(old).symlink_metadata().is_ok()
+            && !same_case_alias(&group.root, old, name)
+        {
+            bail!("{old} still exists on disk. Commit this rename from a terminal.");
         }
         if file.kind == ChangeKind::Untracked {
             new.push(name.as_str());
