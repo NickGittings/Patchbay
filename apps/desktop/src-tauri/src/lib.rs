@@ -1607,7 +1607,7 @@ fn readable_repo(
     components: Vec<ComponentPath>,
     worktree: Option<&str>,
     repo: &str,
-) -> CmdResult<PathBuf> {
+) -> CmdResult<git::RepoGroup> {
     let root = access
         .root()
         .ok_or_else(|| "No project is open".to_string())?;
@@ -1616,7 +1616,6 @@ fn readable_repo(
     git::history_repos(&root, &components)
         .into_iter()
         .find(|g| g.root.to_string_lossy() == repo)
-        .map(|g| g.root)
         .ok_or_else(|| "Repository is not readable".to_string())
 }
 
@@ -1633,12 +1632,12 @@ async fn git_sync_status(
     let access = scoped.access.snapshot();
     blocking(move || {
         let repo = readable_repo(&access, components, worktree.as_deref(), &repo)?;
-        patchbay_core::remote::sync_status(&repo).map_err(err)
+        patchbay_core::remote::sync_status(&repo.root).map_err(err)
     })
     .await
 }
 
-/// Fetch, fast-forward pull, or push a repository's current branch.
+/// Fetch, pull, or push a repository's current branch.
 #[tauri::command]
 async fn git_sync(
     window: WebviewWindow,
@@ -1654,7 +1653,7 @@ async fn git_sync(
     let access = scoped.access.snapshot();
     let status = blocking(move || {
         let repo = readable_repo(&access, components, worktree.as_deref(), &repo)?;
-        patchbay_core::remote::sync(&repo, action).map_err(err)
+        patchbay_core::remote::sync(&repo.root, action).map_err(err)
     })
     .await?;
     // The watcher sees these changes too; telling the window now saves its debounce.
@@ -1662,6 +1661,50 @@ async fn git_sync(
     emit_to_owner(app, GIT_DIRTY_EVENT, &project_id);
     emit_to_owner(app, BRANCHES_CHANGED_EVENT, &project_id);
     Ok(status)
+}
+
+#[tauri::command]
+async fn git_uncommitted(
+    project_id: String,
+    state: State<'_, AppState>,
+    components: Vec<ComponentPath>,
+    worktree: Option<String>,
+    repo: String,
+) -> CmdResult<Vec<git::ChangedFile>> {
+    let scoped = state.project(&project_id)?;
+    let access = scoped.access.snapshot();
+    blocking(move || {
+        let repo = readable_repo(&access, components, worktree.as_deref(), &repo)?;
+        git::uncommitted(&repo).map_err(err)
+    })
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn git_commit(
+    window: WebviewWindow,
+    project_id: String,
+    state: State<'_, AppState>,
+    components: Vec<ComponentPath>,
+    worktree: Option<String>,
+    repo: String,
+    files: Vec<git::ChangedFile>,
+    message: String,
+) -> CmdResult<()> {
+    workspace_window_only(&window)?;
+    let scoped = state.project(&project_id)?;
+    let access = scoped.access.snapshot();
+    blocking(move || {
+        let repo = readable_repo(&access, components, worktree.as_deref(), &repo)?;
+        patchbay_core::commit::commit(&repo, &files, &message).map_err(err)
+    })
+    .await?;
+    // The watcher sees these changes too; telling the window now saves its debounce.
+    let app = window.app_handle();
+    emit_to_owner(app, GIT_DIRTY_EVENT, &project_id);
+    emit_to_owner(app, BRANCHES_CHANGED_EVENT, &project_id);
+    Ok(())
 }
 
 /// The worktrees of the project root's repo, for review.
@@ -4778,6 +4821,8 @@ pub fn run() {
                 git_history,
                 git_sync_status,
                 git_sync,
+                git_uncommitted,
+                git_commit,
                 git_review,
                 git_discard_change,
                 git_worktrees,

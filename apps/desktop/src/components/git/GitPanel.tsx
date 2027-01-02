@@ -4,6 +4,7 @@ import type { SyncAction } from '../../types'
 import { ago } from '../../lib/review'
 import {
   AUTO_FETCH_MS,
+  BUSY,
   chooseRepo,
   runSync,
   pickCommit,
@@ -18,16 +19,11 @@ import { activeWorktree } from '../../lib/tasks'
 import CommitHistory from '../changes/CommitHistory'
 import PanelStatus from '../PanelStatus'
 import RailIcon from '../RailIcon'
+import CommitChanges from './CommitChanges'
 import './git.css'
 
-const BUSY: Record<SyncAction, string> = {
-  fetch: 'Fetching…',
-  pull: 'Pulling…',
-  push: 'Pushing…',
-}
-
 /**
- * The active worktree's branch compared with its upstream, with fetch, fast-forward pull, and
+ * The active worktree's branch compared with its upstream, with fetch, pull, and
  * push, above the repository's recent commits. A chosen commit opens in Review or Chat's Changes;
  * clicking it again closes it.
  */
@@ -135,7 +131,9 @@ export default function GitPanel() {
         )}
         {diverged && (
           <p className="hint">
-            Diverged from {upstream}. Pull only fast-forwards; merge or rebase in a terminal.
+            Diverged from {upstream}. Pull rebases your {status.ahead} local commit
+            {status.ahead === 1 ? '' : 's'} onto it if they apply without conflicts. Otherwise
+            nothing changes.
           </p>
         )}
         <div className="git-sync-actions">
@@ -148,13 +146,15 @@ export default function GitPanel() {
           </button>
           <button
             // Pull fetches first, so it can find commits a stale count doesn't show yet.
-            disabled={!!busy || !upstream || diverged}
+            disabled={!!busy || !upstream}
             title={
               !upstream
                 ? 'The branch has no upstream to pull from'
                 : diverged
-                  ? 'The branch has diverged; pull only fast-forwards'
-                  : `Fetch and fast-forward to ${upstream}`
+                  ? `Fetch and rebase local commits onto ${upstream}`
+                  : status?.ahead
+                    ? 'Fast-forward, or rebase local commits if fetching finds new commits'
+                    : `Fetch and fast-forward to ${upstream}`
             }
             onClick={() => run('pull')}
           >
@@ -184,6 +184,7 @@ export default function GitPanel() {
           </div>
         )}
       </section>
+      <CommitChanges key={key} scope={scope} entry={entry} />
       <CommitHistory
         key={scope.repo}
         worktree={worktree}

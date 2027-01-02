@@ -51,3 +51,20 @@
 .workspace-rail sup.rail-sync-counts {
   white-space: nowrap;
 }
+.git-commit {
+  margin-top: 12px;
+}
+.git-commit-files {
+  max-height: 24vh;
+  overflow: auto;
+}
+.git-commit label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  cursor: pointer;
+}
+.git-commit textarea {
+  resize: vertical;
+}

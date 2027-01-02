@@ -19,7 +19,12 @@ vi.mock('../store', () => ({
     setMessage: vi.fn(),
   })),
 }))
-vi.mock('./ipc', () => ({ gitSync: vi.fn(), gitSyncStatus: vi.fn(), gitHistory: vi.fn() }))
+vi.mock('./ipc', () => ({
+  gitCommit: vi.fn(),
+  gitSync: vi.fn(),
+  gitSyncStatus: vi.fn(),
+  gitHistory: vi.fn(),
+}))
 vi.mock('./confirm', () => ({ confirmAction: vi.fn() }))
 vi.mock('./git', () => ({ componentPaths: () => [], requestGitRefresh: vi.fn() }))
 vi.mock('./windows', () => ({
@@ -28,11 +33,13 @@ vi.mock('./windows', () => ({
 vi.mock('./tasks', () => ({ activeWorktree: () => undefined, refreshTasks: vi.fn() }))
 
 const { useStore: store } = await import('../store')
-const { gitSync, gitSyncStatus } = await import('./ipc')
+const { gitCommit, gitSync, gitSyncStatus } = await import('./ipc')
 const { confirmAction } = await import('./confirm')
 const { requestGitRefresh } = await import('./git')
 const {
   refreshSyncStatus,
+  runCommit,
+  useCommitDrafts,
   runSync,
   markCommitShown,
   pickCommit,
@@ -71,6 +78,7 @@ const record = (task: string | null, componentId = 'app') => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  useCommitDrafts.setState({}, true)
   useGitSync.setState({}, true)
   useCommitChoice.setState({ choice: null, shown: 0 })
   useSyncScope.setState({ repos: null })
@@ -208,4 +216,47 @@ test('pulling another repository on the map counts the terminals inside it, from
   vi.mocked(gitSync).mockResolvedValue(status(0, 0))
   expect(await runSync(external, 'pull', { quiet: true })).toBe(true)
   expect(confirmAction).toHaveBeenCalledTimes(1)
+})
+
+const files = [{ path: 'a', kind: 'modified' as const }]
+const draft = { message: 'test', paths: ['a'] }
+test('commit asks before taking changes from running terminals', async () => {
+  store.setState({ sessionRecords: [record(null)] } as never)
+  vi.mocked(confirmAction).mockResolvedValue(false)
+  expect(await runCommit(scope, files, 'test')).toBe(false)
+  expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ confirmLabel: 'Commit' }))
+  expect(gitCommit).not.toHaveBeenCalled()
+})
+test('commit failures keep the draft and report Git errors separately', async () => {
+  useCommitDrafts.setState({ [syncKey(scope)]: draft })
+  vi.mocked(gitCommit).mockRejectedValueOnce('hook refused')
+  expect(await runCommit(scope, files, 'test')).toBe(false)
+  expect(useCommitDrafts.getState()[syncKey(scope)]).toEqual(draft)
+  expect(useGitSync.getState()[syncKey(scope)].commitError).toBe('hook refused')
+})
+test('commit clears its draft and refreshes status without pushing', async () => {
+  useCommitDrafts.setState({ [syncKey(scope)]: draft })
+  vi.mocked(gitSyncStatus).mockResolvedValue(status(1, 0))
+  expect(await runCommit(scope, files, 'test')).toBe(true)
+  expect(useCommitDrafts.getState()[syncKey(scope)]).toEqual({ message: '', paths: [] })
+  expect(gitCommit).toHaveBeenCalledWith([], scope.repo, files, 'test', undefined, 'one')
+  expect(gitSync).not.toHaveBeenCalled()
+  expect(requestGitRefresh).toHaveBeenCalledWith('one')
+  expect(useGitSync.getState()[syncKey(scope)].status?.ahead).toBe(1)
+})
+test('commit waits for sync to finish', async () => {
+  useGitSync.setState({ [syncKey(scope)]: { busy: 'pull' } })
+  expect(await runCommit(scope, files, 'test')).toBe(false)
+  expect(gitCommit).not.toHaveBeenCalled()
+})
+
+test('a sync started during confirmation blocks the commit', async () => {
+  store.setState({ sessionRecords: [record(null)] } as never)
+  const answer = deferred<boolean>()
+  vi.mocked(confirmAction).mockReturnValueOnce(answer.promise)
+  const pending = runCommit(scope, files, 'test')
+  useGitSync.setState({ [syncKey(scope)]: { busy: 'fetch' } })
+  answer.resolve(true)
+  expect(await pending).toBe(false)
+  expect(gitCommit).not.toHaveBeenCalled()
 })

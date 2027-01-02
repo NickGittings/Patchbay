@@ -1,5 +1,5 @@
 //! Keeping a checkout's current branch in sync with its remote: how far it is
-//! ahead of or behind its upstream, and fetch, fast-forward pull, and push.
+//! ahead of or behind its upstream, and fetch, pull, and push.
 //!
 //! Network commands never prompt. Credentials come from the user's own Git
 //! setup (a credential helper such as `gh auth setup-git`, or SSH keys), and a
@@ -9,7 +9,7 @@ use crate::branches::ensure_no_operation;
 use crate::git::{git, printed_path, run};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 /// How long a fetch may run before it is stopped.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Push and pull also run hooks and checkout filters (Git LFS), which can be slow.
-const HOOK_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const HOOK_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long to keep reading output after Git exits. A helper it started (an
 /// SSH connection master) can hold the pipes open long after.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
@@ -174,14 +174,14 @@ fn push_plan(repo: &Path, status: &SyncStatus) -> std::result::Result<PushPlan, 
     })
 }
 
-/// Fetch from the remote, fast-forward to the upstream, or push the branch
-/// (see [`push_plan`]), then report the new status. Pull never merges or
-/// rebases, and push is never forced. Pushing a branch without an upstream
+/// Fetch from the remote, pull from the upstream, or push the branch
+/// (see [`push_plan`]), then report the new status. Pull fast-forwards or rebases unpublished local
+/// commits after safety checks. Push is never forced. Pushing a branch without an upstream
 /// publishes it and sets the upstream.
 ///
 /// # Errors
 /// Fails without a remote, branch, or upstream the action needs, while a
-/// merge or rebase is in progress (pull), when the branch has diverged
+/// merge or rebase is in progress (pull), when a rebase is unsafe
 /// (pull) or the remote has newer commits (push), when Push would update a
 /// branch of another name, when the remote rejects the credentials, and on
 /// other Git errors.
@@ -218,29 +218,24 @@ pub fn sync(repo: &Path, action: SyncAction) -> Result<SyncStatus> {
             })?;
             ensure_no_operation(repo)?;
             fetch(repo, status.remote.as_deref().unwrap_or("origin"))?;
-            // Refreshes the push counts; Pull itself doesn't depend on it.
-            if let Some(push) = separate_push_remote(repo, &status) {
-                let _ = fetch(repo, &push);
+            // A fast-forward needs only the upstream. A rebase also needs
+            // current push refs to avoid rewriting published commits.
+            let push_fetch = separate_push_remote(repo, &status)
+                .map(|push| fetch(repo, &push))
+                .transpose();
+            let (ahead, behind) = counts(repo, "@{upstream}")?;
+            if ahead > 0 && behind > 0 {
+                push_fetch.map_err(|e| {
+                    anyhow!("Cannot verify the push target: {e}. Please merge or rebase by hand.")
+                })?;
+                rebase_onto_upstream(repo, branch, upstream, &status)?;
+            } else {
+                network(
+                    repo,
+                    &["merge", "--ff-only", "--no-edit", "@{upstream}"],
+                    HOOK_TIMEOUT,
+                )?;
             }
-            // Checkout filters (Git LFS) and hooks can reach the network too.
-            network(
-                repo,
-                &["merge", "--ff-only", "--no-edit", "@{upstream}"],
-                HOOK_TIMEOUT,
-            )
-            .map_err(|e| {
-                let message = e.to_string();
-                if message.contains("Not possible to fast-forward")
-                    || message.contains("Diverging branches")
-                {
-                    anyhow!(
-                        "{branch} has diverged from {upstream}; pull can only fast-forward. \
-                         Merge or rebase it yourself."
-                    )
-                } else {
-                    e
-                }
-            })?;
         }
         SyncAction::Push => {
             let plan = push_plan(repo, &status).map_err(|reason| anyhow!(reason))?;
@@ -255,6 +250,197 @@ pub fn sync(repo: &Path, action: SyncAction) -> Result<SyncStatus> {
         }
     }
     sync_status(repo)
+}
+
+fn tracked_status(repo: &Path) -> Result<String> {
+    run(git(repo).args([
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+        "--ignore-submodules=dirty",
+    ]))
+}
+
+fn rebase_onto_upstream(
+    repo: &Path,
+    branch: &str,
+    upstream: &str,
+    status: &SyncStatus,
+) -> Result<()> {
+    let dirty = tracked_status(repo)?;
+    if !dirty.is_empty() {
+        bail!(
+            "Commit or discard your changes to tracked files before pulling. {branch} has diverged from {upstream}."
+        );
+    }
+    let up = run(git(repo).args(["rev-parse", "--verify", "@{upstream}^{commit}"]))?;
+    let head = run(git(repo).args(["rev-parse", "HEAD"]))?;
+    let reason = format!("{branch} has diverged from {upstream} and could not be rebased");
+    check_rebase(repo, branch, status, &up)
+        .map_err(|e| anyhow!("{reason}: {e}. Please merge or rebase by hand."))?;
+    let result = network(
+        repo,
+        &[
+            "-c",
+            "rebase.autoStash=false",
+            "-c",
+            "rebase.updateRefs=false",
+            "-c",
+            "rebase.autoSquash=false",
+            "-c",
+            "rebase.backend=merge",
+            "rebase",
+            "--quiet",
+            "--rebase-merges=no-rebase-cousins",
+            "--empty=drop",
+            "--no-fork-point",
+            &up,
+        ],
+        HOOK_TIMEOUT,
+    );
+    let Err(error) = result else { return Ok(()) };
+    let conflicts =
+        names(repo, &["diff", "--name-only", "--diff-filter=U", "-z"]).unwrap_or_default();
+    let detail = if conflicts.is_empty() {
+        error
+            .to_string()
+            .lines()
+            .filter(|l| !l.starts_with("hint:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        format!("conflicts in {}", conflicts.join(", "))
+    };
+    if ensure_no_operation(repo).is_err()
+        && let Err(abort) = network(repo, &["rebase", "--abort"], HOOK_TIMEOUT)
+    {
+        bail!(
+            "{reason}: {detail}. git rebase --abort failed: {abort}. Check the repository before you merge or rebase by hand."
+        );
+    }
+    if run(git(repo).args(["rev-parse", "HEAD"])).ok() != Some(head)
+        || run(git(repo).args(["symbolic-ref", "HEAD"])).ok()
+            != Some(format!("refs/heads/{branch}"))
+        || tracked_status(repo).ok() != Some(dirty)
+        || ensure_no_operation(repo).is_err()
+    {
+        bail!(
+            "{reason}: {detail}. Could not verify restoration. Check git status and git rebase --abort before you merge or rebase by hand."
+        );
+    }
+    bail!("{reason}: {detail}. Nothing was changed. Please merge or rebase by hand.")
+}
+
+fn check_rebase(repo: &Path, branch: &str, status: &SyncStatus, up: &str) -> Result<()> {
+    if let Some(remote) = push_remote(repo, branch).or_else(|| status.remote.clone()) {
+        let target = format!("refs/remotes/{remote}/{branch}");
+        let published = run(git(repo).args(["for-each-ref", "--format=%(refname)", &target]))?;
+        if published.lines().any(|r| r == target) {
+            let exclude = format!("^{up}");
+            if run(git(repo).args(["rev-list", "--count", "HEAD", &exclude]))?
+                != run(git(repo).args([
+                    "rev-list",
+                    "--count",
+                    "HEAD",
+                    &exclude,
+                    &format!("^{target}"),
+                ]))?
+            {
+                bail!("local commits are already published on {remote}/{branch}");
+            }
+        }
+    }
+    let range = format!("{up}..HEAD");
+    // Recreating a merge loses manual edits, even if Git reports no conflicts.
+    for line in run(git(repo).args([
+        "log",
+        "--no-show-signature",
+        "--merges",
+        "--format=%H %T %P",
+        &range,
+    ]))?
+    .lines()
+    {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        let [id, tree, left, right] = parts.as_slice() else {
+            bail!("cannot safely recreate a multi-parent merge")
+        };
+        if run(git(repo).args(["merge-tree", "--write-tree", "--no-messages", left, right]))
+            .ok()
+            .as_deref()
+            != Some(*tree)
+        {
+            bail!(
+                "cannot safely recreate merge {id} (requires Git 2.38 or newer and no manual merge edits)"
+            );
+        }
+    }
+    check_obstructions(repo, up, &range)
+}
+
+// Unlike run(), preserve leading whitespace in the first filename.
+fn names(repo: &Path, args: &[&str]) -> Result<Vec<String>> {
+    let out = git(repo).args(args).output()?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr))
+    }
+    Ok(std::str::from_utf8(&out.stdout)?
+        .split_terminator('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn check_obstructions(repo: &Path, up: &str, range: &str) -> Result<()> {
+    // Git can silently overwrite ignored files, even during intermediate checkouts.
+    let tracked: std::collections::HashSet<_> =
+        names(repo, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])?
+            .into_iter()
+            .collect();
+    let mut paths = names(
+        repo,
+        &[
+            "log",
+            "-m",
+            "--format=",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=A",
+            "-z",
+            range,
+        ],
+    )?;
+    let boundary = run(git(repo).args(["rev-list", "--boundary", range]))?;
+    for tree in std::iter::once(up).chain(boundary.lines().filter_map(|s| s.strip_prefix('-'))) {
+        paths.extend(names(
+            repo,
+            &[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "--diff-filter=D",
+                "-z",
+                tree,
+                "HEAD",
+            ],
+        )?);
+    }
+    for name in paths {
+        if tracked.contains(&name) {
+            continue;
+        }
+        let path = Path::new(&name);
+        for part in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+            match repo.join(part).symlink_metadata() {
+                Ok(meta) if part == path || !meta.is_dir() => {
+                    bail!("an untracked or ignored path blocks checkout of {name}")
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Fetches without `--prune`, so the user's `fetch.prune` setting decides.
@@ -360,16 +546,32 @@ fn network(repo: &Path, args: &[&str], timeout: Duration) -> Result<String> {
     let mut cmd = git(repo);
     cmd.args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("GCM_INTERACTIVE", "never");
     let custom_ssh = std::env::var_os("GIT_SSH_COMMAND").is_some()
         || std::env::var_os("GIT_SSH").is_some()
         || run(git(repo).args(["config", "--get", "core.sshCommand"])).is_ok();
     if !custom_ssh {
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
+    let (success, stdout, stderr) = bounded(cmd, None, timeout)?;
+    if !success {
+        bail!(network_error(stderr.trim()));
+    }
+    Ok(stdout.trim().to_string())
+}
+
+pub(crate) fn bounded(
+    mut cmd: std::process::Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<(bool, String, String)> {
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -379,14 +581,16 @@ fn network(repo: &Path, args: &[&str], timeout: Duration) -> Result<String> {
     let mut child = cmd.spawn().context("running git")?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
+    if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), input) {
+        thread::spawn(move || {
+            let _ = pipe.write_all(&bytes);
+        });
+    }
     let success = wait(&mut child, timeout)?;
     let deadline = Instant::now() + DRAIN_GRACE;
     let stdout = stdout.collect(deadline);
     let stderr = stderr.collect(deadline);
-    if !success {
-        bail!(network_error(stderr.trim()));
-    }
-    Ok(stdout.trim().to_string())
+    Ok((success, stdout, stderr))
 }
 
 /// A pipe read on another thread, keeping what has arrived so far.
@@ -461,6 +665,14 @@ fn stop_group(child: &mut Child) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = crate::process::background_command("kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .stderr(Stdio::null())
+            .status();
     }
     let _ = child.kill();
 }
@@ -523,6 +735,7 @@ mod tests {
             fixture.git(".", &["init", "-q", "--bare", "-b", "main", "origin.git"]);
             fixture.git(".", &["clone", "-q", "origin.git", "a"]);
             fixture.git("a", &["symbolic-ref", "HEAD", "refs/heads/main"]);
+            fixture.configure("a");
             fixture.commit("a", "init");
             fixture.git("a", &["push", "-q", "-u", "origin", "main"]);
             fixture
@@ -563,8 +776,26 @@ mod tests {
             self.git(rel, &["commit", "-qm", name]);
         }
 
+        fn configure(&self, rel: &str) {
+            for (key, value) in [
+                ("user.name", "t"),
+                ("user.email", "t@t"),
+                ("commit.gpgsign", "false"),
+            ] {
+                self.git(rel, &["config", key, value]);
+            }
+        }
+
+        fn group(&self) -> crate::git::RepoGroup {
+            crate::git::RepoGroup {
+                root: self.path("a"),
+                members: vec![("root".into(), String::new())],
+            }
+        }
+
         fn clone_b(&self) {
             self.git(".", &["clone", "-q", "origin.git", "b"]);
+            self.configure("b");
         }
     }
 
@@ -572,6 +803,212 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    use crate::commit::commit;
+    use crate::git::uncommitted;
+
+    #[test]
+    fn commit_only_selected_files_preserves_partial_and_staged_changes() {
+        let f = Fixture::new();
+        for name in ["old", "delete", "partial", "a.txt"] {
+            f.commit("a", name);
+        }
+        fs::write(f.path("a/partial"), "stage").unwrap();
+        fs::write(f.path("a/staged"), "stage").unwrap();
+        f.git("a", &["add", "."]);
+        fs::write(f.path("a/partial"), "working").unwrap();
+        fs::write(f.path("a/a.txt"), "working").unwrap();
+        fs::write(f.path("a/extra"), "extra").unwrap();
+        let before = f.git("a", &["status", "--porcelain"]);
+        f.git("a", &["mv", "old", "renamed"]);
+        fs::remove_file(f.path("a/delete")).unwrap();
+        fs::write(f.path("a/init"), "modified").unwrap();
+        fs::write(f.path("a/[a].txt"), "new").unwrap();
+        let group = f.group();
+        let mut files = uncommitted(&group).unwrap();
+        files.retain(|file| {
+            matches!(
+                file.path.as_str(),
+                "renamed" | "delete" | "init" | "[a].txt"
+            )
+        });
+        assert_eq!(files.len(), 4);
+        commit(&group, &files, "selected").unwrap();
+        assert_eq!(before, f.git("a", &["status", "--porcelain"]));
+        assert_eq!(f.git("a", &["show", ":partial"]), "stage");
+        assert_eq!(f.git("a", &["show", "HEAD:[a].txt"]), "new");
+        assert_eq!(f.git("a", &["show", "HEAD:renamed"]), "old");
+    }
+
+    #[test]
+    fn first_commit_and_missing_identity() {
+        let f = Fixture::new();
+        f.git("a", &["switch", "--orphan", "new"]);
+        fs::write(f.path("a/first"), "first").unwrap();
+        let group = f.group();
+        let files = uncommitted(&group).unwrap();
+        f.git("a", &["config", "user.useConfigOnly", "true"]);
+        f.git("a", &["config", "user.name", ""]);
+        let error = commit(&group, &files, "first").unwrap_err().to_string();
+        assert!(error.contains("ident") || error.contains("name"), "{error}");
+        f.configure("a");
+        commit(&group, &files, "first").unwrap();
+        assert_eq!(f.git("a", &["rev-list", "--count", "HEAD"]), "1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejecting_hook_preserves_status_and_reports_its_message() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        f.git("a", &["config", "core.hooksPath", ".git/hooks"]);
+        let hook = f.path("a/.git/hooks/pre-commit");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(
+            &hook,
+            "#!/bin/sh\necho 'Authentication failed in hook' >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(f.path("a/new"), "new").unwrap();
+        let group = f.group();
+        let before = f.git("a", &["status", "--porcelain"]);
+        let error = commit(&group, &uncommitted(&group).unwrap(), "test")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Authentication failed in hook"), "{error}");
+        assert_eq!(before, f.git("a", &["status", "--porcelain"]));
+    }
+
+    #[test]
+    fn rename_cannot_include_an_unselected_recreated_source() {
+        let f = Fixture::new();
+        f.git("a", &["mv", "init", "moved"]);
+        fs::write(f.path("a/init"), "other").unwrap();
+        let group = f.group();
+        let mut files = uncommitted(&group).unwrap();
+        files.retain(|f| f.path == "moved");
+        assert!(
+            commit(&group, &files, "rename")
+                .unwrap_err()
+                .to_string()
+                .contains("overlaps")
+        );
+    }
+
+    #[test]
+    fn rename_refuses_ignored_file_recreated_at_old_path() {
+        let f = Fixture::new();
+        fs::write(f.path("a/.env"), "old").unwrap();
+        f.git("a", &["add", ".env"]);
+        f.git("a", &["commit", "-q", "-m", "env"]);
+        let head = f.git("a", &["rev-parse", "HEAD"]);
+        f.git("a", &["mv", ".env", ".env.example"]);
+        fs::write(f.path("a/.git/info/exclude"), ".env\n").unwrap();
+        fs::write(f.path("a/.env"), "secret").unwrap();
+        let group = f.group();
+        let files = uncommitted(&group).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].old_path.as_deref(), Some(".env"));
+        let error = commit(&group, &files, "rename").unwrap_err().to_string();
+        assert!(
+            error.contains(".env") && error.contains("still exists"),
+            "{error}"
+        );
+        assert_eq!(f.git("a", &["rev-parse", "HEAD"]), head);
+        assert_eq!(f.git("a", &["show", "HEAD:.env"]), "old");
+        assert_eq!(fs::read_to_string(f.path("a/.env")).unwrap(), "secret");
+
+        // On case-insensitive filesystems, a case-variant ignored file at the
+        // old path would also be re-added by Git unless refused.
+        f.git("a", &["reset", "-q", "--hard", "HEAD"]);
+        fs::write(f.path("a/Foo.txt"), "old").unwrap();
+        f.git("a", &["add", "Foo.txt"]);
+        f.git("a", &["commit", "-q", "-m", "foo"]);
+        let head = f.git("a", &["rev-parse", "HEAD"]);
+        f.git("a", &["mv", "Foo.txt", "bar.txt"]);
+        fs::write(f.path("a/.git/info/exclude"), ".env\nfoo.txt\n").unwrap();
+        fs::write(f.path("a/foo.txt"), "secret").unwrap();
+        let files = uncommitted(&group).unwrap();
+        if f.path("a/Foo.txt").symlink_metadata().is_ok() {
+            let error = commit(&group, &files, "rename").unwrap_err().to_string();
+            assert!(
+                error.contains("Foo.txt") && error.contains("still exists"),
+                "{error}"
+            );
+            assert_eq!(f.git("a", &["rev-parse", "HEAD"]), head);
+            assert_eq!(f.git("a", &["show", "HEAD:Foo.txt"]), "old");
+        } else {
+            commit(&group, &files, "rename").unwrap();
+            assert_eq!(f.git("a", &["show", "HEAD:bar.txt"]), "old");
+            assert!(run(git(&group.root).args(["cat-file", "-e", "HEAD:Foo.txt"])).is_err());
+        }
+        assert_eq!(fs::read_to_string(f.path("a/foo.txt")).unwrap(), "secret");
+
+        // A case-only rename must not be misreported as `old_path` still existing.
+        f.git("a", &["reset", "-q", "--hard", "HEAD"]);
+        f.git("a", &["mv", "Foo.txt", "foo2.txt"]);
+        f.git("a", &["commit", "-q", "-m", "rename back"]);
+        f.git("a", &["mv", "foo2.txt", "Foo2.txt"]);
+        let files = uncommitted(&group).unwrap();
+        if let Err(error) = commit(&group, &files, "case rename") {
+            let message = error.to_string();
+            assert!(!message.contains("still exists"), "{message}");
+        } else {
+            assert_eq!(f.git("a", &["show", "HEAD:Foo2.txt"]), "old");
+        }
+    }
+
+    #[test]
+    fn stale_and_index_only_deletions_are_refused() {
+        let f = Fixture::new();
+        let group = f.group();
+        fs::write(f.path("a/init"), "edit").unwrap();
+        let stale = uncommitted(&group).unwrap();
+        f.git("a", &["restore", "init"]);
+        f.git("a", &["rm", "--cached", "init"]);
+        assert!(
+            commit(&group, &stale, "test")
+                .unwrap_err()
+                .to_string()
+                .contains("changed")
+        );
+        assert!(
+            commit(&group, &uncommitted(&group).unwrap(), "test")
+                .unwrap_err()
+                .to_string()
+                .contains("still exists")
+        );
+    }
+
+    #[test]
+    fn conflicts_are_refused_even_without_merge_head() {
+        let f = Fixture::new();
+        f.git("a", &["switch", "-c", "side"]);
+        fs::write(f.path("a/init"), "side").unwrap();
+        f.git("a", &["commit", "-am", "side"]);
+        f.git("a", &["switch", "main"]);
+        fs::write(f.path("a/init"), "main").unwrap();
+        f.git("a", &["commit", "-am", "main"]);
+        let group = f.group();
+        assert!(run(git(&group.root).args(["merge", "side"])).is_err());
+        fs::write(f.path("a/new"), "new").unwrap();
+        let mut files = uncommitted(&group).unwrap();
+        files.retain(|file| file.path == "new");
+        assert!(
+            commit(&group, &files, "test")
+                .unwrap_err()
+                .to_string()
+                .contains("merge")
+        );
+        f.git("a", &["merge", "--quit"]);
+        assert!(
+            commit(&group, &uncommitted(&group).unwrap(), "test")
+                .unwrap_err()
+                .to_string()
+                .contains("unresolved conflicts")
+        );
     }
 
     #[test]
@@ -606,19 +1043,118 @@ mod tests {
     }
 
     #[test]
-    fn pull_refuses_to_merge_a_diverged_branch() {
+    fn pull_rebases_only_the_current_branch_and_pushes_normally() {
+        let f = diverged();
+        f.git("b", &["config", "rebase.updateRefs", "true"]);
+        f.git("b", &["branch", "saved"]);
+        let old = f.git("b", &["rev-parse", "HEAD"]);
+        sync(&f.path("b"), SyncAction::Fetch).unwrap();
+        assert_eq!(old, f.git("b", &["rev-parse", "HEAD"]));
+        let status = sync(&f.path("b"), SyncAction::Pull).unwrap();
+        assert_eq!((status.ahead, status.behind), (1, 0));
+        assert_eq!(old, f.git("b", &["rev-parse", "saved"]));
+        sync(&f.path("b"), SyncAction::Push).unwrap();
+    }
+
+    fn diverged() -> Fixture {
         let f = Fixture::new();
         f.clone_b();
         f.commit("a", "two");
         sync(&f.path("a"), SyncAction::Push).unwrap();
         f.commit("b", "other");
+        f
+    }
+
+    #[test]
+    fn pull_preserves_clean_merges_but_refuses_manual_merge_edits() {
+        for edited in [false, true] {
+            let f = diverged();
+            f.git("b", &["switch", "-c", "side", "HEAD~"]);
+            f.commit("b", "side");
+            f.git("b", &["switch", "main"]);
+            f.git("b", &["merge", "--no-edit", "side"]);
+            if edited {
+                fs::write(f.path("b/init"), "manual").unwrap();
+                f.git("b", &["commit", "-a", "--amend", "--no-edit"]);
+            }
+            let before = f.git("b", &["rev-parse", "HEAD"]);
+            let result = sync(&f.path("b"), SyncAction::Pull);
+            if edited {
+                assert!(result.unwrap_err().to_string().contains("recreate merge"));
+                assert_eq!(before, f.git("b", &["rev-parse", "HEAD"]));
+            } else {
+                assert_eq!(result.unwrap().ahead, 3);
+                assert_eq!(
+                    f.git("b", &["rev-list", "--count", "--merges", "HEAD"]),
+                    "1"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pull_aborts_conflicts_and_restores_checkout() {
+        let f = diverged();
+        fs::write(f.path("b/two"), "different").unwrap();
+        f.git("b", &["add", "two"]);
+        f.git("b", &["commit", "-m", "collision"]);
+        fs::write(f.path("b/mine"), "untouched").unwrap();
+        let head = f.git("b", &["rev-parse", "HEAD"]);
         let error = sync(&f.path("b"), SyncAction::Pull)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("diverged"), "{error}");
-        assert_eq!(f.git("b", &["rev-list", "--count", "HEAD"]), "2");
-        let status = sync_status(&f.path("b")).unwrap();
-        assert_eq!((status.ahead, status.behind), (1, 1));
+        assert!(
+            error.contains("two") && error.contains("by hand"),
+            "{error}"
+        );
+        assert_eq!(head, f.git("b", &["rev-parse", "HEAD"]));
+        assert_eq!(f.git("b", &["branch", "--show-current"]), "main");
+        assert_eq!(f.git("b", &["status", "--porcelain"]), "?? mine");
+        assert_eq!(fs::read_to_string(f.path("b/mine")).unwrap(), "untouched");
+        assert_eq!(fs::read_to_string(f.path("b/two")).unwrap(), "different");
+        ensure_no_operation(&f.path("b")).unwrap();
+    }
+
+    #[test]
+    fn pull_refuses_tracked_edits_without_stashing() {
+        let f = diverged();
+        f.git("b", &["config", "rebase.autoStash", "true"]);
+        fs::write(f.path("b/init"), "edits").unwrap();
+        for staged in [false, true] {
+            if staged {
+                f.git("b", &["add", "init"]);
+            }
+            let error = sync(&f.path("b"), SyncAction::Pull)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("tracked files"), "{error}");
+            assert_eq!(f.git("b", &["stash", "list"]), "");
+        }
+    }
+
+    #[test]
+    fn pull_protects_ignored_files() {
+        let f = diverged();
+        fs::write(f.path("b/.git/info/exclude"), "two\n").unwrap();
+        fs::write(f.path("b/two"), "mine").unwrap();
+        let error = sync(&f.path("b"), SyncAction::Pull)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ignored"), "{error}");
+        assert_eq!(fs::read_to_string(f.path("b/two")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn pull_protects_commits_published_on_a_fork() {
+        let f = diverged();
+        f.git(".", &["init", "--bare", "fork.git"]);
+        f.git("b", &["remote", "add", "fork", "../fork.git"]);
+        f.git("b", &["config", "remote.pushDefault", "fork"]);
+        f.git("b", &["push", "fork", "main"]);
+        let error = sync(&f.path("b"), SyncAction::Pull)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("published"), "{error}");
     }
 
     #[test]

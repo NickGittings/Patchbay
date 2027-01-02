@@ -2,7 +2,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => 'applied') }))
 import { projectOf, useStore } from '../store'
 import type { ChangedFile, Task } from '../types'
-import { gitBranchAction, gitDiscardChange, gitSync } from './ipc'
+import { gitBranchAction, gitDiscardChange, gitCommit, gitSync } from './ipc'
 import { projectWriteRevision } from './projectWrites'
 
 const task = (id: string, worktree: string, current = false) =>
@@ -31,6 +31,7 @@ beforeEach(() => {
 })
 
 const actions = {
+  commit: (worktree?: string) => gitCommit([], worktree ?? '/repo', [file], 'test', worktree, 'p'),
   pull: (worktree?: string) => gitSync([], worktree ?? '/repo', 'pull', worktree, 'p'),
   discard: (worktree?: string) => gitDiscardChange(projectOf('p')!, file, worktree, 'token'),
   branch: (worktree?: string) =>
@@ -51,8 +52,9 @@ test.each(Object.entries(actions))(
   },
 )
 
-test('reads, pushes and pulls of another repository are not project writes', async () => {
+test('reads, pushes, commits and pulls of another repository are not project writes', async () => {
   expect(await counted(() => gitDiscardChange(projectOf('p')!, file))).toBe(false)
   expect(await counted(() => gitSync([], '/repo', 'push', undefined, 'p'))).toBe(false)
+  expect(await counted(() => gitCommit([], '/other', [file], 'test', undefined, 'p'))).toBe(false)
   expect(await counted(() => gitSync([], '/other', 'pull', undefined, 'p'))).toBe(false)
 })
